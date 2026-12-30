@@ -204,7 +204,7 @@ fn unsupported_refusals_give_help() {
         ("use std::sync::Mutex; fn f() { let _ = Mutex::new(1); }", "use `std::cell::RefCell`"),
         ("fn f() { let _ = std::thread::spawn(|| 1); }", "run the work sequentially instead"),
         ("fn f() -> usize { std::mem::size_of::<i32>() }", "there is no replacement"),
-        ("use std::net::Ipv4Addr; fn f() { let _ = Ipv4Addr::LOCALHOST; }", "no replacement"),
+        ("use std::thread::spawn; fn f() { let _ = spawn(|| 1); }", "single-threaded"),
         ("use std::pin::Pin; fn f() {}", "Pon has no `Pin`"),
         ("use std::any::Any; fn f(x: &dyn Any) { let _ = x; }", "use an `enum` or a `dyn` trait instead"),
         ("use std::collections::LinkedList; fn f() { let _: LinkedList<i32> = LinkedList::new(); }", "use `std::collections::VecDeque`"),

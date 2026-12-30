@@ -1,32 +1,54 @@
-//! Declarative macros. Tokens in a delimited group form one tree.
-use crate::{
-    diag,
-    lex::{Lexer, T},
-    parse::Parser,
-};
+//! Declarative macros, and the macros of the library that know where they stand.
+//!
+//! The file is read as trees of tokens, where a bracket holds what is in it. A call
+//! becomes other trees (`rules`), in which calls are looked for again. What comes
+//! out is a list of tokens that goes into the text of the file in place of the call,
+//! see `marks`. Each token knows where it was written or, if it is of a macro, the
+//! call in the file that it is for.
+use crate::{diag, lex::{Lexer, T}, marks::{self, Group}};
 use pon_ir::Diag;
-use std::collections::{HashMap, HashSet};
+use rules::{call_at, word, Arguments, Give, Kind, Rule};
+use std::{collections::HashMap, rc::Rc};
 mod builtins;
-pub(crate) mod hygiene;
+mod inner;
+mod rules;
 
+/// A token, with all that is in it if it is a bracket or a group without one (`T::Open`).
 #[derive(Clone)]
 struct Tree {
-    s: String,
+    text: Rc<str>,
     kind: T,
-    start: u32,
+    /// Nothing stands between it and the next.
+    joint: bool,
+    /// Something stands between a bracket and what is in it.
+    wide: bool,
+    from: From,
+    /// For a group: the fragment that it is.
+    frag: Option<Kind>,
+    /// Which expansions it went through as a token of the macro: a number of `Expander::contexts`.
+    context: u32,
+    /// Where it was written or, with a `call`, where that stands in the file.
+    at: u32,
     end: u32,
-    children: Vec<Tree>,
-    opaque: Option<String>,
-    context: usize,
+    /// The call in the file that made it, counted from 1.
+    call: u32,
+    kids: Rc<[Tree]>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum From { Token, /** What a `$x:ident` was. */ Name, /** `$crate` */ Dollar, /** `#[doc = ".."]` that was a comment. */ Doc }
+impl Tree {
+    fn new(kind: T, text: &str, at: u32) -> Tree { Tree { text: text.into(), kind, joint: false, wide: false, from: From::Token, frag: None, context: 0, at, end: at, call: 0, kids: Rc::from([]) } }
+}
+fn text(ts: &[Tree], i: usize) -> &str { ts.get(i).map_or("", |t| &*t.text) }
 
-fn close(s: &str) -> &'static str {
-    match s {
-        "(" => ")",
-        "[" => "]",
-        "{" => "}",
-        _ => "",
-    }
+type Res<A> = Result<A, String>;
+
+fn close(s: &str) -> &'static str { match s { "(" => ")", "[" => "]", "{" => "}", _ => "" } }
+
+/// Some tokens as rustc shows them.
+pub(crate) fn spaced(src: &str) -> String {
+    let shown = trees(&mut Lexer::new(src, false), 0, "", 0, true).ok().and_then(|ts| builtins::stringify(&ts).ok());
+    shown.unwrap_or_else(|| src.trim().into())
 }
 
 /// Say which bracket is wrong, in the words the parser uses.
@@ -35,869 +57,131 @@ fn unbalanced(l: &Lexer, open: u32, until: &str) -> Diag {
     let found = std::str::from_utf8(&l.src[l.start as usize..l.end as usize]).unwrap_or("");
     match (l.tok, until) {
         (T::Eof, "}") => crate::scan::why_unclosed(l.src, open),
-        (T::Eof, _) => {
-            let c = l.src[open as usize] as char;
-            diag("syntax", open, open + 1, format!("this `{c}` is never closed"))
-        }
-        (T::RBrace, "") => diag(
-            "unexpected-close-brace",
-            l.start,
-            l.end,
-            "this `}` closes nothing".into(),
-        ),
+        (T::Eof, _) => diag("syntax", open, open + 1, format!("this `{}` is never closed", l.src[open as usize] as char)),
+        (T::RBrace, "") => diag("unexpected-close-brace", l.start, l.end, "this `}` closes nothing".into()),
         (_, "") => diag("syntax", l.start, l.end, format!("this `{found}` closes nothing")),
         _ => diag("syntax", l.start, l.end, format!("expected `{until}`, found `{found}`")),
     }
 }
 
-/// The tokens up to `until`, which closes the bracket at `open`.
-fn trees(l: &mut Lexer, open: u32, until: &str, depth: u32) -> Result<Vec<Tree>, Diag> {
-    let mut out = vec![];
+/// A lexer for text as someone wrote it.
+fn written(src: &str) -> Lexer<'_> { let mut l = Lexer::new(src, false); l.marked = false; l }
+
+/// The tokens up to `until`, which closes the bracket at `open`. `all`: also of functions without a macro.
+fn trees(l: &mut Lexer, open: u32, until: &str, depth: u32, all: bool) -> Result<Vec<Tree>, Diag> {
+    let mut out: Vec<Tree> = vec![];
     loop {
         l.next();
-        let (start, end, kind) = (l.start, l.end, l.tok);
-        let s = std::str::from_utf8(&l.src[start as usize..end as usize]).unwrap_or("");
-        if kind == T::Bad {
-            return Err(diag(l.bad.code, start, end, l.bad.msg.into()));
-        }
-        if s == until {
-            break;
-        }
-        if matches!(kind, T::Eof | T::RParen | T::RBrace | T::RBracket) {
-            return Err(unbalanced(l, open, until));
-        }
-        if depth > 128 {
-            return Err(diag(
-                "too-deep",
-                start,
-                end,
-                "this code is nested too deeply".into(),
-            ));
-        }
+        let (start, kind) = (l.start, l.tok);
+        let s = std::str::from_utf8(&l.src[start as usize..l.end as usize]).unwrap_or("");
+        if kind == T::Bad { return Err(diag(l.bad.code, start, l.end, l.bad.msg.into())) }
+        // rustc says so even where nothing uses it.
+        if kind == T::Int && let Err(("bad-literal", m)) = crate::lex::parse_int(s.as_bytes()) { return Err(diag("bad-literal", start, l.end, m.into())) }
+        if s == until { return Ok(out) }
+        if matches!(kind, T::Eof | T::RParen | T::RBrace | T::RBracket) { return Err(unbalanced(l, open, until)) }
+        if depth > 128 { return Err(diag("too-deep", start, l.end, "this code is nested too deeply".into())) }
+        if let Some(t) = out.last_mut() { t.joint = t.end == start }
         if matches!(kind, T::OuterDoc | T::InnerDoc) && depth > 0 {
-            let text = if s.starts_with("//") {
-                &s[3..]
-            } else {
-                &s[3..s.len() - 2]
-            };
-            let doc = format!(
-                "#{}[doc = {:?}]",
-                if kind == T::InnerDoc { "!" } else { "" },
-                text
-            );
-            let mut tokens = trees(&mut Lexer::new(&doc, false), 0, "", depth + 1)?;
-            for t in &mut tokens {
-                t.start = start;
-                t.end = end
-            }
-            out.extend(tokens);
+            let shown = if s.starts_with("//") { &s[3..] } else { &s[3..s.len() - 2] };
+            let doc = format!("#{}[doc = {shown:?}]", if kind == T::InnerDoc { "!" } else { "" });
+            let mut ts = trees(&mut written(&doc), 0, "", 0, true)?;
+            stand_at(&mut ts, start, l.end);
+            out.extend(ts);
             continue;
         }
-        let children = if depth == 0
-            && s == "{"
-            && out
-                .iter()
-                .rev()
-                .take_while(|t: &&Tree| !matches!(&*t.s, ";" | "{"))
-                .any(|t| t.s == "fn")
-            && let (Some(end), _) = crate::scan::skip_body(l.src, l.pos, &mut vec![])
-            && !l.src[l.pos..end].contains(&b'!')
-        {
-            // Original source is copied directly between edits. Only a body
-            // containing a bang can introduce or invoke a macro.
-            l.pos = end;
-            l.end = end as u32;
-            vec![]
-        } else if close(s) != "" {
-            trees(l, start, close(s), depth + 1)?
-        } else {
-            vec![]
-        };
-        out.push(Tree {
-            s: s.into(),
-            kind,
-            start,
-            end: l.end,
-            children,
-            opaque: None,
-            context: 0,
-        });
-        // A file can have a short prelude of definitions and a long tail
-        // of ordinary items. Until we see a call, all possible user macro
-        // names are known. Avoid building trees for an unrelated tail.
-        if depth == 0
-            && out.len() == 4
-            && token(&out, 0) == "macro_rules"
-            && token(&out, 1) == "!"
-            && s == "{"
-        {
-            let rest = std::str::from_utf8(&l.src[l.pos..]).unwrap();
-            if !may_define(rest)
-                && !rest
-                    .match_indices('!')
-                    .any(|(at, _)| rest[..at].trim_end().ends_with(token(&out, 2)))
-            {
-                break;
-            }
+        let mut t = Tree { at: start, end: l.end, ..Tree::new(kind, s, start) };
+        // Only a body with a `!` in it can define or call a macro.
+        let body = depth == 0 && !all && kind == T::LBrace && out.iter().rev().take_while(|t| !matches!(t.kind, T::Semi | T::LBrace)).any(|t| t.kind == T::Fn);
+        if body && let (Some(end), _) = crate::scan::skip_body(l.src, l.pos, &mut vec![]) && !l.src[l.pos..end].contains(&b'!') {
+            (l.pos, l.end) = (end, end as u32);
+        } else if !close(s).is_empty() {
+            let inside = l.end;
+            t.kids = trees(l, start, close(s), depth + 1, all)?.into();
+            t.wide = t.kids.first().is_some_and(|k| k.at != inside);
         }
-    }
-    Ok(out)
-}
-
-fn token(ts: &[Tree], i: usize) -> &str {
-    ts.get(i).map_or("", |t| &t.s)
-}
-// The path scanner recognizes qualified library names as a contiguous string.
-fn separate(out: &mut String, t: &Tree) {
-    if t.s != "::" && !out.ends_with("::") {
-        out.push(' ')
-    }
-}
-fn print(t: &Tree, out: &mut String) {
-    out.push_str(&t.s);
-    for c in &t.children {
-        separate(out, c);
-        print(c, out)
-    }
-    out.push_str(close(&t.s));
-}
-
-fn ident(t: &Tree) -> bool {
-    !matches!(
-        t.kind,
-        T::Str | T::Char | T::Lifetime | T::Underscore | T::OuterDoc | T::InnerDoc
-    ) && t.s.starts_with(|c: char| c.is_alphabetic() || c == '_')
-}
-
-type Res<A> = Result<A, String>;
-
-enum Part {
-    Token(Tree, Vec<Part>),
-    Var(String, String),
-    Repeat(Vec<Part>, Option<Tree>, String),
-}
-
-fn parts(
-    ts: &[Tree],
-    pattern: bool,
-    names: &mut HashMap<String, usize>,
-    depth: usize,
-) -> Res<Vec<Part>> {
-    let mut out = vec![];
-    let mut i = 0;
-    while i < ts.len() {
-        let t = &ts[i];
-        i += 1;
-        if t.s != "$" {
-            out.push(Part::Token(
-                t.clone(),
-                parts(&t.children, pattern, names, depth)?,
-            ));
-        } else if !pattern && token(ts, i) == "crate" {
-            // In a single-file crate both paths have the same root.
-            out.push(Part::Token(ts[i].clone(), vec![]));
-            i += 1;
-        } else if token(ts, i) == "(" {
-            let body = parts(&ts[i].children, pattern, names, depth + 1)?;
-            i += 1;
-            let sep = if matches!(token(ts, i), "*" | "+" | "?") {
-                None
-            } else {
-                i += 1;
-                ts.get(i - 1).cloned()
-            };
-            let op = token(ts, i);
-            if !matches!(op, "*" | "+" | "?")
-                || op == "?" && sep.is_some()
-                || pattern && nullable(&body)
-            {
-                return Err("invalid or empty repetition".into());
-            }
-            out.push(Part::Repeat(body, sep, op.into()));
-            i += 1;
-        } else {
-            let Some(var) = ts.get(i).filter(|v| ident(v) || v.s == "_") else {
-                return Err("expected a variable after `$`".into());
-            };
-            let name = var.s.clone();
-            i += 1;
-            // Of a macro that this one defines: it stays as it is.
-            if !pattern && !names.contains_key(&name) {
-                out.extend([Part::Token(t.clone(), vec![]), Part::Token(var.clone(), vec![])]);
-                continue;
-            }
-            let mut kind = "";
-            if pattern {
-                if name != "_" && names.insert(name.clone(), depth).is_some() {
-                    return Err(format!("duplicate binding `{name}`"));
-                }
-                kind = token(ts, i + 1);
-                if token(ts, i) != ":"
-                    || !matches!(
-                        kind,
-                        "expr"
-                            | "ident"
-                            | "ty"
-                            | "tt"
-                            | "literal"
-                            | "pat"
-                            | "block"
-                            | "stmt"
-                            | "path"
-                            | "lifetime"
-                            | "vis"
-                            | "meta"
-                            | "item"
-                    )
-                {
-                    return Err(format!("unknown fragment for `{name}`"));
-                }
-                i += 2;
-            }
-            out.push(Part::Var(name, kind.into()));
-        }
-    }
-    Ok(out)
-}
-
-fn nullable(ps: &[Part]) -> bool {
-    ps.iter().all(|p| match p {
-        Part::Repeat(_, _, op) => op != "+",
-        Part::Var(_, k) => k == "vis",
-        _ => false,
-    })
-}
-
-// FIRST and FOLLOW include all ways of passing over an optional
-// repetition. Checking just the first token misses e.g. `$e:expr $(,)? +`.
-fn first<'a>(ps: &'a [Part], out: &mut Vec<&'a str>) {
-    for p in ps {
-        match p {
-            Part::Token(t, _) => out.push(&t.s),
-            Part::Var(_, k) => out.push(match &**k {
-                "block" => "$block",
-                "ident" => "$ident",
-                "ty" => "$ty",
-                "path" => "$path",
-                _ => "$",
-            }),
-            Part::Repeat(body, ..) => first(body, out),
-        }
-        if !nullable(std::slice::from_ref(p)) {
-            break;
+        t.end = l.end;
+        out.push(t);
+        // Often a few definitions stand first and nothing calls them after that.
+        if depth == 0 && !all && kind == T::LBrace && out.len() == 4 && text(&out, 0) == "macro_rules" {
+            let rest = std::str::from_utf8(&l.src[l.pos..]).unwrap_or("!");
+            let name = text(&out, 2);
+            let brought = || rest.match_indices("use").any(|(at, _)| rest[at..].split(';').next().is_some_and(|l| l.contains(name)));
+            if !may_define(rest) && !brought() && !rest.match_indices('!').any(|(at, _)| rest[..at].trim_end().ends_with(name)) { return Ok(out) }
         }
     }
 }
 
-fn follows<'a>(ps: &'a [Part], next: &[&'a str]) -> Res<()> {
-    let mut following = next.to_vec();
-    for p in ps.iter().rev() {
-        match p {
-            Part::Token(_, body) => follows(body, &[])?,
-            Part::Repeat(body, sep, op) => {
-                let mut after = following.clone();
-                if op != "?" {
-                    if let Some(t) = sep {
-                        after.push(&t.s)
-                    } else {
-                        first(body, &mut after)
-                    }
-                }
-                follows(body, &after)?;
-            }
-            Part::Var(_, k) => {
-                for &after in &following {
-                    let ok = match &**k {
-                        "expr" | "stmt" => matches!(after, "=>" | "," | ";"),
-                        "pat" => matches!(after, "=>" | "," | "=" | "if" | "in"),
-                        "ty" | "path" => matches!(
-                            after,
-                            "=>" | ","
-                                | ";"
-                                | "="
-                                | "|"
-                                | ":"
-                                | ">"
-                                | ">>"
-                                | "["
-                                | "{"
-                                | "as"
-                                | "where"
-                                | "$block"
-                        ),
-                        "vis" => {
-                            matches!(
-                                after,
-                                "," | "$ident"
-                                    | "$ty"
-                                    | "$path"
-                                    | "("
-                                    | "["
-                                    | "!"
-                                    | "*"
-                                    | "&"
-                                    | "&&"
-                                    | "::"
-                                    | "<"
-                                    | "_"
-                            ) || after != "priv"
-                                && after.starts_with(|c: char| c.is_alphabetic() || c == '_')
-                        }
-                        _ => true,
-                    };
-                    if !ok {
-                        return Err(format!("`{after}` cannot follow a `{k}` fragment"));
-                    }
-                }
-            }
+/// Note each path of a `use`, whose tokens these are.
+fn unread(ts: &[Tree], before: &mut Vec<Rc<str>>, at: (u32, u32), e: &mut Expander) {
+    for part in ts.split(|t| t.kind == T::Comma) {
+        let known = before.len();
+        for t in part.iter().take_while(|t| t.kind != T::As) {
+            if !t.kids.is_empty() { unread(&t.kids, before, at, e) } else if t.kind != T::PathSep { before.push(t.text.clone()) }
         }
-        if !nullable(std::slice::from_ref(p)) {
-            following.clear()
-        }
-        first(std::slice::from_ref(p), &mut following);
-    }
-    Ok(())
-}
-
-impl Tree {
-    fn literal(&self) -> bool {
-        if self.opaque.is_some() && matches!(self.s.as_str(), "(" | "") {
-            return match self.children.as_slice() {
-                [v] => v.literal(),
-                [sign, v] if sign.s == "-" => v.literal(),
-                _ => false,
-            };
-        }
-        matches!(
-            self.kind,
-            T::True | T::False | T::Int | T::Float | T::Char | T::Str
-        )
+        if part.last().is_some_and(|t| t.kids.is_empty()) { e.unread.push((e.module.clone(), before.clone(), at)) }
+        before.truncate(known);
     }
 }
 
-// No fallback arm after beginning a nonterminal the parser could not finish.
-fn commits(k: &str, t: &Tree) -> bool {
-    if t.opaque.is_some() {
-        return false;
-    }
-    let s = t.s.as_str();
-    match k {
-        "literal" => s == "-",
-        "ident" | "tt" | "lifetime" | "block" => false,
-        "expr" if s == "let" => false,
-        "expr" => {
-            ident(t)
-                || t.literal()
-                || matches!(
-                    s,
-                    "_" | "("
-                        | "{"
-                        | "["
-                        | "-"
-                        | "!"
-                        | "*"
-                        | "&"
-                        | "&&"
-                        | ".."
-                        | "::"
-                        | "|"
-                        | "||"
-                        | "<"
-                        | "#"
-                )
-                || t.kind == T::Lifetime
-        }
-        "path" | "meta" => ident(t) || matches!(s, "::" | "_"),
-        "pat" => {
-            ident(t)
-                || t.literal()
-                || matches!(
-                    s,
-                    "-" | "_" | "(" | "[" | ".." | "::" | "&" | "&&" | "|" | "<"
-                )
-        }
-        "ty" => {
-            t.kind == T::Lifetime
-                || ident(t)
-                || matches!(s, "_" | "(" | "[" | "!" | "*" | "&" | "&&" | "::" | "<")
-        }
-        "item" | "stmt" => true,
-        _ => false,
-    }
-}
+// ------------------------------------------------ What comes out
 
-fn fragment(k: &str, ts: &[Tree]) -> Option<usize> {
-    if k == "vis" && ts.is_empty() {
-        return None;
-    }
-    if k == "vis" {
-        return Some(if token(ts, 0) != "pub" {
-            0
-        } else if token(ts, 1) == "("
-            && matches!(token(&ts[1].children, 0), "self" | "super" | "crate" | "in")
-        {
-            2
-        } else {
-            1
-        });
-    }
-    let first = ts.first()?;
-    // A substituted operand may be only the left part of the next
-    // expression. Let the parser consume any following operators as well.
-    if let Some(old) = &first.opaque
-        && !(k == "expr" && ts.len() > 1 && matches!(&**old, "expr" | "literal" | "block" | "path"))
-    {
-        return (old == k
-            || k == "literal" && old == "expr" && first.literal()
-            || k == "tt"
-            || k == "expr" && matches!(&**old, "literal" | "block" | "path"))
-        .then_some(1);
-    }
-    match k {
-        "expr" if first.s == "let" => None,
-        "meta" | "path"
-            if !matches!(
-                first.kind,
-                T::SelfValue | T::SelfType | T::Ident | T::PathSep
-            ) && !matches!(&*first.s, "crate" | "super") =>
-        {
-            None
-        }
-        "expr" if first.s == "_" => Some(1),
-        "expr" if matches!(first.s.as_str(), "const" | "unsafe") && token(ts, 1) == "{" => Some(2),
-        "meta" => {
-            let mut i = usize::from(first.s == "::");
-            if !ident(ts.get(i)?) {
-                return None;
-            }
-            i += 1;
-            while token(ts, i) == "::" && ts.get(i + 1).is_some_and(ident) {
-                i += 2
-            }
-            match token(ts, i) {
-                "=" => fragment("expr", &ts[i + 1..]).map(|n| n + i + 1),
-                "(" => Some(i + 1),
-                "::" | "[" | "{" => None,
-                _ => Some(i),
-            }
-        }
-        "tt" => Some(1),
-        "ident" => ident(first).then_some(1),
-        "lifetime" => (first.kind == T::Lifetime).then_some(1),
-        "literal" => {
-            let n = (first.s == "-") as usize;
-            matches!(
-                ts.get(n)?.kind,
-                T::Int | T::Float | T::Str | T::Char | T::True | T::False
-            )
-            .then_some(n + 1)
-        }
-        "block" => (first.s == "{").then_some(1),
-        "item" => {
-            let mut i = 0;
-            while token(ts, i) == "#" && token(ts, i + 1) == "[" {
-                i += 2
-            }
-            i += fragment("vis", &ts[i..])?;
-            if token(ts, i) == "const" && token(ts, i + 1) == "{" {
-                return None;
-            }
-            if !matches!(
-                token(ts, i),
-                "fn" | "struct"
-                    | "enum"
-                    | "impl"
-                    | "use"
-                    | "trait"
-                    | "type"
-                    | "const"
-                    | "mod"
-                    | "static"
-            ) {
-                return None;
-            }
-            ts.iter()
-                .position(|t| matches!(&*t.s, ";" | "{"))
-                .map(|i| i + 1)
-        }
-        "stmt" if first.s == "let" => {
-            let n = ts
-                .iter()
-                .position(|t| matches!(&*t.s, ";" | "=>" | ","))
-                .unwrap_or(ts.len());
-            let mut text = String::new();
-            for t in &ts[..n] {
-                separate(&mut text, t);
-                print(t, &mut text);
-            }
-            text.push(';');
-            Parser::new(&text, None).fragment("stmt").map(|_| n)
-        }
-        "stmt" if first.s == ";" => Some(1),
-        "stmt" => fragment("expr", ts),
-        _ => {
-            if k == "path" && !ident(first) && first.s != "::" {
-                return None;
-            }
-            let mut text = String::new();
-            let mut angles = 0u32;
-            let mut params = false;
-            let mut starts = vec![];
-            let mut i = 0;
-            while i < ts.len() {
-                if !text.is_empty() {
-                    separate(&mut text, &ts[i])
-                }
-                starts.push(text.len() as u32);
-                // An invocation in a fragment is a syntactic operand. Its
-                // arguments belong to the inner matcher, not this parser.
-                if k != "path"
-                    && ident(&ts[i])
-                    && token(ts, i + 1) == "!"
-                    && !close(token(ts, i + 2)).is_empty()
-                {
-                    text.push_str("macro_operand");
-                    starts.extend([u32::MAX; 2]);
-                    i += 3;
-                } else {
-                    let t = &ts[i];
-                    // Fragment parsing has no enclosing impl or crate. These
-                    // stand for paths only during recognition.
-                    if i == 0 && t.s == "::" {
-                        text.push_str("root")
-                    }
-                    if k == "expr"
-                        && matches!(
-                            t.opaque.as_deref(),
-                            Some("expr" | "literal" | "block" | "path")
-                        )
-                    {
-                        text.push_str("macro_operand")
-                    } else if t.s == "Self" {
-                        text.push_str("MacroSelf")
-                    } else {
-                        print(t, &mut text)
-                    }
-                    match &*t.s {
-                        "<" if matches!(k, "ty" | "path") || i == 0 || token(ts, i - 1) == "::" => {
-                            angles += 1
-                        }
-                        ">" => angles = angles.saturating_sub(1),
-                        ">>" => angles = angles.saturating_sub(2),
-                        "|" if k == "expr" && (params || i == 0 || token(ts, i - 1) == "move") => {
-                            params = !params
-                        }
-                        _ => {}
-                    }
-                    i += 1;
-                    if matches!(&*t.s, ";" | "=>") || t.s == "," && angles == 0 && !params {
-                        break;
-                    }
-                }
-            }
-            starts.push(text.len() as u32);
-            let end = Parser::new(&text, None).fragment(k)?;
-            let n = starts.iter().position(|p| *p == end).filter(|n| *n > 0)?;
-            // The type parser does not consume parenthesized path arguments
-            // or trailing trait bounds. Never let those select a later arm.
-            if matches!(k, "path" | "ty")
-                && (token(ts, n) == "(" || k == "ty" && token(ts, n) == "+")
-            {
-                return None;
-            }
-            Some(n)
-        }
-    }
-}
+enum What { Token(T), /** The flag here and in `Close`: does the file have this place, for what begins or ends here? */ Open(Group, bool), Close(bool), /** Where the macro of this number was defined. */ Defined(u32), /** An item begins that is compiled on its own. */ Item }
+struct Piece { what: What, text: Rc<str>, from: From, context: u32, at: u32, end: u32, call: u32 }
+/// Tokens in place of a part of the file.
+struct Edit { start: u32, end: u32, pieces: Vec<Piece>, /** Which item it is in. */ item: u32 }
 
-#[derive(Default)]
-struct Captures {
-    values: Vec<(String, Vec<usize>, Vec<Tree>)>,
-    counts: Vec<(String, Vec<usize>, usize)>,
-}
-fn variables(ps: &[Part], f: &mut impl FnMut(&str)) {
-    for p in ps {
-        match p {
-            Part::Var(name, _) => f(name),
-            Part::Token(_, body) | Part::Repeat(body, ..) => variables(body, f),
-        }
-    }
-}
+struct Def { name: Rc<str>, rules: Rc<Vec<Rule>>, id: u32, /** The expansion that made it, or 0. */ within: u32, /** Only for tests. */ test: bool, exported: bool, /** From a `use` in a block: one more than the number of modules around it, else 0. */ used: usize, /** The module it was defined in, or the `use` stands in, and how many blocks are around that. */ home: Rc<str>, blocks: u32 }
+impl Clone for Def { fn clone(&self) -> Def { Def { name: self.name.clone(), rules: self.rules.clone(), home: self.home.clone(), ..*self } } }
+/// A macro that a `use` or `#[macro_export]` gave a path, and the module that may use it.
+struct Known { def: Def, seen_in: String }
+struct Call { name: Box<str>, at: u32, end: u32 }
 
-fn starts(ps: &[Part], ts: &[Tree]) -> bool {
-    if ts.is_empty() {
-        return false;
-    }
-    for p in ps {
-        match p {
-            Part::Var(_, kind) => match fragment(kind, ts) {
-                Some(0) => {}
-                n => return n.is_some(),
-            },
-            Part::Token(t, _) => return ts[0].opaque.is_none() && ts[0].s == t.s,
-            Part::Repeat(body, _, op) => {
-                if starts(body, ts) {
-                    return true;
-                } else if op == "+" {
-                    return false;
-                }
-            }
-        }
-    }
-    false
-}
-
-fn consume(
-    ps: &[Part],
-    ts: &[Tree],
-    path: &mut Vec<usize>,
-    caps: &mut Captures,
-) -> Res<Option<usize>> {
-    let mut i = 0;
-    for (j, p) in ps.iter().enumerate() {
-        match p {
-            Part::Token(t, body) => {
-                if ts.get(i).is_none_or(|x| x.s != t.s || x.opaque.is_some()) {
-                    return Ok(None);
-                }
-                let children = &ts[i].children;
-                if consume(body, children, path, caps)? != Some(children.len()) {
-                    return Ok(None);
-                }
-                i += 1;
-            }
-            Part::Var(name, k) => {
-                let Some(n) = fragment(k, &ts[i..]) else {
-                    if ts.get(i).is_some_and(|t| commits(k, t)) {
-                        return Err(format!(
-                            "unsupported: cannot parse `{k}` fragment starting at `{}`",
-                            ts[i].s
-                        ));
-                    }
-                    return Ok(None);
-                };
-                caps.values
-                    .push((name.clone(), path.clone(), ts[i..i + n].to_vec()));
-                i += n;
-            }
-            Part::Repeat(body, sep, op) => {
-                let mut count = 0;
-                loop {
-                    let mut at = i;
-                    if count > 0
-                        && let Some(s) = sep
-                    {
-                        if token(ts, i) != s.s {
-                            break;
-                        }
-                        at += 1;
-                    }
-                    if at == i && starts(&ps[j + 1..], &ts[i..]) && starts(body, &ts[i..]) {
-                        return Err("local ambiguity in repetition".into());
-                    }
-                    let saved = (caps.values.len(), caps.counts.len());
-                    path.push(count);
-                    let n = consume(body, &ts[at..], path, caps)?;
-                    path.pop();
-                    let Some(n) = n else {
-                        caps.values.truncate(saved.0);
-                        caps.counts.truncate(saved.1);
-                        break;
-                    };
-                    if n == 0 {
-                        return Err("empty repetition".into());
-                    }
-                    i = at + n;
-                    count += 1;
-                    if op == "?" {
-                        break;
-                    }
-                }
-                if count == 0 && op == "+" {
-                    return Ok(None);
-                }
-                variables(body, &mut |name| {
-                    caps.counts.push((name.into(), path.clone(), count))
-                });
-            }
-        }
-    }
-    Ok(Some(i))
-}
-
-struct Arm {
-    pattern: Vec<Part>,
-    body: Vec<Part>,
-    kinds: HashMap<String, String>,
-}
-fn definition(ts: &[Tree]) -> Res<Vec<Arm>> {
-    let mut arms = vec![];
-    let mut i = 0;
-    while i < ts.len() {
-        if close(token(ts, i)) == "" || token(ts, i + 1) != "=>" || close(token(ts, i + 2)) == "" {
-            return Err("expected a delimited pattern => expansion".into());
-        }
-        let mut names = HashMap::new();
-        let pattern = parts(&ts[i].children, true, &mut names, 0)?;
-        follows(&pattern, &[])?;
-        let body = parts(&ts[i + 2].children, false, &mut names, 0)?;
-        let mut kinds = HashMap::new();
-        fn collect(ps: &[Part], kinds: &mut HashMap<String, String>) {
-            for p in ps {
-                match p {
-                    Part::Var(n, k) => {
-                        kinds.insert(n.clone(), k.clone());
-                    }
-                    Part::Repeat(b, ..) | Part::Token(_, b) => collect(b, kinds),
-                }
-            }
-        }
-        collect(&pattern, &mut kinds);
-        arms.push(Arm {
-            pattern,
-            body,
-            kinds,
-        });
-        i += 3;
-        if i < ts.len() && token(ts, i) != ";" {
-            return Err("expected `;` between arms".into());
-        }
-        i += 1;
-    }
-    if arms.is_empty() {
-        return Err("expected a macro arm".into());
-    }
-    Ok(arms)
-}
-
-struct Emit<'a> {
-    arm: &'a Arm,
-    index: HashMap<String, HashMap<Vec<usize>, Vec<Tree>>>,
-    counts: Vec<(String, Vec<usize>, usize)>,
-    left: &'a mut usize,
-    context: usize,
-}
-
-impl Emit<'_> {
-    fn emit(&mut self, ps: &[Part], path: &mut Vec<usize>, out: &mut Vec<Tree>) -> Res<()> {
-        for p in ps {
-            *self.left = self
-                .left
-                .checked_sub(1)
-                .ok_or("unsupported: expansion too large")?;
-            match p {
-                Part::Token(t, body) => {
-                    let mut t = t.clone();
-                    t.context = self.context;
-                    t.children.clear();
-                    if !body.is_empty() {
-                        self.emit(body, path, &mut t.children)?
-                    }
-                    out.push(t);
-                }
-                Part::Var(name, _) => {
-                    let Some(tokens) = self
-                        .index
-                        .get(name)
-                        .and_then(|all| (0..=path.len()).rev().find_map(|d| all.get(&path[..d])))
-                    else {
-                        return Err(format!("`{name}` is still repeating"));
-                    };
-                    // Charge the full captured tree before cloning it. A
-                    // recursive rule can double its input on every invocation.
-                    fn size(t: &Tree) -> usize {
-                        1 + t.s.len() / 16 + t.children.iter().map(size).sum::<usize>()
-                    }
-                    *self.left = self
-                        .left
-                        .checked_sub(tokens.iter().map(size).sum())
-                        .ok_or("unsupported: expansion too large")?;
-                    let k = &self.arm.kinds[name];
-                    if matches!(&**k, "tt" | "ident" | "lifetime") || tokens.is_empty() {
-                        out.extend_from_slice(tokens)
-                    } else {
-                        let mut t = tokens[0].clone();
-                        t.opaque = Some(k.clone());
-                        if k == "literal" && t.s == "-"
-                            || k == "expr" && !(tokens.len() == 1 && t.kind == T::Str)
-                        {
-                            t.s = "(".into();
-                            t.children = tokens.clone();
-                        } else if tokens.len() > 1 {
-                            // Invisible delimiters keep forwarded fragments opaque.
-                            t.s.clear();
-                            t.children = tokens.clone();
-                        }
-                        out.push(t);
-                    }
-                }
-                Part::Repeat(body, sep, op) => {
-                    let mut counts = vec![];
-                    variables(body, &mut |name| {
-                        if let Some((_, _, n)) =
-                            self.counts.iter().find(|(v, p, _)| v == name && p == path)
-                        {
-                            counts.push(*n)
-                        }
-                    });
-                    let Some(&n) = counts.first() else {
-                        return Err("no repeating variable in this repetition".into());
-                    };
-                    if counts.iter().any(|m| *m != n) || op == "+" && n == 0 || op == "?" && n > 1 {
-                        return Err("incompatible repetition lengths".into());
-                    }
-                    for j in 0..n {
-                        if j > 0
-                            && let Some(t) = sep
-                        {
-                            out.push(t.clone())
-                        }
-                        path.push(j);
-                        self.emit(body, path, out)?;
-                        path.pop();
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
-struct Edit {
-    origins: Vec<hygiene::Origin>,
-    // Offsets of argument tokens retain their own panic locations.
-    arguments: Vec<(u32, u32)>,
-    start: u32,
-    end: u32,
-    name: String,
-    text: String,
-    at: u32,
-}
-/// The first name that this part of a `use` brings and that a macro has.
-fn imported<'t>(ts: &'t [Tree], named: &HashSet<String>) -> Option<&'t Tree> {
-    ts.iter().enumerate().find_map(|(i, t)| {
-        if !t.children.is_empty() { return imported(&t.children, named) }
-        (matches!(token(ts, i + 1), "" | "," | "as") && named.contains(&t.s)).then_some(t)
-    })
-}
+/// What stands between two brackets.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place { Items, Statements, Other }
 
 struct Expander<'a> {
-    own: bool,
     src: &'a str,
     file: &'a str,
-    site: u32,
-    /// Name, rules, place, and the expansion that it comes from, or 0.
-    defs: Vec<(String, Vec<Arm>, u32, u32)>,
-    /// The expansion that is read now, and for each by its number the one around it.
+    /// The macros known here, the last one first.
+    defs: Vec<Def>,
+    /// Those that have a path from the root.
+    paths: HashMap<String, Known>,
+    count: u32,
+    module: Vec<Rc<str>>,
+    /// How many blocks are around what is read now.
+    blocks: u32,
+    /// For each module that was read: the one that may name it.
+    modules: HashMap<String, String>,
+    /// What each name of a macro without a path was taken for, by module: the number of the macro, or 0 for one of Rust.
+    /// A `use` or an exported macro further down may say something else.
+    taken: std::cell::RefCell<HashMap<(String, Rc<str>, u32), (u32, u32)>>,
+    /// The modules with a `use` that brings no macro known before it, the path there, and where that is.
+    unread: Vec<(Vec<Rc<str>>, Vec<Rc<str>>, (u32, u32))>,
+    /// Is this only for tests?
+    testing: bool,
+    calls: Vec<Call>,
+    /// By number: the context before the last expansion, and that.
+    contexts: Vec<(u32, u32)>,
+    numbers: HashMap<(u32, u32), u32>,
+    /// By number: the macro, and the expansion around it. 0 is the file.
+    expansions: Vec<(u32, u32)>,
     within: u32,
-    around: Vec<u32>,
-    exported: HashMap<String, (Vec<Arm>, u32)>,
-    edits: Vec<Edit>,
+    /// How many more tokens there may be.
     left: usize,
-    fresh: usize,
-    definitions: Vec<u32>,
-    /// Every macro of the file so far, wherever it is known.
-    named: HashSet<String>,
+    out: Vec<Piece>,
+    edits: Vec<Edit>,
+    item: u32,
+    /// In an attribute or `use`, which have no groups.
+    attribute: bool,
+    /// Can what is read now, if it is a single text, be the format string of a macro?
+    first: bool,
+    /// Is what a call became, which is read next, statements up to its end?
+    whole: bool,
+    /// In the body of a function or the like.
+    body: bool,
+    /// How many `concat!` are in each other.
+    deep: u32,
 }
 
 /// The macros that every Rust program knows.
@@ -908,555 +192,693 @@ const STANDARD: [&str; 35] = [
     "thread_local", "todo", "unimplemented", "unreachable", "vec", "write", "writeln",
 ];
 
+/// An attribute before something: where it stands, its first word, and all of it.
+struct Attribute<'t> { name: &'t str, ts: &'t [Tree] }
+impl Attribute<'_> {
+    fn is_test(&self) -> bool { self.name == "cfg" && self.ts.len() == 2 && matches!(&*self.ts[1].kids, [t] if &*t.text == "test") }
+    /// Does it say nothing about what the program does?
+    fn is_idle(&self) -> bool {
+        fn write(ts: &[Tree], out: &mut String) { for t in ts { *out += &t.text; out.push(' '); write(&t.kids, out); *out += close(&t.text); } }
+        let mut all = String::new();
+        write(self.ts, &mut all);
+        // A comment has none.
+        all.is_empty() || matches!(self.name, "allow" | "warn" | "expect" | "doc" | "rustfmt" | "clippy" | "deprecated" | "must_use") && crate::item::is_harmless(&(all + "]"))
+    }
+    /// `#[macro_export]`. With `local_inner_macros`, calls in the macro would mean others than they say.
+    fn is_export(&self) -> bool { self.name == "macro_export" && self.ts.len() == 1 }
+}
+/// These were made from a doc comment that stands there.
+fn stand_at(ts: &mut [Tree], start: u32, end: u32) {
+    for t in ts { (t.at, t.end, t.from) = (start, end, From::Doc); if let Some(kids) = std::rc::Rc::get_mut(&mut t.kids) { stand_at(kids, start, end) } }
+}
+
+/// The attributes and doc comments from `i` on, and what comes after them.
+fn attributes(ts: &[Tree], mut i: usize) -> (Vec<Attribute<'_>>, usize) {
+    let mut out = vec![];
+    loop {
+        match ts.get(i) {
+            Some(t) if t.kind == T::OuterDoc => { out.push(Attribute { name: "doc", ts: &[] }); i += 1 }
+            Some(t) if t.kind == T::Hash && ts.get(i + 1).is_some_and(|b| b.kind == T::LBracket) => { out.push(Attribute { name: text(&ts[i + 1].kids, 0), ts: &ts[i + 1].kids }); i += 2 }
+            _ => return (out, i),
+        }
+    }
+}
+
 impl Expander<'_> {
     /// Does the last definition of this name come from an expansion which is not around this place, nor around
     /// another definition of the name? Rust expands in no order that says which of them it is then.
     fn is_ambiguous(&self, name: &str) -> bool {
-        let mut all = self.defs.iter().rev().filter(|d| d.0 == name).map(|d| d.3);
+        let mut all = self.defs.iter().rev().filter(|d| *d.name == *name).map(|d| d.within);
         let Some(last) = all.next().filter(|&d| d != 0) else { return false };
         let inside = |mut e: u32| loop {
             if e == last { return true }
             if e == 0 { return false }
-            e = self.around[e as usize];
+            e = self.expansions[e as usize].1;
         };
         !inside(self.within) && (STANDARD.contains(&name) || all.any(|d| !inside(d)))
     }
-    fn walk(&mut self, ts: &[Tree], depth: usize, nest: usize) -> Result<Vec<Tree>, Diag> {
-        self.scope(ts, depth, nest, false, nest == 0, false)
+    /// An error about the macro `name` from `t` to `end`.
+    fn wrong(&self, t: &Tree, end: u32, name: &str, m: &str) -> Diag {
+        let (code, m) = match m.strip_prefix("unsupported: ") { Some(m) => ("unsupported", m), None => ("macro", m) };
+        let mut m = format!("in `{name}!`: {m}");
+        if t.call != 0 { let outer = &self.calls[t.call as usize - 1].name; if **outer != *name { m = format!("in `{outer}!`: {m}") } }
+        diag(code, t.at, end, m)
     }
+    fn push(&mut self, what: What, t: &Tree) { self.out.push(Piece { what, text: t.text.clone(), from: t.from, context: t.context, at: t.at, end: t.end, call: t.call }) }
+    /// Put what was made since the last time in place of this part of the file.
+    fn edit(&mut self, start: u32, end: u32) { let pieces = std::mem::take(&mut self.out); self.edits.push(Edit { start, end, pieces, item: self.item }) }
 
-    fn scope(
-        &mut self,
-        ts: &[Tree],
-        depth: usize,
-        nest: usize,
-        keep: bool,
-        items: bool,
-        statements: bool,
-    ) -> Result<Vec<Tree>, Diag> {
-        let saved = self.defs.len();
-
-        let mut out = vec![];
-        let mut i = 0;
+    /// All between two brackets, or what a call became. `made`: how many calls this is in, which are not in
+    /// the file any more. `test`: each item gets a `#[cfg(test)]`, which stood before the call.
+    fn scope(&mut self, ts: &[Tree], place: Place, made: u32, nest: u32, test: bool) -> Result<(), Diag> {
+        if nest > 256 && let Some(t) = ts.first() { return Err(diag("too-deep", t.at, t.end, "this code is nested too deeply".into())) }
+        let testing = self.testing;
+        let whole = std::mem::take(&mut self.whole);
+        // The first word that says what item this is.
+        let (mut i, mut item, mut fresh) = (0, "", true);
         while i < ts.len() {
-            let qualified = token(ts, i) == "crate"
-                && token(ts, i + 1) == "::"
-                && token(ts, i + 3) == "!"
-                && self.exported.contains_key(token(ts, i + 2));
             let t = &ts[i];
-            if qualified {
-                i += 2
-            }
-            let name = &ts[i].s;
-            let error = |end, msg: String| {
-                diag(
-                    if msg.starts_with("unsupported:") {
-                        "unsupported"
-                    } else {
-                        "macro"
-                    },
-                    t.start,
-                    end,
-                    format!("in `{name}!`: {msg}"),
-                )
-            };
-            if nest > 256 || depth > 128 {
-                return Err(error(t.end, "recursion limit reached".into()));
-            }
-            if depth == 0
-                && name == "#"
-                && token(ts, i + 1) == "["
-                && (token(&ts[i + 1].children, 0) == "macro_export"
-                    && token(ts, i + 2) == "macro_rules"
-                    || token(&ts[i + 1].children, 0) == "macro_use"
-                        && matches!(token(ts, i + 2), "mod" | "pub"))
-            {
-                self.edits.push(Edit {
-                    origins: vec![],
-                    arguments: vec![],
-                    start: t.start,
-                    end: ts[i + 1].end,
-                    name: name.clone(),
-                    text: String::new(),
-                    at: 0,
-                });
-                i += 2;
+            let (attrs, next) = attributes(ts, i);
+            if fresh && place != Place::Other { self.testing = testing || test }
+            let own = attrs.iter().any(|a| a.is_test());
+            if (own || attrs.iter().any(|a| a.name == "test")) && place != Place::Other { self.testing = true }
+            // A definition, with all that is before it.
+            if text(ts, next) == "macro_rules" && text(ts, next + 1) == "!" {
+                i = self.define(ts, i, &attrs, next, place, made)?;
+                fresh = true;
                 continue;
             }
-            if name == "use" && !self.named.is_empty() {
-                let end = (i..ts.len()).find(|&j| token(ts, j) == ";").unwrap_or(ts.len());
-                if let Some(t) = imported(&ts[i + 1..end], &self.named) {
-                    let m = format!("macro `{}!` cannot be imported here; use it by its name after it is defined", t.s);
-                    return Err(diag("unsupported", t.start, t.end, m));
-                }
-            }
-            if name == "macro_rules" && token(ts, i + 1) == "!" {
-                if !self.own {
-                    let m = "macros of your own (`macro_rules!`) are not supported yet; write a function, or write the code out";
-                    return Err(diag("unsupported", t.start, ts[i + 1].end, m.into()));
-                }
-                if !ts.get(i + 2).is_some_and(ident) || close(token(ts, i + 3)) == "" {
-                    return Err(error(t.end, "expected a name and delimited rules".into()));
-                }
-                let group = &ts[i + 3];
-                let n = token(ts, i + 2);
-                let arms = definition(&group.children)
-                    .map_err(|m| error(group.end, format!("definition of `{n}`: {m}")))?;
-                if i >= 2
-                    && token(ts, i - 2) == "#"
-                    && token(&ts[i - 1].children, 0) == "macro_export"
-                {
-                    if self.exported.contains_key(n) {
-                        return Err(error(group.end, "duplicate exported macro".into()));
-                    }
-                    self.exported.insert(
-                        n.into(),
-                        (
-                            definition(&group.children).map_err(|m| error(group.end, m))?,
-                            t.start,
-                        ),
-                    );
-                }
-                self.defs.push((n.into(), arms, t.start.max(self.site), self.within));
-                self.named.insert(n.into());
-                i += 4;
-                if group.s != "{" {
-                    if token(ts, i) != ";" {
-                        return Err(error(group.end, "missing semicolon".into()));
-                    }
-                    i += 1;
-                }
-                // Generated definitions affect the enclosing scope. Only the
-                // outer call has a byte interval to replace in the source.
-                if depth != 0 {
-                    continue;
-                }
-                self.edits.push(Edit {
-                    origins: vec![],
-                    arguments: vec![],
-                    start: t.start,
-                    end: ts[i - 1].end,
-                    name: n.into(),
-                    text: String::new(),
-                    at: 0,
-                });
+            if place != Place::Other && let Some(end) = self.import(ts, i, next, place, made)? { i = end; fresh = true; continue }
+            if let Some((n, kind)) = call_at(ts, next) && self.is_ours(ts, next, n) {
+                let name = ts[next + n - 3].text.clone();
+                let group = &ts[next + n - 1];
+                // In the middle of something it is a type, a pattern or a value.
+                let place = if fresh { place } else { Place::Other };
+                let refuse = |a: &Attribute| match place {
+                    Place::Items => !a.is_test() && !a.is_idle(),
+                    _ => !a.is_idle(),
+                };
+                if let Some(a) = attrs.iter().find(|a| refuse(a)) { return Err(self.wrong(t, group.end, &name, &format!("unsupported: `#[{}]` before a call of a macro", a.name))) }
+                // To rustc, a call at the very end of statements is one of its own, with `;` or not.
+                let kind = if whole && fresh && kind == Group::Call && next + n == ts.len() { Group::Braces } else { kind };
+                if place == Place::Items && kind == Group::Call { return Err(self.wrong(&ts[next], group.end, &name, "a macro that gives items is called with braces, or with a `;` after it")) }
+                self.call(ts, next, (n, kind), place, made, nest, test || own)?;
+                i = next + n;
+                if made == 0 { self.edit(t.at, group.end) }
+                // The `;` belongs to the call.
+                if kind == Group::Calls { if made > 0 { self.push(What::Token(T::Semi), &ts[i]) } i += 1 }
+                (fresh, item) = (kind != Group::Call, "");
                 continue;
             }
-            if token(ts, i + 1) == "!"
-                && close(token(ts, i + 2)) != ""
-                && (qualified
-                    || self.defs.iter().any(|(n, ..)| n == name)
-                    || builtins::NAMES[1..].contains(&name.as_str()))
-            {
-                let group = &ts[i + 2];
-                if depth >= 128 {
-                    return Err(error(group.end, "recursion limit reached".into()));
+            if next > i {
+                // The module gives its macros to what comes after it, which only matters here.
+                let module = ts[next..].iter().find(|t| t.kind != T::Pub && t.kind != T::LParen).is_some_and(|t| &*t.text == "mod");
+                if test && fresh && !own { self.test_attribute(t) }
+                fresh = false;
+                let mut from = i;
+                while from < next {
+                    let to = from + 1 + (ts[from].kind == T::Hash) as usize;
+                    let name = text(&ts[to - 1].kids, 0);
+                    if module && name == "macro_use" && ts[to - 1].kids.len() > 1 { return Err(diag("macro", ts[from].at, ts[to - 1].end, "`#[macro_use]` before a module has no arguments".into())) }
+                    if module && name == "macro_use" && ts[from].kind == T::Hash { if made == 0 { self.edit(ts[from].at, ts[to - 1].end) } }
+                    else if made > 0 && name != "doc" { self.push(What::Token(T::Hash), &ts[from]); self.attribute = true; self.token(&ts[to - 1], Place::Other, made, nest)?; self.attribute = false }
+                    from = to;
                 }
-                if !qualified && i > 0 && token(ts, i - 1) == "::" {
-                    return Err(error(
-                        group.end,
-                        "unsupported: qualified macro invocation".into(),
-                    ));
-                }
-                if !qualified && self.is_ambiguous(name) {
-                    return Err(error(group.end, "ambiguous, since more than one macro of this name may be meant: a macro made this definition".into()));
-                }
-                let previous = self.site;
-                self.site = self.site.max(t.start);
-                let mut result = None;
-                let rules = if qualified {
-                    self.exported.get(name).map(|(a, d)| (a, d))
-                } else {
-                    self.defs
-                        .iter()
-                        .rev()
-                        .find(|(n, ..)| n == name)
-                        .map(|(_, a, d, _)| (a, d))
-                };
-                if let Some((arms, def)) = rules {
-                    for arm in arms {
-                        let mut caps = Captures::default();
-                        if consume(&arm.pattern, &group.children, &mut vec![], &mut caps)
-                            .map_err(|m| error(group.end, m))?
-                            != Some(group.children.len())
-                        {
-                            continue;
-                        }
-                        let mut body = vec![];
-                        self.fresh += 1;
-                        let context = self.fresh;
-                        self.definitions.push(*def);
-                        let mut emit = Emit {
-                            arm,
-                            index: {
-                                let mut index: HashMap<String, HashMap<Vec<usize>, Vec<Tree>>> =
-                                    HashMap::new();
-                                for (n, p, v) in caps.values {
-                                    index.entry(n).or_default().insert(p, v);
-                                }
-                                index
-                            },
-                            counts: caps.counts,
-                            left: &mut self.left,
-                            context,
-                        };
-                        emit.emit(&arm.body, &mut vec![], &mut body)
-                            .map_err(|m| error(group.end, m))?;
-                        result = Some(body);
-                        break;
-                    }
-                } else {
-                    result = Some(
-                        self.builtin(name, group, depth, nest)
-                            .map_err(|m| error(group.end, m))?,
-                    );
-                    // As a format string: rustc lets it take only arguments, no names in scope.
-                    if matches!(name.as_str(), "concat" | "stringify")
-                        && builtins::may_be_format(&ts[..i])
-                        && matches!(token(ts, i + 3), "" | ",")
-                        && result.iter().flatten().any(|t| builtins::takes_names(&t.s))
-                    {
-                        return Err(error(
-                            group.end,
-                            "unsupported: a name in braces in text made by a macro; write the text out".into(),
-                        ));
-                    }
-                }
-                let body = result.ok_or_else(|| error(group.end, "no matching rule".into()))?;
-                let start_stmt = statements && (i == 0 || matches!(token(ts, i - 1), ";" | "{"));
-                let statement = start_stmt && (token(ts, i + 3) == ";" || group.s == "{");
-                let item_call =
-                    items && (i == 0 || qualified || matches!(token(ts, i - 1), ";" | "{" | "["));
-                let outer = self.within;
-                self.around.push(outer);
-                self.within = self.around.len() as u32 - 1;
-                let mut expanded = self
-                    .scope(&body, depth + 1, nest + 1, true, item_call, statement)
-                    .map_err(|d| {
-                        diag(
-                            d.code,
-                            t.start,
-                            group.end,
-                            if depth < 3 {
-                                format!("in `{name}!`: {}", d.message)
-                            } else {
-                                d.message
-                            },
-                        )
-                    })?;
-                (self.site, self.within) = (previous, outer);
-                if !item_call && !statement && expanded.iter().any(|t| t.s == ";") {
-                    return Err(error(
-                        group.end,
-                        "a statement cannot expand here as an expression".into(),
-                    ));
-                }
-                if !item_call
-                    && !statement
-                    && expanded.iter().any(|t| t.s == ",")
-                    && !expanded.iter().any(|t| matches!(&*t.s, "<" | "|"))
-                {
-                    return Err(error(
-                        group.end,
-                        "an expansion must be a single syntactic unit here".into(),
-                    ));
-                }
-                if start_stmt
-                    && group.s == "{"
-                    && matches!(
-                        token(ts, i + 3),
-                        "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "==" | "!="
-                    )
-                {
-                    return Err(error(
-                        group.end,
-                        "a brace-delimited macro at the start of a statement ends it".into(),
-                    ));
-                }
-                // A call in an operator expression is a single operand too.
-                let operator = |s: &str| {
-                    matches!(
-                        s,
-                        "+" | "-"
-                            | "*"
-                            | "/"
-                            | "%"
-                            | "&"
-                            | "|"
-                            | "^"
-                            | "&&"
-                            | "||"
-                            | "=="
-                            | "!="
-                            | "<"
-                            | ">"
-                            | "<="
-                            | ">="
-                            | "<<"
-                            | ">>"
-                            | "!"
-                            | "as"
-                            | "."
-                            | "?"
-                    )
-                };
-                if expanded.len() > 1
-                    && (operator(token(ts, i + 3))
-                        || i > 0 && operator(token(ts, i - 1))
-                        || matches!(token(ts, i + 3), "(" | "["))
-                    && !expanded.iter().any(|t| t.s == ";")
-                {
-                    let mut parens = group.clone();
-                    parens.s = "(".into();
-                    parens.start = t.start;
-                    parens.context = self.fresh;
-                    parens.children = expanded;
-                    expanded = vec![parens];
-                }
+                i = next;
+                continue;
+            }
+            // `#![doc = ".."]`
+            if made > 0 && t.kind == T::Hash && text(ts, i + 1) == "!" && ts.get(i + 2).is_some_and(|b| text(&b.kids, 0) == "doc") { i += 3; continue }
+            if test && fresh { self.test_attribute(t) }
+            fresh = false;
+            if item.is_empty() && matches!(&*t.text, "fn" | "struct" | "enum" | "union" | "impl" | "trait" | "mod" | "use" | "const" | "static" | "type") && t.kind != T::Str {
+                item = &t.text;
+                // What is in a body is a part of what the body belongs to.
+                if place == Place::Items && !self.body && matches!(item, "fn" | "const" | "static") { self.item += 1; if made > 0 { self.push(What::Item, t) } }
+            }
+            if (&*t.text == "assert" || &*t.text == "debug_assert") && text(ts, i + 1) == "!" && matches!(self.meant(&t.text), Ok(None)) && let Some(g) = ts.get(i + 2) && let Some(m) = self.asserted(&g.kids, made) {
+                let m = m.map_err(|m| self.wrong(t, g.end, &t.text, &m))?;
+                self.with_text(ts, i, &m, made, nest)?;
                 i += 3;
-                if depth == 0 {
-                    if item_call && group.s != "{" {
-                        if token(ts, i) != ";" {
-                            return Err(error(
-                                group.end,
-                                "item invocation requires a semicolon".into(),
-                            ));
-                        }
-                        i += 1;
-                    }
-                    fn render(
-                        x: &Tree,
-                        text: &mut String,
-                        args: &mut Vec<(u32, u32)>,
-                        call: u32,
-                        origins: &mut Vec<hygiene::Origin>,
-                    ) {
-                        separate(text, x);
-                        if x.start > call {
-                            args.push((text.len() as u32, x.start))
-                        }
-                        let fragment = if x.s == "(" && x.opaque.as_deref() == Some("expr") {
-                            Some(x.literal())
-                        } else {
-                            None
-                        };
-                        if fragment.is_some()
-                            || x.context != 0
-                                && matches!(
-                                    x.kind,
-                                    T::Ident | T::SelfValue | T::Lifetime | T::Str | T::LParen
-                                )
-                        {
-                            origins.push(hygiene::Origin {
-                                start: text.len() as u32,
-                                end: (text.len() + x.s.len()) as u32,
-                                context: x.context,
-                                definition: 0,
-                                fragment,
-                            });
-                        }
-                        text.push_str(&x.s);
-                        for c in &x.children {
-                            render(c, text, args, call, origins)
-                        }
-                        if fragment.is_some() {
-                            origins.push(hygiene::Origin {
-                                start: text.len() as u32,
-                                end: text.len() as u32 + 1,
-                                context: 0,
-                                definition: 0,
-                                fragment,
-                            })
-                        }
-                        text.push_str(close(&x.s));
-                    }
-                    let mut text = String::new();
-                    let mut arguments = vec![];
-                    let mut origins = vec![];
-                    // Keep one physical line for the expansion. Newlines in
-                    // the literal become escapes before recording offsets.
-                    fn escape(x: &mut Tree) -> Res<()> {
-                        if x.kind == T::Str && x.s.contains('\n') {
-                            x.s = format!("{:?}", builtins::literal(x)?);
-                        }
-                        for c in &mut x.children {
-                            escape(c)?
-                        }
-                        Ok(())
-                    }
-                    // An operation introduced by the transcriber starts at the
-                    // invocation, even if its first operand is a caller name.
-                    if operator(token(&expanded, 1)) {
-                        let x = &mut expanded[0];
-                        if x.opaque.as_deref() == Some("expr") && x.children.len() == 1 {
-                            x.children[0].start = t.start;
-                        }
-                        x.start = t.start;
-                    }
-                    for mut x in expanded {
-                        escape(&mut x).map_err(|m| error(group.end, m))?;
-                        render(&x, &mut text, &mut arguments, t.start, &mut origins)
-                    }
-                    self.edits.push(Edit {
-                        origins,
-                        arguments,
-                        start: t.start,
-                        end: ts[i - 1].end,
-                        name: name.clone(),
-                        text,
-                        at: 0,
-                    });
-                } else {
-                    out.extend(expanded)
-                }
                 continue;
             }
-            if depth > 0
-                && (t.opaque.as_deref() == Some("ty") && token(ts, i + 1) == "::"
-                    || i > 0 && token(ts, i - 1) == "." && t.opaque.as_deref() == Some("literal"))
-            {
-                return Err(error(
-                    t.end,
-                    "this fragment cannot be used as a path prefix or field number".into(),
-                ));
+            let module = t.kind == T::LBrace && item == "mod";
+            let inside = if t.kind != T::LBrace { Place::Other } else if matches!(item, "mod" | "impl" | "trait") { Place::Items } else { Place::Statements };
+            let known = self.defs.len();
+            if module {
+                let here = self.here();
+                let of = (0..i).rev().find(|&j| text(ts, j) == "mod").unwrap_or(0);
+                let seen_in = match (of.checked_sub(1).map(|j| &ts[j]), of.checked_sub(2).map_or("", |j| text(ts, j))) {
+                    (Some(p), _) if p.kind == T::Pub => String::new(),
+                    (Some(p), "pub") if text(&p.kids, 0) == "crate" => String::new(),
+                    (Some(p), "pub") if text(&p.kids, 0) == "super" => self.path(&["super"]).unwrap_or_default(),
+                    _ => here,
+                };
+                self.module.push(text(ts, i.wrapping_sub(1)).into());
+                self.modules.insert(self.here(), seen_in);
             }
-            let mut children = vec![];
-            if !t.children.is_empty() {
-                let module = t.s == "{" && i >= 2 && token(ts, i - 2) == "mod";
-                let imported = module
-                    && ts[..i - 2]
-                        .iter()
-                        .rev()
-                        .take_while(|x| matches!(&*x.s, "pub" | "(" | "[" | "#"))
-                        .any(|a| a.s == "[" && token(&a.children, 0) == "macro_use");
-                let members = module
-                    || items
-                        && t.s == "{"
-                        && ts[..i]
-                            .iter()
-                            .rev()
-                            .take_while(|t| !matches!(&*t.s, ";" | "{"))
-                            .any(|t| matches!(&*t.s, "impl" | "trait"));
-                children = self.scope(
-                    &t.children,
-                    depth,
-                    nest + 1,
-                    imported,
-                    members,
-                    t.s == "{" && !members,
-                )?
-            }
-            if depth > 0 {
-                out.push(Tree {
-                    children,
-                    s: t.s.clone(),
-                    opaque: t.opaque.clone(),
-                    ..*t
-                })
-            }
+            let first = t.kind != T::Open || self.is_first(ts, i, 1);
+            let first = std::mem::replace(&mut self.first, first);
+            let attribute = self.attribute;
+            self.attribute |= item == "use";
+            let body = self.body;
+            self.body |= inside == Place::Statements;
+            self.blocks += (inside == Place::Statements) as u32;
+            self.token(t, inside, made, nest)?;
+            (self.first, self.attribute, self.body) = (first, attribute, body);
+            self.blocks -= (inside == Place::Statements) as u32;
+            if module { self.module.pop(); }
+            // What is defined in a block is not known after it.
+            let used = || ts[..i - 2].iter().rev().take_while(|x| matches!(x.kind, T::Pub | T::LParen | T::LBracket | T::Hash | T::OuterDoc)).any(|a| a.kind == T::LBracket && text(&a.kids, 0) == "macro_use");
+            if t.kind == T::LBrace && !(module && i >= 2 && used()) { self.defs.truncate(known) }
+            let ends = t.kind == T::Semi || t.kind == T::LBrace && !matches!(item, "const" | "static" | "use" | "type");
+            if ends { (item, fresh) = ("", true) }
             i += 1;
         }
-        if !keep {
-            self.defs.truncate(saved)
-        }
-
-        Ok(out)
+        self.testing = testing;
+        Ok(())
     }
-}
-
-/// Replacements in source order. All other bytes are copied unchanged.
-pub struct Map {
-    definitions: Vec<u32>,
-    edits: Vec<Edit>,
-    lines: Vec<usize>,
-}
-impl Map {
-    fn locate(&self, p: u32) -> (u32, Option<&Edit>) {
-        let n = self.edits.partition_point(|e| e.at <= p);
-        if n == 0 {
-            return (p, None);
+    /// One token, or a bracket with what is in it.
+    fn token(&mut self, t: &Tree, inside: Place, made: u32, nest: u32) -> Result<(), Diag> {
+        if t.kind == T::Open {
+            let known = self.defs.len();
+            let group = t.frag.and_then(Kind::group);
+            // A text is one also as the first argument of `println!`.
+            let group = group.filter(|g| !matches!(&*t.kids, [s] if s.kind == T::Str) && !(self.attribute && matches!(g, Group::Literal | Group::Type | Group::Path)));
+            if let Some(g) = group { self.push(What::Open(g, false), t) }
+            let place = match t.frag { Some(Kind::Statement) => Place::Statements, Some(Kind::Item) => Place::Items, _ => Place::Other };
+            self.scope(&t.kids, place, made, nest + 1, false)?;
+            if group.is_some() { self.push(What::Close(in_file(&t.kids)), t) }
+            if t.frag != Some(Kind::Statement) { self.defs.truncate(known) }
+            return Ok(());
         }
-        let e = &self.edits[n - 1];
-        let end = e.at + e.text.len() as u32;
-        if p < end {
-            (e.start, Some(e))
+        if made > 0 { self.push(What::Token(t.kind), t) }
+        let shut = close(&t.text);
+        if shut.is_empty() { return Ok(()) }
+        self.scope(&t.kids, inside, made, nest + 1, false)?;
+        if made > 0 {
+            let kind = match shut { ")" => T::RParen, "]" => T::RBracket, _ => T::RBrace };
+            self.push(What::Token(kind), &Tree { text: shut.into(), ..t.clone() });
+        }
+        Ok(())
+    }
+    /// Can the `n` trees from `at` on be a format string? What they stand in may say no.
+    fn is_first(&self, ts: &[Tree], at: usize, n: usize) -> bool { builtins::may_be_format(&ts[..at]) && matches!(text(ts, at + n), "" | ",") && (n < ts.len() || self.first) }
+    fn test_attribute(&mut self, t: &Tree) {
+        for (kind, s) in [(T::Hash, "#"), (T::LBracket, "["), (T::Ident, "cfg"), (T::LParen, "("), (T::Ident, "test"), (T::RParen, ")"), (T::RBracket, "]")] {
+            self.push(What::Token(kind), &Tree { at: t.at, end: t.end, call: t.call, ..Tree::new(kind, s, t.at) });
+        }
+    }
+
+    /// `macro_rules!` at `at`, after attributes from `from` on. Gives what comes after it.
+    fn define(&mut self, ts: &[Tree], from: usize, attrs: &[Attribute], at: usize, place: Place, made: u32) -> Result<usize, Diag> {
+        let t = &ts[at];
+        let (Some(name), Some(rules)) = (ts.get(at + 2).filter(|n| n.kind == T::Ident), ts.get(at + 3).filter(|r| !close(&r.text).is_empty())) else {
+            return Err(self.wrong(t, t.end, "macro_rules", "expected a name and rules in brackets"));
+        };
+        let wrong = |e: &Self, m: &str| { let (kind, m) = match m.strip_prefix("unsupported: ") { Some(m) => ("unsupported: ", m), None => ("", m) }; e.wrong(t, rules.end, "macro_rules", &format!("{kind}definition of `{}`: {m}", name.text)) };
+        if place == Place::Other { return Err(wrong(self, "a macro cannot be defined inside of an expression")) }
+        let mut exported = false;
+        for a in attrs {
+            exported |= a.is_export();
+            if a.name == "macro_export" && !a.is_export() { return Err(wrong(self, "unsupported: `#[macro_export]` with something in parentheses; name the macros in it with `$crate::`")) }
+            if !a.is_test() && !a.is_idle() && !a.is_export() { return Err(wrong(self, &format!("unsupported: `#[{}]` before a macro", a.name))) }
+        }
+        let list = Rc::new(rules::definition(&rules.kids).map_err(|m| wrong(self, &m))?);
+        self.count += 1;
+        let def = Def { name: name.text.clone(), rules: list, id: self.count, within: self.within, test: self.testing, exported, used: 0, home: self.here().into(), blocks: self.blocks };
+        if exported && self.paths.insert(name.text.to_string(), Known { def: def.clone(), seen_in: String::new() }).is_some() { return Err(wrong(self, "another macro of this name has `#[macro_export]` or a `use` too")) }
+        self.defs.push(def);
+        let mut i = at + 4;
+        if rules.kind != T::LBrace { if text(ts, i) != ";" { return Err(wrong(self, "expected `;` after it")) } i += 1 }
+        if place == Place::Statements { let id = self.count; self.push(What::Defined(id), t) }
+        if made == 0 { self.edit(ts[from].at, ts[i - 1].end) }
+        Ok(i)
+    }
+
+    /// The path in the file that these names mean here, or None if there cannot be one.
+    fn path(&self, names: &[&str]) -> Option<String> {
+        let mut all: Vec<&str> = self.module.iter().map(|m| &**m).collect();
+        // Only `super` may stand after `self` and `super`.
+        let mut may_go_up = true;
+        for (i, n) in names.iter().enumerate() {
+            match *n {
+                "crate" if i == 0 => { all.clear(); may_go_up = false }
+                "self" if i == 0 => {}
+                "super" if may_go_up => { all.pop()?; }
+                "crate" | "self" | "super" => return None,
+                n => { all.push(n); may_go_up = false }
+            }
+        }
+        Some(all.join("::"))
+    }
+    /// The module that is read now.
+    fn here(&self) -> String { self.module.join("::") }
+    /// What has this name in it through a `use` or `#[macro_export]`.
+    fn named(&self, name: &str) -> Option<&Known> { self.paths.get(&self.path(&[name])?) }
+    /// A `use` at `at` that brings macros is not for the parser. Gives what comes after it, or None if this is something else.
+    fn import(&mut self, ts: &[Tree], from: usize, mut at: usize, place: Place, made: u32) -> Result<Option<usize>, Diag> {
+        let start = at;
+        if ts.get(at).is_some_and(|t| t.kind == T::Pub) { at += 1 + ts.get(at + 1).is_some_and(|t| t.kind == T::LParen) as usize }
+        if text(ts, at) != "use" { return Ok(None) }
+        let Some(n) = ts[at..].iter().position(|t| t.kind == T::Semi) else { return Ok(None) };
+        let list = &ts[at + 1..at + n];
+        fn brought<'t>(ts: &'t [Tree], e: &Expander) -> Option<&'t Tree> {
+            ts.iter().enumerate().find_map(|(i, t)| {
+                if !t.kids.is_empty() { return brought(&t.kids, e) }
+                let last = matches!(text(ts, i + 1), "" | "," | "as");
+                (last && (e.defs.iter().any(|d| d.name == t.text) || e.paths.keys().any(|k| k.rsplit("::").next() == Some(&t.text)))).then_some(t)
+            })
+        }
+        let Some(name) = brought(list, self) else {
+            unread(list, &mut vec![], (ts[at].at, ts[at + n].end), self);
+            return Ok(None);
+        };
+        let refuse = |m: &str| Err(diag("unsupported", name.at, name.end, format!("macro `{}!` cannot be imported here: {m}", name.text)));
+        let names: Vec<&str> = list.iter().filter(|t| t.kind != T::PathSep).map(|t| &*t.text).collect();
+        let (path, alias) = match &names[..] { [path @ .., "as", alias] if !path.is_empty() => (path, *alias), path => (path, *path.last().unwrap_or(&"")) };
+        if list.iter().any(|t| !t.kids.is_empty()) || list.first().is_some_and(|t| t.kind == T::PathSep) || path.contains(&"as") { return refuse("write a `use` of its own for it") }
+        if attributes(&ts[..start], from).0.iter().any(|a| !a.is_idle()) { return refuse("it has an attribute") }
+        // The same `use` brings an item of that name as well.
+        let words: Vec<&str> = self.src.split(|c: char| c != '_' && !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        if words.windows(2).any(|w| *w[1] == *name.text && matches!(w[0], "fn" | "struct" | "enum" | "mod" | "trait" | "const" | "static" | "type" | "union" | "mut")) { return refuse("something else has this name too") }
+        let def = match path {
+            [one] => match self.meant(one) { Ok(def) => def, Err(m) => return refuse(m) },
+            _ => self.lookup(path),
+        };
+        let Some(def) = def else { return refuse("it is not known before this") };
+        if def.test && !self.testing || self.is_ambiguous(&name.text) { return refuse("it is not known everywhere") }
+        if place == Place::Statements {
+            // A block with a `use` of its own means that.
+            fn has_own(ts: &[Tree], name: &str) -> bool { ts.split(|t| t.kind == T::Semi || t.kind == T::LBrace).any(|s| s.iter().any(|t| &*t.text == "use") && s.last().is_some_and(|t| &*t.text == name)) }
+            fn calls(ts: &[Tree], name: &str) -> bool { (0..ts.len()).any(|i| !has_own(&ts[i].kids, name) && calls(&ts[i].kids, name) || text(ts, i) == name && text(ts, i + 1) == "!") }
+            if calls(&ts[..from], alias) { return refuse("it is called before this") }
+            // Those of blocks that have ended are gone.
+            if self.defs.iter().any(|d| (d.used, d.blocks) == (self.module.len() + 1, self.blocks) && *d.name == *alias) { return refuse("the name is there twice") }
+            self.defs.push(Def { name: alias.into(), used: self.module.len() + 1, home: self.here().into(), blocks: self.blocks, ..def })
         } else {
-            (e.end + (p - end), None)
+            let here = self.here();
+            let seen_in = match (ts[start].kind == T::Pub, ts.get(start + 1)) {
+                (false, _) => here,
+                (true, Some(p)) if p.kind == T::LParen => match if p.kids.len() == 1 && p.kids[0].kids.is_empty() { text(&p.kids, 0) } else { "" } { "crate" => String::new(), "self" => here, "super" => match self.path(&["super"]) { Some(up) => up, None => return refuse("there is no module around this one") }, _ => return refuse("this kind of `pub` is not supported") },
+                _ if def.exported => String::new(),
+                _ => return refuse("it is only public with `#[macro_export]`; write `pub(crate)`"),
+            };
+            let Some(path) = self.path(&[alias]) else { return refuse("this is no name for it") };
+            if self.paths.insert(path, Known { def, seen_in }).is_some() { return refuse("the name is there twice") }
+        }
+        if made == 0 { self.edit(ts[from].at, ts[at + n].end) }
+        Ok(Some(at + n + 1))
+    }
+    /// The macro with this path.
+    fn lookup(&self, path: &[&str]) -> Option<Def> {
+        let whole = self.path(path)?;
+        let known = self.paths.get(&whole)?;
+        let here = self.here();
+        let is_in = |module: &str| module.is_empty() || here.strip_prefix(module).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"));
+        // Each module on the way must be seen as well.
+        let open = whole.match_indices("::").all(|(at, _)| is_in(&whole[..at]) || self.modules.get(&whole[..at]).is_some_and(|m| is_in(m)));
+        (open && is_in(&known.seen_in) && known.def.within == 0).then(|| known.def.clone())
+    }
+
+    /// The macro of this file that a name without a path means here. A `macro_rules!` goes before a `use` of the same module,
+    /// if that is in the same block or around it. In all other cases with two macros rustc finds the name ambiguous.
+    fn meant(&self, name: &str) -> Result<Option<Def>, &'static str> {
+        let last = |used: usize| self.defs.iter().rev().find(|d| d.used == used && *d.name == *name);
+        let (defined, used) = (last(0), last(self.module.len() + 1));
+        let brought = used.or(self.named(name).map(|k| &k.def));
+        match (defined, brought) {
+            (Some(a), Some(b)) if a.id != b.id && !(*a.home == *self.here() && used.is_none_or(|u| u.blocks <= a.blocks)) => Err("ambiguous: a `use` or `#[macro_export]` gives this name to another macro"),
+            (a, b) => Ok(a.or(b).cloned()),
         }
     }
+    /// Note this if something further down can change it.
+    fn take(&self, name: &Tree, meant: Option<&Def>) {
+        let here = self.here();
+        if meant.is_some_and(|d| d.used > 0 || *d.home == *here) || self.named(&name.text).is_some() { return }
+        self.taken.borrow_mut().entry((here, name.text.clone(), meant.map_or(0, |d| d.id))).or_insert((name.at, name.end));
+    }
+    /// Now that all is read: does a name mean something else than it was taken for?
+    fn check_names(&mut self) -> Result<(), Diag> {
+        let mut globs: HashMap<String, Vec<String>> = HashMap::new();
+        for (module, path, at) in std::mem::take(&mut self.unread) {
+            self.module = module;
+            let path: Vec<&str> = path.iter().map(|n| &**n).collect();
+            match &path[..] {
+                [of @ .., "*"] => if let Some(of) = self.path(of) { globs.entry(self.here()).or_default().push(of) },
+                _ => if self.lookup(&path).is_some() { return Err(diag("unsupported", at.0, at.1, format!("macro `{}!` cannot be imported here: it is not known before this", path.last().unwrap_or(&"")))) },
+            }
+        }
+        for ((module, name, id), at) in self.taken.borrow().iter() {
+            let (mut all, mut i) = (vec![module.clone()], 0);
+            while i < all.len() {
+                let path = if all[i].is_empty() { name.to_string() } else { format!("{}::{name}", all[i]) };
+                if self.paths.get(&path).is_some_and(|k| k.def.id != *id) { return Err(diag("unsupported", at.0, at.1, format!("`{name}!` means a macro that is only known after this, or through a `use` with `*`; name it in a `use` before this"))) }
+                for g in globs.get(&all[i]).into_iter().flatten() { if !all.contains(g) { all.push(g.clone()) } }
+                i += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Does this file or `builtins` say what the call gives? The parser knows the others.
+    fn is_ours(&self, ts: &[Tree], at: usize, n: usize) -> bool {
+        let name = &ts[at + n - 3].text;
+        if n > 3 { let names: Vec<&str> = ts[at..at + n - 2].iter().filter(|t| t.kind != T::PathSep).map(|t| &*t.text).collect(); return self.lookup(&names).is_some() }
+        let meant = self.meant(name);
+        if let Ok(def) = &meant { self.take(&ts[at], def.as_ref()) }
+        !matches!(meant, Ok(None)) || builtins::NAMES[1..].contains(&&**name)
+    }
+    /// What a call becomes, one step. `site` stands for all tokens that are new.
+    fn expand(&mut self, ts: &[Tree], at: usize, n: usize, site: &Tree) -> Res<Vec<Tree>> {
+        let (name, group) = (&ts[at + n - 3].text, &ts[at + n - 1]);
+        let def = if n > 3 {
+            let names: Vec<&str> = ts[at..at + n - 2].iter().filter(|t| t.kind != T::PathSep).map(|t| &*t.text).collect();
+            self.lookup(&names)
+        } else if self.is_ambiguous(name) {
+            return Err("ambiguous, since more than one macro of this name may be meant: a macro made this definition".into());
+        } else { self.meant(name)? };
+        let Some(def) = def else { return self.builtin(name, &group.kids, site) };
+        if def.test && !self.testing { return Err("unsupported: this macro is only for tests, and the call is not".into()) }
+        let args = Arguments::new(&group.kids);
+        for rule in def.rules.iter() {
+            let Some(found) = rule.fits(&args)? else { continue };
+            let number = self.expansion(def.id);
+            let (contexts, numbers) = (&mut self.contexts, &mut self.numbers);
+            let mut mark = |c: u32| *numbers.entry((c, number)).or_insert_with(|| { contexts.push((c, number)); contexts.len() as u32 - 1 });
+            return Give { rule, found: &found, at: (site.at, site.end), call: site.call, mark: &mut mark, left: &mut self.left }.all();
+        }
+        Err("no rule fits these arguments".into())
+    }
+    /// A new expansion of this macro, in the one that is read now.
+    fn expansion(&mut self, def: u32) -> u32 { self.expansions.push((def, self.within)); self.expansions.len() as u32 - 1 }
+    /// The context of a token of a library macro.
+    fn mark(&mut self, number: u32) -> u32 {
+        let Expander { contexts, numbers, .. } = self;
+        *numbers.entry((0, number)).or_insert_with(|| { contexts.push((0, number)); contexts.len() as u32 - 1 })
+    }
+    /// The call in the file that `ts[at]` is of: itself, if that stands there.
+    fn site(&mut self, ts: &[Tree], at: usize, n: usize) -> Tree {
+        let t = &ts[at];
+        if t.call != 0 { return Tree { call: t.call, end: t.end, ..Tree::new(T::Open, "", t.at) } }
+        self.calls.push(Call { name: (&*ts[at + n - 3].text).into(), at: t.at, end: ts[at + n - 1].end });
+        Tree { call: self.calls.len() as u32, end: ts[at + n - 1].end, ..Tree::new(T::Open, "", t.at) }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn call(&mut self, ts: &[Tree], at: usize, (n, kind): (usize, Group), place: Place, made: u32, nest: u32, test: bool) -> Result<(), Diag> {
+        let (name, group) = (&ts[at + n - 3].text, &ts[at + n - 1]);
+        let end = if ts[at].call == 0 { group.end } else { ts[at].end };
+        if made >= 128 { return Err(self.wrong(&ts[at], end, name, "unsupported: macros in macros are nested too deeply")) }
+        let site = self.site(ts, at, n);
+        let before = self.expansions.len() as u32;
+        let body = self.expand(ts, at, n, &site).map_err(|m| self.wrong(&ts[at], end, name, &m))?;
+        let one = |ts: &[Tree]| matches!(ts, [t] if t.kind == T::Str);
+        if one(&body) || matches!(&body[..], [t] if t.kind == T::Open && one(&t.kids)) {
+            // As a format string: rustc lets it take only arguments, no names in scope.
+            let shown = if body[0].kind == T::Open { &body[0].kids[0].text } else { &body[0].text };
+            if self.is_first(ts, at, n) && builtins::takes_names(shown) {
+                return Err(self.wrong(&ts[at], end, name, "unsupported: a name in braces in text made by a macro; write the text out"));
+            }
+            if kind == Group::Call { let t = if body[0].kind == T::Open { &body[0].kids[0] } else { &body[0] }; self.push(What::Token(T::Str), t); return Ok(()) }
+        }
+        let outer = self.within;
+        if self.expansions.len() as u32 > before { self.within = before }
+        let known = self.defs.len();
+        self.push(What::Open(kind, ts[at].call == 0), &site);
+        let first = self.is_first(ts, at, n);
+        let first = std::mem::replace(&mut self.first, first);
+        self.whole = place == Place::Statements && kind != Group::Call;
+        self.scope(&body, place, made + 1, nest + 1, test)?;
+        self.first = first;
+        self.push(What::Close(ts[at].call == 0), &site);
+        self.within = outer;
+        if place == Place::Other { self.defs.truncate(known) }
+        Ok(())
+    }
+
+    /// The message of an `assert!` without one, if macros change its condition: it shows that as it was written.
+    fn asserted(&self, ts: &[Tree], made: u32) -> Option<Res<String>> {
+        let n = ts.iter().position(|t| t.kind == T::Comma).unwrap_or(ts.len());
+        if n + 1 < ts.len() || n == 0 { return None }
+        fn changes(e: &Expander, ts: &[Tree]) -> bool {
+            (0..ts.len()).any(|i| ts[i].kind == T::Open || changes(e, &ts[i].kids) || call_at(ts, i).is_some_and(|(n, _)| e.is_ours(ts, i, n)))
+        }
+        // Macros write their tokens apart, which does not show.
+        fn calls(ts: &[Tree]) -> bool { (0..ts.len()).any(|i| call_at(ts, i).is_some() || calls(&ts[i].kids)) }
+        (made > 0 && calls(&ts[..n]) || changes(self, &ts[..n])).then(|| builtins::condition(&ts[..n]))
+    }
+    /// `assert!(..)` at `i` with this message.
+    fn with_text(&mut self, ts: &[Tree], i: usize, m: &str, made: u32, nest: u32) -> Result<(), Diag> {
+        let g = &ts[i + 2];
+        let new = |kind, s: &str| Tree { at: g.at, end: g.end, call: g.call, ..Tree::new(kind, s, g.at) };
+        let shown = format!("{:?}", format!("assertion failed: {m}").replace('{', "{{").replace('}', "}}"));
+        let comma = g.kids.last().is_some_and(|t| t.kind == T::Comma);
+        if made > 0 { for t in [&ts[i], &ts[i + 1]] { self.push(What::Token(t.kind), t) } self.push(What::Token(T::LParen), &new(T::LParen, "(")) }
+        self.scope(&g.kids, Place::Other, made, nest + 1, false)?;
+        if !comma { self.push(What::Token(T::Comma), &new(T::Comma, ",")) }
+        self.push(What::Token(T::Str), &new(T::Str, &shown));
+        if made > 0 { self.push(What::Token(T::RParen), &new(T::RParen, ")")) } else { self.edit(g.end - 1, g.end - 1) }
+        Ok(())
+    }
+}
+
+// ------------------------------------------------ Printing
+
+/// Where a token is that macros made, and where it was written.
+struct Spot {
+    at: u32,
+    /// The token in the file, or the call that made it, by number.
+    from: u32,
+    to: u32,
+    call: u32,
+    line: u32,
+    col: u32,
+    /// Where the file goes on after an edit: this holds up to the end of the line.
+    after: bool,
+}
+/// The way back from the text with all calls replaced.
+pub struct Map { spots: Vec<Spot>, calls: Vec<Call>, lines: Vec<u32>, /** Of the edits: where each ends, and how much later that is than in the file. */ ends: Vec<(u32, i64)> }
+
+/// Line and column in a file, counted from 0 and 1.
+struct Lines<'a> { src: &'a str, starts: Vec<u32>, last: (u32, u32, u32) }
+impl<'a> Lines<'a> {
+    fn new(src: &'a str) -> Self { Lines { src, starts: std::iter::once(0).chain(src.match_indices('\n').map(|(p, _)| p as u32 + 1)).collect(), last: (0, 0, 1) } }
+    fn of(&mut self, at: u32) -> (u32, u32) {
+        let line = self.starts.partition_point(|s| *s <= at) as u32 - 1;
+        let start = self.starts[line as usize];
+        // Tokens mostly come in their order, so a long line is read once.
+        let (from, col) = if start <= self.last.0 && self.last.0 <= at { (self.last.0, self.last.2) } else { (start, 1) };
+        let col = col + crate::columns::count(&self.src.as_bytes()[from as usize..at as usize]);
+        self.last = (at, line, col);
+        (line, col)
+    }
+}
+
+/// Do its first and last token stand in the file?
+fn in_file(ts: &[Tree]) -> bool {
+    let is = |t: Option<&Tree>| t.is_some_and(|t| if t.kind == T::Open { in_file(&t.kids) } else { t.call == 0 });
+    is(ts.first()) && is(ts.last())
+}
+/// Does what this token means depend on its context? That is so for names that may be of a local, and for texts with such in them.
+fn has_context(ps: &[Piece], i: usize) -> bool {
+    let text = |i: usize| ps.get(i).filter(|p| matches!(p.what, What::Token(_))).map_or("", |p| &*p.text);
+    ps[i].context != 0 && match ps[i].what {
+        What::Token(T::Ident) => !matches!(text(i + 1), "::" | "!") && (i == 0 || !matches!(text(i - 1), "::" | ".")),
+        What::Token(T::SelfValue) => text(i + 1) != "::",
+        What::Token(T::Lifetime) => true,
+        What::Token(T::Str) => builtins::takes_names(&ps[i].text),
+        _ => false,
+    }
+}
+
+impl Expander<'_> {
+    /// The contexts in each item get numbers from 1 on as they come, so that it stays the same when others change.
+    fn number(&self) -> Vec<HashMap<u32, (u32, u32)>> {
+        let mut all: Vec<HashMap<u32, (u32, u32)>> = vec![];
+        let mut item = u32::MAX;
+        for e in &self.edits {
+            if e.item != item || all.is_empty() { all.push(HashMap::new()); item = e.item }
+            for (i, p) in e.pieces.iter().enumerate() {
+                if matches!(p.what, What::Item) { all.push(HashMap::new()) }
+                if !has_context(&e.pieces, i) { continue }
+                let (map, mut c) = (all.last_mut().unwrap(), p.context);
+                while c != 0 && !map.contains_key(&c) { let n = map.len() as u32 + 1; map.insert(c, (n, self.contexts[c as usize].0)); c = self.contexts[c as usize].0 }
+            }
+            // The last item of an edit may go on after it only if none began in it.
+            if e.pieces.iter().any(|p| matches!(p.what, What::Item)) { item = u32::MAX }
+        }
+        all
+    }
+
+    fn print(self) -> Result<(String, Map), Diag> {
+        let numbers = self.number();
+        let (mut text, mut spots, mut ends) = (String::with_capacity(self.src.len() * 2), vec![], vec![]);
+        let mut lines = Lines::new(self.src);
+        let (mut prev, mut item, mut segment) = (0, u32::MAX, 0usize);
+        let is_call = |g: Group| matches!(g, Group::Call | Group::Calls | Group::Braces);
+        for e in &self.edits {
+            text.push_str(&self.src[prev..e.start as usize]);
+            if e.item != item || segment == 0 { segment += 1; item = e.item }
+            let mut open = vec![];
+            // Does what was written in the file stand in another order here?
+            let mut last = 0;
+            let moved = e.pieces.iter().filter(|p| p.call == 0 && matches!(p.what, What::Token(_))).any(|p| std::mem::replace(&mut last, p.at) > p.at);
+            for (i, p) in e.pieces.iter().enumerate() {
+                let map = &numbers[segment - 1];
+                let mut at = text.len() as u32;
+                // Paths stay in one piece.
+                let path = |i: usize| e.pieces.get(i).is_some_and(|p| matches!(p.what, What::Token(T::PathSep)));
+                let (starts, stops) = match p.what { What::Token(_) => (p.call == 0 && !path(i) && !path(i.wrapping_sub(1)), p.call == 0 && !path(i) && !path(i + 1)), What::Open(_, f) => (f, false), What::Close(f) => (false, f), _ => (false, false) };
+                let name = p.from == From::Name;
+                // The mark after a token must not look like one before this.
+                if !starts && text.ends_with(marks::FILE as char) { text.push(' ') }
+                if starts && let Some(&call) = open.iter().rev().find(|c| **c != 0) {
+                    // So that it is not taken for the mark after another token.
+                    if !text.ends_with(|c: char| c == ' ' || c == marks::FILE as char && !name) { text.push(' ') }
+                    if name {
+                        let c = &self.calls[call as usize - 1];
+                        let (line, col) = lines.of(c.at);
+                        spots.push(Spot { at: text.len() as u32, from: c.at, to: c.end, call, line, col, after: false });
+                        marks::name_of_file(&mut text)
+                    } else if moved { marks::file_at(&mut text, p.at - e.start) } else { marks::file(&mut text) }
+                    at = text.len() as u32;
+                }
+                match p.what {
+                    What::Item => { segment += 1; continue }
+                    What::Close(_) => {
+                        marks::close(&mut text);
+                        open.pop();
+                        if stops && open.iter().any(|c| *c != 0) { marks::file(&mut text) }
+                        continue;
+                    }
+                    What::Defined(def) => {
+                        let mut pairs: Vec<(u32, u32)> = map.iter().filter(|c| self.expansions[self.contexts[*c.0 as usize].1 as usize].0 == def).map(|c| (c.1.0, map.get(&c.1.1).map_or(0, |o| o.0))).collect();
+                        pairs.sort_unstable();
+                        if !pairs.is_empty() { marks::defined(&mut text, &pairs) }
+                        continue;
+                    }
+                    What::Open(g, _) => {
+                        if is_call(g) && open.is_empty() { marks::open_outer(&mut text, g) } else { marks::open(&mut text, g) }
+                        open.push(if is_call(g) { p.call } else { 0 });
+                    }
+                    What::Token(kind) => {
+                        if has_context(&e.pieces, i) { if !text.ends_with(|c: char| c.is_ascii_control() || c == ' ') { text.push(' ') } marks::context(&mut text, map[&p.context].0) }
+                        // One line for all of it, so that the lines after it stay as they are.
+                        let long = (kind == T::Str || kind == T::Char) && p.text.contains('\n');
+                        let shown = if long { builtins::one_line(kind, &p.text).map_err(|m| diag("unsupported", p.at, p.end, m))? } else { p.text.to_string() };
+                        marks::token(&mut text, &shown);
+                        at = (text.len() - shown.len()) as u32;
+                        if stops && !name && open.iter().any(|c| *c != 0) { marks::file(&mut text) }
+                    }
+                }
+                let (line, col) = lines.of(p.at);
+                spots.push(Spot { at, from: p.at, to: p.end, call: p.call, line, col, after: false });
+            }
+            if e.pieces.iter().any(|p| matches!(p.what, What::Item)) { item = u32::MAX }
+            // `a!()b` is two tokens.
+            if e.pieces.iter().any(|p| !matches!(p.what, What::Item | What::Defined(_))) || e.pieces.is_empty() { text.push(' ') }
+            text.extend(std::iter::repeat_n('\n', self.src[e.start as usize..e.end as usize].matches('\n').count()));
+            let (line, col) = lines.of(e.end);
+            spots.push(Spot { at: text.len() as u32, from: e.end, to: e.end, call: 0, line, col, after: true });
+            ends.push((text.len() as u32, text.len() as i64 - e.end as i64));
+            prev = e.end as usize;
+        }
+        text.push_str(&self.src[prev..]);
+        let lines = std::iter::once(0).chain(text.match_indices('\n').map(|(p, _)| p as u32 + 1)).collect();
+        Ok((text, Map { spots, calls: self.calls, lines, ends }))
+    }
+}
+
+impl Map {
+    /// The token that holds `at`, or the end of the last edit before it.
+    fn spot(&self, at: u32) -> Option<&Spot> { self.spots.partition_point(|s| s.at <= at).checked_sub(1).map(|i| &self.spots[i]) }
+    /// Where this was in the file, if no macro made it.
+    fn back(&self, at: u32) -> u32 { let n = self.ends.partition_point(|e| e.0 <= at); (at as i64 - n.checked_sub(1).map_or(0, |i| self.ends[i].1)) as u32 }
+    fn made(&self, at: u32) -> Option<&Spot> { self.spot(at).filter(|s| !s.after) }
+
     pub fn report(&self, ds: &mut [Diag]) {
         for d in ds {
-            let (start, edit) = self.locate(d.start);
-            d.start = start;
-            if let Some(e) = edit {
-                d.end = e.end;
-                d.message = format!("in `{}!`: {}", e.name, d.message);
-            } else {
-                d.end = self.locate(d.end).0.max(start)
-            }
+            // The text shows what the macros made only here.
+            if d.message.bytes().any(marks::is_mark) { d.message.retain(|c| !(c.is_ascii() && marks::is_mark(c as u8))) }
+            inner::shown(&mut d.message);
             d.fix = None;
+            let last = d.end.max(d.start + 1) - 1;
+            let (first, last) = (self.made(d.start), self.made(last));
+            let call = [first, last].into_iter().flatten().map(|s| s.call).find(|c| *c != 0);
+            if let Some(c) = call {
+                let c = &self.calls[c as usize - 1];
+                (d.start, d.end) = (c.at, c.end);
+                d.message = format!("in `{}!`: {}", c.name, d.message);
+                continue;
+            }
+            let start = first.map_or_else(|| self.back(d.start), |s| s.from);
+            let end = last.map_or_else(|| self.back(d.end), |s| s.to);
+            (d.start, d.end) = (start, end.max(start));
         }
     }
 
-    pub fn positions(&self, src: &str, original: &str, item: &crate::Item, ir: &mut pon_ir::IrFn) {
+    /// Line and column in the file, both as `Pos` has them, of a place in an item.
+    fn place(&self, at: u32) -> Option<(u32, u32)> {
+        let s = self.spot(at)?;
+        if !s.after { return Some((s.line, s.col)) }
+        let line = self.lines.partition_point(|l| *l <= at) - 1;
+        (self.lines[line] <= s.at).then_some((line as u32, s.col + at - s.at))
+    }
+
+    /// Replace the places in the code of an item by those in the file.
+    pub fn positions(&self, src: &str, item: &crate::Item, ir: &mut pon_ir::IrFn) { self.move_places(src, item.line.saturating_sub(1), (item.start, item.col), item.end, ir) }
+
+    /// The same for the code of a `#[derive(..)]` that begins `above` lines before its item. It counts columns from the
+    /// beginning of that line.
+    pub fn derived_positions(&self, src: &str, item: &crate::Item, above: u32, ir: &mut pon_ir::IrFn) {
+        let line = item.line.saturating_sub(1 + above);
+        self.move_places(src, line, (0, 1), item.end, ir)
+    }
+
+    /// `line`: the first one, from 0. `begin`: where something starts in it, and at which column.
+    fn move_places(&self, src: &str, line: u32, begin: (u32, u32), end: u32, ir: &mut pon_ir::IrFn) {
         use pon_ir::{Inst, Pos, Term};
-        // Positions count from the function keyword, after any attributes.
-        // Edits preserve line counts. No position in an item can move
-        // unless an edit touches one of its physical lines.
-        let first = self
-            .lines
-            .get(item.line.saturating_sub(1) as usize)
-            .copied()
-            .unwrap_or(0);
-        let next = self
-            .edits
-            .partition_point(|e| e.at as usize + e.text.len() <= first);
-        if self.edits.get(next).is_none_or(|e| e.at >= item.end) {
-            return;
-        }
+        let first = self.lines.get(line as usize).copied().unwrap_or(0);
+        // No place in it moves unless an edit is in one of its lines.
+        let next = self.spots.partition_point(|s| s.at < first);
+        if self.spots.get(next).is_none_or(|s| s.at >= end) { return }
         let update = |pos: &mut Pos| {
-            let n = item.line.saturating_sub(1) as usize + pos.line as usize;
-            let Some(&line) = self.lines.get(n) else {
-                return;
-            };
-            let mut column = 1;
-            let at = line
-                + src[line..]
-                    .char_indices()
-                    .find(|&(_, c)| {
-                        if column >= pos.col { return true }
-                        column += crate::columns::width(c);
-                        false
-                    })
-                    .map_or(src.len() - line, |x| x.0);
-            let (mut old, edit) = self.locate(at as u32);
-            if let Some(e) = edit
-                && let Ok(i) = e
-                    .arguments
-                    .binary_search_by_key(&(at as u32 - e.at), |a| a.0)
-            {
-                old = e.arguments[i].1;
-                pos.line += original[e.start as usize..old as usize]
-                    .matches('\n')
-                    .count() as u32;
-            }
-            let before = &original[..old as usize];
-            pos.col = crate::columns::count(before.rsplit('\n').next().unwrap().as_bytes()) + 1;
+            // Not a place: `Pos::CALLER`, `Pos::LIBRARY` and none at all.
+            if matches!(pos.col, 0 | u32::MAX) { return }
+            let Some(&start) = self.lines.get((line + pos.line) as usize) else { return };
+            // `Lower::pos` counts characters from the beginning of the line, or of the item in its first one.
+            let (from, n) = if start < begin.0 { (begin.0, pos.col.saturating_sub(begin.1)) } else { (start, pos.col) };
+            let rest = &src[from as usize..];
+            let at = from + rest.char_indices().nth(n.saturating_sub(1) as usize).map_or(rest.len(), |x| x.0) as u32;
+            let Some(s) = self.spot(at) else { return };
+            let (from, col) = if start <= s.at { (s.at, s.col) } else { (start, 1) };
+            if s.after { pos.col = col + crate::columns::count(&src.as_bytes()[from as usize..at as usize]) } else { (pos.line, pos.col) = (s.line - line, s.col) }
         };
         for inst in &mut ir.insts {
-            match inst {
-                Inst::Bin { pos, .. }
-                | Inst::Neg { pos, .. }
-                | Inst::Bounds { pos, .. }
-                | Inst::PanicBytes { pos, .. } => update(pos),
-                _ => {}
-            }
+            if let Inst::Bin { pos, .. } | Inst::Neg { pos, .. } | Inst::Bounds { pos, .. } | Inst::PanicBytes { pos, .. } | Inst::Call { caller: pos, .. } = inst { update(pos) }
         }
-        for block in &mut ir.blocks {
-            if let Term::Panic { pos, .. } = &mut block.term {
-                update(pos)
-            }
+        for block in &mut ir.blocks { if let Term::Panic { pos, .. } = &mut block.term { update(pos) } }
+    }
+
+    /// Did places in an item with the same text move between two versions of the file, either of which may have no macros?
+    pub fn moved(new: Option<&Map>, item: &crate::Item, old: Option<&Map>, before: &crate::Item) -> bool {
+        let none = |m: &Map, i: &crate::Item| m.place(i.start).is_none() && m.spots.get(m.spots.partition_point(|s| s.at < i.start)).is_none_or(|s| s.at >= i.end);
+        match (new, old) { (None, None) => false, (Some(n), Some(o)) => !n.is_same(item, o, before), (Some(n), None) => !none(n, item), (None, Some(o)) => !none(o, before) }
+    }
+    /// The same for a whole text.
+    pub fn differs(new: Option<&Map>, old: Option<&Map>) -> bool {
+        let places = |m: &Map| m.spots.iter().map(|s| (s.at, s.line, s.col, s.after)).collect::<Vec<_>>();
+        new.map(places) != old.map(places)
+    }
+    /// Do all tokens of an item with the same text stand at the same places as before, counted from its first line?
+    fn is_same(&self, item: &crate::Item, old: &Map, before: &crate::Item) -> bool {
+        fn places<'m>(m: &'m Map, i: &crate::Item) -> impl Iterator<Item = (u32, u32, u32, bool)> + 'm {
+            let (start, end, line) = (i.start, i.end, i.line.saturating_sub(1));
+            let from = m.spots.partition_point(|s| s.at < start);
+            m.spots[from..].iter().take_while(move |s| s.at < end).map(move |s| (s.at - start, s.line.wrapping_sub(line), s.col, s.after))
         }
+        self.place(item.start).map(|p| p.1) == old.place(before.start).map(|p| p.1) && places(self, item).eq(places(old, before))
     }
 }
 
@@ -1477,121 +899,64 @@ fn may_define(src: &str) -> bool {
             return false;
         }
         let i = hit as usize - bytes.as_ptr() as usize;
+        start = i + 1;
+        // What stands before most bangs answers at once: `(!x`, `a && !b`, `println!`.
+        match &bytes[i.saturating_sub(2)..i] {
+            [.., b'(' | b'!' | b'&' | b'|' | b'{' | b'[' | b',' | b'=' | b'*'] => continue,
+            [b'l', b'n'] | [b'e', b'c'] | [b'e', b'q'] | [b'r', b't'] => continue,
+            [a, b' '] if !a.is_ascii_whitespace() && *a != b'/' && !a.is_ascii_alphanumeric() && a.is_ascii() => continue,
+            _ => {}
+        }
         let before = src[..i].trim_end();
         // After a comment: `*/`, or one that ends with its line. The bang of
         // `//!` and those inside of a comment cannot be the one of a call.
         if before.ends_with("*/")
             || src[before.len()..i].contains('\n')
                 && before
-                    .rsplit_once('\n')
-                    .is_some_and(|(_, s)| s.contains("//"))
+                    .rsplit('\n')
+                    .next()
+                    .is_some_and(|s| s.contains("//"))
             || builtins::NAMES.iter().any(|n| before.ends_with(n))
         {
+            // A line that begins with `//` is a comment, or in a text or a
+            // comment from before, up to where one of those could end.
+            let line = src[..i].rfind('\n').map_or(0, |n| n + 1);
+            let sure = src[line..].find(['\n', '"']).map_or(src.len(), |n| line + n);
+            let sure = src[line..sure].find("*/").map_or(sure, |n| line + n);
+            if i < sure && src[line..i].trim_start().starts_with("//") {
+                start = sure;
+                continue;
+            }
             return true;
         }
-        start = i + 1;
     }
     false
 }
 
-pub fn expand(src: &str) -> Result<Option<(String, Map)>, Vec<Diag>> {
-    expand_file(src, "", true)
-}
+pub fn expand(src: &str) -> Result<Option<(String, Map)>, Vec<Diag>> { expand_file(src, "") }
 
-/// Is `macro_rules!` accepted? Expansion works on text, which is wrong in
-/// cases that do not show (a macro made by another macro, constants, long
-/// fragments), so for now only the tests and who works on it see it.
-pub fn own_macros() -> bool {
-    static ON: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| std::env::var_os("PON_OWN_MACROS").is_some());
-    *ON
-}
-
-/// `own`: with the macros that the file defines, see `own_macros`.
-pub fn expand_file(src: &str, file: &str, own: bool) -> Result<Option<(String, Map)>, Vec<Diag>> {
-    if !may_define(src) {
-        return Ok(None);
-    }
-    let mut lexer = Lexer::new(src, false);
-    if src.starts_with('\u{feff}') {
-        lexer.pos = 3
-    }
+/// `file`: its name, for `file!()`.
+pub fn expand_file(src: &str, file: &str) -> Result<Option<(String, Map)>, Vec<Diag>> {
+    if !may_define(src) { return Ok(None) }
+    let mut lexer = written(src);
+    if src.starts_with('\u{feff}') { lexer.pos = 3 }
     let rest = &src[lexer.pos..];
-    if rest.starts_with("#!") && !rest[2..].trim_start().starts_with('[') {
-        lexer.pos += rest.find('\n').unwrap_or(rest.len())
-    }
-    // A leading comment can contain a complete example definition.
-    // Recheck only when the lexer skipped a non-empty prefix.
+    if rest.starts_with("#!") && !rest[2..].trim_start().starts_with('[') { lexer.pos += rest.find('\n').unwrap_or(rest.len()) }
+    // A comment at the beginning can have a complete example in it.
     let pos = lexer.pos;
     lexer.next();
-    if lexer.start as usize > pos && !may_define(&src[lexer.start as usize..]) {
-        return Ok(None);
-    }
+    if lexer.start as usize > pos && !may_define(&src[lexer.start as usize..]) { return Ok(None) }
     lexer.pos = pos;
-    let ts = trees(&mut lexer, 0, "", 0).map_err(|d| vec![d])?;
+    // A mark that someone wrote is an error, so all must be read then.
+    let all = src.bytes().any(marks::is_mark);
+    let ts = trees(&mut lexer, 0, "", 0, all).map_err(|d| vec![d])?;
     let mut e = Expander {
-        src,
-        file,
-        own,
-        site: 0,
-        defs: vec![],
-        within: 0,
-        around: vec![0],
-        exported: HashMap::new(),
-        edits: vec![],
-        left: 250_000,
-        fresh: 0,
-        definitions: vec![0],
-        named: HashSet::new(),
+        src, file, defs: vec![], paths: HashMap::new(), count: 0, module: vec![], blocks: 0, modules: HashMap::new(), taken: Default::default(), unread: vec![], testing: false, calls: vec![], contexts: vec![(0, 0)], numbers: HashMap::new(),
+        expansions: vec![(0, 0)], within: 0, left: 250_000, out: vec![], edits: vec![], item: 0, attribute: false, first: true, whole: false, body: false, deep: 0,
     };
-    e.walk(&ts, 0, 0).map_err(|d| vec![d])?;
-    if e.edits.is_empty() {
-        return Ok(None);
-    }
-    let mut text = String::new();
-    let mut prev = 0;
-    for edit in &mut e.edits {
-        text.push_str(&src[prev..edit.start as usize]);
-        edit.at = text.len() as u32;
-        let old = &src[edit.start as usize..edit.end as usize];
-        let lines = old.matches('\n').count();
-        if edit.text.contains('\n') {
-            return Err(vec![diag(
-                "unsupported",
-                edit.start,
-                edit.end,
-                "multiline comment in macro output".into(),
-            )]);
-        }
-        // Keep line numbers stable. Include the original width so a change
-        // in a call's length invalidates cached columns in the same function.
-        edit.text.push_str(&format!(
-            " /*{}",
-            crate::columns::count(old.rsplit('\n').next().unwrap().as_bytes())
-        ));
-        for &(_, arg) in &edit.arguments {
-            edit.text.push_str(&format!(",{}", arg - edit.start));
-        }
-        // Equal text from a different syntax context must invalidate the item.
-        for origin in &edit.origins {
-            edit.text
-                .push_str(&format!(";{}:{}", origin.start, origin.context))
-        }
-        edit.text.push_str("*/ ");
-        edit.text.extend(std::iter::repeat_n('\n', lines));
-        text.push_str(&edit.text);
-        prev = edit.end as usize;
-    }
-    text.push_str(&src[prev..]);
-    let lines = std::iter::once(0)
-        .chain(text.match_indices('\n').map(|(p, _)| p + 1))
-        .collect();
-    Ok(Some((
-        text,
-        Map {
-            edits: e.edits,
-            definitions: e.definitions,
-            lines,
-        },
-    )))
+    e.scope(&ts, Place::Items, 0, 0, false).map_err(|d| vec![d])?;
+    e.check_names().map_err(|d| vec![d])?;
+    if e.edits.is_empty() { return Ok(None) }
+    inner::number(src, &mut e.edits);
+    e.print().map(Some).map_err(|d| vec![d])
 }

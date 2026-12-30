@@ -121,9 +121,9 @@ impl Lower<'_, '_, '_> {
             self.jump(failed);
             self.place_label(ok);
         }
-        self.if_jumped(failed, REFUSED, n.start);
+        self.if_jumped(failed, REFUSED, self.p.place(n.start, n.end));
         match n.op {
-            print::PANIC => { let pos = self.pos(n.start); self.panic_with(out, pos); return NO_VALUE }
+            print::PANIC => { let pos = self.pos_of(n); self.panic_with(out, pos); return NO_VALUE }
             print::STRING => {
                 if to == To::Nowhere { self.free_buffer(out); return NO_VALUE }
                 return self.deliver(out, STRING, to, false);
@@ -875,7 +875,7 @@ impl Lower<'_, '_, '_> {
     }
     fn write_pieces(&mut self, n: Node, out: Place, base: usize, parts: Option<Place>) {
         let end = (n.a + n.b) as usize;
-        let pos = self.pos(n.start);
+        let pos = self.pos_of(n);
         for i in end..end + n.c as usize {
             let p = self.p.extra[i];
             if p & PIECE != 0 { continue }
@@ -945,7 +945,7 @@ impl Lower<'_, '_, '_> {
             self.show(out, what, t, if is_wide { How { spec: Spec { width: 0, ..spec }, wide: None, ..how } } else { how });
             let is_exact = exact.is_some() || spec.digits.is_some();
             let kind = if is_float_ty(t) { if is_exact { 3 } else { 2 } } else if number { 1 }
-                else if !single { 0 } else if t == CHAR && !is_wide && !is_exact { 8 } else { 16 };
+                else if spec.debug && (t == CHAR || self.is_text(t)) { 32 } else if !single { 0 } else if t == CHAR && !is_wide && !is_exact { 8 } else { 16 };
             let zeros = number && spec.zero && (spec.width > 0 || wide.is_some());
             self.save_piece(parts, out, kind + if zeros { 4 } else { 0 }, None, room)
         }
@@ -1405,7 +1405,7 @@ impl Lower<'_, '_, '_> {
         self.assert_sides([(a, s), (b, t)], n, ok, bad)
     }
     fn assert_sides(&mut self, sides: [(Shown, Tv); 2], n: Node, ok: Label, bad: Label) {
-        let (equal, pos) = (n.op == CMP, self.pos(n.start));
+        let (equal, pos) = (n.op == CMP, self.pos_of(n));
         if n.c == NONE { self.later(bad, Rest::Unequal(Box::new(sides), equal, pos)) } else {
             self.place_label(bad);
             let (base, floor) = self.scope();

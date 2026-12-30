@@ -226,16 +226,16 @@ fn clone_tree<K: Clone, V: Clone>(n: usize) -> usize {
     let leaf: &mut Leaf<K, V> = refer(to);
     leaf.len = from.len;
     let (k, v, l, w) = (address(&from.keys), address(&from.vals), address(&leaf.keys), address(&leaf.vals));
+    // In the order of the keys, as a `clone` of the program can see: what is before an entry, the entry, what is after it.
+    let inner = from.level > 0;
+    if inner { store_usize(kids::<K, V>(to), clone_tree::<K, V>(kid::<K, V>(n, 0))) }
     for i in 0..count {
         let (key, val): (&K, &V) = (refer(k + i * step::<K>()), refer(v + i * step::<V>()));
         write(l + i * step::<K>(), key.clone());
         write(w + i * step::<V>(), val.clone());
+        if inner { store_usize(kids::<K, V>(to) + (i + 1) * 8, clone_tree::<K, V>(kid::<K, V>(n, i + 1))) }
     }
-    if from.level > 0 {
-        let kids = kids::<K, V>(to);
-        for i in 0..count + 1 { store_usize(kids + i * 8, clone_tree::<K, V>(kid::<K, V>(n, i))) }
-        adopt::<K, V>(to, 0, count + 1);
-    }
+    if inner { adopt::<K, V>(to, 0, count + 1) }
     to
 }
 /// Where a key is: the node, its place there, and whether it is there at all. If not, that is a leaf, and the
@@ -1141,7 +1141,7 @@ impl<K, V> HashMap<K, V> {
 @only HashValuesMut<'a, K, V>; HashIterMut<'a, K, V>; &'a mut V; v
 @only HashIntoKeys<K, V>; HashIntoIter<K, V>; K; k
 @only HashIntoValues<K, V>; HashIntoIter<K, V>; V; v
-pub struct HashDrain<'a, K, V> { of: IntoIter<(K, V)>, map: [&'a mut (K, V); 0] }
+pub struct HashDrain<'a, K, V> { of: IntoIter<(K, V)>, map: [&'a (K, V); 0] }
 impl<K, V> Iterator for HashDrain<'_, K, V> { type Item = (K, V); fn next(&mut self) -> Option<(K, V)> { self.of.next() } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
 impl<K, V> ExactSizeIterator for HashDrain<'_, K, V> {}
 pub struct HashExtractIf<'a, K, V, F> { map: &'a mut HashMap<K, V>, idx: usize, pred: F }
@@ -1457,7 +1457,7 @@ impl<T> BinaryHeap<T> {
     pub fn iter(&self) -> HeapIter<'_, T> { HeapIter { of: self.data.iter() } }
     pub fn into_vec(self) -> Vec<T> { self.data }
     pub fn as_slice(&self) -> &[T] { &self.data[..] }
-    pub fn drain(&mut self) -> Drain<'_, T> { self.data.drain(..) }
+    pub fn drain(&mut self) -> HeapDrain<'_, T> { HeapDrain { of: self.data.drain(..) } }
 }
 pub struct HeapIter<'a, T> { of: Iter<'a, T> }
 impl<T> Clone for HeapIter<'_, T> { fn clone(&self) -> Self { HeapIter { of: self.of.clone() } } }
@@ -1465,6 +1465,7 @@ impl<'a, T> Iterator for HeapIter<'a, T> {
     type Item = &'a T;
     fn next(&mut self) -> Option<&'a T> { self.of.next() }
     fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() }
+    fn fold<B, F: FnMut(B, &'a T) -> B>(self, first: B, f: F) -> B { self.of.fold(first, f) }
 }
 impl<'a, T> DoubleEndedIterator for HeapIter<'a, T> { fn next_back(&mut self) -> Option<&'a T> { self.of.next_back() } }
 impl<T> ExactSizeIterator for HeapIter<'_, T> {}
@@ -1478,6 +1479,14 @@ impl<T> Iterator for HeapIntoIter<T> {
 }
 impl<T> DoubleEndedIterator for HeapIntoIter<T> { fn next_back(&mut self) -> Option<T> { self.of.next_back() } }
 impl<T> ExactSizeIterator for HeapIntoIter<T> {}
+pub struct HeapDrain<'a, T> { of: Drain<'a, T> }
+impl<T> Iterator for HeapDrain<'_, T> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> { self.of.next() }
+    fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() }
+}
+impl<T> DoubleEndedIterator for HeapDrain<'_, T> { fn next_back(&mut self) -> Option<T> { self.of.next_back() } }
+impl<T> ExactSizeIterator for HeapDrain<'_, T> {}
 pub struct PeekMut<'a, T: Ord> { heap: &'a mut BinaryHeap<T>, sift: bool }
 impl<T: Ord> Drop for PeekMut<'_, T> {
     fn drop(&mut self) { if self.sift { sink::<T>(address(&self.heap.data[..]), 0, self.heap.data.len()) } }
@@ -2247,7 +2256,7 @@ pub struct DequeIntoIter<T> { of: VecDeque<T> }
 impl<T> Iterator for DequeIntoIter<T> { type Item = T; fn next(&mut self) -> Option<T> { self.of.pop_front() } fn size_hint(&self) -> (usize, Option<usize>) { (self.of.len, Some(self.of.len)) } }
 impl<T> DoubleEndedIterator for DequeIntoIter<T> { fn next_back(&mut self) -> Option<T> { self.of.pop_back() } }
 impl<T> ExactSizeIterator for DequeIntoIter<T> {}
-pub struct DequeDrain<'a, T> { of: DequeIntoIter<T>, from: [&'a mut T; 0] }
+pub struct DequeDrain<'a, T> { of: DequeIntoIter<T>, from: [&'a T; 0] }
 impl<T> Iterator for DequeDrain<'_, T> { type Item = T; fn next(&mut self) -> Option<T> { self.of.next() } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
 impl<T> DoubleEndedIterator for DequeDrain<'_, T> { fn next_back(&mut self) -> Option<T> { self.of.next_back() } }
 impl<T> ExactSizeIterator for DequeDrain<'_, T> {}

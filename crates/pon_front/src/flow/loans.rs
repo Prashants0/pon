@@ -182,7 +182,14 @@ impl Loans {
         (from, from + steps.len() as u32)
     }
     fn steps(&self, (from, to): Steps) -> &[u32] { &self.steps[from as usize..to as usize] }
-    fn overlap(&self, l: &Loan, root: u32, steps: Steps) -> bool { l.root == root && self.steps(l.steps).iter().zip(self.steps(steps)).all(|(a, b)| meet(*a, *b)) }
+    fn overlap(&self, l: &Loan, root: u32, steps: Steps) -> bool {
+        if l.root != root { return false }
+        let (held, accessed) = (self.steps(l.steps), self.steps(steps));
+        // A shallow guard loan of a reference protects the reference itself.
+        // The pattern has separate loans for the places it uses behind it.
+        if l.shallow && accessed.get(held.len()) == Some(&DEREF) { return false }
+        held.iter().zip(accessed).all(|(a, b)| meet(*a, *b))
+    }
     /// Must the access not happen while the loan is active?
     fn forbids(&self, l: &Loan, a: &Access, begun: bool) -> bool {
         if !self.overlap(l, a.root, a.steps) { return false }
@@ -215,6 +222,15 @@ impl Table {
     }
 }
 
+/// Where variables and temporary values that may use something when they go away have no value.
+struct Gone {
+    roots: Vec<u32>,
+    /// The first region of each, which it gets with a value.
+    first: Vec<u32>,
+    /// The regions for the ends of those that have none before a block, and after it.
+    before: Table, after: Table,
+}
+
 impl Flow<'_, '_, '_> {
     /// Check every use of a place against the loans that are active there.
     pub(super) fn solve_loans(&mut self) {
@@ -223,8 +239,8 @@ impl Flow<'_, '_, '_> {
         self.l.close(&mut sets);
         if self.within.is_some() { self.check_closure() } else { self.check_outer() }
         if self.l.loans.is_empty() { return }
-        if self.events.iter().any(|e| matches!(e, Event::End(..))) { self.settle_ends() }
-        let live = self.liveness();
+        let gone = self.events.iter().any(|e| matches!(e, Event::End(..))).then(|| self.settle_ends());
+        let live = self.liveness(gone.as_ref());
         // After each event, the loans that something has which is still used.
         let count = self.l.loans.len();
         let mut kept = Table::new(self.events.len() + 1, count);
@@ -237,19 +253,28 @@ impl Flow<'_, '_, '_> {
             holders.fill(0);
             alive.fill(0);
             for t in self.blocks[b].to { if t != NONE { for (a, l) in alive.iter_mut().zip(live.row(t as usize)) { *a |= l } } }
+            if let Some(g) = &gone { for (a, g) in alive.iter_mut().zip(g.after.row(b)) { *a &= !g } }
             for r in self.l.outer.iter().map(|o| o.region).chain(self.l.hidden.iter().copied()) { put(&mut alive, r, true) }
             for r in bits(&alive) { for l in bits(sets.row(r as usize)) { holders[l as usize] += 1 } }
             for (l, h) in holders.iter().enumerate() { put(&mut active, l as u32, *h > 0) }
             for e in (self.blocks[b].start..self.blocks[b].end).rev() {
                 kept.row_mut(e as usize).copy_from_slice(&active);
-                let (r, on) = match self.events[e as usize] { Event::Def(r) => (r, false), Event::Use(r, _) => (r, true), _ => continue };
-                if has(&alive, r) == on || !on && self.l.is_outer(r) { continue }
-                put(&mut alive, r, on);
-                for l in bits(sets.row(r as usize)) {
-                    let h = &mut holders[l as usize];
-                    if on { *h += 1 } else { *h -= 1 }
-                    put(&mut active, l, *h > 0);
-                }
+                let mut set = |r: u32, on: bool| {
+                    if has(&alive, r) == on || !on && self.l.is_outer(r) { return }
+                    put(&mut alive, r, on);
+                    for l in bits(sets.row(r as usize)) {
+                        let h = &mut holders[l as usize];
+                        if on { *h += 1 } else { *h -= 1 }
+                        put(&mut active, l, *h > 0);
+                    }
+                };
+                match self.events[e as usize] { Event::Def(r) => set(r, false), Event::Use(r, _) => set(r, true), _ => {} }
+                if let Some(g) = &gone { for r in self.changed(g, self.events[e as usize]) { set(*r, false) } }
+            }
+            // What has no value here is not used.
+            if let Some(g) = &gone {
+                let off: Vec<u32> = bits(&alive).filter(|r| has(g.before.row(b), *r)).collect();
+                for r in off { for l in bits(sets.row(r as usize)) { holders[l as usize] -= 1; put(&mut active, l, holders[l as usize] > 0) } }
             }
             starts.row_mut(b).copy_from_slice(&active);
         }
@@ -322,17 +347,22 @@ impl Flow<'_, '_, '_> {
         for (i, k) in kept.row(e as usize).iter().enumerate() { active[i] &= k; begun[i] &= k }
     }
 
+    /// The regions for the end of what has a value or none from this event on.
+    fn changed(&self, g: &Gone, e: Event) -> &[u32] {
+        let i = match e { Event::Def(r) => g.first.iter().position(|f| *f == r), Event::Gone(v) | Event::Come(v) => g.roots.iter().position(|o| *o == v), _ => None };
+        i.and_then(|i| self.last.iter().find(|s| s.0 == g.roots[i])).map_or(&[], |s| self.regions_of(s.1))
+    }
     /// Make a use of each `End` at which the variable may still have its value.
-    fn settle_ends(&mut self) {
+    fn settle_ends(&mut self) -> Gone {
         let roots: Vec<u32> = self.events.iter().filter_map(|e| if let Event::End(_, v) = e { Some(*v) } else { None }).fold(vec![], |mut all, v| { if !all.contains(&v) { all.push(v) } all });
-        let first: Vec<u32> = roots.iter().map(|v| self.regions_of(self.held[*v as usize])[0]).collect();
+        let first: Vec<u32> = roots.iter().map(|v| self.held.get(*v as usize).map_or(NONE, |h| self.regions_of(*h)[0])).collect();
         let step = |e: Event, s: &mut [u64]| {
-            let (i, on) = match e { Event::Def(r) => (first.iter().position(|f| *f == r), true), Event::Gone(v) => (roots.iter().position(|o| *o == v), false), _ => return };
+            let (i, on) = match e { Event::Def(r) => (first.iter().position(|f| *f == r), true), Event::Gone(v) | Event::Come(v) => (roots.iter().position(|o| *o == v), matches!(e, Event::Come(_))), _ => return };
             if let Some(i) = i { put(s, i as u32, on) }
         };
         let mut has_value = Table::new(self.blocks.len(), roots.len());
         // Parameters have one from the start.
-        for (i, f) in first.iter().enumerate() { if self.l.is_outer(*f) { put(has_value.row_mut(0), i as u32, true) } }
+        for (i, f) in first.iter().enumerate() { if *f != NONE && self.l.is_outer(*f) { put(has_value.row_mut(0), i as u32, true) } }
         let (mut change, mut s) = (true, vec![0u64; has_value.words]);
         while change {
             change = false;
@@ -343,28 +373,36 @@ impl Flow<'_, '_, '_> {
                 for t in b.to { if t != NONE { change |= has_value.join(t as usize, &s) } }
             }
         }
+        let [mut before, mut after] = [0; 2].map(|_| Table::new(self.blocks.len(), self.l.marks.len()));
+        let ends: Vec<(u32, Vec<u32>)> = roots.iter().enumerate().filter_map(|(i, v)| Some((i as u32, self.regions_of(self.last.iter().find(|s| s.0 == *v)?.1).to_vec()))).collect();
+        let none = |s: &[u64], row: &mut [u64]| for (i, all) in &ends { if !has(s, *i) { for r in all { put(row, *r, true) } } };
         for i in 0..self.order.len() {
             let b = self.order[i] as usize;
             s.copy_from_slice(has_value.row(b));
+            none(&s, before.row_mut(b));
             for e in self.blocks[b].start..self.blocks[b].end {
                 let e = e as usize;
                 if let Event::End(r, v) = self.events[e] {
-                    let d = &self.c.decls[v as usize];
+                    let at = self.c.decls.get(v as usize).map(|d| (d.start, d.end)).or_else(|| self.late.iter().find(|t| t.0 == v).map(|t| t.2)).unwrap_or_default();
                     let still = roots.iter().position(|o| *o == v).is_some_and(|i| has(&s, i as u32));
-                    self.events[e] = if still { Event::Use(r, (d.start, d.end)) } else { Event::Gone(v) };
+                    self.events[e] = if still { Event::Use(r, at) } else { Event::Gone(v) };
                 } else { step(self.events[e], &mut s) }
             }
+            none(&s, after.row_mut(b));
         }
+        Gone { roots, first, before, after }
     }
     /// For each block, the regions that may be used from its start on.
-    fn liveness(&self) -> Table {
+    fn liveness(&self, gone: Option<&Gone>) -> Table {
         let regions = self.l.marks.len();
         let (mut live, mut defs) = (Table::new(self.blocks.len(), regions), Table::new(self.blocks.len(), regions));
         for &b in &self.order {
             for e in self.blocks[b as usize].start..self.blocks[b as usize].end {
+                if let Some(g) = gone { for r in self.changed(g, self.events[e as usize]) { put(defs.row_mut(b as usize), *r, true) } }
                 let (r, on) = match self.events[e as usize] { Event::Def(r) => (r, false), Event::Use(r, _) => (r, true), _ => continue };
                 if !on { put(defs.row_mut(b as usize), r, true) } else if !has(defs.row(b as usize), r) { put(live.row_mut(b as usize), r, true) }
             }
+            if let Some(g) = gone { let b = b as usize; for w in 0..live.words { defs.row_mut(b)[w] |= g.before.row(b)[w] & !live.row(b)[w] } }
         }
         let mut change = true;
         while change {
@@ -373,7 +411,7 @@ impl Flow<'_, '_, '_> {
                 for t in self.blocks[b as usize].to {
                     if t == NONE { continue }
                     for w in 0..live.words {
-                        let new = live.rows[t as usize * live.words + w] & !defs.rows[b as usize * live.words + w];
+                        let new = live.rows[t as usize * live.words + w] & !defs.rows[b as usize * live.words + w] & !gone.map_or(0, |g| g.after.rows[b as usize * live.words + w]);
                         let old = &mut live.rows[b as usize * live.words + w];
                         change |= new & !*old != 0;
                         *old |= new;

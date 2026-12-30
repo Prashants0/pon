@@ -37,10 +37,10 @@ ok | macro_rules! l { ($l:lifetime, $x:expr) => { $l: loop { loop { if $x { brea
 ok | macro_rules! k { ($n:ident = $e:expr) => { impl S { const $n: i32 = $e; } } } struct S; k!(A = 3); k!(B = S::A * 2); fn main() { println!("{} {}", S::A, S::B); }
 ok | macro_rules! k { ($e:expr) => { [$e; 1] } } fn main() { let s = String::from("a"); println!("{:?}", k!(s)); }
 ok | macro_rules! k { ($n:ident) => { fn $n() -> i32 { fn inner() -> i32 { 3 } inner() } } } k!(a); fn main() { println!("{}", a()); }
-rust unsupported | fn main() { macro_rules! k { ($n:ident) => { fn $n() -> i32 { 3 } } } k!(a); println!("{}", a()); }
+ok | fn main() { macro_rules! k { ($n:ident) => { fn $n() -> i32 { 3 } } } k!(a); println!("{}", a()); }
 ok | mod m { macro_rules! k { ($n:ident) => { pub fn $n() -> i32 { 3 } } } k!(a); k!(b); } fn main() { println!("{}", m::a() + m::b()); }
 ok | #[macro_use] mod m { macro_rules! k { () => { 3 } } } fn main() { println!("{}", k!()); }
-rust unsupported | mod m { macro_rules! k { () => { 3 } } pub(crate) use k; } fn main() { println!("{}", m::k!()); }
+ok | mod m { macro_rules! k { () => { 3 } } pub(crate) use k; } fn main() { println!("{}", m::k!()); }
 ok | macro_rules! k { ($s:ident . $f:ident) => { $s.$f } } mod m { pub struct S { pub a: i32 } } fn main() { let s = m::S { a: 3 }; println!("{}", k!(s.a)); }
 ok | macro_rules! k { ($p:path) => { $p(3) } } mod m { pub fn f(x: i32) -> i32 { x } } fn main() { println!("{}", k!(m::f)); }
 ok | macro_rules! k { ($v:vis fn $n:ident) => { $v fn $n() -> i32 { 3 } } } mod m { k!(pub fn a); k!(fn b); pub fn c() -> i32 { b() } } fn main() { println!("{}", m::a() + m::c()); }

@@ -1,13 +1,17 @@
 //! Runs a program straight from memory in a forked child.
-use crate::layout::{Layout, PAGE};
-use pon_ir::{HEAP_SIZE, Import, Program};
+use crate::layout::Layout;
+use pon_ir::{HEAP_SIZE, Import, Platform, Program};
 use std::ffi::{c_char, c_int, c_uint, c_void, CString};
-use std::io::Error;
+use std::io::{Error, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::net::UnixStream;
 use std::mem::size_of;
 use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
+
+const PAGE: usize = Platform::host().page_size();
 
 #[repr(C)]
 struct IoVec { base: *mut c_void, len: usize }
@@ -63,6 +67,7 @@ unsafe extern "C" {
     fn posix_spawn_file_actions_init(fa: *mut *mut c_void) -> c_int;
     fn posix_spawn_file_actions_destroy(fa: *mut *mut c_void) -> c_int;
     fn posix_spawn_file_actions_adddup2(fa: *mut *mut c_void, fd: c_int, newfd: c_int) -> c_int;
+    fn posix_spawn_file_actions_addfchdir_np(fa: *mut *mut c_void, fd: c_int) -> c_int;
     fn posix_spawn_file_actions_addinherit_np(fa: *mut *mut c_void, fd: c_int) -> c_int;
     fn posix_spawnattr_init(attr: *mut *mut c_void) -> c_int;
     fn posix_spawnattr_destroy(attr: *mut *mut c_void) -> c_int;
@@ -111,6 +116,7 @@ pub struct Image {
     len: usize,
     start: usize,
     process: Vec<u8>,
+    fresh: Option<Vec<u8>>,
 }
 
 // SAFETY: the memory is private to the Image and never written after `load`.
@@ -154,10 +160,10 @@ fn imports() -> Result<[u64; Import::ALL.len()], String> {
     let find = || {
         let mut out = [0; Import::ALL.len()];
         for (slot, i) in out.iter_mut().zip(Import::ALL) {
-            let sym = i.symbol_for(pon_ir::Platform::host());
+            let sym = i.symbol_for(Platform::host());
             if sym.is_empty() { continue; }
             // dlsym wants the C name, without Mach-O's leading underscore.
-            let raw = if pon_ir::Platform::host().os() == pon_ir::Os::MacOs { &sym[1..] } else { sym };
+            let raw = if Platform::host().os() == pon_ir::Os::MacOs { &sym[1..] } else { sym };
             let name = CString::new(raw).unwrap();
             // SAFETY: `name` is a C string.
             *slot = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) } as u64;
@@ -175,21 +181,25 @@ impl Image {
     /// process may, but one signed with the hardened runtime may not, unless it
     /// has the entitlement com.apple.security.cs.allow-unsigned-executable-memory.
     pub fn load(p: &Program) -> Result<Image, String> {
-        let l = Layout::new(p, 0)?;
+        let l = Layout::new_for(p, 0, Platform::host())?;
         let imports = imports()?;
-        Self::map(l.start, l.got, l.writable, l.total, l.heap, l.links(), |buf| {
+        let mut image = Self::map(l.start, l.got, l.writable, l.total, l.heap, l.links(), |buf| {
             l.emit(buf)?;
             for (slot, i) in buf[l.got..l.tables()].chunks_exact_mut(8).zip(&l.imports) {
                 slot.copy_from_slice(&imports[i.index()].to_le_bytes());
             }
             Ok(())
-        })
+        })?;
+        if l.imports.contains(&Import::C(pon_ir::CFn::Getaddrinfo)) {
+            image.fresh = Some(Self::pack(p)?);
+        }
+        Ok(image)
     }
 
     /// As for standby, send offsets, then fix them up after mapping. The client
     /// resolves its own imports, so no daemon addresses cross the socket.
     pub fn pack(p: &Program) -> Result<Vec<u8>, String> {
-        let l = Layout::new(p, 0)?;
+        let l = Layout::new_for(p, 0, Platform::host())?;
         let mut buf = vec![0; l.total];
         l.emit(&mut buf)?;
         for (slot, i) in buf[l.got..l.tables()].chunks_exact_mut(8).zip(&l.imports) {
@@ -200,7 +210,9 @@ impl Image {
         Ok(buf)
     }
 
-    pub fn unpack(data: &[u8]) -> Result<Image, String> {
+    pub fn unpack(data: &[u8]) -> Result<Image, String> { Self::unpack_for(data, true) }
+
+    fn unpack_for(data: &[u8], launching: bool) -> Result<Image, String> {
         let bad = "invalid program image";
         let (bytes, trailer) = data.split_last_chunk::<48>().ok_or(bad)?;
         let [start, got, tables, writable, total, heap] = std::array::from_fn(|i| {
@@ -211,14 +223,18 @@ impl Image {
             || (heap != 0 && heap != HEAP_SIZE) { return Err(bad.into()); }
         let imports = imports()?;
         let links = bytes[total..].chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
-        Self::map(start, got, writable, total, heap, links, |buf| {
+        let mut resolver = false;
+        let mut image = Self::map(start, got, writable, total, heap, links, |buf| {
             buf[..total].copy_from_slice(&bytes[..total]);
             for slot in buf[got..tables].chunks_exact_mut(8) {
                 let index = usize::from_le_bytes((&*slot).try_into().unwrap());
+                resolver |= index == Import::C(pon_ir::CFn::Getaddrinfo).index();
                 slot.copy_from_slice(&imports.get(index).ok_or(bad)?.to_le_bytes());
             }
             Ok(())
-        })
+        })?;
+        if launching && resolver { image.fresh = Some(data.to_vec()); }
+        Ok(image)
     }
 
     fn map(start: usize, got: usize, writable: usize, total: usize, heap: usize, links: impl IntoIterator<Item=u32>,
@@ -229,7 +245,7 @@ impl Image {
         if base as isize == -1 {
             return Err(os_error("mmap"));
         }
-        let image = Image { base, len, start, process: vec![] }; // from here on, Drop unmaps
+        let image = Image { base, len, start, process: vec![], fresh: None }; // from here on, Drop unmaps
         // SAFETY: the mapping is writable, zeroed, `len` bytes long, and ours alone.
         let buf = unsafe { std::slice::from_raw_parts_mut(base as *mut u8, len) };
         emit(buf)?;
@@ -269,12 +285,12 @@ impl Image {
     pub fn spawn_at(&self, io: Stdio, cwd_fd: RawFd) -> Result<i32, String> { self.spawn_with_dir(io, None, &dir_of(cwd_fd)?, false) }
 
     /// Like both, in the current directory without `cwd_fd`. The child also has `report`, as `REPORT_FD`.
-    pub fn spawn_reporting(&self, io: Stdio, report: RawFd, cwd_fd: Option<RawFd>) -> Result<i32, String> {
+    pub fn spawn_reporting(&self, io: Stdio, report: RawFd, cwd_fd: Option<RawFd>, backstop: u32) -> Result<i32, String> {
         let dir = cwd_fd.map_or_else(|| dir_at(".".as_ref()), dir_of)?;
-        self.spawn_with_dir(io, Some(report), &dir, false)
+        self.spawn_with_dir(io, Some((report, backstop)), &dir, false)
     }
 
-    fn spawn_with_dir(&self, io: Stdio, report: Option<RawFd>, dir: &Fd, keep_inherited: bool) -> Result<i32, String> {
+    fn spawn_with_dir(&self, io: Stdio, report: Option<(RawFd, u32)>, dir: &Fd, keep_inherited: bool) -> Result<i32, String> {
         // Everything that can fail is done before the fork, where it can be reported.
         let copy = |fd: RawFd, name: &str| {
             // SAFETY: each successful duplication has its own owner, even for shared stdio.
@@ -282,7 +298,13 @@ impl Image {
                 .ok_or_else(|| os_error(&format!("cannot use descriptor {fd} as {name}")))
         };
         let mut fds = vec![copy(io.stdin, "stdin")?, copy(io.stdout, "stdout")?, copy(io.stderr, "stderr")?];
-        if let Some(fd) = report { fds.push(copy(fd, "report")?) }
+        if let Some((fd, _)) = report { fds.push(copy(fd, "report")?) }
+
+        // Darwin's resolver can initialize Objective-C classes. A program that
+        // uses it needs a fresh process even after the compiler's workers end.
+        if let Some(data) = &self.fresh {
+            return self.spawn_fresh(data, &fds, dir, keep_inherited, report.map_or(0, |(_, secs)| secs));
+        }
 
         // SAFETY: with no other thread running, the child is a full copy of
         // this process and may use all of libc. `start` is inside the
@@ -300,6 +322,77 @@ impl Image {
             let result = if pid < 0 { Err(os_error("fork")) } else { Ok(pid) };
             sigprocmask(SIG_SETMASK, &old_mask, std::ptr::null_mut());
             result
+        }
+    }
+
+    fn spawn_fresh(&self, data: &[u8], fds: &[Fd], dir: &Fd, keep: bool, backstop: u32) -> Result<i32, String> {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe = CString::new(exe.as_os_str().as_bytes()).map_err(|_| "invalid executable name")?;
+        let (mut tx, rx) = UnixStream::pair().map_err(|e| e.to_string())?;
+        // Reserve an unused descriptor above stdio and the test report pipe.
+        // SAFETY: fcntl duplicates an open descriptor and Fd owns the copy.
+        let channel = Fd::new(unsafe { fcntl(rx.as_raw_fd(), F_DUPFD_CLOEXEC, FREE_FD) })
+            .ok_or_else(|| os_error("cannot duplicate runner socket"))?;
+        let arg = CString::new(channel.0.to_string()).unwrap();
+        // posix_spawn does not run the pthread_atfork callback that arms the test timeout.
+        let secs = CString::new(backstop.to_string()).unwrap();
+        let argv = [exe.as_ptr().cast_mut(), c"__image".as_ptr().cast_mut(), arg.as_ptr().cast_mut(), secs.as_ptr().cast_mut(), null_mut()];
+        let (mut fa, mut attr, mut pid) = (null_mut(), null_mut(), 0);
+        // SAFETY: spawn borrows the descriptors, environment and terminated
+        // strings until it returns. Destroy only initialized spawn objects.
+        let rc = unsafe {
+            let mut rc = posix_spawn_file_actions_init(&mut fa);
+            if rc == 0 {
+                rc = posix_spawn_file_actions_addfchdir_np(&mut fa, dir.0);
+                if rc == 0 { rc = posix_spawn_file_actions_adddup2(&mut fa, rx.as_raw_fd(), channel.0); }
+                for (to, fd) in fds.iter().enumerate() {
+                    if rc == 0 { rc = posix_spawn_file_actions_adddup2(&mut fa, fd.0, to as c_int); }
+                }
+                if rc == 0 {
+                    rc = posix_spawnattr_init(&mut attr);
+                    if rc == 0 {
+                        let flags = if keep { 0 } else { POSIX_SPAWN_CLOEXEC_DEFAULT };
+                        rc = posix_spawnattr_setflags(&mut attr, flags | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+                        if rc == 0 { rc = posix_spawnattr_setsigdefault(&mut attr, &!0u32); }
+                        if rc == 0 { rc = posix_spawnattr_setsigmask(&mut attr, &0); }
+                        if rc == 0 { rc = posix_spawn(&mut pid, exe.as_ptr(), &fa, &attr, argv.as_ptr(), *_NSGetEnviron()); }
+                        posix_spawnattr_destroy(&mut attr);
+                    }
+                }
+                posix_spawn_file_actions_destroy(&mut fa);
+            }
+            rc
+        };
+        if rc != 0 { return Err(format!("posix_spawn: {}", Error::from_raw_os_error(rc))); }
+        drop(channel);
+        drop(rx);
+        let send = tx.write_all(&data.len().to_le_bytes()).and_then(|_| tx.write_all(data)).and_then(|_| tx.write_all(&self.process));
+        drop(tx);
+        if let Err(e) = send {
+            let _ = wait(pid);
+            return Err(e.to_string());
+        }
+        Ok(pid)
+    }
+
+    /// Entry point for a fresh Darwin runner. The private socket carries the
+    /// same relocatable image used by the daemon's client-side launch path.
+    pub fn run_fresh(fd: RawFd) -> ! {
+        // SAFETY: the launcher reserves this descriptor for the runner.
+        if fd < FREE_FD || unsafe { fcntl(fd, F_GETFD, 0) } < 0 { std::process::exit(126); }
+        let mut channel = unsafe { UnixStream::from_raw_fd(fd) };
+        let mut payload = Vec::new();
+        if channel.read_to_end(&mut payload).is_err() { std::process::exit(126); }
+        drop(channel);
+        let Some((size, bytes)) = payload.split_first_chunk::<8>() else { std::process::exit(126) };
+        let Some((packed, process)) = bytes.split_at_checked(usize::from_le_bytes(*size)) else { std::process::exit(126) };
+        let Ok(image) = Self::unpack_for(packed, false) else { std::process::exit(126) };
+        // SAFETY: the mapped program has the same entry ABI as run_child.
+        unsafe {
+            for sig in 1..32 { signal(sig, 0); }
+            install_process(process);
+            let start: extern "C" fn() -> c_int = std::mem::transmute(image.base.byte_add(image.start));
+            exit(start())
         }
     }
 
@@ -478,7 +571,7 @@ impl Standby {
         mut self, pool: &mut StandbyPool, p: &Program, io: Stdio, cwd_fd: RawFd, process: &[u8],
     ) -> Result<(i32, std::time::Duration), String> {
         let t = std::time::Instant::now();
-        let l = Layout::new(p, 0)?;
+        let l = Layout::new_for(p, 0, Platform::host())?;
         // After the program, the other process finds where addresses stand that it must fill in.
         let links = l.links();
         let payload = l.total + links.len() * 4;
