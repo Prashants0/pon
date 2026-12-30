@@ -7,6 +7,7 @@ use common::*;
 // Not a counted array, so that two branches can add tables without a conflict.
 const FILES: &[(&str, &str)] = &[
     ("own_first", include_str!("features/own_first.txt")),
+    ("hashers", include_str!("features/hashers.txt")),
     // Not in the folder: `changed.rs` makes its programs from what is there, and with these it comes to an old fault of macros,
     // which the work on macros repairs.
     ("watched", include_str!("watched.txt")),
@@ -88,6 +89,8 @@ const FILES: &[(&str, &str)] = &[
     ("keeps", include_str!("features/keeps.txt")),
     ("changed2", include_str!("features/changed2.txt")),
     ("late", include_str!("features/late.txt")),
+    ("left_early", include_str!("features/left_early.txt")),
+    ("never_ends", include_str!("features/never_ends.txt")),
     ("trait_lives", include_str!("features/trait_lives.txt")),
     ("dyn_lives", include_str!("features/dyn_lives.txt")),
     ("names", include_str!("features/names.txt")),
@@ -152,7 +155,18 @@ const FILES: &[(&str, &str)] = &[
     ("changed_programs", include_str!("features/changed_programs.txt")),
     ("sizes_in_headers", include_str!("features/sizes_in_headers.txt")),
     ("kept_for_ever", include_str!("features/kept_for_ever.txt")),
+    ("items_in_functions", include_str!("features/items_in_functions.txt")),
+    ("always_fails", include_str!("features/always_fails.txt")),
+    ("always_allowed", include_str!("features/always_allowed.txt")),
+    ("lent_for_ever", include_str!("features/lent_for_ever.txt")),
+    ("names_in_blocks", include_str!("features/names_in_blocks.txt")),
+    ("known_variables", include_str!("features/known_variables.txt")),
+    ("known_operations", include_str!("features/known_operations.txt")),
     ("functions_in_arms", include_str!("features/functions_in_arms.txt")),
+    ("macros_in_blocks", include_str!("features/macros_in_blocks.txt")),
+    ("always_fails_parts", include_str!("features/always_fails_parts.txt")),
+    ("always_fails_sizes", include_str!("features/always_fails_sizes.txt")),
+    ("always_fails_layout", include_str!("features/always_fails_layout.txt")),
 ];
 
 #[test]
@@ -204,9 +218,14 @@ fn disagreements(name: &str, text: &str) -> u32 {
     if !have_rustc() { return wrong }
     let dir = temp_dir(&format!("features_{name}"));
     let mut runs = vec![];
-    for (((src, want), ours), theirs) in srcs.iter().zip(&wants).zip(ours).zip(rustc_rejects(&srcs, &dir)) {
-        let fine = *want == "ok" || want.starts_with("rust ");
-        // Some errors only come when rustc makes the functions.
+    let fine = |want: &str| want == "ok" || want.starts_with("rust ");
+    // Some errors only come when rustc makes the functions.
+    let mut early = rustc_rejects(&srcs, &dir);
+    let left: Vec<usize> = (0..srcs.len()).filter(|&i| early[i].is_none() && !fine(wants[i])).collect();
+    let late = rustc_rejects_late(&left.iter().map(|&i| srcs[i].clone()).collect::<Vec<_>>(), &dir);
+    for (i, e) in left.into_iter().zip(late) { early[i] = e }
+    for (((src, want), ours), theirs) in srcs.iter().zip(&wants).zip(ours).zip(early) {
+        let fine = fine(want);
         if fine != (theirs.is_none() && (fine || rustc_builds(src, &dir))) { eprintln!("we say {want}, rustc says {theirs:?}: {src:?}"); wrong += 1 }
         if let (Ok(p), None) = (ours, theirs) { runs.push((src.clone(), run(&p, "main", 50_000_000))) }
     }

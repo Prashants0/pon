@@ -240,22 +240,7 @@ fn os_lossy(bytes: &[u8]) -> Cow<'_, str> { String::from_utf8_lossy(bytes) }
 fn os_push(to: &mut Vec<u8>, more: &[u8]) { to.extend_from_slice(more); }
 impl Debug for OsString {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        f.write_str("\"")?;
-        let mut i = 0;
-        while i < self.bytes.len() {
-            let bytes = &self.bytes[i..];
-            let n = match from_utf8(bytes) { Ok(_) => bytes.len(), Err(e) => e.valid_up_to() };
-            if n != 0 {
-                let s = format!("{:?}", from_utf8(&bytes[..n]).unwrap());
-                f.write_str(&s[1..s.len() - 1])?;
-                i += n;
-            }
-            if i < self.bytes.len() {
-                write!(f, "\\x{:02X}", self.bytes[i])?;
-                i += 1;
-            }
-        }
-        f.write_str("\"")
+        Debug::fmt(&TextBytes(&self.bytes), f)
     }
 }
 

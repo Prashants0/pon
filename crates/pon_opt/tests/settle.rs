@@ -210,3 +210,38 @@ fn results_are_the_same() {
     eprintln!("{fewer} of {slots} slots went away");
     assert!(fewer * 10 > slots);
 }
+
+/// A function that calls itself could do anything with addresses, but not with that of its result.
+#[test]
+fn a_result_of_the_function_itself() {
+    let mut f = Fun::new(0, &[Ty::Usize, U], U);
+    f.f.promises.push(Promise { param: 0, size: CELLS as u32 * 8, unique: true, out: true });
+    let s = f.slot(CELLS as u32 * 8, 8);
+    let (x, zero) = (f.arg(1), f.c(U, 0));
+    let c = f.cmp(CmpOp::Eq, U, x, zero);
+    f.branch(0, c, 1, 2);
+    let at = f.arg(0);
+    for c in 0..CELLS { let v = f.c(U, 7 + c as u64); f.store(U, at, c as i32 * 8, v) }
+    let v = f.c(U, 5);
+    f.end(0, Term::Return(Some(v)));
+    let (at, x, one) = (f.at(s), f.arg(1), f.c(U, 1));
+    let x = f.bin(BinOp::Sub, U, x, one);
+    let v = f.call(0, &[at, x], U);
+    let (first, x) = (f.load(U, at, 0), f.arg(1));
+    let more = f.bin(BinOp::Add, U, first, x);
+    f.store(U, at, 0, more);
+    let out = f.arg(0);
+    f.copy(out, at, CELLS as u32 * 8);
+    let f = f.ret(Some(v));
+    let mut g = Fun::new(1, &[U], U);
+    let (s, x) = (g.slot(CELLS as u32 * 8, 8), g.arg(0));
+    let at = g.at(s);
+    let mut sum = g.call(0, &[at, x], U);
+    for c in 0..CELLS { let v = g.load(U, at, c as i32 * 8); sum = g.bin(BinOp::Xor, U, sum, v) }
+    let fns = [f, g.ret(Some(sum))];
+    let args: Vec<Vec<u64>> = (0..5).map(|x| vec![x]).collect();
+    let o = Options { overflow_checks: false, passes: !0 };
+    compare(&fns, fns[1].sym, &args, o, 20_000).unwrap();
+    let f = optimize(&fns[0], &|s| fns.iter().find(|f| f.sym == s), o).func;
+    assert!(!f.blocks.iter().flat_map(|b| &b.nodes).any(|&v| matches!(f.node(v).op, Op::Copy { .. } | Op::SlotAddr(_))), "{}", pon_opt::print(&f));
+}

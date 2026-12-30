@@ -28,7 +28,7 @@ type-mismatch | struct S<T>(T); impl<T> S<T> { const N: i32 = 'a'; }
 not-constant | struct S<T>(T); impl<T> S<T> { const N: i32 = f(); } fn f() -> i32 { 1 }
 unknown-function | struct S<T>(T); impl<T> S<T> { const N: i32 = g(); }
 not-constant | struct S<T>(T); impl<T> S<T> { const N: String = String::from("a"); }
-unsupported | struct S<T>(T); impl<T> S<T> { const N: i32 = -&1; }
+not-constant | struct S<T>(T); impl<T> S<T> { const N: i32 = -&1; }
 not-constant | struct S<T>(T); impl<T> S<T> { const N: bool = "a" == "b"; }
 unsupported | struct S<T>(T); impl<T> S<T> { const N: i32 = { let mut x = 1; x += &1; x }; }
 missing-mut | struct S<T>(T); impl<T> S<T> { const N: i32 = { let x = 1; x = 2; x }; }
@@ -38,7 +38,7 @@ ok | struct S<T>(T); impl<T> S<T> { const N: &'static i32 = &g(); } const fn g()
 ok | struct S<T>(T); impl<T> S<T> { const N: &'static i32 = id(&g()); } const fn g() -> i32 { 1 } const fn id(x: &i32) -> &i32 { x }
 wrong-argument-count | struct S<T>(T); impl<T: Clone> S<T> { const N: T = T::clone(); }
 not-constant | struct S<T>(T); impl<T: Default> S<T> { const N: T = T::default(); }
-constant-overflow | struct S<T>(T); impl<T> S<T> { const N: i32 = 1 / 0; } fn main() { println!("{}", S::<i32>::N); }
+always-fails | struct S<T>(T); impl<T> S<T> { const N: i32 = 1 / 0; } fn main() { println!("{}", S::<i32>::N); }
 literal-out-of-range | struct S<T>(T); impl<T> S<T> { const N: u8 = 300; }
 not-constant | trait Tr { const X: i32 = &1 + 1; }
 not-constant | trait Tr { const X: i32 = &1 + 1; } impl Tr for i32 {}

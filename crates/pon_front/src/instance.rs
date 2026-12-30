@@ -6,7 +6,7 @@ use crate::run::{Machine, Stop};
 use crate::{Body, FnSig, Helper, Known, Item, Lowered, Sig, Sigs, Type, scan};
 use crate::written::{ANON, FIRST, LINK, Lt, deeper};
 use pon_ir::{Platform, SymId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, MutexGuard, OnceLock, atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed}};
 
 /// Numbers from here on belong to the items of `std.pon`, and those from `MADE` on to functions
@@ -52,44 +52,38 @@ pub struct Closure {
 pub enum Calls { Shared, Changing, Once }
 
 #[derive(Default)]
-pub struct Table { list: Vec<Arc<Made>>, levels: Vec<[u32; 2]>, numbers: HashMap<Arc<Made>, u32>, code: HashMap<u32, Lowered>, plans: HashMap<SymId, Arc<Plan>>, hidden: HashMap<SymId, Arc<Vec<Type>>>, fits: HashMap<SymId, bool>, values: HashMap<SymId, Arc<Worth>>, cells: HashMap<SymId, bool>, lost: Option<String>, left: HashMap<SymId, (u32, u32)> }
+pub struct Table { list: Vec<Arc<Made>>, levels: Vec<[u32; 2]>, numbers: HashMap<Arc<Made>, u32>, code: HashMap<u32, Lowered>, plans: HashMap<SymId, Arc<Plan>>, hidden: HashMap<SymId, Arc<Vec<Type>>>, fits: HashMap<SymId, bool>, values: HashMap<SymId, Arc<Worth>>, cells: HashMap<SymId, bool>, /** Constants that `beyond` found no value for. */ hopeless: HashSet<SymId>, lost: Option<String>, left: HashMap<SymId, (u32, u32)> }
 /// The value of a constant that had to be run for, and what that depends on.
-/// How many levels of declarations and of other values it is built from says whether it can be used where that is one of many.
-pub struct Worth { pub is: Arc<Tree>, pub uses: Vec<SymId>, pub levels: u32, pub values: usize }
+pub struct Worth { pub is: Arc<Tree>, pub uses: Vec<SymId> }
 thread_local! { static FAILED: std::cell::RefCell<Vec<(SymId, bool)>> = const { std::cell::RefCell::new(vec![]) }; static BUSY: std::cell::RefCell<Vec<SymId>> = const { std::cell::RefCell::new(vec![]) }; static CYCLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Those of which `shows_cell` is asked.
     static CELLS: std::cell::RefCell<Vec<SymId>> = const { std::cell::RefCell::new(vec![]) };
-    /// The most that were busy since somebody asked.
-    static MOST_BUSY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The last copy that could not be made, and why.
     static UNMADE: std::cell::RefCell<Option<(SymId, &'static str, String)>> = const { std::cell::RefCell::new(None) };
     /// Why there is no value for one that others need, where it does not say that itself: they only see that something is wrong.
-    static WHY: std::cell::RefCell<Option<Stop>> = const { std::cell::RefCell::new(None) }; }
+    static WHY: std::cell::RefCell<Option<Stop>> = const { std::cell::RefCell::new(None) };
+    /// Is this the thread of `beyond`? The constant that it must find first is in there then, if there is one.
+    static AHEAD: std::cell::Cell<Option<Option<SymId>>> = const { std::cell::Cell::new(None) }; }
 #[cold]
 pub(crate) fn not_made(sym: SymId, why: &pon_ir::Diag) { UNMADE.set(Some((sym, why.code, why.message.clone()))) }
 pub(crate) fn why_unmade(sym: SymId) -> Option<(&'static str, String)> { UNMADE.take().filter(|u| u.0 == sym).map(|u| (u.1, u.2)) }
 /// How many values may need each other in a row.
 const MOST_VALUES: usize = 64;
+/// How much a thread of `beyond` has.
+const STACK: usize = 8 << 20;
+/// From so many on, `beyond` finds the value of a constant.
+pub(crate) const MANY_VALUES: usize = 32;
 /// Is there no room to look at one more, from inside of those that are busy? They may take three fifths of the stack that
 /// this thread has. One alone needs far less than the rest, however deep its text is nested.
-pub(crate) fn is_full() -> bool {
-    thread_local! { static LOWEST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+pub(crate) fn is_full() -> bool { has_less(4) }
+/// Are fewer tenths of the stack of this thread left?
+fn has_less(tenths: usize) -> bool {
+    thread_local! { static ALL: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) }; }
     let mark = 0u8;
     let here = &raw const mark as usize;
-    if LOWEST.get() == 0 {
-        let (low, size) = stack().unwrap_or((here.saturating_sub(1 << 20), 1 << 20));
-        LOWEST.set(low + size / 5 * 2);
-    }
-    here < LOWEST.get()
-}
-/// Do something, and say how many values it needs in a row.
-pub(crate) fn values_of<T>(f: impl FnOnce() -> T) -> (T, usize) {
-    let busy = BUSY.with_borrow(Vec::len);
-    let outer = MOST_BUSY.replace(busy);
-    let r = f();
-    let most = MOST_BUSY.get();
-    MOST_BUSY.set(most.max(outer));
-    (r, most.saturating_sub(busy))
+    if ALL.get().1 == 0 { ALL.set(stack().unwrap_or((here.saturating_sub(1 << 20), 1 << 20))) }
+    let (low, size) = ALL.get();
+    here < low + size / 10 * tenths
 }
 /// Where the stack of this thread ends, and its size.
 #[cfg(target_os = "macos")]
@@ -132,7 +126,7 @@ fn stack() -> Option<(usize, usize)> {
 pub(crate) fn was_cycle() -> bool { CYCLE.get() }
 
 impl Table {
-    fn forget(&mut self) { self.plans.clear(); self.hidden.clear(); self.fits.clear(); self.values.clear(); self.cells.clear(); self.lost = None }
+    fn forget(&mut self) { self.plans.clear(); self.hidden.clear(); self.fits.clear(); self.values.clear(); self.cells.clear(); self.hopeless.clear(); self.lost = None }
     /// How many types stand in each other in those that this is made for, and how many closures. In a closure stand those
     /// that it keeps and those of the function around it.
     fn levels_of(&self, m: &Made) -> [u32; 2] {
@@ -211,14 +205,18 @@ impl Sigs {
     pub(crate) fn worth(&self, of: SymId, find: impl FnOnce(&mut Machine) -> Result<Arc<Tree>, Stop>) -> Result<Arc<Worth>, Stop> {
         if BUSY.with_borrow(Vec::is_empty) { WHY.take(); }
         let stop = |why: Stop| { WHY.set(Some(why.clone())); Err(why) };
-        let too_many = || Stop::Cannot("it is built from too many levels of other declarations".into());
-        if let Some(w) = self.known_worth(of) { return if self.has_room_for(&w) { Ok(w) } else { stop(too_many()) } }
+        if let Some(w) = self.known_worth(of) { return Ok(w) }
         if of != NOBODY && BUSY.with_borrow(|b| b.contains(&of)) { return stop(Stop::Cycle) }
-        if is_full() || BUSY.with_borrow(|b| b.len() >= MOST_VALUES) { return stop(too_many()) }
+        if of != NOBODY && (has_less(7) || BUSY.with_borrow(|b| b.len() >= MANY_VALUES)) {
+            match self.beyond(of) { Some(true) => if let Some(w) = self.known_worth(of) { return Ok(w) }, Some(false) => {} None => return Err(Stop::Blocked) }
+        }
+        if is_full() || BUSY.with_borrow(|b| b.len() >= MOST_VALUES) { return stop(Stop::Cannot("it is built from too many levels of other declarations".into())) }
         BUSY.with_borrow_mut(|b| b.push(of));
         let mut m = Machine::new(self);
-        let (mut is, values) = values_of(|| find(&mut m));
+        let (mut is, missed) = crate::types::missed_in(|| find(&mut m));
         BUSY.with_borrow_mut(|b| b.pop());
+        // What was missed is asked again, and then says itself what is wrong.
+        if missed && is.is_err() { WHY.take(); return Err(Stop::Blocked) }
         match &is {
             Err(Stop::Blocked) => if let Some(why) = WHY.with_borrow(Clone::clone) { is = Err(why) },
             // Nobody else looks at it with these types.
@@ -227,15 +225,41 @@ impl Sigs {
         }
         m.uses.sort_unstable_by_key(|s| s.0);
         m.uses.dedup();
-        let w = Arc::new(Worth { is: is?, uses: m.uses, levels: 0, values: values + 1 });
-        if of != NOBODY { self.table().values.insert(of, w.clone()); }
+        let w = Arc::new(Worth { is: is?, uses: m.uses });
+        if of != NOBODY && !missed { self.table().values.insert(of, w.clone()); }
         Ok(w)
     }
-    /// Would it have been found here too, if nobody had looked before?
-    pub(crate) fn has_room_for(&self, w: &Worth) -> bool {
-        let all = BUSY.with_borrow(Vec::len) + w.values;
-        MOST_BUSY.set(MOST_BUSY.get().max(all));
-        all <= MOST_VALUES
+    /// Many constants already wait for the value of this one, so find it on a stack of its own, and keep it. For those that
+    /// it needs in turn, there is no other stack: the first of them that is as far away is found before this one. So there
+    /// may be any number of them in a row, in whatever order they stand. False if there is no value, or a loop. None if it
+    /// has to wait, so that everything around it must end without one.
+    #[cold]
+    pub(crate) fn beyond(&self, of: SymId) -> Option<bool> {
+        if self.known_worth(of).is_some() { return Some(true) }
+        if self.table().hopeless.contains(&of) { return Some(false) }
+        if let Some(first) = AHEAD.get() { AHEAD.set(Some(first.or(Some(of)))); return None }
+        let all = || {
+            let mut todo = vec![of];
+            while let Some(&sym) = todo.last() {
+                let (of, args) = match self.made_from(sym).as_deref() { Some(Made::Copy { of, args }) => (*of, args.clone()), _ => (sym, vec![]) };
+                // One that was missed is not kept, and not without hope either.
+                crate::types::as_needed(|| {
+                    AHEAD.set(Some(None));
+                    // What had to wait before may work now.
+                    FAILED.take();
+                    let mut tt = crate::types::Types::new(self);
+                    tt.tests = self.sees_tests(of);
+                    let env: Vec<_> = args.iter().map(|t| tt.known(t)).collect();
+                    // One of a trait or `impl` is like a function.
+                    let _ = if let Some(Sig::Const(_)) = self.signature(of) { tt.constant(of) } else { tt.value_of(of, &env) };
+                });
+                if self.known_worth(sym).is_some() { todo.pop(); continue }
+                match AHEAD.get().flatten() { Some(next) if !todo.contains(&next) => todo.push(next), _ => break }
+            }
+            self.table().hopeless.extend(&todo);
+            todo.is_empty()
+        };
+        Some(std::thread::scope(|s| std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, all).is_ok_and(|t| t.join().unwrap_or(false))))
     }
     pub(crate) fn keep_worth(&self, of: SymId, worth: Worth) { self.table().values.insert(of, Arc::new(worth)); }
     pub(crate) fn known_worth(&self, of: SymId) -> Option<Arc<Worth>> { self.table().values.get(&of).cloned() }
@@ -298,7 +322,8 @@ impl Sigs {
     }
     #[cfg(test)]
     pub(crate) fn template_live(&self, of: SymId) -> Option<Result<Plan, Vec<pon_ir::Diag>>> { self.template(of) }
-    pub(crate) fn template_sig(&self, of: SymId, sig: &Sig) -> Option<Result<Plan, Vec<pon_ir::Diag>>> {
+    pub(crate) fn template_sig(&self, of: SymId, sig: &Sig) -> Option<Result<Plan, Vec<pon_ir::Diag>>> { crate::types::as_needed(|| self.template_once(of, sig)) }
+    fn template_once(&self, of: SymId, sig: &Sig) -> Option<Result<Plan, Vec<pon_ir::Diag>>> {
         let Sig::Fn(FnSig { body: Some(body), .. }) = sig else { return None };
         let name = if is_std(of) { format!("::{}", self.name(of)) } else { self.name(of).to_string() };
         let (p, start, _, line) = crate::begin(&body.text, &name, sig, self);
@@ -489,16 +514,16 @@ pub(crate) fn load_net() { let _ = net_cache().get_or_init(build_net_live); }
 fn net_std() -> &'static NetStd { net_cache().get_or_init(build_net_live) }
 /// What differs between the machines in `sys_linux.pon`.
 macro_rules! linux_arch {
-    (arm64) => { "fn sys_stat_mode_off() -> usize { 16 }\nfn sys_o_dir_nofollow() -> i32 { 0x8c000 }\nfn sys_nr_newfstatat() -> i64 { 79 }\nfn sys_nr_fstat() -> i64 { 80 }\nfn sys_nr_statx() -> i64 { 291 }\npub const ENV_ARCH: &str = \"aarch64\";\n" };
-    (x64) => { "fn sys_stat_mode_off() -> usize { 24 }\nfn sys_o_dir_nofollow() -> i32 { 0xb0000 }\nfn sys_nr_newfstatat() -> i64 { 262 }\nfn sys_nr_fstat() -> i64 { 5 }\nfn sys_nr_statx() -> i64 { 332 }\npub const ENV_ARCH: &str = \"x86_64\";\n" };
+    (arm64) => { "fn sys_stat_mode_off() -> usize { 16 }\nfn sys_o_dir_nofollow() -> i32 { 0x8c000 }\nfn sys_nr_newfstatat() -> i64 { 79 }\nfn sys_nr_fstat() -> i64 { 80 }\nfn sys_nr_statx() -> i64 { 291 }\npub const ENV_ARCH: &str = \"aarch64\";\nfn hash_group() -> usize { 8 }\n" };
+    (x64) => { "fn sys_stat_mode_off() -> usize { 24 }\nfn sys_o_dir_nofollow() -> i32 { 0xb0000 }\nfn sys_nr_newfstatat() -> i64 { 262 }\nfn sys_nr_fstat() -> i64 { 5 }\nfn sys_nr_statx() -> i64 { 332 }\npub const ENV_ARCH: &str = \"x86_64\";\nfn hash_group() -> usize { 16 }\n" };
 }
 const LINUX_ARCH_ARM64: &str = linux_arch!(arm64);
 const LINUX_ARCH_X64: &str = linux_arch!(x64);
 // The two Darwin ABIs share stat and dirent layouts when the Intel
 // linker uses the INODE64 entry points. Only the architecture string differs.
 macro_rules! darwin_arch {
-    (arm64) => { "pub const ENV_ARCH: &str = \"aarch64\";\n" };
-    (x64) => { "pub const ENV_ARCH: &str = \"x86_64\";\n" };
+    (arm64) => { "pub const ENV_ARCH: &str = \"aarch64\";\nfn hash_group() -> usize { 8 }\n" };
+    (x64) => { "pub const ENV_ARCH: &str = \"x86_64\";\nfn hash_group() -> usize { 16 }\n" };
 }
 const fn darwin_files(arch: &'static str) -> [(&'static str, &'static str); 12] {
     [
@@ -898,6 +923,8 @@ pub struct Impls {
     written: HashMap<SymId, WrittenTraits>,
     pub(crate) std_written: Vec<WrittenTraits>,
     ref_written: u16,
+    /// One of them is for a `Box` or `dyn`, or only for some arguments of a type of the program. See `Types::custom_for_some`.
+    for_some: bool,
     /// Those with `fn(A)` or `dyn Fn(A)` in their header.
     pub(crate) by_call: Vec<SymId>,
 }
@@ -1138,6 +1165,8 @@ fn list_impls(sigs: &Sigs, std: bool, known: Option<&[SymId]>, tests: bool) -> I
             let Some(list) = all.of.get(&trait_sym).cloned() else { continue };
             for imp in list { record_written(sigs, false, k, trait_sym, imp, &mut all); }
         }
+        let not_drop = !Known::Drop.bit();
+        all.for_some = all.written.iter().any(|(s, w)| w.special & not_drop != 0 && !is_std(*s) || w.custom & not_drop != 0 && (is_box(*s) || matches!(sigs.signature(*s), Some(Sig::Trait(_)))));
     }
     all
 }
@@ -1186,6 +1215,10 @@ impl Sigs {
     pub(crate) fn has_ref_impl(&self, k: Known, tests: bool) -> bool {
         self.has_impls() && (self.own_impls(tests).ref_written >> k as usize & 1 != 0)
     }
+    /// Has the file something to write to, which can see the pieces in which a text comes?
+    pub(crate) fn sees_pieces(&self, tests: bool) -> bool {
+        self.has_impls() && ["FmtWrite", "IoWrite"].iter().any(|name| std_item(name).is_some_and(|(of, _)| self.own_impls(tests).heads.contains_key(&of)))
+    }
     /// Does the file implement this trait for a `dyn` that lasts for ever, as `dyn T` in an `impl` does?
     #[cold]
     pub(crate) fn only_for_ever(&self, k: Known, tests: bool) -> bool {
@@ -1198,6 +1231,82 @@ impl Sigs {
     }
     /// Which of the known traits the file itself implements for `sym`.
     pub(crate) fn written_by_program(&self, sym: SymId, tests: bool) -> u16 { if self.has_impls() { self.own_impls(tests).written.get(&sym).map_or(0, |w| w.custom) } else { 0 } }
+    /// Is one of those that the file implements of a kind that must be looked at closely wherever it is used?
+    pub(crate) fn written_for_some(&self, tests: bool) -> bool { self.has_impls() && self.own_impls(tests).for_some }
+    /// What a declared type may lead to, whatever its arguments are: `Known::bit` of each trait that some type in it has an
+    /// `impl` of, `LOUD` if it shows when one goes away, and `OPEN` if that depends on more. For types that a function did not complete.
+    #[inline(never)]
+    pub(crate) fn leads_to(&self, sym: SymId, tests: bool) -> u32 {
+        if let Some(bits) = self.all_leads().get(&(sym, tests)) { return *bits }
+        // All that are not known yet and that this one reaches, and who leads to which of them.
+        let (mut all, mut place, mut from) = (vec![(sym, 0)], HashMap::from([(sym, 0)]), vec![vec![]]);
+        let mut i = 0;
+        while let Some(&(sym, _)) = all.get(i) {
+            let written = self.written_traits_of(sym, tests).custom as u32;
+            let mut own = written;
+            if if is_std(sym) { matches!(self.name(sym), "Rc" | "Weak" | "Ref" | "RefMut" | "BufWriter") } else { written & Known::Drop.bit() as u32 != 0 } { own |= LOUD }
+            let (mut to, std) = (vec![], is_std(sym));
+            match self.signature(sym) {
+                Some(Sig::Struct(s)) => {
+                    // Where the bytes are copied nothing in it is asked. See `Types::clone_copies`.
+                    let copies = !std && s.derives & crate::CLONE_COPIES != 0;
+                    let mask = if copies { !(Known::Clone.bit() as u32) } else { u32::MAX };
+                    for f in s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)) { self.leads_in(&f.ty, std, mask, tests, &mut to, &mut own, (MOST.0, &mut { MOST.1 })) }
+                }
+                Some(Sig::Alias(a)) => self.leads_in(&a.ty, std, u32::MAX, tests, &mut to, &mut own, (MOST.0, &mut { MOST.1 })),
+                _ => own = !LOUD,
+            }
+            for (next, mask) in to {
+                if let Some(bits) = self.all_leads().get(&(next, tests)) { own |= bits & mask; continue }
+                let k = *place.entry(next).or_insert_with(|| { all.push((next, 0)); from.push(vec![]); all.len() - 1 });
+                from[k].push((i, mask));
+            }
+            all[i].1 = own;
+            i += 1;
+        }
+        let mut todo: Vec<usize> = (0..all.len()).filter(|&i| all[i].1 != 0).collect();
+        while let Some(i) = todo.pop() {
+            for &(to, mask) in &from[i] {
+                let more = all[to].1 | all[i].1 & mask;
+                if more != all[to].1 { all[to].1 = more; todo.push(to) }
+            }
+        }
+        let found = all[0].1;
+        self.all_leads().extend(all.into_iter().map(|(s, bits)| ((s, tests), bits)));
+        found
+    }
+    /// The declared types in one that is written, and which of the bits of each count.
+    fn leads_in(&self, t: &Type, std: bool, mask: u32, tests: bool, to: &mut Vec<(SymId, u32)>, own: &mut u32, (depth, left): (u32, &mut u32)) {
+        // Nobody knows what else it leads to.
+        if *left == 0 || depth == 0 { *own |= mask & !LOUD; return }
+        *left -= 1;
+        // An alias without arguments is looked at once, like a type of its own: it may be in a circle, or lead to the next one twice.
+        if let Type::Named(name) = t && let Some((sym, Sig::Alias(_))) = self.look(name, std) { to.push((sym, mask)); return }
+        let t = expand_alias(self, std, t);
+        // An alias may stand for something that is larger each time.
+        if let std::borrow::Cow::Owned(t) = &t { *left = left.saturating_sub(type_nodes(t) as u32) }
+        let t = &*t;
+        let mut inner = |t: &Type, mask: u32| self.leads_in(t, std, mask, tests, to, own, (depth - 1, left));
+        match t {
+            // A reference goes away quietly, and a copy of it is no copy of what it leads to.
+            Type::Ref(_, t) | Type::RefMut(_, t) => inner(t, mask & !(LOUD | OPEN | Known::Clone.bit() as u32)),
+            Type::Slice(t) | Type::Vec(t) | Type::Option(t) => inner(t, mask),
+            Type::Array(a) => inner(&a.0, mask),
+            Type::Tuple(parts) => for p in parts { inner(p, mask) },
+            Type::Result(both) => { inner(&both.0, mask); inner(&both.1, mask) }
+            Type::Pointer(of) => for p in of.parts() { inner(p, mask) },
+            Type::Named(_) | Type::Of(_) => {
+                let (name, args) = match t { Type::Of(o) => (&o.name, &o.args[..]), Type::Named(n) => (n, &[][..]), _ => return };
+                for a in args { inner(a, mask) }
+                match self.look(name, std) { Some((sym, Sig::Struct(_))) => to.push((sym, mask)), _ => *own |= mask & !LOUD }
+            }
+            Type::Prim(_) | Type::Param(_) | Type::String | Type::Str | Type::Fault(_) | Type::Open | Type::Number(_) => {}
+            // Whoever is behind it may show itself in its own way.
+            Type::Dyn(of) => { for p in of.0.parts() { inner(p, mask) } *own |= if of.0.is_call() { LOUD } else { !OPEN } & mask }
+            // It depends on the arguments what that is.
+            Type::Assoc(_) | Type::Opaque(_) | Type::Hidden(_) | Type::Closure(_) => *own |= mask & !LOUD,
+        }
+    }
     /// Indexed known-trait implementations targeting `sym`, merging file impls then std impls.
     pub(crate) fn written_traits_of(&self, sym: SymId, tests: bool) -> WrittenTraits {
         let own = if self.has_impls() { self.own_impls(tests).written.get(&sym).copied().unwrap_or_default() } else { WrittenTraits::default() };
@@ -1209,6 +1318,9 @@ impl Sigs {
         own.merge(more)
     }
 }
+/// See `Types::is_loud`.
+pub(crate) const LOUD: u32 = 1 << 31;
+pub(crate) const OPEN: u32 = 1 << 30;
 pub(crate) fn endless(name: &str) -> String { format!("what the result of `{name}` hides depends on itself or on too many others, so there is no such type") }
 
 #[cfg(test)]

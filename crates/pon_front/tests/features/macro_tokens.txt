@@ -87,18 +87,18 @@ unsupported | macro_rules! m { ($e:expr) => { { const M: i32 = $e; fn f(a: i32) 
 ok | use std::sync::atomic::{AtomicU32, Ordering};\Nmacro_rules! id { () => { { static N: AtomicU32 = AtomicU32::new(0); N.fetch_add(1, Ordering::SeqCst) } } }\Nfn a() -> u32 { id!() }\Nfn b() -> u32 { id!() + 10 }\Nfn main() { println!("{} {} {} {} {}", a(), a(), b(), a(), b()); }
 ok | const M: i32 = 9;\Nmacro_rules! m { ($e:expr) => { { const M: i32 = 3; $e + M } } }\Nfn main() { println!("{} {}", m!(M), M); println!("{}", m!(1) + M); }
 ok | macro_rules! m { ($n:ident, $e:expr) => { { const $n: i32 = $e; $n * 2 } } }\Nfn main() { println!("{} {} {}", m!(A, 1), m!(B, 2), m!(A, 4)); }
-rust unsupported | macro_rules! m { ($e:expr) => { { const M: i32 = $e; println!("{M} {}", M); } } }\Nfn main() { m!(1); m!(2); }
-rust unsupported | macro_rules! m { ($e:expr) => { { const M: i32 = $e; assert!(M == 1); } } }\Nfn main() { m!(1); m!(2); }
+ok | macro_rules! m { ($e:expr) => { { const M: i32 = $e; println!("{M} {}", M); } } }\Nfn main() { m!(1); m!(2); }
+ok | macro_rules! m { ($e:expr) => { { const M: i32 = $e; assert!(M == 1); } } }\Nfn main() { m!(1); m!(2); }
 ok | struct S { f: i32 }\Nmacro_rules! m { ($e:expr) => { { fn f() -> i32 { $e } let s = S { f: f() }; s.f } } }\Nfn main() { println!("{} {}", m!(1), m!(2)); }
-rust unsupported | macro_rules! m { ($e:expr) => { { fn f() -> i32 { $e } let s = f(); let f = 3; s + f } } }\Nfn main() { println!("{} {}", m!(1), m!(2)); }
-rust unsupported | macro_rules! m { ($e:expr) => { const M: i32 = $e; println!("{}", M); } }\Nfn main() { { m!(1); } { m!(2); } }
+ok | macro_rules! m { ($e:expr) => { { fn f() -> i32 { $e } let s = f(); let f = 3; s + f } } }\Nfn main() { println!("{} {}", m!(1), m!(2)); }
+ok | macro_rules! m { ($e:expr) => { const M: i32 = $e; println!("{}", M); } }\Nfn main() { { m!(1); } { m!(2); } }
 ok | macro_rules! m { ($e:expr) => { { const M: i32 = 1; { const M: i32 = 2; println!("{}", M + $e); } M } } }\Nfn main() { println!("{} {}", m!(1), m!(2)); }
 ok | macro_rules! m { ($v:expr) => { { const LO: i32 = 1; const HI: i32 = 3; match $v { LO => "lo", LO..=HI => "mid", _ => "hi" } } } }\Nfn main() { println!("{} {} {}", m!(1), m!(2), m!(9)); }
 ok | macro_rules! m { ($t:ty) => { { fn big(x: $t) -> bool { x > 10 } big(5) || big(11) } } }\Nfn main() { println!("{} {}", m!(u8), m!(i64)); }
 ok | macro_rules! m { ($t:ty) => { { const M: $t = 1; let v = vec![M, M + 1]; let a = [M; 3]; v.len() + a.len() + M as usize } } }\Nfn main() { println!("{} {}", m!(u8), m!(i64)); }
-ok | macro_rules! m { ($e:expr) => { { const M: i32 = 5; let x: i32 = $e; x / (M - 5) } } }\Nfn main() { println!("{}", std::env::args().count()); println!("{} {}", m!(1), m!(2)); }
+always-fails | macro_rules! m { ($e:expr) => { { const M: i32 = 5; let x: i32 = $e; x / (M - 5) } } }\Nfn main() { println!("{}", std::env::args().count()); println!("{} {}", m!(1), m!(2)); }
 ok | macro_rules! m { ($e:expr) => { { fn f(n: i32) -> i32 { if n == 0 { $e } else { f(n - 1) } } f(3) } } }\Nfn main() { println!("{} {}", m!(1), m!(2)); }
-rust unsupported | macro_rules! m { ($e:expr) => { { fn f(n: i32) -> i32 { n + $e } vec![1, 2].into_iter().map(f).sum::<i32>() } } }\Nfn main() { println!("{} {}", m!(1), m!(2)); }
+ok | macro_rules! m { ($e:expr) => { { fn f(n: i32) -> i32 { n + $e } vec![1, 2].into_iter().map(f).sum::<i32>() } } }\Nfn main() { println!("{} {}", m!(1), m!(2)); }
 type-mismatch | macro_rules! m { ($e:expr) => { { const M: i32 = "a"; M } } }\Nfn main() { println!("{} {}", m!(1), m!(2)); }
 macro | macro_rules! m { ($($($x:expr),*);*) => { vec![$(vec![$($x),*]),*] } }\Nfn main() { let v: Vec<Vec<i32>> = m!(1, 2; 3; ; 4, 5); println!("{v:?}"); let w: Vec<Vec<i32>> = m!(); println!("{w:?}"); }
 macro | macro_rules! m { ($($($x:ident)?),*) => { concat!($($(stringify!($x), "-",)?)* "") } }\Nfn main() { println!("{}", m!(a, , b)); println!("{}", m!()); println!("{}", m!(,)); }
@@ -430,7 +430,7 @@ ok | macro_rules! neg { ($e:tt) => { -$e } }\Nfn main() { let x: i8 = neg!(128);
 ok | struct S { n: i32, k: i32 }\Nmacro_rules! a { ($e:expr) => { { const n: i32 = $e; const k: i32 = 2; let p = S { n, k }; let q = if p.n > 1 { n } else { k }; let S { n: a, k: b } = p; q + a * b } } }\Nfn main() { println!("{} {}", a!(1), a!(2)); }
 ok | struct S { n: i32, k: i32 }\Nmacro_rules! a { ($e:expr) => { { const n: i32 = $e; let k = 3; match (S { k, n }) { S { k, .. } if k > n => n, _ => 0 } } } }\Nfn main() { println!("{} {}", a!(1), a!(2)); }
 ok | struct S { n: i32 }\Nmacro_rules! a { ($e:expr) => { { const n: i32 = $e; let f = || S { n }; let v = vec![S { n }, S { n: n + 1 }]; let mut t = 0; for i in 0..n { t += i } f().n + v[1].n + t } } }\Nfn main() { println!("{} {}", a!(4), a!(2)); }
-unsupported | struct S { n: i32 }\Nmacro_rules! a { ($e:expr) => { { const n: i32 = $e; let S { n } = S { n: 5 }; n } } }\Nfn main() { println!("{} {}", a!(5), a!(5)); }
+refutable-pattern | struct S { n: i32 }\Nmacro_rules! a { ($e:expr) => { { const n: i32 = $e; let S { n } = S { n: 5 }; n } } }\Nfn main() { println!("{} {}", a!(5), a!(5)); }
 ok | struct S { n: i32 }\Nmacro_rules! a { ($e:expr) => { { const n: i32 = $e; fn g(s: S) -> i32 { match s { S { n } => 1, _ => 0 } } g(S { n: 5 }) + g(S { n: 1 }) } } }\Nfn main() { println!("{} {}", a!(5), a!(1)); }
 syntax | macro_rules! val { ($e:expr) => { if $e > 1 { Some($e) } else { None } } }\Nfn main() { let Some(x) = 1 + val!{3} else { return }; }
 ok | macro_rules! val { ($e:expr) => { if $e > 1 { Some($e) } else { None } } }\Nmacro_rules! w { ($e:expr) => { val!{ $e } } }\Nfn main() { let Some(x) = w!(3) else { return }; println!("{x}"); let Some(x) = Some(3).or(val!{ 3 }) else { return }; println!("{x}"); }
@@ -459,7 +459,7 @@ unsupported | mod a { mod b { #[macro_export] macro_rules! m { () => { 7 } } } }
 ok | macro_rules! m { () => { 1 } }\Npub(crate) use m;\Nfn main() { println!("ok"); }
 ok | macro_rules! m { () => { 1 } }\Nuse m /* a comment */ as n;\Nfn main() { println!("{}", n!()); }
 ok | macro_rules! m { () => { 1 } }\N#[allow(unused_imports)]\Nuse m;\Nfn main() { println!("ok"); }
-rust unsupported | macro_rules! d { () => { { const C: i32 = 4; struct s { C: i32 } let v = s { C: 5 }; if let s { C } = v { println!("y{}", C); } else { println!("n"); } } } }\Nfn main() { d!(); d!(); }
+ok | macro_rules! d { () => { { const C: i32 = 4; struct s { C: i32 } let v = s { C: 5 }; if let s { C } = v { println!("y{}", C); } else { println!("n"); } } } }\Nfn main() { d!(); d!(); }
 ok | fn main() { macro_rules! d { () => { { const C: i32 = 4; println!("{}", C + { C }); if C == { C } { println!("q"); } } } } d!(); d!(); }
 macro | macro_rules! e { () => {} } macro_rules! two { () => { "a" "b" } } fn main() { println!("{}", concat!("x", e!())); }
 ok | macro_rules! o { ($($x:literal)?) => { concat!("[", $($x,)? "]") } } fn main() { println!("{}{}", o!(), o!(1)); }

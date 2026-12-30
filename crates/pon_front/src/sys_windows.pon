@@ -1103,6 +1103,7 @@ impl f32 {
 }
 pub const ENV_OS: &str = "windows";
 pub const ENV_ARCH: &str = "x86_64";
+fn hash_group() -> usize { 16 }
 pub const ENV_FAMILY: &str = "windows";
 pub const ENV_EXE_SUFFIX: &str = ".exe";
 pub const ENV_EXE_EXTENSION: &str = "exe";

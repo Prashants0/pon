@@ -40,7 +40,7 @@ const MODULES: &[(&str, &str)] = &[
     ("std::collections::binary_heap", "BinaryHeap PeekMut Iter=HeapIter IntoIter=HeapIntoIter Drain=HeapDrain"),
     ("std::collections::btree_map", "BTreeMap Entry=BTreeEntry VacantEntry=BTreeVacant OccupiedEntry=BTreeOccupied Iter=BTreeIter IterMut=BTreeIterMut IntoIter=BTreeIntoIter Keys=BTreeKeys Values=BTreeValues ValuesMut=BTreeValuesMut IntoKeys=BTreeIntoKeys IntoValues=BTreeIntoValues Range=BTreeRange RangeMut=BTreeRangeMut ExtractIf=BTreeExtractIf"),
     ("std::collections::btree_set", "BTreeSet Iter=BTreeSetIter IntoIter=BTreeSetIntoIter Range=BTreeSetRange ExtractIf=BTreeSetExtractIf Union=BTreeUnion Intersection=BTreeIntersection Difference=BTreeDifference SymmetricDifference=BTreeSymmetricDifference"),
-    ("std::collections::hash_map", "HashMap DefaultHasher Entry=HashEntry VacantEntry=HashVacant OccupiedEntry=HashOccupied Iter=HashIter IterMut=HashIterMut IntoIter=HashIntoIter Keys=HashKeys Values=HashValues ValuesMut=HashValuesMut IntoKeys=HashIntoKeys IntoValues=HashIntoValues Drain=HashDrain ExtractIf=HashExtractIf"),
+    ("std::collections::hash_map", "HashMap DefaultHasher RandomState Entry=HashEntry VacantEntry=HashVacant OccupiedEntry=HashOccupied Iter=HashIter IterMut=HashIterMut IntoIter=HashIntoIter Keys=HashKeys Values=HashValues ValuesMut=HashValuesMut IntoKeys=HashIntoKeys IntoValues=HashIntoValues Drain=HashDrain ExtractIf=HashExtractIf"),
     ("std::collections::hash_set", "HashSet Iter=HashSetIter IntoIter=HashSetIntoIter Drain=HashSetDrain ExtractIf=HashSetExtractIf"),
     ("std::convert", "AsMut AsRef From Into TryFrom TryInto Infallible identity"),
     ("std::env", "args Args args_os ArgsOs var VarError vars Vars vars_os VarsOs var_os current_dir set_current_dir current_exe temp_dir split_paths SplitPaths join_paths JoinPathsError"),
@@ -52,7 +52,7 @@ const MODULES: &[(&str, &str)] = &[
     ("std::ffi", "OsStr OsString"),
     ("std::time", "Instant Duration SystemTime SystemTimeError TryFromFloatSecsError UNIX_EPOCH"),
     ("std::thread", "sleep"),
-    ("std::hash", "Hash Hasher DefaultHasher"),
+    ("std::hash", "Hash Hasher DefaultHasher BuildHasher BuildHasherDefault RandomState"),
     ("std::io", "stdin stdout stderr Stderr StderrLock empty=io_empty Empty=IoEmpty repeat=io_repeat Repeat=IoRepeat copy=io_copy sink=io_sink Sink Bytes=IoBytes Split=IoSplit Take=IoTake Chain=IoChain Stdin Stdout StdinLock StdoutLock Lines=IoLines Read BufRead Write=IoWrite BufWriter BufReader LineWriter Cursor Seek SeekFrom IntoInnerError ErrorKind Error=IoError Result=IoResult IsTerminal read_to_string"),
     ("std::io::prelude", "BufRead Read Seek Write=IoWrite"),
     ("std::iter", "Iterator IntoIterator DoubleEndedIterator ExactSizeIterator Extend FromIterator Sum Product Map Filter FilterMap Inspect Enumerate Zip Chain Rev Take Skip StepBy TakeWhile SkipWhile MapWhile Scan FlatMap Flatten Peekable Fuse Cycle Copied Cloned Once Empty Repeat RepeatWith RepeatN OnceWith FromFn Successors repeat_n once_with once empty repeat repeat_with from_fn successors zip chain FusedIterator"),
@@ -188,7 +188,13 @@ pub fn whole(name: &str) -> Cow<'_, str> { all().find(|(_, _, flat)| *flat == na
 pub fn inside(path: &str) -> Vec<&'static str> {
     if path == "std::net" { crate::instance::load_net(); }
     if let Some(Sig::Struct(s)) = find(path).and_then(crate::instance::std_item).map(|f| f.1) { return s.variants.iter().flatten().map(|v| &*v.name).collect() }
-    MODULES.iter().filter(|m| m.0 == path).flat_map(of_module).map(|(_, n, _)| n).collect()
+    let mut all: Vec<_> = MODULES.iter().filter(|m| m.0 == path).flat_map(of_module).map(|(_, n, _)| n).collect();
+    // The modules in it are names too: `hash_map` with `use std::collections::*`.
+    for (m, _) in MODULES {
+        let Some(name) = m.strip_prefix(path).and_then(|r| r.strip_prefix("::")).and_then(|r| r.split("::").next()) else { continue };
+        if !all.contains(&name) { all.push(name) }
+    }
+    all
 }
 /// Can `path::{self}` be written for this one of the library?
 pub fn holds(path: &str) -> bool {
@@ -311,7 +317,7 @@ fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Impor
         // `{self, Name}` means the module itself.
         let itself = word == "self" && !path.is_empty();
         if path.is_empty() && matches!(&*word, "crate" | "self" | "super") && lx.tok != T::PathSep { diags.push(unexpected(lx, "`::`")); return None }
-        if matches!(&*word, "crate" | "super") && !(path.is_empty() || word == "super" && path.ends_with("super")) { diags.push(diag("syntax", at.0, at.1, format!("`{word}` can only stand at the beginning of a path"))); return None }
+        if matches!(&*word, "crate" | "super") && !(path.is_empty() || word == "super" && (path.ends_with("super") || path == "self")) { diags.push(diag("syntax", at.0, at.1, format!("`{word}` can only stand at the beginning of a path"))); return None }
         // In a block, it matters whether a path begins in the module around that.
         if !itself {
             if !path.is_empty() { path += "::" }
