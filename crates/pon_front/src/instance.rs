@@ -597,18 +597,30 @@ const STD_FILES_WIN_X64: &[(&str, &str)] = &[
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
 ];
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_MAC_ARM64;
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_MAC_X64;
-#[cfg(windows)]
-pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_WIN_X64;
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_LINUX_ARM64;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_LINUX_X64;
-#[cfg(windows)]
-pub(crate) const STD_TEXT: &str = concat!(
+pub(crate) const fn std_files(target: Platform) -> &'static [(&'static str, &'static str)] {
+    match target {
+        Platform::MacArm64 => STD_FILES_MAC_ARM64,
+        Platform::MacX64 => STD_FILES_MAC_X64,
+        Platform::LinuxArm64 => STD_FILES_LINUX_ARM64,
+        Platform::LinuxX64 => STD_FILES_LINUX_X64,
+        Platform::WinX64 => STD_FILES_WIN_X64,
+    }
+}
+#[cfg(test)]
+pub(crate) const STD_FILES: &[(&str, &str)] = std_files(Platform::host());
+
+/// Bodies in the prepared file can refer to byte offsets in this text.
+/// The generator and reader must agree on the text for the target.
+pub(crate) const fn std_text(target: Platform) -> &'static str {
+    match target {
+        Platform::MacArm64 | Platform::MacX64 => STD_TEXT_MAC,
+        Platform::LinuxArm64 => STD_TEXT_LINUX_ARM64,
+        Platform::LinuxX64 => STD_TEXT_LINUX_X64,
+        Platform::WinX64 => STD_TEXT_WIN,
+    }
+}
+pub(crate) const STD_TEXT: &str = std_text(Platform::host());
+const STD_TEXT_WIN: &str = concat!(
     include_str!("std.pon"),
     include_str!("collections.pon"),
     include_str!("process.pon"),
@@ -621,8 +633,7 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("shared.pon"),
     include_str!("atomic.pon"),
 );
-#[cfg(target_os = "macos")]
-pub(crate) const STD_TEXT: &str = concat!(
+const STD_TEXT_MAC: &str = concat!(
     include_str!("std.pon"),
     include_str!("collections.pon"),
     include_str!("process.pon"),
@@ -636,8 +647,7 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("shared.pon"),
     include_str!("atomic.pon"),
 );
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-pub(crate) const STD_TEXT: &str = concat!(
+const STD_TEXT_LINUX_ARM64: &str = concat!(
     include_str!("std.pon"),
     include_str!("collections.pon"),
     include_str!("process.pon"),
@@ -651,8 +661,7 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("shared.pon"),
     include_str!("atomic.pon"),
 );
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(crate) const STD_TEXT: &str = concat!(
+const STD_TEXT_LINUX_X64: &str = concat!(
     include_str!("std.pon"),
     include_str!("collections.pon"),
     include_str!("process.pon"),
@@ -753,7 +762,7 @@ fn with_ints_mapped(text: &str, base_line: u32) -> (String, Vec<u32>) {
     while let Some((idx, l)) = lines.next() {
         let orig = base_line + idx as u32;
         if l == "@tries" {
-            let sure: Vec<(&str, &str)> = STD_TEXT.lines().filter_map(|l| l.strip_prefix("@into ")?.split_once(": ")).flat_map(|(a, all)| all.split(' ').map(move |b| (a, b))).collect();
+            let sure: Vec<(&str, &str)> = include_str!("std.pon").lines().filter_map(|l| l.strip_prefix("@into ")?.split_once(": ")).flat_map(|(a, all)| all.split(' ').map(move |b| (a, b))).collect();
             for a in ALL { for b in ALL { if a != b && !sure.contains(&(a, b)) {
                 push_lines(&mut out, &mut map, &format!("impl TryFrom<{a}> for {b} {{ type Error = TryFromIntError; fn try_from(x: {a}) -> Result<{b}, TryFromIntError> {{ let y = x as {b}; if y as {a} == x && (y < 0) == (x < 0) {{ Ok(y) }} else {{ Err(TryFromIntError(if x < 0 {{ Overflow::NegOverflow }} else {{ Overflow::PosOverflow }})) }} }} }}\n"), orig);
             } } }
@@ -796,13 +805,7 @@ pub(crate) fn library_calls(name: &str) -> bool {
     use crate::lex::{Lexer, T};
     static CALLS: [OnceLock<HashSet<Box<str>>>; 5] = [const { OnceLock::new() }; 5];
     CALLS[target_platform() as usize].get_or_init(|| {
-        let files = match target_platform() {
-            Platform::MacArm64 => STD_FILES_MAC_ARM64,
-            Platform::MacX64 => STD_FILES_MAC_X64,
-            Platform::LinuxArm64 => STD_FILES_LINUX_ARM64,
-            Platform::LinuxX64 => STD_FILES_LINUX_X64,
-            Platform::WinX64 => STD_FILES_WIN_X64,
-        };
+        let files = std_files(target_platform());
         // The parser also turns write! and writeln! into write_fmt.
         let mut names = HashSet::from([Box::<str>::from("write_fmt")]);
         for (_, file) in files.iter().copied().chain(net_files()) {

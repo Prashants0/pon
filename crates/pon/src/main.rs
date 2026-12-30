@@ -105,6 +105,12 @@ fn main() {
 fn main() { pon() }
 
 fn pon() {
+    // Only the CI release builds link the generator. Run it before installing
+    // the host library, so each target is built entirely from live sources.
+    if option_env!("PON_PRE_HASHES").is_some() && std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__pre_hashes")) {
+        print!("{}", pon_front::pre::library_hashes(PRE_LIB).expect("generate all target libraries"));
+        std::process::exit(0);
+    }
     #[cfg(unix)]
     let mut raw = std::env::args_os().skip(1);
     #[cfg(unix)]

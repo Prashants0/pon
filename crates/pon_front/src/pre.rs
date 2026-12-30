@@ -5,7 +5,7 @@
 //! macros (`codec_struct!`, `codec_enum!`, `codec_unit!`, `fixed_le_struct!`). Lookup tables
 //! are zero-copy little-endian slices; signatures, plans and library IR decode lazily on demand.
 use crate::check::{Hold, Keep, Kept, Plan, Planned};
-use crate::instance::{Calls, STD, STD_TEXT, WrittenTraits, is_std};
+use crate::instance::{Calls, STD, STD_TEXT, WrittenTraits, is_std, std_files, std_text, target_platform};
 use crate::types::{FEW, Kind};
 use crate::modules::{Is, Module, Modules, Name, Space};
 use crate::{
@@ -34,12 +34,13 @@ struct Enc {
     str_ends: Vec<u8>,
     str_count: u32,
     std_index: HashMap<u64, Vec<usize>>,
+    text: &'static str,
 }
 impl Enc {
-    fn new() -> Self { Self { buf: Vec::with_capacity(65536), str_map: HashMap::new(), str_bytes: vec![], str_ends: vec![], str_count: 0, std_index: HashMap::new() } }
+    fn new() -> Self { Self { buf: Vec::with_capacity(65536), str_map: HashMap::new(), str_bytes: vec![], str_ends: vec![], str_count: 0, std_index: HashMap::new(), text: std_text(target_platform()) } }
     fn with_std_index() -> Self {
         let mut e = Self::new();
-        let b = STD_TEXT.as_bytes();
+        let b = e.text.as_bytes();
         let mut pos = 0;
         while pos < b.len() {
             let end = b[pos..].iter().position(|&c| c == b'\n').map_or(b.len(), |i| pos + i);
@@ -54,7 +55,7 @@ impl Enc {
         let tb = text.as_bytes();
         if tb.len() < 8 { return None; }
         let key = u64::from_le_bytes(tb[..8].try_into().unwrap());
-        self.std_index.get(&key)?.iter().copied().find(|&off| STD_TEXT.as_bytes().get(off..off + tb.len()) == Some(tb)).map(|off| (off as u32, tb.len() as u32))
+        self.std_index.get(&key)?.iter().copied().find(|&off| self.text.as_bytes().get(off..off + tb.len()) == Some(tb)).map(|off| (off as u32, tb.len() as u32))
     }
     fn push_u8(&mut self, v: u8) { self.buf.push(v); }
     fn push_vu32(&mut self, mut v: u32) { while v >= 0x80 { self.buf.push(v as u8 | 0x80); v >>= 7; } self.buf.push(v as u8); }
@@ -445,11 +446,12 @@ codec_struct!(PreFile<'a> {
     sig_blob, plan_blob, lib_sig_blob, lib_ir_blob, copies, copy_data,
 });
 
-fn source_lens() -> [u32; 4] { [STD_TEXT.len() as u32, crate::library::LIB_SRC.len() as u32, crate::library::SORT_SRC.len() as u32, crate::library::TABLES.len() as u32] }
+fn source_lens(text: &str) -> [u32; 4] { [text.len() as u32, crate::library::LIB_SRC.len() as u32, crate::library::SORT_SRC.len() as u32, crate::library::TABLES.len() as u32] }
 
-pub fn source_hash() -> u64 {
+pub fn source_hash() -> u64 { version(std_text(target_platform()).as_bytes()) }
+fn version(text: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for part in [STD_TEXT.as_bytes(), crate::library::LIB_SRC.as_bytes(), crate::library::SORT_SRC.as_bytes(), crate::library::TABLES.as_bytes(), include_bytes!("../../pon_ir/src/lib.rs").as_slice()] {
+    for part in [text, crate::library::LIB_SRC.as_bytes(), crate::library::SORT_SRC.as_bytes(), crate::library::TABLES.as_bytes(), include_bytes!("../../pon_ir/src/lib.rs").as_slice()] {
         for &b in part { h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3); }
         h = (h ^ 0xff).wrapping_mul(0x0000_0100_0000_01b3);
     }
@@ -523,7 +525,7 @@ impl PreLib {
         let f = PreFile::dec(&mut d)?;
         if !d.is_eof() { return Err(PreErr::BadTag); }
         if f.magic != MAGIC { return Err(PreErr::BadMagic); }
-        if f.source_lens != source_lens() { return Err(PreErr::StaleSource); }
+        if f.source_lens != source_lens(STD_TEXT) { return Err(PreErr::StaleSource); }
         if f.source_hash != version { return Err(PreErr::StaleSource); }
         let text = f.sym_text.0;
         if !f.str_ends.0.len().is_multiple_of(4) { return Err(PreErr::BadTag); }
@@ -721,7 +723,27 @@ fn encode_verified<T: for<'a> Codec<'a> + PartialEq>(enc: &mut Enc, val: &T, out
 /// Prepare all `.pon` library files from source. Fails with formatted diagnostics pointing into
 /// the offending `.pon` file if any file has a scan, type, check, or preparation error (u05).
 pub fn generate_checked() -> Result<Vec<u8>, String> {
-    generate_from(crate::instance::STD_FILES, crate::library::LIB_SRC, crate::library::SORT_SRC)
+    generate_from(std_files(target_platform()), crate::library::LIB_SRC, crate::library::SORT_SRC)
+}
+
+/// Only for the CI comparison. No prepared reader is installed in
+/// that process. Generate one target at a time because set_target is global.
+#[doc(hidden)]
+pub fn library_hashes(host: &[u8]) -> Result<String, String> {
+    use pon_ir::Platform::{self, *};
+    let mut out = String::new();
+    for target in [MacArm64, MacX64, LinuxArm64, LinuxX64, WinX64] {
+        let other;
+        let bytes = if target == Platform::host() { host } else {
+            crate::set_target(target);
+            other = generate_checked();
+            crate::set_target(Platform::host());
+            other.as_deref().map_err(|e| format!("{target:?}: {e}"))?
+        };
+        let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3));
+        out.push_str(&format!("{target:?} {} {hash:016x}\n", bytes.len()));
+    }
+    Ok(out)
 }
 
 fn generate_from(std_files: &[(&'static str, &str)], lib_src: &'static str, sort_src: &str) -> Result<Vec<u8>, String> {
@@ -859,7 +881,7 @@ fn generate_from(std_files: &[(&'static str, &str)], lib_src: &'static str, sort
     let (written_raw, written_needs_raw) = (LeTable::encode(&written), LeTable::encode(&written_needs));
     let lib_syms_raw = LeTable::encode(&lib_syms);
     let file = PreFile {
-        magic: MAGIC, source_hash: source_hash(), source_lens: source_lens(),
+        magic: MAGIC, source_hash: source_hash(), source_lens: source_lens(enc.text),
         str_bytes: Blob(&str_bytes), str_ends: Blob(&str_ends), sym_text: Blob(st.sigs.all_text().as_bytes()),
         slots: Blob(&slots_raw), syms: Blob(&syms_raw), known: st.known, calls: st.calls, operators: st.operators,
         sized: st.sized, box_sym, pointer_sym, impls_of_idx: Blob(&impls_of_idx_raw), impl_syms: Blob(&impl_syms_raw),
@@ -966,6 +988,7 @@ mod tests {
     fn prepared_library_equals_live_source() {
         let blob = generate_checked().expect("prepared library must build cleanly");
         eprintln!("pre_lib: {} bytes", blob.len());
+        assert!(generate_checked().unwrap() == blob, "library generation must be deterministic");
 
         let leaked: &'static [u8] = Box::leak(blob.into_boxed_slice());
         let pre = PreLib::load(leaked, source_hash()).expect("load prepared library");
