@@ -213,8 +213,10 @@ impl Sigs {
         if is_full() || BUSY.with_borrow(|b| b.len() >= MOST_VALUES) { return stop(Stop::Cannot("it is built from too many levels of other declarations".into())) }
         BUSY.with_borrow_mut(|b| b.push(of));
         let mut m = Machine::new(self);
-        let mut is = find(&mut m);
+        let (mut is, missed) = crate::types::missed_in(|| find(&mut m));
         BUSY.with_borrow_mut(|b| b.pop());
+        // What was missed is asked again, and then says itself what is wrong.
+        if missed && is.is_err() { WHY.take(); return Err(Stop::Blocked) }
         match &is {
             Err(Stop::Blocked) => if let Some(why) = WHY.with_borrow(Clone::clone) { is = Err(why) },
             // Nobody else looks at it with these types.
@@ -224,7 +226,7 @@ impl Sigs {
         m.uses.sort_unstable_by_key(|s| s.0);
         m.uses.dedup();
         let w = Arc::new(Worth { is: is?, uses: m.uses });
-        if of != NOBODY { self.table().values.insert(of, w.clone()); }
+        if of != NOBODY && !missed { self.table().values.insert(of, w.clone()); }
         Ok(w)
     }
     /// Many constants already wait for the value of this one, so find it on a stack of its own, and keep it. For those that
@@ -239,15 +241,18 @@ impl Sigs {
         let all = || {
             let mut todo = vec![of];
             while let Some(&sym) = todo.last() {
-                AHEAD.set(Some(None));
-                // What had to wait before may work now.
-                FAILED.take();
                 let (of, args) = match self.made_from(sym).as_deref() { Some(Made::Copy { of, args }) => (*of, args.clone()), _ => (sym, vec![]) };
-                let mut tt = crate::types::Types::new(self);
-                tt.tests = self.sees_tests(of);
-                let env: Vec<_> = args.iter().map(|t| tt.known(t)).collect();
-                // One of a trait or `impl` is like a function.
-                let _ = if let Some(Sig::Const(_)) = self.signature(of) { tt.constant(of) } else { tt.value_of(of, &env) };
+                // One that was missed is not kept, and not without hope either.
+                crate::types::as_needed(|| {
+                    AHEAD.set(Some(None));
+                    // What had to wait before may work now.
+                    FAILED.take();
+                    let mut tt = crate::types::Types::new(self);
+                    tt.tests = self.sees_tests(of);
+                    let env: Vec<_> = args.iter().map(|t| tt.known(t)).collect();
+                    // One of a trait or `impl` is like a function.
+                    let _ = if let Some(Sig::Const(_)) = self.signature(of) { tt.constant(of) } else { tt.value_of(of, &env) };
+                });
                 if self.known_worth(sym).is_some() { todo.pop(); continue }
                 match AHEAD.get().flatten() { Some(next) if !todo.contains(&next) => todo.push(next), _ => break }
             }
@@ -317,7 +322,8 @@ impl Sigs {
     }
     #[cfg(test)]
     pub(crate) fn template_live(&self, of: SymId) -> Option<Result<Plan, Vec<pon_ir::Diag>>> { self.template(of) }
-    pub(crate) fn template_sig(&self, of: SymId, sig: &Sig) -> Option<Result<Plan, Vec<pon_ir::Diag>>> {
+    pub(crate) fn template_sig(&self, of: SymId, sig: &Sig) -> Option<Result<Plan, Vec<pon_ir::Diag>>> { crate::types::as_needed(|| self.template_once(of, sig)) }
+    fn template_once(&self, of: SymId, sig: &Sig) -> Option<Result<Plan, Vec<pon_ir::Diag>>> {
         let Sig::Fn(FnSig { body: Some(body), .. }) = sig else { return None };
         let name = if is_std(of) { format!("::{}", self.name(of)) } else { self.name(of).to_string() };
         let (p, start, _, line) = crate::begin(&body.text, &name, sig, self);
@@ -917,6 +923,8 @@ pub struct Impls {
     written: HashMap<SymId, WrittenTraits>,
     pub(crate) std_written: Vec<WrittenTraits>,
     ref_written: u16,
+    /// One of them is for a `Box` or `dyn`, or only for some arguments of a type of the program. See `Types::custom_for_some`.
+    for_some: bool,
     /// Those with `fn(A)` or `dyn Fn(A)` in their header.
     pub(crate) by_call: Vec<SymId>,
 }
@@ -1157,6 +1165,8 @@ fn list_impls(sigs: &Sigs, std: bool, known: Option<&[SymId]>, tests: bool) -> I
             let Some(list) = all.of.get(&trait_sym).cloned() else { continue };
             for imp in list { record_written(sigs, false, k, trait_sym, imp, &mut all); }
         }
+        let not_drop = !Known::Drop.bit();
+        all.for_some = all.written.iter().any(|(s, w)| w.special & not_drop != 0 && !is_std(*s) || w.custom & not_drop != 0 && (is_box(*s) || matches!(sigs.signature(*s), Some(Sig::Trait(_)))));
     }
     all
 }
@@ -1217,6 +1227,82 @@ impl Sigs {
     }
     /// Which of the known traits the file itself implements for `sym`.
     pub(crate) fn written_by_program(&self, sym: SymId, tests: bool) -> u16 { if self.has_impls() { self.own_impls(tests).written.get(&sym).map_or(0, |w| w.custom) } else { 0 } }
+    /// Is one of those that the file implements of a kind that must be looked at closely wherever it is used?
+    pub(crate) fn written_for_some(&self, tests: bool) -> bool { self.has_impls() && self.own_impls(tests).for_some }
+    /// What a declared type may lead to, whatever its arguments are: `Known::bit` of each trait that some type in it has an
+    /// `impl` of, `LOUD` if it shows when one goes away, and `OPEN` if that depends on more. For types that a function did not complete.
+    #[inline(never)]
+    pub(crate) fn leads_to(&self, sym: SymId, tests: bool) -> u32 {
+        if let Some(bits) = self.all_leads().get(&(sym, tests)) { return *bits }
+        // All that are not known yet and that this one reaches, and who leads to which of them.
+        let (mut all, mut place, mut from) = (vec![(sym, 0)], HashMap::from([(sym, 0)]), vec![vec![]]);
+        let mut i = 0;
+        while let Some(&(sym, _)) = all.get(i) {
+            let written = self.written_traits_of(sym, tests).custom as u32;
+            let mut own = written;
+            if if is_std(sym) { matches!(self.name(sym), "Rc" | "Weak" | "Ref" | "RefMut" | "BufWriter") } else { written & Known::Drop.bit() as u32 != 0 } { own |= LOUD }
+            let (mut to, std) = (vec![], is_std(sym));
+            match self.signature(sym) {
+                Some(Sig::Struct(s)) => {
+                    // Where the bytes are copied nothing in it is asked. See `Types::clone_copies`.
+                    let copies = !std && s.derives & crate::CLONE_COPIES != 0;
+                    let mask = if copies { !(Known::Clone.bit() as u32) } else { u32::MAX };
+                    for f in s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)) { self.leads_in(&f.ty, std, mask, tests, &mut to, &mut own, (MOST.0, &mut { MOST.1 })) }
+                }
+                Some(Sig::Alias(a)) => self.leads_in(&a.ty, std, u32::MAX, tests, &mut to, &mut own, (MOST.0, &mut { MOST.1 })),
+                _ => own = !LOUD,
+            }
+            for (next, mask) in to {
+                if let Some(bits) = self.all_leads().get(&(next, tests)) { own |= bits & mask; continue }
+                let k = *place.entry(next).or_insert_with(|| { all.push((next, 0)); from.push(vec![]); all.len() - 1 });
+                from[k].push((i, mask));
+            }
+            all[i].1 = own;
+            i += 1;
+        }
+        let mut todo: Vec<usize> = (0..all.len()).filter(|&i| all[i].1 != 0).collect();
+        while let Some(i) = todo.pop() {
+            for &(to, mask) in &from[i] {
+                let more = all[to].1 | all[i].1 & mask;
+                if more != all[to].1 { all[to].1 = more; todo.push(to) }
+            }
+        }
+        let found = all[0].1;
+        self.all_leads().extend(all.into_iter().map(|(s, bits)| ((s, tests), bits)));
+        found
+    }
+    /// The declared types in one that is written, and which of the bits of each count.
+    fn leads_in(&self, t: &Type, std: bool, mask: u32, tests: bool, to: &mut Vec<(SymId, u32)>, own: &mut u32, (depth, left): (u32, &mut u32)) {
+        // Nobody knows what else it leads to.
+        if *left == 0 || depth == 0 { *own |= mask & !LOUD; return }
+        *left -= 1;
+        // An alias without arguments is looked at once, like a type of its own: it may be in a circle, or lead to the next one twice.
+        if let Type::Named(name) = t && let Some((sym, Sig::Alias(_))) = self.look(name, std) { to.push((sym, mask)); return }
+        let t = expand_alias(self, std, t);
+        // An alias may stand for something that is larger each time.
+        if let std::borrow::Cow::Owned(t) = &t { *left = left.saturating_sub(type_nodes(t) as u32) }
+        let t = &*t;
+        let mut inner = |t: &Type, mask: u32| self.leads_in(t, std, mask, tests, to, own, (depth - 1, left));
+        match t {
+            // A reference goes away quietly, and a copy of it is no copy of what it leads to.
+            Type::Ref(_, t) | Type::RefMut(_, t) => inner(t, mask & !(LOUD | OPEN | Known::Clone.bit() as u32)),
+            Type::Slice(t) | Type::Vec(t) | Type::Option(t) => inner(t, mask),
+            Type::Array(a) => inner(&a.0, mask),
+            Type::Tuple(parts) => for p in parts { inner(p, mask) },
+            Type::Result(both) => { inner(&both.0, mask); inner(&both.1, mask) }
+            Type::Pointer(of) => for p in of.parts() { inner(p, mask) },
+            Type::Named(_) | Type::Of(_) => {
+                let (name, args) = match t { Type::Of(o) => (&o.name, &o.args[..]), Type::Named(n) => (n, &[][..]), _ => return };
+                for a in args { inner(a, mask) }
+                match self.look(name, std) { Some((sym, Sig::Struct(_))) => to.push((sym, mask)), _ => *own |= mask & !LOUD }
+            }
+            Type::Prim(_) | Type::Param(_) | Type::String | Type::Str | Type::Fault(_) | Type::Open | Type::Number(_) => {}
+            // Whoever is behind it may show itself in its own way.
+            Type::Dyn(of) => { for p in of.0.parts() { inner(p, mask) } *own |= if of.0.is_call() { LOUD } else { !OPEN } & mask }
+            // It depends on the arguments what that is.
+            Type::Assoc(_) | Type::Opaque(_) | Type::Hidden(_) | Type::Closure(_) => *own |= mask & !LOUD,
+        }
+    }
     /// Indexed known-trait implementations targeting `sym`, merging file impls then std impls.
     pub(crate) fn written_traits_of(&self, sym: SymId, tests: bool) -> WrittenTraits {
         let own = if self.has_impls() { self.own_impls(tests).written.get(&sym).copied().unwrap_or_default() } else { WrittenTraits::default() };
@@ -1228,6 +1314,9 @@ impl Sigs {
         own.merge(more)
     }
 }
+/// See `Types::is_loud`.
+pub(crate) const LOUD: u32 = 1 << 31;
+pub(crate) const OPEN: u32 = 1 << 30;
 pub(crate) fn endless(name: &str) -> String { format!("what the result of `{name}` hides depends on itself or on too many others, so there is no such type") }
 
 #[cfg(test)]

@@ -85,6 +85,8 @@ impl PathBuf {
     pub fn as_path(&self) -> &Path { path_bytes(&self.inner.bytes) }
     pub fn into_os_string(self) -> OsString { self.inner }
 }
+impl FromStr for OsString { type Err = Infallible; fn from_str(s: &str) -> Result<OsString, Infallible> { Ok(OsString::from(s)) } }
+impl FromStr for PathBuf { type Err = Infallible; fn from_str(s: &str) -> Result<PathBuf, Infallible> { Ok(PathBuf::from(s)) } }
 impl Default for PathBuf { fn default() -> Self { PathBuf::new() } }
 impl Deref for PathBuf { type Target = Path; fn deref(&self) -> &Path { self.as_path() } }
 impl DerefMut for PathBuf { fn deref_mut(&mut self) -> &mut Path { path_bytes_mut(&mut self.inner.bytes) } }

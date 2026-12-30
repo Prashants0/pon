@@ -113,6 +113,9 @@ pub fn settle(f: &mut Func, lent: &[Lent]) -> bool {
         moves.retain(|m| !gone.contains(&m.node));
     };
     if !gone.is_empty() { forget(&gone, &mut uses, &mut moves) }
+    // The last copy comes first: into the place of `Ok(match .. { .. })` the results of all calls with `?` go as well,
+    // while one of those that goes there alone would be in the way of it.
+    moves.reverse();
     let mut next = 0;
     while let Some(&m) = moves.get(next) {
         next += 1;

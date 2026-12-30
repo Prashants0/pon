@@ -1,0 +1,16 @@
+// More of the library: numbers of `f64` and `f32`, `Wrapping` with plain numbers, bytes that are partly text, what is in an `io::Error`.
+use std::num::{Saturating, Wrapping}; use std::io::{self, Error, ErrorKind}; use std::fmt; use std::str::FromStr; use std::path::PathBuf; use std::ffi::OsString;
+#[derive(Debug)] struct My(i32); impl fmt::Display for My { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "my {}", self.0) } } impl std::error::Error for My {}
+const D: u32 = f64::DIGITS; const E: [i32; f32::RADIX as usize] = [f32::MIN_EXP, f32::MAX_EXP];
+struct L; impl fmt::Debug for L { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.debug_list().finish_non_exhaustive()?; f.debug_list().entry(&1).finish_non_exhaustive()?; f.debug_set().finish_non_exhaustive()?; f.debug_set().entries([1, 2]).finish_non_exhaustive()?; f.debug_map().finish_non_exhaustive()?; f.debug_map().entry(&1, &"a").finish_non_exhaustive()?; f.debug_tuple("T").finish_non_exhaustive()?; f.debug_tuple("T").field(&1).finish_non_exhaustive()?; f.debug_struct("S").finish_non_exhaustive() } }
+fn main() {
+    println!("{} {} {} {} {} {} {}", f64::RADIX, f64::MANTISSA_DIGITS, D, f64::MIN_EXP, f64::MAX_EXP, f64::MIN_10_EXP, f64::MAX_10_EXP);
+    println!("{} {} {} {} {} {} {} {E:?}", f32::RADIX, f32::MANTISSA_DIGITS, f32::DIGITS, f32::MIN_EXP, f32::MAX_EXP, f32::MIN_10_EXP, f32::MAX_10_EXP); let x: i32 = f64::MAX_EXP - 1; println!("{} {}", x, 2f64.powi(x)); println!("{}", std::f64::DIGITS + std::f32::DIGITS);
+    let mut w = Wrapping(250u8); w += 10; w += Wrapping(1); println!("{w}"); w -= 30; w *= 7; println!("{w}"); w /= 3; w %= 20; w |= 8; w &= 13; w ^= 255; w <<= 3; w >>= 1; println!("{w}"); let mut i = Wrapping(i32::MAX); i += 1; println!("{i}"); let k = 5; i -= k; println!("{i} {k}");
+    let mut s = Saturating(100i8); s += 100; println!("{s}"); s -= 5; s *= -3; println!("{s}"); s /= 7; s %= 4; s |= 1; s &= 3; s ^= 2; println!("{s}");
+    for b in [&b"a\xffb"[..], b"", b"ok", b"\xe2\x82", b"x\xe2\x82y\xf0\x9f\x98\x80\x80\xc3\xa9", b"\xff\xfe"] { println!("{:?}", b.utf8_chunks().collect::<Vec<_>>()); let mut t = String::new(); for c in b.utf8_chunks() { t += c.valid(); if !c.invalid().is_empty() { t.push('?') } } println!("{t}"); }
+    let mut e = Error::new(ErrorKind::InvalidData, My(3)); println!("{:?} {}", e.get_ref().map(|x| x.to_string()), e.get_mut().is_some()); println!("{:?}", e.into_inner().map(|x| format!("{x} {x:?}"))); println!("{:?} {:?}", io::Error::from(ErrorKind::NotFound).get_ref().is_none(), io::Error::from_raw_os_error(2).into_inner().is_none());
+    println!("{:?} {:?} {:?} {:?}", String::from_str("a"), PathBuf::from_str("a/b"), OsString::from_str("q").unwrap(), "x/y".parse::<PathBuf>()); println!("{:?}", <String as FromStr>::from_str("z").unwrap());
+    let mut v = [4, 2, 3, 4]; v.sort_unstable_by_key(|x| -x); println!("{v:?}"); println!("{}", [1, 1, 2].is_sorted_by_key(|x| -x)); println!("{:?}", [1, 5, 3].iter().max_by_key(|x| -**x)); let m: Vec<_> = [1.5, 2.5].iter().map(|x| -x).collect(); println!("{m:?}"); println!("{:?}", [1u8, 2].iter().map(|x| !x).collect::<Vec<_>>()); println!("{:?}", [1, 2].iter().map(|x| !x).sum::<i32>()); println!("{:?}", [3, -7].iter().map(|x| -x).min());
+    println!("{L:?}"); println!("{L:#?}");
+}
