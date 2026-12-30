@@ -52,7 +52,7 @@ const MODULES: &[(&str, &str)] = &[
     ("std::rc", "Rc Weak"),
     ("std::cell", "Cell RefCell Ref RefMut BorrowError BorrowMutError OnceCell LazyCell"),
     ("std::result", "Result! Iter=ResultIter IterMut=ResultIterMut IntoIter=ResultIntoIter"),
-    ("std::slice", "Iter IterMut Windows Chunks ChunksMut ChunksExact ChunksExactMut RChunks RChunksMut RChunksExact RChunksExactMut ChunkBy Split=SliceSplit SplitMut=SliceSplitMut SplitInclusive=SliceSplitInclusive SplitInclusiveMut=SliceSplitInclusiveMut RSplit=SliceRSplit RSplitMut=SliceRSplitMut SplitN=SliceSplitN SplitNMut=SliceSplitNMut RSplitN=SliceRSplitN RSplitNMut=SliceRSplitNMut EscapeAscii"),
+    ("std::slice", "GetDisjointMutError Iter IterMut Windows Chunks ChunksMut ChunksExact ChunksExactMut RChunks RChunksMut RChunksExact RChunksExactMut ChunkBy Split=SliceSplit SplitMut=SliceSplitMut SplitInclusive=SliceSplitInclusive SplitInclusiveMut=SliceSplitInclusiveMut RSplit=SliceRSplit RSplitMut=SliceRSplitMut SplitN=SliceSplitN SplitNMut=SliceSplitNMut RSplitN=SliceRSplitN RSplitNMut=SliceRSplitNMut EscapeAscii"),
     ("std::str", "FromStr from_utf8 Utf8Error ParseBoolError Chars CharIndices Bytes Lines Split SplitN SplitWhitespace SplitAsciiWhitespace SplitTerminator SplitInclusive RSplit RSplitN RSplitTerminator MatchIndices Matches RMatchIndices RMatches EscapeDebug=StrEscapeDebug EscapeDefault=StrEscapeDefault EscapeUnicode=StrEscapeUnicode"),
     ("std::string", "String! FromUtf8Error ToString Drain=DrainText"),
     ("std::vec", "Vec! IntoIter Drain Splice ExtractIf"),

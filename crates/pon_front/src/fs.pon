@@ -294,6 +294,11 @@ impl Path {
         match self.metadata() { Ok(_) => Ok(true), Err(e) => if e.kind() == ErrorKind::NotFound { Ok(false) } else { Err(e) } }
     }
 }
+fn extension_bytes(extension: &OsStr) -> &[u8] {
+    let ext = extension.as_encoded_bytes();
+    if ext.iter().any(|&b| is_separator(b as char)) { panic!("extension cannot contain path separators: {:?}", extension); }
+    ext
+}
 impl PathBuf {
     pub fn pop(&mut self) -> bool {
         let n = match self.as_path().parent() { None => return false, Some(p) => p.bytes().len() };
@@ -305,8 +310,7 @@ impl PathBuf {
         self.push(Path::new(s.as_ref()));
     }
     pub fn set_extension<S: AsRef<OsStr>>(&mut self, s: S) -> bool {
-        let ext = s.as_ref().as_encoded_bytes();
-        assert!(!ext.iter().any(|&b| is_separator(b as char)), "extension cannot contain path separators");
+        let ext = extension_bytes(s.as_ref());
         let at = match self.as_path().file_name() {
             None => return false,
             Some(name) => address(name) - address(&self.inner.bytes[..]) + extension_at(name.as_encoded_bytes()),
@@ -316,9 +320,7 @@ impl PathBuf {
         true
     }
     pub fn add_extension<S: AsRef<OsStr>>(&mut self, s: S) -> bool {
-        let extension = s.as_ref();
-        let ext = extension.as_encoded_bytes();
-        if ext.iter().any(|&b| is_separator(b as char)) { panic!("extension cannot contain path separators: {:?}", extension); }
+        let ext = extension_bytes(s.as_ref());
         let end = match self.as_path().file_name() {
             None => return false,
             Some(name) => address(name) - address(&self.inner.bytes[..]) + name.len(),

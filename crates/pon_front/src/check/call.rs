@@ -755,21 +755,22 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         // rustc lints method syntax and the two free fences, but not UFCS.
         if n.c == 1 {
             self.check_order(c.sym, n);
-            if self.plan.is_none() && is_std(c.sym) && self.sigs.name(c.sym) == "discriminant" && let Some(&arg_t) = c.env.first() {
-                let t = self.res(arg_t);
-                if t != ERR && !is_param(t) && !self.is_open_var(t)
-                    && !matches!(self.tt.kind(t), Some(Kind::Option | Kind::Result))
-                    && !self.tt.as_struct(t).is_some_and(|s| s.variants.is_some())
-                {
-                    let m = format!("the return value of `mem::discriminant` is unspecified when called with a non-enum type `{}`", self.show(t));
-                    self.report("bad-call", (n.start, n.end), m, None);
-                }
-            }
         }
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: c.sym, env: c.env.clone(), stars: 0, borrow: None });
         if crate::lower::guarded_std_int(self.sigs, c.sym).is_some() { self.heavy = true; }
         self.say(id, c.says.clone());
         ret
+    }
+    /// Whether a call is `mem::discriminant` of what is no enum, which a lint of rustc refuses. It is asked when all types
+    /// are known: `let x = Default::default()` may become a number long after the call.
+    pub(super) fn check_discriminant(&mut self, call: usize) {
+        let c = &self.c.calls[call];
+        if !is_std(c.sym) || self.sigs.name(c.sym) != "discriminant" { return }
+        let (n, Some(&t)) = (self.node(c.node), c.env.first()) else { return };
+        let t = self.res(t);
+        if n.kind != K::Call || t == ERR || self.tt.any(&self.tt.vars, t, &is_param) || matches!(self.tt.kind(t), Some(Kind::Option | Kind::Result)) || self.tt.as_struct(t).is_some_and(|s| s.variants.is_some()) { return }
+        let m = format!("the return value of `mem::discriminant` is unspecified when called with a non-enum type `{}`", self.show(t));
+        self.report("bad-call", (n.start, n.end), m, None);
     }
     /// Like invalid_atomic_ordering, check a written variant. A variable,
     /// even one whose value is obvious, is checked by the library instead.
@@ -852,7 +853,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                     // Where a `dyn` is wanted, it becomes one before anything else is known of it.
                     let of = |c: &Self, t: Tv| c.tt.owner(t).map(|o| o.1).or(c.pointee(t).map(|p| p.1));
                     let list = self.tt.owner(self.res(t)).is_some_and(|x| self.tt.kind(x.1) == Some(Kind::Array));
-                    let goal = hint.filter(|h| of(self, *h).is_some_and(|o| self.tt.is_object(o) || list && self.tt.kind(o) == Some(Kind::Slice)));
+                    // So does a closure or a function where a pointer to one is wanted, as in `LazyCell::new(|| 3)`.
+                    let points = |c: &Self, h: Tv| c.tt.is_pointer(h) && c.is_open_var(c.res(want)) && c.tt.called_as(c.res(t)).is_some();
+                    let goal = hint.filter(|h| points(self, *h) || of(self, *h).is_some_and(|o| self.tt.is_object(o) || list && self.tt.kind(o) == Some(Kind::Slice)));
                     self.coerce(a, t, goal.unwrap_or(want));
                     if let Some(g) = goal { self.unify(want, g); }
                     let m = self.node(a);
@@ -954,7 +957,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             let again = later.is_some();
             let mut own = later.take().or_else(|| self.own_or_led(u, name, true).and_then(|(sym, env)| match self.sigs.signature(sym) { Some(Sig::Fn(f)) if f.has_self => Some((sym, f, env)), _ => None }));
             let part = match self.tt.get(u) { Some(d) if matches!(d.kind, Kind::Vec | Kind::Array) => self.tt.def(Kind::Slice, d.elem, 0), Some(d) if d.kind == Kind::String => STR, _ => NONE };
-            if !again && own.as_ref().is_some_and(|o| part != NONE && self.of_part(u, o.0) || is_std(o.0) && !self.tt.frame.std && self.tt.boxed(u).is_none() && self.seen(o.0) == Seen::No) { later = own.take() }
+            if !again && own.as_ref().is_some_and(|o| part != NONE && self.of_part(u, o.0) || is_std(o.0) && !self.tt.frame.std && self.tt.boxed(u).is_none() && !self.tt.is_object(u) && self.seen(o.0) == Seen::No) { later = own.take() }
             // After dereferencing, let method() distinguish the built-in from
             // its library overload (e.g. an index versus a named range).
             if unbox && own.is_some() && builtin::find(name, self.groups(u)).is_some() { return None }
