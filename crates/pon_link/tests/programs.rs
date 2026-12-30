@@ -89,7 +89,7 @@ fn both(name: &str, p: &Owned, want: Outcome) {
     }
     let relocs = code.iter().flat_map(|c| &c.relocs);
     let used: Vec<Import> = relocs.filter_map(|r| match r.target { Target::Import(i) => Some(i), _ => None }).chain([Import::Setvbuf]).collect();
-    let path = write_executable(name, &link(&p, None, Platform::host()).unwrap());
+    let path = write_executable(name, &link(&p, None, Platform::host(), &[]).unwrap());
     verify(&path, &used);
     assert_eq!(run_file(&path), want, "from a file");
 }
@@ -318,7 +318,7 @@ fn panics_report_file_and_line() {
     both("panic", &p, outcome(Exit::Code(101), "before\n", &want.replace("dir/test.pon", "a/mod.rs")));
     let mut program = p.program();
     program.funcs[2].file = 3;
-    assert!(link(&program, None, Platform::host()).unwrap_err().contains("function 2 is in file 3 of 3"));
+    assert!(link(&program, None, Platform::host(), &[]).unwrap_err().contains("function 2 is in file 3 of 3"));
 }
 
 fn crashes_report_the_signal() {
@@ -358,8 +358,8 @@ fn sizes_around_page_boundaries() {
 
 fn files_are_deterministic_and_named() {
     let p = large(50, 40);
-    let bytes = link(&p.program(), None, Platform::host()).unwrap();
-    assert!(bytes == link(&large(50, 40).program(), None, Platform::host()).unwrap());
+    let bytes = link(&p.program(), None, Platform::host(), &[]).unwrap();
+    assert!(bytes == link(&large(50, 40).program(), None, Platform::host(), &[]).unwrap());
     #[cfg(target_os = "macos")]
     {
         let path = write_executable("same", &bytes);
@@ -391,7 +391,7 @@ fn mistakes_are_errors() {
         let nop = Asm::new().op(RET).done();
         let mut p = Owned::new(start(), vec![nop.clone(), nop]);
         change(&mut p);
-        let a = link(&p.program(), None, Platform::host()).unwrap_err();
+        let a = link(&p.program(), None, Platform::host(), &[]).unwrap_err();
         assert_eq!(a, Image::load(&p.program()).err().unwrap());
         a
     }
@@ -418,7 +418,7 @@ fn mistakes_are_errors() {
     let p = Owned::new(start(), vec![nop]);
     let mut program = p.program();
     program.funcs.push(ProgramFn { sym: SymId(0), file: 0, line: 1, code: &p.funcs[0] });
-    has(link(&program, None, Platform::host()).unwrap_err(), "function 0 is defined twice");
+    has(link(&program, None, Platform::host(), &[]).unwrap_err(), "function 0 is defined twice");
 }
 
 fn unused_runtime_and_tables_are_omitted() {
@@ -427,12 +427,12 @@ fn unused_runtime_and_tables_are_omitted() {
     rt_with_table.tables.push(std::sync::Arc::new(Table { writable: vec![], bytes: marker.clone(), links: vec![], funcs: vec![] }));
     let mut p_unused = Owned::new(start(), vec![Asm::new().op(RET).done()]);
     p_unused.runtime.push((Runtime::FormatF64, rt_with_table.clone()));
-    let bin_unused = link(&p_unused.program(), None, Platform::host()).unwrap();
+    let bin_unused = link(&p_unused.program(), None, Platform::host(), &[]).unwrap();
     assert!(!bin_unused.windows(marker.len()).any(|w| w == marker.as_slice()), "unused runtime table leaked into binary");
 
     let mut p_used = Owned::new(start(), vec![Asm::new().op(FRAME).bl(Target::Runtime(Runtime::FormatF64)).op(UNFRAME).op(RET).done()]);
     p_used.runtime.push((Runtime::FormatF64, rt_with_table));
-    let bin_used = link(&p_used.program(), None, Platform::host()).unwrap();
+    let bin_used = link(&p_used.program(), None, Platform::host(), &[]).unwrap();
     assert!(bin_used.windows(marker.len()).any(|w| w == marker.as_slice()), "used runtime table missing from binary");
 }
 
@@ -446,12 +446,12 @@ fn functions_with_high_numbers() {
     let mut program = p.program();
     (program.funcs[1].sym, program.funcs[1].line, program.funcs[2].sym) = (SymId(MADE | 5), 40, SymId(MADE));
     let want = outcome(Exit::Code(42), "", "");
-    assert_eq!(run_file(&write_executable("high", &link(&program, None, Platform::host()).unwrap())), want);
+    assert_eq!(run_file(&write_executable("high", &link(&program, None, Platform::host(), &[]).unwrap())), want);
     assert_eq!(run_image(&Image::load(&program).unwrap(), Path::new("/"), ""), want);
     program.funcs[2].sym = SymId(MADE | 1);
-    assert!(link(&program, None, Platform::host()).unwrap_err().contains("function 2147483648 is not defined"));
+    assert!(link(&program, None, Platform::host(), &[]).unwrap_err().contains("function 2147483648 is not defined"));
     program.funcs[2].sym = SymId(MADE | 5);
-    assert!(link(&program, None, Platform::host()).unwrap_err().contains("function 2147483653 is defined twice"));
+    assert!(link(&program, None, Platform::host(), &[]).unwrap_err().contains("function 2147483653 is defined twice"));
 }
 
 fn branches_out_of_range_are_errors() {

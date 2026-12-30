@@ -142,9 +142,26 @@ instantly after an edit.
   text `find rfind split_once rsplit_once strip_prefix strip_suffix get`, `chars().next()`, `chars().last()`, `chars().nth(n)`, `parse::<T>()` for integers, `f64`,
   `bool`, `char`; integers `checked_add` and the like, `overflowing_`, `saturating_`, `pow`, `abs`, `min`, `max`, `rem_euclid`; `char::from_digit`, `to_digit`,
   `char::from_u32`. The errors `ParseIntError`, `ParseFloatError`, `ParseBoolError` print as Rust's do.
-- **Layout:** a number for the variant (U8; U32 beyond 256 variants), then the fields. A field shares memory with a field of
-  another variant only if both are made of the same scalars at the same distances, so memory is never read as another type than it was
-  written with. Nobody can observe it. Scalars that a variant does not have may be unset; they may be copied, not used.
+- **Layout** (`layout.rs`, `lower/tag.rs`): as compact as rustc's, whose algorithm it follows. `tests/layout.rs` compares sizes and
+  alignments of random types with rustc's. A *niche* is a run of numbers that a scalar in a type never is: 2 and up for a bool, 0x110000 and
+  up for a char, the unused numbers of an enum's tag, for addresses, lengths and tables 64 numbers near the highest. If all variants but
+  the largest have room beside its best niche, numbers of that niche stand for them. Otherwise there is a tag, U8 or larger.
+  What is left of a niche serves the types around it.
+  - Zero is in no niche, because a value that was moved away has a zero in its capacity, address or mark (see "Values in memory"). `Some` of
+    something moved is therefore still `Some`. An address may be 0 too (an empty vector) or small (elements without size), so `None` of a
+    reference is not null as in rustc. Nobody can observe that.
+  - `Cell`, `RefCell` and the atomics offer no niche. The library's own structs keep the order of their fields, since its code
+    relies on it. `Vec` and `String` have their niche in the length, their last word; a few types that put
+    something beside a vector in an enum are therefore 8 bytes larger than in rustc.
+  - Everything else asks `lower/tag.rs`: `is_way`, `second`, `branch_ways`, `way_at` read which variant it is, `put_way`, `set_way`,
+    `put_second`, `forget_way` write it. No other code knows where that is.
+  - Parts of different variants share scalars if they begin at the same byte and are made of the same ones. If other scalars overlap,
+    the type is `mixed`: in memory it is copied by its bytes, and in locals each scalar has its own. When such locals go to memory, all are
+    written and then those of the actual variant again, without a branch (`uncover`). If a bool or an address overlaps with something else
+    the type is `kept` in memory: a byte that is neither 0 nor 1 must not be read as a bool, and `pon_opt` keeps addresses apart from the rest. Scalars that a variant does not have may be copied, not used.
+  - A `Cast` from Usize to Usize changes nothing and tells `pon_opt` that the number is an address or a length, less than 2^63, so
+    that a comparison with a niche just after `Some(&x)` goes away (`walk::marked`). It is written where such a `Some` is made.
+    `clean::unmark` removes it before `select`.
 - A `match` becomes branches on that number, and tests nothing twice.
 
 ## Growing values
@@ -222,8 +239,8 @@ error. Arrays are Copy when their elements are.
 
 ## Values in memory
 
-- Struct layout: fields in declaration order at their natural alignment, size rounded up to the largest
-  alignment. Nobody can observe it. Bool is one byte.
+- Struct layout: fields at their natural alignment in the order that rustc chooses, large alignments first and a niche near an edge; size
+  rounded up to the largest alignment. The scalars of a struct are numbered as they are declared, not as they lie. Nobody can observe it. Bool is one byte.
 - A variable whose address nobody takes is split into one IR local per scalar, so the
   backends see only scalars. Otherwise it lives in a slot (`IrFn::slots`). Arrays indexed
   by a variable always live in slots.
@@ -339,13 +356,13 @@ such a trait has with a body (`ne`, `lt`, `max`, `nth`, `count`), so an `impl` t
 |---|---|
 | `pon_ir` | Shared data types only |
 | `pon_front` | Lexing, parsing, checking, lowering |
-| `pon_codegen` | IR to ARM64 |
+| `pon_codegen` | IR to ARM64 and x86-64 |
 | `pon_link` | Mach-O files with their signatures, ELF files, running from memory |
 | `pon` | Command line, background process, incremental cache |
 | `pon_fuzz` | Random programs compared against rustc; speed tests |
 | `pon_ssa` | The optimizer's representation, a verifier, and interpreters that define what both representations mean |
 | `pon_opt` | `IrFn` to optimized SSA, including inlining |
-| `pon_emit` | Optimized SSA to ARM64: selection and register allocation |
+| `pon_emit` | Optimized SSA to ARM64 and x86-64 with selection and register allocation |
 
 ## Command line
 
@@ -371,6 +388,9 @@ If the header of an `impl` or a trait reaches a changed `use`, alias or constant
 the side before the edit and on that after it. Everything is redone if the first `mod`
 of a file appears or the last one goes, and for a few kinds of `impl` (`affected_by`).
 What a removed or changed item affects is asked for with the signatures from before the edit.
+`#[cfg(test)]` traits and `impl` blocks count only in tests for `check`, `run` and `build` (`Sigs::sees_tests`), but for all code in `rustc --test`.
+So `test` checks a file that has some a second time, in an engine of its own (`Engine::for_tests`) that sees them everywhere, and runs its code.
+That engine is brought up to date and reuses its code like the first, and remembers which tests passed.
 Quick code of library functions is made only for debug builds that run or are written, not by `check` or `--release`.
 While lowering, lists take the memory of earlier ones on the same thread (`list.rs`); they are always emptied first.
 The background process also keeps one process ready that has nothing to do yet: it gets the next
@@ -415,7 +435,8 @@ from a constant, while the Rust and C files start from the number of arguments);
   constants; conversion of small branches to selects.
 - **`settle`:** a value put together in a slot and then copied is put together where it goes
   right away, the place for a function's result (`Promise::out`) included, if no byte of the two is in
-  use at the same time. Its work is limited, so that huge functions stay fast to compile.
+  use at the same time. Writes to a slot that nothing reads later go away too. It runs after the first simplification, which finds
+  out what was moved and needs no drop. Its work is limited, so that huge functions stay fast to compile.
 - **`bytes`**: a number put together from bytes in memory, or taken apart into them (`from_le_bytes`, or by hand), is one wide load or
   store. Loops of a few turns that write into a slot are unrolled for it, as those that read are.
 - **`group`** runs last, with `--release` only: simple loops over arrays work on 16 bytes at a time
@@ -427,6 +448,7 @@ from a constant, while the Rust and C files start from the number of arguments);
 - **Heap:** the parts of a vector stay in registers through loops where aliasing rules allow it (`Promise` in
   `pon_ir`); the first turn of a loop may be split off so that checks and loads can leave it (`peel`).
 - **Memory:** slots whose address does not escape become scalars, after inlining (`promote`),
+  also where variants of an enum have whole numbers of different types at the same bytes (then those are one word; decimals and addresses stay),
   and a place that a loop reads and writes is kept in a register (`carry`). Loads are
   shared and stores forwarded within what `Op::writes` allows.
 - **Decimals:** never reassociated, fused or approximated: results are bit for bit those of rustc.
@@ -527,10 +549,29 @@ Both kinds of programs import only the C functions they call: each import costs 
 
 ## Machines
 
-Macs with Apple chips, and Linux with glibc 2.17 or newer on ARM64 and x86-64 (there without `--release` for now). `pon build --target TRIPLE`
-writes programs for the others, without tools of theirs. Everything before the code generators is the same for all; the system calls stand in
-`sys_darwin.pon` and `sys_linux.pon`. A program gives the same output everywhere. One case where rustc itself differs between machines:
+Pon runs on macOS and Linux (glibc 2.17 or newer) on ARM64 and x86-64. `pon build --target TRIPLE`
+writes programs for the other machines without their tools. The system calls stand in
+`sys_darwin.pon` and `sys_linux.pon`, and what both have in common in `unix.pon`. Both Mac architectures use the same Mach-O writer.
+It lays out segments and chained fixups in 16 KiB pages on Apple silicon and 4 KiB pages on Intel.
+The Intel Mac imports use the `$INODE64` versions of the Darwin file and directory functions
+so the same structure layouts work on both. The in-memory runner uses the host's page size and imports.
+
+One case where rustc itself differs between machines:
 `min` and `max` of `-0.0` and `0.0`. Pon takes `-0.0` as the smaller one on every machine.
+
+Windows 10 and newer on x86-64 (`x86_64-pc-windows-msvc`) is being built: programs in both modes, written on a Mac or on Linux,
+with input, output, files, paths, arguments, environment, clocks and memory. Other programs and networking are missing, and Pon itself does
+not run there yet.
+- The library has its own files there: `windows.pon` for the rules of paths and how things look, `sys_windows.pon` for the calls. Texts of the
+  system are UTF-16; an `OsString` keeps them as UTF-8 in which half of a pair may stand alone, as Rust does.
+- `pon_link/src/pe.rs` writes the executable itself. It needs only `kernel32.dll` and `ucrtbase.dll`, which belong to Windows.
+- Pon's code keeps the calling convention of System V there too, so both code generators, the runtime and the allocator are those of Linux.
+  Each `Import` is a small function of ours in `pon_codegen/src/x64/win.rs` that calls Windows in its own convention. A program gets
+  only those that it uses. Code that Windows calls (a handler for faults, the start of a thread) will need one for the other direction.
+- `stdout` and `stdin` are buffers of our own, laid out as those of glibc: the C library of Windows cannot send lines out as they end.
+- The section `.pdata` tells the system about frames: every function of ours keeps `rbp`, so one description of 8 bytes does for all.
+- The stack has 8 MiB, as on Linux; programs of rustc have 1 MiB there.
+- The manifest in each program asks for UTF-8 in every function of the system with narrow text. Windows before 1903 does not know that.
 
 ## Testing a change
 
@@ -578,30 +619,34 @@ the name of the file.
 
 ## Declarative macros
 
-Switched off for users: `macro_rules!` is `unsupported` unless the variable `PON_OWN_MACROS` is set. Two reviews found
-programs that ran differently from Rust without a sign, because expansion makes text that is read again. It comes back
-when expansion hands the parser tokens that know where they come from. What follows describes the version that is off.
+`macros.rs` works on trees of tokens and hands the parser tokens, never text to be read again. A file without a macro of
+its own takes no other way than before: a search for `!` after certain words decides that.
 
-Before scanning items, look for a possible macro definition or a built-in
-that needs expansion. Skip top-level function bodies without a bang. Walk them in source order with a stack of visible definitions
-and expand outer calls first. Match arms in order. A fragment consumes a whole
-syntactic unit. Repetitions give captures one index per nesting level and use
-those same indices when emitting tokens. Keep expression operands grouped and
-mark their invisible delimiters so the parser can distinguish them from
-parentheses the author wrote. A side table records expansion origins for
-locals, labels and implicit format arguments. Substituted tokens retain their
-original context. Item names, fields and methods use their spelling alone.
+- **Reading.** The file becomes trees, in which a bracket holds what is in it. Bodies of functions without a `!` are left out.
+- **Matching** (`macros/rules.rs`) follows rustc's `macro_parser`: all ways through a pattern at once, and a fragment only when
+  no other way is left; more than one is an error. The real parser says where a fragment ends (`parse::fragment`).
+  Items, types and paths have a small grammar of their own for this (`parse/grammar.rs`), also those in the blocks of other
+  fragments: it knows what rustc knows before names have a meaning, so what a macro throws away is read completely too. If
+  a token can begin a fragment and what follows is none, that is an error and no reason to try the next rule. What
+  Pon's parser does not know is `unsupported`, for the same reason.
+- **Output** goes into the text of the file in place of the call, as tokens with marks between them (`marks.rs`): groups
+  without brackets for fragments and calls, contexts, and which tokens are of the file. The parser takes a group as one thing of its kind.
+  So whatever is cut out of the text keeps all of that. Only the cold path of the lexer sees marks.
+- **Names.** Each expansion adds a mark to the tokens of the macro, so a context is a list of expansions. A name means a local with the
+  same context; where the macro was defined in the function, a `DEFINED` token says for which contexts the last mark goes
+  away there. Locals, labels and names in format strings compare in one function, `Parser::sees`. Items, fields and methods
+  compare by their spelling, as in Rust. Contexts are numbered in each function as they come, so that an edit elsewhere does not change it.
+- **Items in blocks.** Each expansion has its own `fn`, `const` or `static` in a block (`macros/inner.rs`). The file has them side by
+  side, so they get a number where the name is there more than once. If it is not sure what a name there means, it is refused.
+- **Places.** A table leads from each token back to the file; what a macro made has the place of the outermost call. The place of an
+  expression is joined from those of its parts while it is parsed, as in rustc (`parse/group.rs`): left side, operator, right side.
+  The first part that a macro made decides; if all are of the file, it is the first of them there. What was a `$x:ident`, a
+  `path` or a `block` counts as made by the macro, also a whole fragment on the left; an `expr`, `literal` or `tt` on the right
+  counts as what is in it. Without marks in the text nothing of this runs. `Map::positions` replaces the places in the IR and
+  `Map::report` those of errors. The engine compares places as well as text before it uses old code again.
 
-The engine keeps both the original source and the expansion with a map back to
-the caller. Diagnostics use original offsets. Runtime positions are relative
-to the original function. The ordinary item comparison sees expanded text, so
-changing a definition changes the items it generates and a change to one
-invocation leaves unrelated functions reusable. No expansion cache survives
-an edit independently of the source.
+Refused with a message: rules for attributes and `derive`, `${..}`, `$$`, `macro` 2.0, attributes before a call that change something,
+a macro that is only for tests and is called elsewhere, types and traits declared in a function by several expansions, names that Rust calls ambiguous, and too much or too deep expansion.
 
-Run `cargo test -p pon_front --test features -- --exact macros macro_helpers`
-for the tables. Run
-`cargo test -p pon_front --test macro_fragments -- --ignored --nocapture`
-to compare arm selection and refusals against rustc for every fragment kind.
-Use `cargo test -p pon --test e2e macro_oracle -- --ignored`
-for the separate debug and release comparisons with rustc.
+`cargo test -p pon_front --test features macro` runs the tables, `cargo test -p pon_front --test macro_fragments -- --ignored`
+compares for every kind of fragment which rule fits with rustc, and `cargo test -p pon --test e2e macro_oracle -- --ignored` compares runs.

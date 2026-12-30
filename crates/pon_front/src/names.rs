@@ -32,7 +32,7 @@ const MODULES: &[(&str, &str)] = &[
     ("std::error", "Error"),
     ("std::fmt", "Debug Display Write=FmtWrite Formatter Arguments Result=FmtResult Error=FmtError Alignment DebugStruct DebugTuple DebugList DebugSet DebugMap"),
     ("std::fs", "File OpenOptions Metadata FileType ReadDir DirEntry Permissions DirBuilder read=fs_read read_to_string=fs_string write=fs_write create_dir create_dir_all remove_file remove_dir remove_dir_all rename copy=fs_copy metadata symlink_metadata read_dir exists canonicalize read_link hard_link set_permissions"),
-    ("std::path", "Path PathBuf Display=PathDisplay Component PrefixComponent Components Ancestors Iter=PathIter StripPrefixError MAIN_SEPARATOR MAIN_SEPARATOR_STR is_separator absolute"),
+    ("std::path", "Path PathBuf Display=PathDisplay Component PrefixComponent Prefix=PathPrefix Components Ancestors Iter=PathIter StripPrefixError MAIN_SEPARATOR MAIN_SEPARATOR_STR is_separator absolute"),
     ("std::ffi", "OsStr OsString"),
     ("std::time", "Instant Duration SystemTime SystemTimeError TryFromFloatSecsError UNIX_EPOCH"),
     ("std::thread", "sleep"),

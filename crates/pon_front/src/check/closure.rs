@@ -3,6 +3,7 @@ use super::*;
 use crate::instance::{self, Calls};
 use crate::traits::Trait;
 use crate::Type;
+use crate::types::Names;
 
 /// A closure in the function being checked.
 #[derive(Clone, Debug)]
@@ -91,7 +92,7 @@ impl Checker<'_, '_, '_> {
         let known = if self.tt.copying.is_some() { self.tt.known(&Type::Closure(own_closure(number).0)) } else { ERR };
         if let Some((p, r)) = self.tt.called_as(known) { self.unify(p, tuple); self.unify(r, ret); }
         let t = if known != ERR { known } else {
-            self.tt.closures.push(Lambda { params: tuple, ret, kind: None, needed: Calls::Once, wanted: wanted.and_then(|w| w.2), fixed: true, binds: vec![], points });
+            self.tt.closures.push(Lambda { params: tuple, ret, kind: None, needed: Calls::Once, wanted: wanted.and_then(|w| w.2), fixed: true, binds: vec![], points, names: None });
             self.tt.closure(own_closure(number), &[])
         };
         self.c.inner.push(Inner { node: id, ty: t, decls: (first, 0), count: count as u32, moves: n.op != 0, body: n.b, named: false, params: n.a + 3, keeps: vec![], flows: vec![] });
@@ -137,9 +138,18 @@ impl Checker<'_, '_, '_> {
         let node = Node { kind: K::Closure, op: 0, a: words, b: call, c: NONE, flags: 0, ..n };
         self.p.nodes[id as usize] = node;
         let outer = std::mem::replace(&mut self.exact, (first, call));
+        let calls = self.c.calls.len();
         let t = self.closure(id, node, exp);
         let number = self.node(id).c;
         self.c.inner[number as usize].named = true;
+        let names = match self.c.calls[calls..].iter().find(|c| c.node == call) {
+            Some(c) => Some((Names::Function(c.sym), c.env.clone())),
+            None if self.node(call).kind == K::Call => Some((Names::Function(SymId(self.node(call).a)), vec![])),
+            None if self.node(call).kind == K::Method => Some((Names::Method(self.node(call).op), vec![])),
+            None if name[1] == IN_TYPES => None,
+            None => { let (q, short) = self.real(name); Some((Names::Path([&q[..], b"::", &short[..]].concat().into()), vec![])) }
+        };
+        if let Some(l) = self.tt.as_struct(t).and_then(|s| s.closure) { self.tt.closures[l as usize].names = names }
         self.exact = outer;
         // `!` does not turn into another type here.
         if let Some((_, ret)) = self.tt.called_as(t) && self.c.tys[call as usize] == NEVER && self.res(ret) != NEVER && !self.unify(ret, NEVER) { self.mismatch(call, NEVER, ret, false) }

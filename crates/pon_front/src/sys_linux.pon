@@ -744,7 +744,7 @@ fn sys_fork_spawn(
     let stdin = input.map(|file| ChildStdin { file });
     let stdout = output.map(|file| ChildStdout { file });
     let stderr = errors.map(|file| ChildStderr { file });
-    Ok(Child { pid, status: None, stdin, stdout, stderr })
+    Ok(Child { pid, status: None, handle: None, stdin, stdout, stderr })
 }
 // posix_spawnp launches the executable directly, with no shell interpolation.
 fn sys_spawn(cmd: &Command, capture: bool) -> IoResult<Child> {
@@ -792,13 +792,13 @@ fn sys_spawn(cmd: &Command, capture: bool) -> IoResult<Child> {
     let stdin = input.map(|file| ChildStdin { file });
     let stdout = output.map(|file| ChildStdout { file });
     let stderr = errors.map(|file| ChildStderr { file });
-    Ok(Child { pid, status: None, stdin, stdout, stderr })
+    Ok(Child { pid, status: None, handle: None, stdin, stdout, stderr })
 }
 // WNOHANG=1 leaves a running child untouched.
-fn sys_wait(pid: i32, nonblocking: bool) -> IoResult<Option<ExitStatus>> {
+fn sys_wait(child: &Child, nonblocking: bool) -> IoResult<Option<ExitStatus>> {
     let mut status = 0i32;
     loop {
-        let r = c_waitpid(pid, address(&mut status), if nonblocking { 1 } else { 0 });
+        let r = c_waitpid(child.pid, address(&mut status), if nonblocking { 1 } else { 0 });
         if r == 0 { return Ok(None); }
         if r > 0 { return Ok(Some(ExitStatus { status })); }
         let e = IoError::last_os_error();
@@ -806,7 +806,7 @@ fn sys_wait(pid: i32, nonblocking: bool) -> IoResult<Option<ExitStatus>> {
     }
 }
 // SIGKILL=9 targets only the process ID returned by posix_spawnp.
-fn sys_kill(pid: i32) -> IoResult<()> { assert!(pid > 0); sys_status(c_kill(pid, 9)) }
+fn sys_kill(child: &Child) -> IoResult<()> { assert!(child.pid > 0); sys_status(c_kill(child.pid, 9)) }
 // The high byte is the exit code when no signal was reported.
 fn sys_code(status: i32) -> Option<i32> {
     if status & 127 == 0 { Some((status >> 8) & 255) } else { None }

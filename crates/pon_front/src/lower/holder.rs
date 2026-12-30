@@ -23,13 +23,10 @@ impl Lower<'_, '_, '_> {
         let (t, result) = (self.ty(n.a), self.c.ty(id));
         let arg = if n.c > 0 { self.p.extra[n.b as usize] } else { NONE };
         let later = CF | if arg == NONE { 0 } else { self.flags(arg) };
-        let tag = Ty::U8;
         match n.op {
             method::IS_SOME | method::IS_NONE | method::IS_OK | method::IS_ERR => {
                 let p = self.place(n.a, false);
-                let (a, b) = (self.load(p, tag), self.constant(tag, 0));
-                let op = if matches!(n.op, method::IS_SOME | method::IS_ERR) { CmpOp::Ne } else { CmpOp::Eq };
-                let v = self.emit(Inst::Cmp { op, ty: tag, a, b });
+                let v = if matches!(n.op, method::IS_SOME | method::IS_ERR) { self.second(p, t) } else { let shape = self.shape(t); self.is_way(p, &shape, 0) };
                 self.finish(v, to)
             }
             method::TAKE | method::REPLACE_VALUE | method::INSERT_VALUE => {
@@ -38,8 +35,8 @@ impl Lower<'_, '_, '_> {
                 let (home, value) = self.field(p, t, 0);
                 let new = if arg == NONE { Place::Zero } else { self.aside(arg, value) };
                 let out = if n.op == method::INSERT_VALUE { self.drop_value(p, t); Place::Zero } else { let out = self.target(to, t); self.copy(p, out, t); out };
-                let way = self.constant(tag, (arg != NONE) as u64);
-                self.store(p, tag, way);
+                let shape = self.shape(t);
+                self.put_way(p, &shape, (arg != NONE) as u32);
                 if arg != NONE { self.copy(new, home, value) }
                 if n.op == method::INSERT_VALUE { return self.refer(home, result, to) }
                 self.landed(out, t, to);
@@ -50,32 +47,31 @@ impl Lower<'_, '_, '_> {
                 let p = self.stable(p, CF);
                 let out = self.target(to, result);
                 let out = self.stable(out, CF);
-                let way = self.load(p, tag);
-                self.store(out, tag, way);
+                let (cond, shape) = (self.second(p, t), self.shape(result));
+                let option = self.tt.kind(t) == Some(Kind::Option);
+                let ((from, value), (home, _)) = (self.field(p, t, 0), self.field(out, result, 0));
                 if n.op == method::AS_DEREF {
                     // What an empty one has there is copied, but not looked at.
-                    let ((from, value), (home, _)) = (self.field(p, t, 0), self.field(out, result, 0));
                     let (at, len) = (self.word(from, 0), self.word(from, if value == REF_STR { 1 } else { 2 }));
                     self.set_word(home, 0, at);
                     self.set_word(home, 1, len);
-                } else if self.tt.kind(t) == Some(Kind::Result) && self.field(p, t, 0).0 != self.field(p, t, 1).0 {
+                    self.put_second(out, &shape, cond);
+                } else if option || matches!(shape.coding, Coding::Tag { .. }) && from == self.field(p, t, 1).0 && home == self.field(out, result, 1).0 {
+                    let at = self.address(from);
+                    self.set_word(home, 0, at);
+                    self.put_second(out, &shape, cond);
+                } else {
                     let (fine, wrong, join) = (self.label(), self.label(), self.label());
-                    let zero = self.constant(tag, 0);
-                    let cond = self.emit(Inst::Cmp { op: CmpOp::Ne, ty: tag, a: way, b: zero });
                     self.end(Term::Branch { cond, then: wrong, els: fine });
                     for (i, label) in [fine, wrong].into_iter().enumerate() {
                         self.place_label(label);
                         let ((from, _), (home, _)) = (self.field(p, t, i as u32), self.field(out, result, i as u32));
+                        self.put_way(out, &shape, i as u32);
                         let at = self.address(from);
                         self.set_word(home, 0, at);
                         self.jump(join);
                     }
                     self.place_label(join);
-                } else {
-                    let from = self.field(p, t, 0).0;
-                    let at = self.address(from);
-                    let home = self.field(out, result, 0).0;
-                    self.set_word(home, 0, at);
                 }
                 self.landed(out, result, to);
                 NO_VALUE
@@ -110,7 +106,7 @@ impl Lower<'_, '_, '_> {
         let error = !option as u32;
         let used = self.spread(id, to);
         let (value, other, join) = (self.label(), self.label(), self.label());
-        let cond = self.second(p);
+        let cond = self.second(p, t);
         self.end(if option { Term::Branch { cond, then: value, els: other } } else { Term::Branch { cond, then: other, els: value } });
         let some = |l: &mut Self, part: u32| { let (from, ty) = l.field(p, t, part); l.wrap(result, 1, from, ty, moved, used) };
         let none = |l: &mut Self| l.wrap(result, 0, Place::Zero, UNIT, false, used);
@@ -146,7 +142,7 @@ impl Lower<'_, '_, '_> {
                 (method::XOR, true) => {
                     // Only one of the two may be there.
                     let (both, one) = (self.label(), self.label());
-                    let cond = self.second(with);
+                    let cond = self.second(with, t);
                     self.end(Term::Branch { cond, then: both, els: one });
                     self.place_label(both);
                     self.lose(p, t, 0, moved);
@@ -197,7 +193,7 @@ impl Lower<'_, '_, '_> {
     }
     /// Panic because there is no such value. `part`: the number of what is there instead.
     fn disappoint(&mut self, n: Node, (p, t, part): (Place, Tv, u32), arg: u32, text: Option<View>) {
-        let pos = self.pos(self.p.extra[n.b as usize - NAME + 2]);
+        let pos = self.pos(self.name_site(n));
         let what = match n.op {
             method::UNWRAP if self.tt.kind(t) == Some(Kind::Option) => Some("called `Option::unwrap()` on a `None` value"),
             method::UNWRAP => Some("called `Result::unwrap()` on an `Err` value: "),
@@ -230,11 +226,12 @@ impl Lower<'_, '_, '_> {
     /// Give a variant of `result` as `cond` says: `Some` or `None`. `fill` writes the value, which
     /// nobody looks at if there is none.
     pub(super) fn perhaps(&mut self, result: Tv, cond: Value, to: To, fill: impl FnOnce(&mut Self, Place)) -> Value {
-        let out = self.target(to, result);
-        let way = self.emit(Inst::Cast { from: Ty::Bool, to: Ty::U8, a: cond });
-        self.store(out, Ty::U8, way);
+        let (out, shape) = (self.target(to, result), self.shape(result));
+        // Choosing between two numbers takes blocks.
+        let out = if matches!(shape.coding, Coding::Niche { .. }) { self.stable(out, CF) } else { out };
         let home = self.field(out, result, 0).0;
         fill(self, home);
+        self.put_second(out, &shape, cond);
         self.landed(out, result, to);
         NO_VALUE
     }
@@ -468,6 +465,12 @@ impl Lower<'_, '_, '_> {
     /// `Some` of the character `c`, or `None` if it is the number after the last one.
     fn character(&mut self, result: Tv, c: Value, to: To) -> Value {
         let none = self.constant(Ty::U32, 0x110000);
+        if matches!(self.shape(result).coding, Coding::Niche { start: 0x110000, .. }) {
+            let out = self.target(to, result);
+            self.store(self.field(out, result, 0).0, Ty::U32, c);
+            self.landed(out, result, to);
+            return NO_VALUE;
+        }
         let cond = self.emit(Inst::Cmp { op: CmpOp::Ne, ty: Ty::U32, a: c, b: none });
         self.perhaps(result, cond, to, |l, home| l.store(home, Ty::U32, c))
     }
@@ -617,7 +620,7 @@ impl Lower<'_, '_, '_> {
         if is_128_ty(t) { return self.int_method128(id, n, to) }
         let ty = machine(t);
         let arg = if n.c > 0 { self.p.extra[n.b as usize] } else { NONE };
-        let pos = self.pos(self.p.extra[n.b as usize - NAME + 2]);
+        let pos = self.pos(self.name_site(n));
         let power = matches!(n.op, method::POW | method::WRAPPING_POW | method::CHECKED_POW | method::SATURATING_POW);
         let known = [n.a, arg].map(|i| if power { known_index(self.p.nodes[i as usize]) } else { None });
         let held = self.hold(n.a, if arg == NONE { 0 } else { self.flags(arg) });

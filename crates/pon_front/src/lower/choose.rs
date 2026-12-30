@@ -72,7 +72,19 @@ pub(super) struct Choice {
 }
 
 /// The rows that are left, each with the tests that are left.
-type Left = Vec<(u32, Rc<[u32]>)>;
+type Rows = Vec<(u32, Rc<[u32]>)>;
+/// Often all but the first of another step, which then has the same list: that keeps a `match` on many texts small.
+#[derive(Clone)]
+struct Left { all: Rc<Rows>, from: usize, to: usize }
+impl std::ops::Deref for Left { type Target = [(u32, Rc<[u32]>)]; fn deref(&self) -> &Self::Target { &self.all[self.from..self.to] } }
+impl From<Rows> for Left { fn from(all: Rows) -> Self { Left { from: 0, to: all.len(), all: Rc::new(all) } } }
+impl PartialEq for Left { fn eq(&self, other: &Self) -> bool { self[..] == other[..] } }
+impl Eq for Left {}
+/// The number of tests is enough of them: there may be thousands of rows for each of thousands of steps.
+impl std::hash::Hash for Left {
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) { h.write_u64(self.iter().fold(0, |all, (row, tests)| (all.rotate_left(5) ^ *row as u64 ^ (tests.len() as u64) << 32).wrapping_mul(0x517C_C1B7_2722_0A95))) }
+}
+impl Left { fn after_first(&self) -> Self { Left { from: self.from + 1, ..self.clone() } } }
 enum Step {
     /// Every value has gone elsewhere.
     Never,
@@ -226,7 +238,7 @@ impl Lower<'_, '_, '_> {
     // -------------------------------------------- The plan
 
     fn plan(&self, m: &Choice) -> (Vec<Step>, Vec<Left>) {
-        let first = m.rows.iter().enumerate().map(|(i, r)| (i as u32, (0..r.tests.len() as u32).collect())).collect();
+        let first = m.rows.iter().enumerate().map(|(i, r)| (i as u32, (0..r.tests.len() as u32).collect())).collect::<Rows>().into();
         let mut states = States::default();
         let mut steps = vec![];
         states.next(m, first);
@@ -236,7 +248,7 @@ impl Lower<'_, '_, '_> {
                 None => Step::Never,
                 Some((row, tests)) if tests.is_empty() => {
                     let guard = m.guards[m.rows[*row as usize].arm as usize] != NONE;
-                    Step::Fits(*row, if guard { states.next(m, left[1..].to_vec()) } else { NONE })
+                    Step::Fits(*row, if guard { states.next(m, left.after_first()) } else { NONE })
                 }
                 Some((row, tests)) => self.look(m, &left, pick(m, &left, *row, tests), &mut states),
             };
@@ -247,7 +259,7 @@ impl Lower<'_, '_, '_> {
     /// Look at a spot: what is left in each case.
     fn look(&self, m: &Choice, left: &Left, (spot, test): (u32, &Test), states: &mut States) -> Step {
         // What is left of each row if its test on the spot is known to hold or not.
-        let after = |holds: &dyn Fn(&Test) -> Option<bool>| -> Left {
+        let after = |holds: &dyn Fn(&Test) -> Option<bool>| -> Rows {
             left.iter().filter_map(|(row, tests)| {
                 let all = &m.rows[*row as usize].tests;
                 let Some(i) = tests.iter().position(|t| all[*t as usize].0 == spot && holds(&all[*t as usize].1).is_some()) else { return Some((*row, tests.clone())) };
@@ -257,8 +269,9 @@ impl Lower<'_, '_, '_> {
         };
         if !matches!(test, Test::In(_)) {
             let yes = after(&|t| if t == test { Some(true) } else if let (Test::Text(_), Test::Text(_)) = (t, test) { Some(false) } else { None });
-            let no = after(&|t| if t == test { Some(false) } else { None });
-            let yes = states.next(m, yes);
+            let again = left[1..].iter().any(|(row, tests)| tests.iter().any(|t| { let t = &m.rows[*row as usize].tests[*t as usize]; t.0 == spot && t.1 == *test }));
+            let no = if again { after(&|t| if t == test { Some(false) } else { None }).into() } else { left.after_first() };
+            let yes = states.next(m, yes.into());
             return Step::Other(spot, test.clone(), yes, states.next(m, no));
         }
         let (least, most) = self.numbers_of(m.spots[spot as usize].ty);
@@ -266,7 +279,7 @@ impl Lower<'_, '_, '_> {
             return self.look_sweep(m, left, spot, least, most, states);
         }
         let mut cuts = vec![least];
-        for (row, tests) in left {
+        for (row, tests) in left.iter() {
             for t in tests.iter() {
                 if let (s, Test::In(list)) = &m.rows[*row as usize].tests[*t as usize] && *s == spot {
                     for (a, b) in list { cuts.push(*a); if *b < most { cuts.push(*b + 1) } }
@@ -278,7 +291,7 @@ impl Lower<'_, '_, '_> {
         let mut cases: Vec<(i128, i128, u32)> = vec![];
         for (i, &from) in cuts.iter().enumerate() {
             let to = cuts.get(i + 1).map_or(most, |n| n - 1);
-            let step = states.next(m, after(&|t| match t { Test::In(list) => Some(list.iter().any(|r| r.0 <= from && to <= r.1)), _ => None }));
+            let step = states.next(m, after(&|t| match t { Test::In(list) => Some(list.iter().any(|r| r.0 <= from && to <= r.1)), _ => None }).into());
             match cases.last_mut() { Some(c) if c.2 == step => c.1 = to, _ => cases.push((from, to, step)) }
         }
         Step::Numbers(spot, cases)
@@ -306,7 +319,7 @@ impl Lower<'_, '_, '_> {
         let mut active: Vec<usize> = vec![];
         let mut cases: Vec<(i128, i128, u32)> = vec![];
         let mut emit = |from: i128, to: i128, active: &[usize], states: &mut States| {
-            let mut sub: Left = Vec::with_capacity(always.len() + active.len());
+            let mut sub: Rows = Vec::with_capacity(always.len() + active.len());
             let (mut ai, mut bi) = (0, 0);
             while ai < always.len() && bi < active.len() {
                 if always[ai] < active[bi] {
@@ -321,7 +334,7 @@ impl Lower<'_, '_, '_> {
             }
             for &idx in &always[ai..] { sub.push((left[idx].0, Rc::clone(&left[idx].1))) }
             for &idx in &active[bi..] { sub.push((left[idx].0, Rc::clone(stripped[idx].as_ref().unwrap()))) }
-            let step = states.next(m, sub);
+            let step = states.next(m, sub.into());
             match cases.last_mut() { Some(c) if c.2 == step => c.1 = to, _ => cases.push((from, to, step)) }
         };
         let mut cur = least;
@@ -547,10 +560,12 @@ impl Lower<'_, '_, '_> {
                     Step::Never => self.end(Term::Unreachable),
                     Step::Numbers(spot, cases) => {
                         let (p, t) = (self.place_of(m, *spot), m.spots[*spot as usize].ty);
-                        let ty = if t < PRIMS { machine(t) } else { self.shape(t).tag };
-                        let v = if cases.len() > 1 { self.load(p, ty) } else { NO_VALUE };
                         let alive = !self.dead;
-                        self.branch_on(v, ty, cases.iter().map(|c| (c.0, c.1, labels[c.2 as usize])).collect());
+                        let to = cases.iter().map(|c| (c.0, c.1, labels[c.2 as usize])).collect();
+                        if t < PRIMS {
+                            let v = if cases.len() > 1 { self.load(p, machine(t)) } else { NO_VALUE };
+                            self.branch_on(v, machine(t), to);
+                        } else { let shape = self.shape(t); self.branch_ways(p, &shape, to) }
                         if alive && t >= PRIMS && (cuts || self.cuts.is_some()) {
                             for c in cases { self.split_others(m, *spot, (c.0, c.1), labels[c.2 as usize], temp_all.as_ref()) }
                         }
@@ -769,7 +784,7 @@ impl Lower<'_, '_, '_> {
         self.halves(v, ty, &cases[half..]);
     }
 
-    fn is_between(&mut self, ty: Ty, a: Value, from: i128, to: i128) -> Value {
+    pub(super) fn is_between(&mut self, ty: Ty, a: Value, from: i128, to: i128) -> Value {
         let first = self.constant(ty, from as u64);
         if from == to { return self.emit(Inst::Cmp { op: CmpOp::Eq, ty, a, b: first }) }
         // One test for both ends: below the first, the difference is a large number.
@@ -1762,7 +1777,7 @@ impl Lower<'_, '_, '_> {
         let p = self.stable(p, CF);
         let option = self.tt.kind(t) == Some(Kind::Option);
         let (some, none) = (self.label(), self.label());
-        let cond = self.second(p);
+        let cond = self.second(p, t);
         self.end(Term::Branch { cond, then: if option { some } else { none }, els: if option { none } else { some } });
         self.place_label(none);
         // The other parts of what the function returns.
@@ -1796,21 +1811,20 @@ impl Lower<'_, '_, '_> {
     pub(super) fn number_of_variant(&mut self, n: Node) -> Value {
         let (t, to) = (self.ty(n.a), machine(n.op as Tv));
         let p = self.place(n.a, false);
-        let tag = self.shape(t).tag;
-        let v = self.load(p, tag);
+        let shape = self.shape(t);
+        let v = self.way_at(p, &shape);
         self.variant_number(v, t, to)
     }
     /// The same as `to` (`Ty::I64` or `Ty::U64`), for casts of a unit enum to `i128`/`u128`.
     pub(super) fn number_of_variant_as(&mut self, n: Node, to: Ty) -> Value {
         let t = self.ty(n.a);
         let p = self.place(n.a, false);
-        let tag = self.shape(t).tag;
-        let v = self.load(p, tag);
+        let shape = self.shape(t);
+        let v = self.way_at(p, &shape);
         self.variant_number(v, t, to)
     }
     /// The number that the declaration gives a variant, of which this is the place in the list.
-    pub(super) fn variant_number(&mut self, mut v: Value, t: Tv, to: Ty) -> Value {
-        let tag = self.shape(t).tag;
+    pub(super) fn variant_number(&mut self, (mut v, tag): (Value, Ty), t: Tv, to: Ty) -> Value {
         let numbers: Vec<i64> = self.tt.as_struct(t).map_or(vec![], |s| self.tt.variants_of(s).iter().map(|v| v.number as i64).collect());
         // How much more than its place in the list the number of a variant is.
         let more = |i: usize| numbers[i].wrapping_sub(i as i64);
@@ -1853,7 +1867,11 @@ impl States {
     /// The step with these rows left, which may be there already.
     fn next(&mut self, m: &Choice, mut left: Left) -> u32 {
         // After a row that surely fits, no other matters.
-        if let Some(i) = left.iter().position(|(row, tests)| tests.is_empty() && m.guards[m.rows[*row as usize].arm as usize] == NONE) { left.truncate(i + 1) }
+        if let Some(i) = left.iter().position(|(row, tests)| tests.is_empty() && m.guards[m.rows[*row as usize].arm as usize] == NONE) {
+            left.to = left.from + i + 1;
+            // The others need not stay.
+            if left.len() < left.all.len() / 2 && Rc::strong_count(&left.all) == 1 { left = left.to_vec().into() }
+        }
         if let Some(seen) = &mut self.seen {
             if let Some(&id) = seen.get(&left) { return id }
             let id = self.lefts.len() as u32;
@@ -1882,15 +1900,36 @@ fn pick<'m>(m: &'m Choice, left: &Left, row: u32, tests: &[u32]) -> (u32, &'m Te
         return (*spot, test);
     }
     let spot = |t: u32| all[t as usize].0;
-    // An element is only there if the length is right.
-    let above = |a: u32, s: u32| { if m.spots[a as usize].part == LENGTH { let up = m.spots[a as usize].up; let mut s = s; while s != 0 && m.spots[s as usize].up != up { s = m.spots[s as usize].up } return s != 0 && s != a } let mut s = s; while s != 0 { s = m.spots[s as usize].up; if s == a { return true } } false };
-    let score = |s: u32| left.iter().filter(|(row, tests)| tests.iter().any(|t| m.rows[*row as usize].tests[*t as usize].0 == s)).count();
     let mut best = (tests[0], 0);
     if tests.len() > 1 {
+        // Of each spot: the rows with a test on it, the last of them, whether this row has one, and its length if that is tested.
+        #[derive(Clone)]
+        struct Seen { rows: usize, last: usize, here: bool, length: u32 }
+        let mut seen = vec![Seen { rows: 0, last: 0, here: false, length: NONE }; m.spots.len()];
+        for (i, (row, tests)) in left.iter().enumerate() {
+            for t in tests.iter() {
+                let s = &mut seen[m.rows[*row as usize].tests[*t as usize].0 as usize];
+                if s.last != i + 1 { (s.rows, s.last) = (s.rows + 1, i + 1) }
+            }
+        }
         for &t in tests {
-            if tests.iter().any(|u| *u != t && above(spot(*u), spot(t))) { continue }
-            let n = score(spot(t));
-            if n > best.1 { best = (t, n) }
+            seen[spot(t) as usize].here = true;
+            let s = &m.spots[spot(t) as usize];
+            if s.part == LENGTH { seen[s.up as usize].length = spot(t) }
+        }
+        // An element is only there if the length is right.
+        let waits = |mut s: u32| {
+            while s != 0 {
+                let up = m.spots[s as usize].up;
+                let of = &seen[up as usize];
+                if of.here || of.length != NONE && of.length != s { return true }
+                s = up;
+            }
+            false
+        };
+        for &t in tests {
+            let n = seen[spot(t) as usize].rows;
+            if n > best.1 && !waits(spot(t)) { best = (t, n) }
         }
     }
     let (s, test) = &all[best.0 as usize];

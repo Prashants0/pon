@@ -94,8 +94,8 @@ impl Default for Options { fn default() -> Self { Options { overflow_checks: tru
 fn hoist_budget(platform: Platform) -> ([u32; 2], [u32; 2]) {
     match platform {
         Platform::MacArm64 | Platform::LinuxArm64 => ([20, 20], [8, 8]),
-        Platform::MacX64 | Platform::LinuxX64 => ([10, 14], [4, 0]),
-        Platform::WinX64 => ([10, 14], [6, 8]),
+        // Pon's own convention on Windows is that of the others.
+        Platform::MacX64 | Platform::LinuxX64 | Platform::WinX64 => ([10, 14], [4, 0]),
     }
 }
 
@@ -178,8 +178,11 @@ fn run<'a>(
     // that kept a slot in memory, so there is a second chance. `carry` makes
     // new slots for it.
     for round in 0..2 {
-        if on(pass::PROMOTE) && promote::promote(&mut func) { trace("promote", &func) } else if round > 0 { break }
-        if round == 0 && on(pass::SETTLE) && settle::settle(&mut func, &lent) { trace("settle", &func) }
+        // Not in the first: a slot is free sooner once reads of it are replaced by what was written, and
+        // once it is known that what was moved out of it needs no drop.
+        let settled = round > 0 && on(pass::SETTLE) && settle::settle(&mut func, &lent);
+        if settled { trace("settle", &func) }
+        if on(pass::PROMOTE) && promote::promote(&mut func) { trace("promote", &func) } else if round > 0 && !settled { break }
         simplify(&mut func, &mut ranges, trace);
         // Each round can decide the next branch of a `match`.
         for _ in 0..MAX_THREAD {
@@ -205,6 +208,7 @@ fn run<'a>(
         }
         if round == 0 && on(pass::CARRY) && on(pass::PROMOTE) && carry::carry(&mut func, &lent, &ranges) { trace("carry", &func) }
     }
+    clean::unmark(&mut func);
     if on(pass::SELECT) && select::select(&mut func, &lent, &ranges) { trace("select", &func) }
     // Reuse the graph for final block ordering until a pass changes edges.
     let mut layout = None;

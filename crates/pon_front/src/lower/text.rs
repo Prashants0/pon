@@ -121,9 +121,9 @@ impl Lower<'_, '_, '_> {
             self.jump(failed);
             self.place_label(ok);
         }
-        self.if_jumped(failed, REFUSED, n.start);
+        self.if_jumped(failed, REFUSED, self.p.place(n.start, n.end));
         match n.op {
-            print::PANIC => { let pos = self.pos(n.start); self.panic_with(out, pos); return NO_VALUE }
+            print::PANIC => { let pos = self.pos_of(n); self.panic_with(out, pos); return NO_VALUE }
             print::STRING => {
                 if to == To::Nowhere { self.free_buffer(out); return NO_VALUE }
                 return self.deliver(out, STRING, to, false);
@@ -405,7 +405,6 @@ impl Lower<'_, '_, '_> {
         let w_ty = self.c.vars.settle(self.tt.as_struct(bw_ty).unwrap().args[0]);
         let bw_fmt_of = crate::instance::std_item("bufwriter_fmt").unwrap().0;
         let bw_fmt = self.sigs.make(Made::Copy { of: bw_fmt_of, args: vec![self.tt.write(w_ty)] });
-        let tag = self.shape(ret_ty).tag;
         let io_err = self.c.vars.settle(self.tt.parts(ret_ty, Kind::Result)[1]);
         let saved_err_ty = self.tt.compound(Kind::Option, &[io_err]);
         let saved_err = self.new_slot(saved_err_ty);
@@ -419,11 +418,9 @@ impl Lower<'_, '_, '_> {
                 let res_addr = l.address(out_res);
                 let bw_addr = l.address(p);
                 l.run(write_all, vec![res_addr, bw_addr, ptr, len], Ty::Unit);
-                let way = l.load(out_res, tag);
-                let zero = l.constant(tag, 0);
-                let ok = l.emit(Inst::Cmp { op: CmpOp::Eq, ty: tag, a: way, b: zero });
+                let failed = l.second(out_res, ret_ty);
                 let cont = l.label();
-                l.end(Term::Branch { cond: ok, then: cont, els: fail });
+                l.end(Term::Branch { cond: failed, then: fail, els: cont });
                 l.place_label(cont);
             },
             |l, arg_p, method, spec_f, fail| {
@@ -434,11 +431,9 @@ impl Lower<'_, '_, '_> {
                 let spec_addr = l.emit(Inst::Get(spec_f));
                 let err_addr = l.address(saved_err);
                 l.run(bw_fmt, vec![res_addr, bw_addr, val_addr, fn_addr, spec_addr, err_addr], Ty::Unit);
-                let way = l.load(out_res, tag);
-                let zero = l.constant(tag, 0);
-                let ok = l.emit(Inst::Cmp { op: CmpOp::Eq, ty: tag, a: way, b: zero });
+                let failed = l.second(out_res, ret_ty);
                 let cont = l.label();
-                l.end(Term::Branch { cond: ok, then: cont, els: fail });
+                l.end(Term::Branch { cond: failed, then: fail, els: cont });
                 l.place_label(cont);
             },
         );
@@ -874,7 +869,7 @@ impl Lower<'_, '_, '_> {
     }
     fn write_pieces(&mut self, n: Node, out: Place, base: usize, parts: Option<Place>) {
         let end = (n.a + n.b) as usize;
-        let pos = self.pos(n.start);
+        let pos = self.pos_of(n);
         for i in end..end + n.c as usize {
             let p = self.p.extra[i];
             if p & PIECE != 0 { continue }
@@ -1153,12 +1148,11 @@ impl Lower<'_, '_, '_> {
     /// Append a struct, enum, tuple or the like as `{:?}` does.
     pub(super) fn debug_fields(&mut self, out: Place, p: Place, t: Tv, f: How) {
         let shape = self.shape(t);
-        if shape.tag == Ty::Unit { return self.show_way(out, p, t, 0, f) }
+        if let Coding::One(way) = shape.coding { return self.show_way(out, p, t, way as usize, f) }
         let done = self.label();
         let labels: Vec<Label> = shape.ways.iter().map(|_| self.label()).collect();
         let cases = labels.iter().enumerate().map(|(i, l)| (i as i128, i as i128, *l)).collect();
-        let tag = self.load(p, shape.tag);
-        self.branch_on(tag, shape.tag, cases);
+        self.branch_ways(p, &shape, cases);
         for (way, label) in labels.into_iter().enumerate() {
             self.place_label(label);
             self.show_way(out, p, t, way, f);
@@ -1289,9 +1283,7 @@ impl Lower<'_, '_, '_> {
                 }
                 _ if self.has_own(t, k) => {
                     let (r, ret) = self.ask_trait(k, "fmt", t, &[p], Some(f));
-                    let tag = self.shape(ret).tag;
-                    let (v, zero) = (self.load(r, tag), self.constant(tag, 0));
-                    let failed = self.emit(Inst::Cmp { op: CmpOp::Ne, ty: tag, a: v, b: zero });
+                    let failed = self.second(r, ret);
                     self.unless_failed(failed);
                 }
                 None => {
@@ -1400,7 +1392,7 @@ impl Lower<'_, '_, '_> {
         self.assert_sides([(a, s), (b, t)], n, ok, bad)
     }
     fn assert_sides(&mut self, sides: [(Shown, Tv); 2], n: Node, ok: Label, bad: Label) {
-        let (equal, pos) = (n.op == CMP, self.pos(n.start));
+        let (equal, pos) = (n.op == CMP, self.pos_of(n));
         if n.c == NONE { self.later(bad, Rest::Unequal(Box::new(sides), equal, pos)) } else {
             self.place_label(bad);
             let (base, floor) = self.scope();

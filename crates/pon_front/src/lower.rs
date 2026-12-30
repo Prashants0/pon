@@ -30,6 +30,7 @@ mod list;
 mod object;
 mod own;
 mod table;
+mod tag;
 mod text;
 mod wide;
 pub(crate) use wide::guarded_std_int;
@@ -273,7 +274,7 @@ pub fn fits_in(tt: &Types, vars: &Vars, params: &[Tv], ret: Tv, room: u64) -> Op
             needs[i][0] = 2;
         } else if let Some(d) = tt.get(t) && tt.is_ref(t) {
             needs[i][0] = 1 + tt.is_unsized(vars.settle(d.elem)) as u64;
-        } else if tt.layout(vars, t).scalars > BY_SCALARS {
+        } else if tt.layout(vars, t).scalars > BY_SCALARS || tt.is_kept(vars, t) {
             (needs[i][0], mask) = (1, mask | 1 << i);
         } else {
             list.clear();
@@ -589,7 +590,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             return;
         };
         let (fine, wrong) = (self.label(), self.label());
-        let cond = self.second(at);
+        let cond = self.second(at, t);
         self.end(Term::Branch { cond, then: wrong, els: fine });
         self.place_label(wrong);
         let out = self.new_text();
@@ -718,6 +719,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if self.cuts.is_some() { self.arrive(label) }
     }
 
+    fn pos_of(&self, n: Node) -> Pos { self.pos(self.p.place(n.start, n.end)) }
+    /// The place of a method: from its name on.
+    fn name_site(&self, n: Node) -> u32 { self.p.name_place(self.p.extra[n.b as usize - NAME + 2], n.end) }
     fn pos(&self, at: u32) -> Pos {
         if let Some(pos) = self.fixed_pos { return pos }
         let lines = &self.p.lx.lines;
@@ -726,7 +730,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let col = if self.ascii {
             at - start
         } else {
-            crate::columns::count(self.p.src(start, at))
+            let before = self.p.raw(start, at);
+            // Of what macros made, `Map::positions` counts the characters.
+            if self.p.lx.marked { before.iter().filter(|&&c| c & 0xC0 != 0x80).count() as u32 } else { crate::columns::count(before) }
         };
         // The first line is the only one that starts outside the item.
         let before = if i == 0 { self.col } else { 0 };
@@ -915,7 +921,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             K::Assert => { self.assert_expr(n); NO_VALUE }
             K::AssertCmp => { self.assert_cmp(id, n); NO_VALUE }
             K::Panic => {
-                let pos = self.pos(n.start);
+                let pos = self.pos_of(n);
                 self.end(Term::Panic { msg: n.c, pos });
                 return NO_VALUE;
             }
@@ -945,7 +951,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             _ => {
                 let a = self.expr(n.a, To::Value);
                 let trap = !ty.is_float();
-                let pos = if trap { self.pos(n.start) } else { Pos::default() };
+                let pos = if trap { self.pos_of(n) } else { Pos::default() };
                 self.emit(Inst::Neg { ty, a, trap, pos })
             }
         }
@@ -971,7 +977,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let ty = self.scalar(n.a);
         let a = self.load(place, ty);
         let b = self.take(b);
-        let v = self.arith(n.op, n.a, a, b, n.start);
+        let v = self.arith(n.op, n.a, a, b, self.p.place(n.start, n.end));
         self.store(place, ty, v);
     }
     #[inline(never)]
@@ -987,7 +993,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let (ok, bad) = (self.label(), self.label());
         let (base, floor) = self.scope();
         self.condition(n.a, ok, bad, base);
-        if n.b == NONE { let pos = self.pos(n.start); self.later(bad, Rest::Panic(n.c, pos)) } else {
+        if n.b == NONE { let pos = self.pos_of(n); self.later(bad, Rest::Panic(n.c, pos)) } else {
             self.place_label(bad);
             self.expr(n.b, To::Nowhere);
             // What the message made is not there if the assertion holds.
@@ -1155,7 +1161,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if let Some(s) = self.tt.as_struct(t) { return self.tt.shape_of(&self.c.vars, s) }
         if let Some(s) = self.shapes.borrow().iter().find(|s| s.0 == t) { return s.1.clone() }
         let new = self.tt.get(t).and_then(|d| self.tt.arrange(&self.c.vars, d));
-        let new = Rc::new(new.unwrap_or(Shape { layout: Layout { size: 0, align: 1, scalars: 0 }, tag: Ty::Unit, ways: vec![], parts: vec![], mark: None }));
+        let new = Rc::new(new.unwrap_or(Shape::empty(Layout { size: 0, align: 1, scalars: 0 })));
         self.shapes.borrow_mut().push((t, new.clone()));
         new
     }
@@ -1182,10 +1188,12 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         match self.layout(t).scalars {
             0 => Place::Zero,
             // What changes behind a `&` is lent by its address, never as a copy.
-            n if n <= SHORT && !mem && !(n > BY_SCALARS && self.is_loose(t)) && !self.tt.holds_cell(&self.c.vars, t) => self.new_locals(t),
+            n if n <= SHORT && !mem && !self.tt.is_kept(&self.c.vars, t) && !(n > BY_SCALARS && self.is_loose(t)) && !self.tt.holds_cell(&self.c.vars, t) => self.new_locals(t),
             _ => self.new_slot(t),
         }
     }
+    /// Do different scalars lie at the same bytes in it? Then it is copied by its bytes in memory.
+    fn is_mixed(&self, t: Tv) -> bool { self.tt.is_mixed(&self.c.vars, t) }
     /// May it have scalars that are unset? They cannot be read one by one. See `set_way`.
     fn is_loose(&self, t: Tv) -> bool {
         let t = self.c.vars.settle(t);
@@ -1266,6 +1274,11 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         match p {
             _ if ty == Ty::Unit => NO_VALUE,
             Place::Zero => NO_VALUE,
+            // It also says which variant something is.
+            Place::Locals(l) if ty == Ty::Bool && self.is_wider(l) => {
+                let (a, b) = (self.emit(Inst::Get(Local(l))), self.constant(Ty::U8, 0));
+                self.emit(Inst::Cmp { op: CmpOp::Ne, ty: Ty::U8, a, b })
+            }
             Place::Locals(l) => self.emit(Inst::Get(Local(l))),
             _ => { let (addr, off) = self.base(p); self.emit(Inst::Load { ty, addr, off: off as i32 }) }
         }
@@ -1274,10 +1287,14 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         match p {
             _ if ty == Ty::Unit => {}
             Place::Zero => {}
+            Place::Locals(l) if ty == Ty::Bool && self.is_wider(l) => { let a = self.emit(Inst::Cast { from: Ty::Bool, to: Ty::U8, a }); self.emit(Inst::Set(Local(l), a)); }
             Place::Locals(l) => { self.emit(Inst::Set(Local(l), a)); }
             _ => { let (addr, off) = self.base(p); self.emit(Inst::Store { ty, addr, off: off as i32, a }); }
         }
     }
+
+    /// Is this local for a bool one that can be more than that?
+    fn is_wider(&self, l: u32) -> bool { !self.dead && self.locals[l as usize] == Ty::U8 }
 
     /// Copy a value of type `t`. The places are the same or do not overlap.
     fn copy(&mut self, from: Place, to: Place, t: Tv) {
@@ -1288,7 +1305,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             return self.store(to, machine(t), v);
         }
         let split = matches!(from, Place::Locals(_)) || matches!(to, Place::Locals(_));
-        if !split && l.scalars > BY_SCALARS {
+        if !split && (l.scalars > BY_SCALARS || l.scalars > 1 && self.is_mixed(t)) {
             let (to, from) = (self.address(to), self.address(from));
             self.emit(Inst::Copy { to, from, size: l.size as u32, align: l.align });
             return;
@@ -1297,6 +1314,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let v = self.load(Self::part(from, off, i as u32), ty);
             self.store(Self::part(to, off, i as u32), ty, v);
         }
+        if !matches!(to, Place::Locals(_) | Place::Zero) && self.is_mixed(t) { self.uncover(from, to, t, None) }
     }
 
     /// Make a place usable after expressions with these flags.
@@ -1399,7 +1417,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if let Some(i) = known && d.kind == Kind::Array && i < d.len { return Self::element(list.at, e, i) }
         let index = match (known, first) { (Some(i), _) => self.constant(Ty::Usize, i), (_, Some(v)) => v, _ => self.expr(n.b, To::Value) };
         let len = self.length(list.len);
-        let pos = self.pos(if direct { n.start } else { self.p.bracket(n) });
+        let pos = self.pos(if direct { self.p.place(n.start, n.end) } else { self.p.name_place(self.p.bracket(n), n.end) });
         self.emit(Inst::Bounds { index, len, pos });
         if known.is_some() && d.kind == Kind::Array {
             self.end(Term::Unreachable);
@@ -1507,7 +1525,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             // Nobody wants it: a part of a value that is only made.
             Place::Zero => { self.expr(id, To::Nowhere); }
             _ if self.is_reference(t) => { let to = self.stable(to, self.flags(id)); self.expr(id, To::Ref(to, self.is_wide(t))); }
-            Place::Locals(l) if is_single(t) => { self.expr(id, To::Local(Local(l))); }
+            Place::Locals(l) if is_single(t) && !(t == BOOL && self.is_wider(l)) => { self.expr(id, To::Local(Local(l))); }
             _ => {
                 let to = self.stable(to, self.flags(id));
                 if !is_single(t) { self.expr(id, To::Place(to)); return }
@@ -1597,6 +1615,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                     if jumps && t >= STRUCT { if is_tail { self.own(part, t) } else { self.own_part(part, t) }; parts.push(part) }
                 }
                 if n.kind == K::Struct && n.op & REST != 0 { self.other_fields(n, p, t, shape.parts.len() as u32) }
+                if n.kind == K::Variant { self.vouch(p, &shape, way) }
             }
             // A pointer coerced to a less general signature keeps its address.
             K::Point if self.tt.is_pointer(self.c.ty(n.a)) => self.expr_into(n.a, p, t),
@@ -1637,7 +1656,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let ((from, t), (part, _)) = (self.field(from, t, k), self.field(p, t, k));
             match part {
                 Place::Zero => {}
-                Place::Locals(l) if is_single(t) => { self.hand(from, t, To::Local(Local(l)), true); }
+                Place::Locals(l) if is_single(t) && t != BOOL => { self.hand(from, t, To::Local(Local(l)), true); }
                 _ if is_single(t) => { let v = self.load(from, machine(t)); self.store(part, machine(t), v) }
                 _ if self.is_reference(t) => { self.hand(from, t, To::Ref(part, self.is_wide(t)), true); }
                 _ => { self.hand(from, t, To::Place(part), true); }
@@ -1850,7 +1869,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let node = self.p.nodes[m as usize];
             let b = self.right(node.op, node.b);
             let a = self.take(held);
-            let v = self.arith(node.op, node.a, a, b, node.start);
+            let v = self.arith(node.op, node.a, a, b, self.p.place(node.start, node.end));
             if self.spine.len() == base { return v }
             held = self.keep(v, m, next_flags(self));
         }
@@ -1956,8 +1975,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             };
         }
         let at = if n.kind == K::Method || n.kind == K::Call && n.b as usize >= NAME && self.p.extra[n.b as usize - NAME + 1] == 0 {
-            self.p.extra[n.b as usize - NAME + 2]
-        } else { n.start };
+            self.name_site(n)
+        } else { self.p.place(n.start, n.end) };
         self.finish_call(callee, types[0], ret, boxed, table, &args[..count], at, to)
     }
     #[inline(never)]

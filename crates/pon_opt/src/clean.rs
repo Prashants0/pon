@@ -86,6 +86,20 @@ pub fn dead(f: &mut Func) {
     DEAD.set(Some(s));
 }
 
+/// Take away what says that a value is an address or a length: no pass after this asks.
+pub fn unmark(f: &mut Func) {
+    let mark = |f: &Func, v: Value| crate::walk::marked(f, f.node(v).op, f.ty(v));
+    if !f.blocks.iter().flat_map(|b| &b.nodes).any(|&v| mark(f, v).is_some()) { return }
+    let mut rep = identity(f.nodes.len());
+    for b in 0..f.blocks.len() {
+        let mut nodes = std::mem::take(&mut f.blocks[b].nodes);
+        nodes.retain(|&v| if let Some(a) = mark(f, v) { rep[v.0 as usize] = a; false } else { true });
+        f.blocks[b].nodes = nodes;
+    }
+    rewrite(f, &rep);
+    recycle(rep);
+}
+
 /// Remove writes that a later one in the same block covers, before anything can
 /// read them. A panic in between does not matter, as nothing is read after it.
 pub fn overwritten(f: &mut Func, lent: &[Lent]) {
