@@ -17,7 +17,7 @@ pub const STUB_SIZE: usize = STUB_WORDS * 4;
 /// The line of a function, and the way to the name of its file.
 const PLACE_SIZE: usize = 8;
 /// Offsets are kept in 32 bits, and this is far below the 4 GB reach of `adrp`.
-const MAX_SIZE: usize = 1 << 31;
+pub(crate) const MAX_SIZE: usize = 1 << 31;
 
 // One sorted record per return address. In cleanup mode the top bit of a
 // landing offset indicates a following line, column and place of the function (images are < 2 GiB).
@@ -271,7 +271,7 @@ impl<'a> Layout<'a> {
         for (_, code) in p.runtime.iter().filter(|(r, _)| windows && needed[*r as usize]) {
             win.extend(code.relocs.iter().filter_map(|r| if let Target::Win(f) = r.target { Some(f) } else { None }));
         }
-        win.sort_unstable_by_key(|f| (!f.kernel, f.name));
+        win.sort_unstable();
         win.dedup();
         let lines = if windows { at } else { stubs + STUB_SIZE * imports.len() }.next_multiple_of(4);
         let mut strings = lines + p.funcs.len() * PLACE_SIZE;
@@ -332,7 +332,8 @@ impl<'a> Layout<'a> {
         let extra_got = if platform.os() == Os::Linux && base != 0 {
             (if dlsym_count > 0 { 16 } else { 8 }) + 19 * 16
         } else if windows {
-            16
+            // The zeros after each library
+            24
         } else {
             0
         };
@@ -386,8 +387,10 @@ impl<'a> Layout<'a> {
 
     /// Where the address of a function of Windows stands.
     pub fn win_at(&self, f: WinFn) -> Option<usize> {
-        let k = self.win.binary_search_by_key(&(!f.kernel, f.name), |f| (!f.kernel, f.name)).ok()?;
-        Some(self.got + (k + !f.kernel as usize) * 8)
+        let k = self.win.binary_search(&f).ok()?;
+        // The part of each library ends with 8 bytes of zeros.
+        let before = self.win[..=k].windows(2).filter(|w| w[0].dll != w[1].dll).count();
+        Some(self.got + (k + before) * 8)
     }
 
     /// Where the tables of constants begin.
@@ -528,6 +531,14 @@ impl<'a> Layout<'a> {
         }
         if !self.statics.is_empty() { links.sort_unstable(); links.dedup() }
         links
+    }
+
+    /// Where all code stands, in order: routines, functions, and those around the functions of Windows.
+    pub fn codes(&self) -> Vec<(usize, &'a CompiledFn)> {
+        let mut all: Vec<_> = self.routines().map(|(_, at, code)| (at, code)).collect();
+        all.extend(self.p.funcs.iter().map(|f| (self.func(f.sym).unwrap(), f.code)));
+        all.extend(&self.shims);
+        all
     }
 
     fn funcs_start(&self) -> usize {

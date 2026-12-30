@@ -41,7 +41,7 @@ pub fn all_for(platform: Platform, report: Option<u32>) -> Vec<(Runtime, Compile
         (Runtime::FindCaller, find_caller()),
     ];
     if !windows {
-        all.push((Runtime::StartIo, start_io(linux)));
+        all.insert(1, (Runtime::StartIo, start_io(linux)));
     }
     if cleanup() {
         all.push((Runtime::Unwind, unwind()));
