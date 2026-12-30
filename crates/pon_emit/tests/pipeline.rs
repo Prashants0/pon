@@ -207,12 +207,16 @@ fn packets_and_tails() {
 #[test]
 fn widening_sums() {
     let mut rng = shapes::Rng(148093);
-    for out in ["u64", "usize"] {
+    // The instruction that adds two packets up in lanes of twice the size
+    let pairs = |small: &str| 0x4e206bfe | ((small.starts_with('u') as u32) << 29) | (small[1..].parse::<u32>().unwrap().ilog2() - 3) << 22;
+    let small = [("u8", 211), ("i8", 211), ("u16", 111), ("i16", 111), ("u32", 193), ("i32", 97)];
+    for (lane, len, out) in small.iter().flat_map(|&(l, n)| ["u64", "usize", "i64", "u32", "i32"].map(|o| (l, n, o))).filter(|&(l, _, o)| !(l.ends_with("32") && o.ends_with("32"))) {
+        // Many of the largest and smallest numbers: added up they need all bits of the lanes in between.
         let s = common::source::lower(&format!("fn f(seed: u64, n: usize) -> {out} {{
-            let mut a = [0u32; 193];
-            for i in 0..193 {{ a[i] = (seed.wrapping_mul(i as u64 + 1) >> 17) as u32; }}
+            let mut a = [0{lane}; {len}];
+            for i in 0..{len} {{ a[i] = (seed.wrapping_mul(i as u64 + 1) >> 17) as {lane}; if seed % 4 == 1 {{ a[i] = {lane}::MAX; }} if seed % 4 == 2 {{ a[i] = {lane}::MIN; }} }}
             let mut sum = seed as {out};
-            for i in 0..n {{ sum += a[i] as {out}; }}
+            for i in 0..n {{ sum = sum.wrapping_add(a[i] as {out}); }}
             sum
         }}"));
         let fs = s.optimized(false);
@@ -220,7 +224,7 @@ fn widening_sums() {
         let code = common::compile(f);
         let image = Image::new(&[(f.sym, code.clone())], false);
         let all = common::with_helpers(&fs);
-        for n in (30..=66).chain((0..64).map(|_| rng.next() % 198).collect::<Vec<_>>()) {
+        for n in (0..=20).chain(30..=68).chain([len - 1, len, len + 1]).chain((0..24).map(|_| rng.next() % (len + 5)).collect::<Vec<_>>()) {
             let args = [rng.next(), n];
             let mut ir = Interp::new(&s.ir, false, 50_000);
             let want = match ir.call(f.sym, &args) {
@@ -228,20 +232,23 @@ fn widening_sums() {
                 Err(Stop::Panic(message, loc)) => Ran::Panic { message, line: fn_line(loc.func) + loc.pos.line, col: loc.pos.col },
                 e => panic!("{e:?}"),
             };
-            assert_eq!(common::expected(&all, f.sym, &args, 50_000).unwrap().0, want, "{args:?}");
-            assert_eq!(common::native(&image, f, &args).0, want, "{args:?}");
+            assert_eq!(common::expected(&all, f.sym, &args, 50_000).unwrap().0, want, "{lane} {out} {args:?}");
+            assert_eq!(common::native(&image, f, &args).0, want, "{lane} {out} {args:?}");
         }
-        assert!(code.code.arm64().contains(&0x6ea06bfe));
+        assert!(code.code.arm64().contains(&pairs(lane)), "{lane} {out}");
     }
 }
 
 #[test]
 fn byte_counts() {
     let mut rng = shapes::Rng(57342);
-    for expr in ["if a[i] == key { sum += 1; }", "if a[i] != 44 { sum += 1; }", "sum += (a[i] == key) as u64;"] {
+    // 64 bytes in each turn, then 16, then one. The array ends where the longest loop does, so nothing may be read beyond it.
+    let signs = ["==", "!=", "<", "<=", ">", ">="].map(|op| [format!("sum += (a[i] {op} key) as u64;"), format!("if (a[i] as i8) {op} (key as i8) {{ sum += 1; }}")]);
+    for expr in signs.iter().flatten().map(|s| &**s).chain(["if a[i] == key { sum += 1; }", "if a[i] != 44 { sum += 1; }", "if a[i] as i8 >= -64 { sum += 1; }", "if key > a[i] { sum += 1; }"]) {
         let src = format!("fn f(seed: u64, n: usize, key: u8) -> u64 {{
-            let mut a = [0u8; 97];
-            for i in 0..97 {{ a[i] = (seed.wrapping_mul(i as u64 + 1) >> 13) as u8; }}
+            let mut a = [0u8; 211];
+            for i in 0..211 {{ a[i] = (seed.wrapping_mul(i as u64 + 1) >> 13) as u8; }}
+            for i in 60..90 {{ a[i] = key; }}
             let mut sum = seed;
             for i in 0..n {{ {expr} }}
             sum
@@ -249,10 +256,10 @@ fn byte_counts() {
         let s = common::source::lower(&src);
         let fs = s.optimized(false);
         let f = &fs[0];
-        assert!(f.nodes.iter().any(|n| matches!(n.op, pon_ssa::Op::Packet { lane: Ty::U8, .. })), "{}", pon_opt::print(f));
+        assert!(f.nodes.iter().any(|n| matches!(n.op, pon_ssa::Op::Packet { lane: Ty::U8 | Ty::I8, .. })), "{src}\n{}", pon_opt::print(f));
         let image = Image::new(&[(f.sym, common::compile(f))], false);
         let all = common::with_helpers(&fs);
-        for n in 0..100 {
+        for n in (0..=70).chain([79, 80, 81, 82, 96, 97, 98, 127, 128, 129, 130, 144, 145, 146, 192, 193, 194, 195, 209, 210, 211, 212]) {
             let seed = rng.next();
             let args = [seed, n, (seed >> 13) & 255];
             let mut ir = Interp::new(&s.ir, false, 50_000);

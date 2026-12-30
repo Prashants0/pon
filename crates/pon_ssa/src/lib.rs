@@ -68,6 +68,11 @@ impl Expr {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Packet { Sum, Count(CmpOp), Min, Max, Copy, Fill }
 
+/// Can `Packet::Sum` add up numbers of type `lane` as numbers of the wider type `out`?
+pub fn widens(lane: Ty, out: Ty) -> bool { lane.is_int() && out.is_int() && matches!(lane.bits(), 8 | 16 | 32) && matches!(out.bits(), 32 | 64) && lane.bits() < out.bits() }
+/// How many packets one after the other the back ends add up at once then
+pub fn packets(lane: Ty) -> usize { if lane == Ty::U32 { 8 } else { 4 } }
+
 impl Packet {
     pub fn stores(self) -> bool { matches!(self, Self::Copy | Self::Fill) }
 }

@@ -933,6 +933,7 @@ impl<'s> Types<'s> {
     /// away. The four bits after that: the number type that says which variant of an enum it is. 16384: the program can see
     /// when it goes away. 32768: the program says how its order is. 65536: Rust's library copies it instead of calling `clone`.
     /// 131072: the hasher that a map has if the program chooses none.
+    /// 262144: what 1 says, for an iterator that is so plain that one may write its items without a look at the room.
     pub fn kind_of(&self, vars: &Vars, t: Tv) -> u64 {
         let t = vars.settle(t);
         // The bits from 1024 up encode the integer used by Discriminant::hash.
@@ -950,6 +951,7 @@ impl<'s> Types<'s> {
             | if self.is_loud(vars, t) { 16384 } else { 0 } | if self.custom(vars, t, Known::Ord) { 32768 } else { 0 }
             | if self.is_trivial(vars, t) { 65536 } else { 0 }
             | if self.as_struct(t).is_some_and(|s| is_std(s.sym) && self.sigs.name(s.sym) == "RandomState") { 131072 } else { 0 }
+            | if self.is_sure(vars, t) { 262144 } else { 0 }
     }
     /// Only what says that a value with a `drop` is still there takes room in it.
     fn is_weightless(&self, vars: &Vars, t: Tv) -> bool {
@@ -1003,6 +1005,18 @@ impl<'s> Types<'s> {
         }
     }
     fn is_counted(&self, vars: &Vars, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.sigs.name(s.sym) == "Zip") && (self.iterator_kind(t) & 1 != 0 || self.by_number(vars, t)) }
+    /// Does it give exactly as many items as its `size_hint` says, whatever was taken from it before? No code of the program
+    /// has a say in that: closures only make items of items.
+    fn is_sure(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| match self.sigs.name(s.sym) {
+            "Iter" | "IterMut" | "Windows" | "Chunks" | "ChunksMut" | "RChunks" | "Bytes" | "DequeIter" | "DequeIterMut" | "IntoIter" | "ArrayIter" | "RepeatN" => true,
+            "Range" | "RangeInclusive" => !matches!(vars.settle(s.args[0]), CHAR | I128 | U128) && vars.settle(s.args[0]) < PRIMS,
+            "Map" | "Copied" | "Cloned" | "Enumerate" | "Rev" | "Skip" | "Take" => self.is_sure(vars, s.args[0]),
+            "Zip" | "Chain" => s.args.iter().all(|a| self.is_sure(vars, *a)),
+            _ => false,
+        })
+    }
     /// Can one iterate in place with it by number? That is more than bit 2 of `kind_of`: lists of what can be copied, too.
     fn by_number(&self, vars: &Vars, t: Tv) -> bool {
         let t = vars.settle(t);

@@ -106,12 +106,13 @@ impl Build<'_> {
         if op == Op::Param { b.params.push(v) } else { b.nodes.push(v) }
         v
     }
-    fn constant(&mut self, n: u64) -> Value {
+    fn constant(&mut self, n: u64) -> Value { self.constant_of(Ty::Usize, n) }
+    fn constant_of(&mut self, ty: Ty, n: u64) -> Value {
         let entry = &self.f.blocks[0];
-        if let Some(&v) = entry.nodes.iter().find(|&&v| self.f.ty(v) == Ty::Usize && self.f.node(v).op == Op::Const(n)) { return v }
+        if let Some(&v) = entry.nodes.iter().find(|&&v| self.f.ty(v) == ty && self.f.node(v).op == Op::Const(n)) { return v }
         let at = self.at;
         self.at = 0;
-        let v = self.put(Ty::Usize, Op::Const(n));
+        let v = self.put(ty, Op::Const(n));
         self.at = at;
         v
     }
@@ -199,8 +200,117 @@ fn unroll(g: &mut Build, b: &Block, c: &Count, mut args: Vec<Value>, width: usiz
     args
 }
 
+/// A loop that reads from one place on and writes from another one on has a counter for each: where an iterator is, and
+/// the length of the list that takes its items. Give it one counter that begins at zero, and the addresses of the first
+/// items. What the counters are after the loop is known before it.
+fn align(f: &mut Func) -> bool {
+    struct Counter { slot: usize, now: Value, from: Value, next: Value }
+    let (n, mut preds) = (f.blocks.len(), None);
+    for h in 1..n {
+        let b = &f.blocks[h];
+        let Term::Branch { cond: test, then, .. } = &b.term else { continue };
+        if then.to.0 as usize != h || b.nodes.len() > 20 || b.params.len() > 3 { continue }
+        let Op::Cmp { op: CmpOp::Lt, a: last, b: end } = f.node(*test).op else { continue };
+        if f.ty(end) != Ty::Usize || local(b, end) || !local(b, *test) { continue }
+        let around = preds.get_or_insert_with(|| Preds::new(f));
+        let &[x, y] = around.of(h) else { continue };
+        let entry = if x as usize / 2 == h { y } else { x };
+        let first = &edge(f, entry).args;
+        let counters: Vec<_> = (0..b.params.len()).filter_map(|slot| {
+            let (now, next) = (b.params[slot], then.args[slot]);
+            let Op::Bin { op: BinOp::Add, a, b: one, trap: false, .. } = f.node(next).op else { return None };
+            (f.ty(now) == Ty::Usize && a == now && f.node(one).op == Op::Const(1)).then_some(Counter { slot, now, from: first[slot], next })
+        }).collect();
+        let Some(main) = counters.iter().position(|c| c.next == last) else { continue };
+        let from = counters[main].from;
+        if counters.len() < 2 && matches!(f.node(from).op, Op::Const(_)) { continue }
+        // There is a turn to do, as the last branch before it says.
+        let mut sure = entry;
+        while let (Term::Jump(_), &[e]) = (&f.blocks[sure as usize / 2].term, around.of(sure as usize / 2)) { sure = e }
+        let Term::Branch { cond, then: yes, els: no } = &f.blocks[sure as usize / 2].term else { continue };
+        let Op::Cmp { op, a: left, b: right } = f.node(*cond).op else { continue };
+        let less = match (op, sure & 1) {
+            (CmpOp::Lt, 0) | (CmpOp::Ge, 1) => (left, right), (CmpOp::Gt, 0) | (CmpOp::Le, 1) => (right, left),
+            _ => continue,
+        };
+        if less != (from, end) || yes.to == no.to { continue }
+        // All that the counters are for is to lead to items.
+        let counter = |v| counters.iter().find(|c| c.now == v);
+        let offset = |v: Value| match f.node(v).op {
+            Op::Bin { op: BinOp::Shl, a, b: by, trap: false, .. } if local(b, v) => match f.node(by).op { Op::Const(by) => Some((counter(a)?.from, by)), _ => None },
+            _ => Some((counter(v)?.from, 0)),
+        };
+        let mut places = vec![];
+        let mut items = false;
+        let fits = b.nodes.iter().all(|&v| {
+            let op = f.node(v).op;
+            if v == *test || counters.iter().any(|c| c.next == v) || offset(v).is_some() { return true }
+            if let Op::Bin { op: BinOp::Add, a, b: to, trap: false, loc } = op {
+                for (to, from) in [(a, to), (to, a)] {
+                    if !local(b, to) && let Some((from, by)) = offset(from) { places.push((v, to, from, by, loc)); return true }
+                }
+            }
+            items |= matches!(op, Op::Load { .. } | Op::Store { .. });
+            let mut other = false;
+            op.operands(&f.pool, |x| other |= offset(x).is_some() || counters.iter().any(|c| c.next == x));
+            !other && (matches!(op, Op::Load { .. } | Op::Store { .. } | Op::Cast(_) | Op::Cmp { .. } | Op::Select { .. })
+                || matches!(op, Op::Bin { trap: false, .. }) && !op.has_effect(f.ty(v)))
+        });
+        let mut later = false;
+        for (k, o) in f.blocks.iter().enumerate() {
+            let mut see = |v| later |= offset(v).is_some();
+            if k != h { for &v in &o.nodes { f.node(v).op.operands(&f.pool, &mut see) } }
+            for_term(&o.term, see);
+        }
+        // Nor does another value keep one for the next turn.
+        later |= then.args.iter().enumerate().any(|(k, &v)| counters.iter().any(|c| c.next == v && c.slot != k));
+        if !fits || later || !items { continue }
+
+        let Op::Bin { loc, .. } = f.node(last).op else { unreachable!() };
+        let (test, i) = (*test, counters[main].now);
+        let (mut args, at) = (first.clone(), f.blocks.len());
+        *edges_mut(&mut f.blocks[entry as usize / 2].term).nth(entry as usize % 2).unwrap() = Edge { to: BlockId(at as u32), args: vec![] };
+        f.blocks.push(Block { params: vec![], nodes: vec![], term: Term::Unreachable, loop_depth: 0 });
+        let mut g = Build { f, at, loc };
+        let is_zero = |g: &Build, v: Value| g.f.node(v).op == Op::Const(0);
+        let turns = if is_zero(&g, from) { end } else { g.bin(BinOp::Sub, end, from) };
+        let mut offsets: Vec<(u64, Value)> = vec![(0, i)];
+        for (v, to, from, by, loc) in places {
+            let shift = g.constant_of(Ty::U64, by);
+            let start = if by == 0 || is_zero(&g, from) { from } else { g.bin(BinOp::Shl, from, shift) };
+            let base = if is_zero(&g, from) { to } else { g.bin(BinOp::Add, to, start) };
+            let k = offsets.iter().position(|o| o.0 == by).unwrap_or_else(|| {
+                g.at = h;
+                offsets.push((by, g.bin(BinOp::Shl, i, shift)));
+                g.f.blocks[h].nodes.rotate_right(1);
+                g.at = at;
+                offsets.len() - 1
+            });
+            g.f.nodes[v.0 as usize].op = Op::Bin { op: BinOp::Add, a: base, b: offsets[k].1, trap: false, loc };
+        }
+        let after: Vec<_> = counters.iter().enumerate().map(|(k, c)| (c.next, if k == main { end } else if is_zero(&g, c.from) { turns } else { g.bin(BinOp::Add, c.from, turns) })).collect();
+        args[counters[main].slot] = g.constant(0);
+        let new = |v| after.iter().find(|a| a.0 == v).map_or(v, |a| a.1);
+        let Func { blocks, nodes, pool, .. } = &mut *g.f;
+        for (k, o) in blocks.iter_mut().enumerate() {
+            if k != h { for &v in &o.nodes { map_operands(&mut nodes[v.0 as usize].op, pool, new) } map_term(&mut o.term, new) }
+            else if let Term::Branch { els, .. } = &mut o.term { els.args.iter_mut().for_each(|v| *v = new(*v)) }
+        }
+        nodes[test.0 as usize].op = Op::Cmp { op: CmpOp::Lt, a: last, b: turns };
+        let Block { params, term: Term::Branch { then, .. }, .. } = &mut blocks[h] else { unreachable!() };
+        for c in counters.iter().enumerate().rev().filter(|&(k, _)| k != main).map(|(_, c)| c.slot) { args.remove(c); then.args.remove(c); params.remove(c); }
+        blocks[at].term = Term::Jump(Edge { to: BlockId(h as u32), args });
+        preds = None;
+    }
+    if f.blocks.len() == n { return false }
+    reorder(f);
+    crate::clean::dead(f);
+    true
+}
+
 /// `pairs`: numbers are counted in two packets at once.
 pub fn group(f: &mut Func, pairs: bool) -> bool {
+    let aligned = align(f);
     let n = f.blocks.len();
     let mut preds = None;
     let mut budget = 256;
@@ -241,7 +351,9 @@ pub fn group(f: &mut Func, pairs: bool) -> bool {
         let wide = start == 0 && vector.as_ref().is_some_and(|p| !p.kind.stores()
             && p.expr.is_some_and(|e| e.0.contains(&pon_ssa::Lane::Index)))
             && !matches!(f.node(c.end).op, Op::Const(n) if n <= 24);
-        let cost = if wide { 96 } else if vector.is_some() { 32 } else { width * b.nodes.len() + 16 };
+        // Runs of four packets, and then single ones
+        let runs = vector.as_ref().is_some_and(|p| p.runs && !matches!(f.node(c.end).op, Op::Const(n) if n <= 80 / p.lane.size() as u64));
+        let cost = if wide { 96 } else if runs { 64 } else if vector.is_some() { 32 } else { width * b.nodes.len() + 16 };
         let short = |end| matches!(f.node(end).op, Op::Const(x) if x <= width as u64 + start);
         if cost > budget || short(c.end) || c.zip.as_ref().is_some_and(|z| short(z.end)) { continue }
         budget -= cost;
@@ -251,7 +363,7 @@ pub fn group(f: &mut Func, pairs: bool) -> bool {
         let entry = edges_mut(&mut f.blocks[c.entry as usize / 2].term).nth(c.entry as usize % 2).unwrap();
         entry.to = BlockId(guard as u32);
         entry.args.clear();
-        let blocks = if wide { 6 } else { 2 };
+        let blocks = if wide { 6 } else if runs { 5 } else { 2 };
         for _ in 0..blocks { f.blocks.push(Block { params: vec![], nodes: vec![], term: Term::Unreachable, loop_depth: 0 }) }
         let mut g = Build { f, at: guard, loc: c.loc };
         let mut end = c.end;
@@ -273,6 +385,10 @@ pub fn group(f: &mut Func, pairs: bool) -> bool {
             vector.as_ref().unwrap().indexed_sum(&mut g, &b, &c, end, tail_edge);
             continue
         }
+        if runs {
+            vector.as_ref().unwrap().in_runs(&mut g, &b, &c, end, start, tail_edge);
+            continue
+        }
         let body = BlockId(guard as u32 + 1);
         let step = g.constant(width as u64);
         // A group and a turn for the tail, in the form that `pon_emit` expects.
@@ -290,7 +406,7 @@ pub fn group(f: &mut Func, pairs: bool) -> bool {
         let cond = g.lt(next, stop);
         g.f.blocks[g.at].term = Term::Branch { cond, then: Edge { to: body, args: args.clone() }, els: tail_edge(args) };
     }
-    if f.blocks.len() == n { return false }
+    if f.blocks.len() == n { return aligned }
     reorder(f);
     crate::clean::dead(f);
     true
@@ -298,7 +414,7 @@ pub fn group(f: &mut Func, pairs: bool) -> bool {
 
 // A map has one store and no carried value. A reduction has one carried
 // integer and no store. Accept only addresses base + index * sizeof(lane).
-struct Plan { expr: Option<pon_ssa::Expr>, kind: Packet, lane: Ty, base: Value, other: Option<Value>, right: Option<Value> }
+struct Plan { expr: Option<pon_ssa::Expr>, kind: Packet, lane: Ty, base: Value, other: Option<Value>, right: Option<Value>, /** The back ends make one thing of four packets. */ runs: bool }
 
 // Keep one expression inside a packet. A is the destination or first
 // source. B and C can each hold another address or a loop invariant.
@@ -364,7 +480,7 @@ fn expression(f: &Func, block: &Block, c: &Count, store: Option<(Value, Value)>,
     let [other, right] = inputs.map(|p| p.map(|(v, _)| v));
     if !e.valid(lane, store.is_some(), other.map(|v| f.ty(v)), right.map(|v| f.ty(v))) { return None }
     let kind = if store.is_some() { Packet::Copy } else { Packet::Sum };
-    Some(Plan { expr: Some(e), kind, lane, base: first?, other, right })
+    Some(Plan { expr: Some(e), kind, lane, base: first?, other, right, runs: false })
 }
 
 fn plan(f: &Func, b: &Block, c: &Count) -> Option<Plan> {
@@ -392,6 +508,8 @@ fn plan(f: &Func, b: &Block, c: &Count) -> Option<Plan> {
     };
     if let Some(p) = expression(f, b, c, store, base) { return Some(p) }
     let source = |x| {
+        // The same byte with or without a sign.
+        let x = match f.node(x).op { Op::Cast(y) if f.ty(x).is_int() && f.ty(y).is_int() && f.ty(x).bits() == 8 && f.ty(y).bits() == 8 => y, _ => x };
         let Op::Load { addr, off: 0 } = f.node(x).op else { return None };
         base(addr, f.ty(x))
     };
@@ -400,7 +518,7 @@ fn plan(f: &Func, b: &Block, c: &Count) -> Option<Plan> {
         let lane = f.ty(x);
         if lane.bits() < 32 { return None }
         let (kind, other) = if local(b, x) { (Copy, source(x)?) } else { (Fill, x) };
-        return Some(Plan { expr: None, kind, lane, base: base(addr, lane)?, other: Some(other), right: None })
+        return Some(Plan { expr: None, kind, lane, base: base(addr, lane)?, other: Some(other), right: None, runs: false })
     }
     if b.params.len() != 2 { return None }
     let acc = b.params[1 - c.slot];
@@ -410,7 +528,7 @@ fn plan(f: &Func, b: &Block, c: &Count) -> Option<Plan> {
     let count = |cond| {
         let Op::Cmp { op, a, b: rhs } = f.node(cond).op else { return None };
         let ty = f.ty(a);
-        if !(ty.is_int() && matches!(ty.bits(), 32 | 64) || ty == Ty::U8 && matches!(op, CmpOp::Eq | CmpOp::Ne)) { return None }
+        if !(ty.is_int() && matches!(ty.bits(), 8 | 32 | 64)) { return None }
         if !local(b, rhs) { Some((Count(op), a, Some(rhs))) }
         else if !local(b, a) {
             use CmpOp::*;
@@ -421,7 +539,7 @@ fn plan(f: &Func, b: &Block, c: &Count) -> Option<Plan> {
         Op::Bin { op: BinOp::Add, a, b: rhs, trap: false, .. } => {
             let x = other(a, rhs)?;
             match f.node(x).op {
-                Op::Cast(y) if f.ty(y) == Ty::U32 && matches!(out, Ty::U64 | Ty::Usize) => (Sum, y, None),
+                Op::Cast(y) if pon_ssa::widens(f.ty(y), out) => (Sum, y, None),
                 Op::Cast(y) if f.ty(y) == Ty::Bool => count(y)?,
                 _ => (Sum, x, None),
             }
@@ -436,7 +554,9 @@ fn plan(f: &Func, b: &Block, c: &Count) -> Option<Plan> {
         }
         _ => return None,
     };
-    Some(Plan { expr: None, kind, lane: f.ty(x), base: source(x)?, other: scalar, right: None })
+    let lane = f.ty(x);
+    let runs = if kind == Sum { pon_ssa::widens(lane, out) && pon_ssa::packets(lane) == 4 } else { matches!(kind, Count(_)) && lane.size() == 1 };
+    Some(Plan { expr: None, kind, lane, base: source(x)?, other: scalar, right: None, runs })
 }
 
 impl Plan {
@@ -515,6 +635,42 @@ impl Plan {
         let mut last = self.emit(g, c, args, 8);
         last[c.slot] = g.bin(BinOp::Add, last[c.slot], eight);
         g.f.blocks[g.at].term = Term::Jump(tail(last));
+    }
+
+    /// 64 bytes in each turn: what they are compared with is made a vector once for all of them, and one sum is moved
+    /// back to an integer register. Then 16 in each turn, and at least one turn for the loop of the source.
+    fn in_runs(&self, g: &mut Build, b: &Block, c: &Count, end: Value, start: u64, tail: impl Fn(Vec<Value>) -> Edge) {
+        let first = g.at as u32;
+        let edge = |n, args| Edge { to: BlockId(first + n), args };
+        let params = |g: &mut Build| b.params.iter().map(|&v| g.put(g.f.ty(v), Op::Param)).collect::<Vec<_>>();
+        let enough = |g: &mut Build, left: Value, n: u64| { let least = g.constant(n); g.put(Ty::Bool, Op::Cmp { op: CmpOp::Ge, a: left, b: least }) };
+        // The turns of `width` bytes, in the form that `pon_emit` expects.
+        let turns = |g: &mut Build, n: u32, stop: Value, width: usize, after: &dyn Fn(Vec<Value>) -> Edge| {
+            g.at += 1;
+            let args = params(g);
+            let i = args[c.slot];
+            let mut args = self.emit(g, c, args, width);
+            let step = g.constant(width as u64);
+            args[c.slot] = g.bin(BinOp::Add, i, step);
+            let cond = g.lt(args[c.slot], stop);
+            g.f.blocks[g.at].term = Term::Branch { cond, then: edge(n, args.clone()), els: after(args) };
+        };
+        let lanes = 16 / self.lane.size() as u64;
+        // Most texts are short: they take one step to the loop of the source.
+        let cond = enough(g, end, start + lanes + 1);
+        g.f.blocks[g.at].term = Term::Branch { cond, then: edge(1, vec![]), els: tail(c.initial.clone()) };
+        g.at += 1;
+        let cond = enough(g, end, start + 4 * lanes + 1);
+        let stops = [4 * lanes, lanes].map(|n| { let step = g.constant(n); g.bin(BinOp::Sub, end, step) });
+        g.f.blocks[g.at].term = Term::Branch { cond, then: edge(2, c.initial.clone()), els: edge(4, c.initial.clone()) };
+        turns(g, 2, stops[0], 4 * lanes as usize, &|args| edge(3, args));
+
+        g.at += 1;
+        let args = params(g);
+        let left = g.bin(BinOp::Sub, end, args[c.slot]);
+        let cond = enough(g, left, lanes + 1);
+        g.f.blocks[g.at].term = Term::Branch { cond, then: edge(4, args.clone()), els: tail(args) };
+        turns(g, 4, stops[1], lanes as usize, &|args| tail(args));
     }
 
     fn emit(&self, g: &mut Build, c: &Count, mut args: Vec<Value>, width: usize) -> Vec<Value> {

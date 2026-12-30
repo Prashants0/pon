@@ -23,6 +23,8 @@ found/kg13 refused: a function pointer in an implementation that takes less than
 found/by05 refused: `as_mut` on a `&mut String`, being repaired
 found/km01 accepted: what always fails, where the number is a variant of an enum in a constant
 found/km03 accepted: what always fails in a constant of an `impl` that nothing uses, where only a call decides whether it runs
+found/mn07 text that a macro throws away and that Rust refuses, being repaired
+found/mn08 text that a macro throws away and that Rust refuses, being repaired
 found/za31 accepted: what always fails after a `return` that never runs
 found/za32 accepted: what always fails, where a method took the part by value before
 found/za34 accepted: what always fails, where the whole comes out of a `loop` or a block with a label
