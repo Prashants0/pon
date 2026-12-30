@@ -992,6 +992,8 @@ impl<'a, T: Ord> Iterator for BTreeIntersection<'a, T> {
         if self.of.way == 1 { return None }
         if self.of.way == 2 { self.of.way = 1; return self.of.x }
         while self.of.x.is_some() && self.of.y.is_some() { if let Some((Some(x), Some(y))) = self.of.least() { return Some(if self.of.way == 4 { y } else { x }) } }
+        // The rest of the small set has been looked for too.
+        if self.of.way > 2 { self.of.way = 1 }
         None
     }
     fn size_hint(&self) -> (usize, Option<usize>) {
@@ -2700,7 +2702,11 @@ impl<T> ExactSizeIterator for DequeIterMut<'_, T> {}
 #[derive(Clone)]
 pub struct DequeIntoIter<T> { of: VecDeque<T> }
 impl<T> Iterator for DequeIntoIter<T> { type Item = T; fn next(&mut self) -> Option<T> { self.of.pop_front() } fn size_hint(&self) -> (usize, Option<usize>) { (self.of.len, Some(self.of.len)) } }
-impl<T> DoubleEndedIterator for DequeIntoIter<T> { fn next_back(&mut self) -> Option<T> { self.of.pop_back() } }
+impl<T> DoubleEndedIterator for DequeIntoIter<T> {
+    fn next_back(&mut self) -> Option<T> { self.of.pop_back() }
+    fn nth_back(&mut self, n: usize) -> Option<T> { self.pon_leave(n); self.next_back() }
+    fn pon_leave(&mut self, n: usize) -> usize { let len = self.of.len(); let m = if n < len { n } else { len }; self.of.truncate(len - m); n - m }
+}
 impl<T> ExactSizeIterator for DequeIntoIter<T> {}
 pub struct DequeDrain<'a, T> { of: DequeIntoIter<T>, from: [&'a T; 0] }
 impl<T> Iterator for DequeDrain<'_, T> { type Item = T; fn next(&mut self) -> Option<T> { self.of.next() } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }

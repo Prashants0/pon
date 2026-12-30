@@ -815,6 +815,65 @@ fn tests_report_failures_and_skip_unchanged_passes() {
     assert!(e.pon("test t.pon").out.starts_with("ok: 1 passed, 0 failed, 3 skipped"));
 }
 
+/// What `rustc --test` says about these, and with `-O` the opposite of the first four.
+const TWO_WAYS: &str = r##"fn add(a: u8, b: u8) -> u8 { a + b }
+fn small(v: &[i32], i: usize) -> i32 { v[i] }
+#[cfg(debug_assertions)] fn way() -> &'static str { "debug" }
+#[cfg(not(debug_assertions))] fn way() -> &'static str { "release" }
+#[test] fn wraps() { let b = std::hint::black_box(200); assert_eq!(add(b, 100), 44); }
+#[test] #[should_panic(expected = "attempt to add with overflow")] fn overflows() { let b = std::hint::black_box(200); add(b, 100); }
+#[test] #[should_panic] fn checks() { debug_assert!(way().len() == 1); }
+#[test] fn is_release() { assert_eq!((way(), cfg!(debug_assertions)), ("release", false)); }
+#[test] #[should_panic(expected = "the len is 2 but the index is 5")] fn index() { small(&[1, 2], std::hint::black_box(5)); }
+#[test] #[ignore] fn later() { panic!("x") }
+fn main() { println!("{} {}", way(), small(&[7], 0)); }
+"##;
+
+#[test]
+fn tests_with_release() {
+    let e = Env::new();
+    e.write("t.pon", TWO_WAYS);
+    // All three that pass are run, or known.
+    let three = |r: &Res| { let n = |w: &str| r.out.rsplit_once(w).map_or(0, |(a, _)| a.rsplit([' ', '\n']).next().unwrap().parse::<u32>().unwrap()); n(" passed, 2 failed") + n(" skipped (") };
+    let failed = |r: &Res| r.out.lines().filter_map(|l| Some(l.strip_prefix("FAILED ")?.split_once(" at ")?.0.to_string())).collect::<Vec<_>>();
+    for more in ["", " --no-daemon"] {
+        // One after the other, so that what one way knows is there for the next.
+        for _ in 0..2 {
+            let r = e.pon(&format!("test t.pon{more}"));
+            assert_eq!((r.code, failed(&r)), (Some(1), vec!["wraps".into(), "is_release".into()]), "{}", r.out);
+            assert_eq!(three(&r), 3, "{}", r.out);
+            let r = e.pon(&format!("test --release t.pon{more}"));
+            assert_eq!((r.code, failed(&r)), (Some(1), vec!["overflows".into(), "checks".into()]), "{}", r.out);
+            assert!(three(&r) == 3 && r.out.contains(", 2 failed, 1 ignored"), "{}", r.out);
+            let r = e.pon(&format!("run --release t.pon{more}"));
+            assert_eq!((r.code, &*r.out), (Some(0), "release 7\n"), "{}", r.err);
+        }
+        let r = e.pon(&format!("test --release --json t.pon{more}"));
+        assert!(r.out.contains("\"name\":\"overflows\",\"status\":\"failed\",\"reason\":\"it did not panic, as `#[should_panic]` wants\""), "{}", r.out);
+    }
+    // What passed runs again only if something changed that it uses, or the way to build.
+    let good = "fn two() -> i32 { 2 }\nfn three() -> i32 { 3 }\n#[test] fn a() { assert_eq!(two(), 2); }\n#[test] fn b() { assert_eq!(three(), 3); }\n";
+    let says = |args: &str, want: &str| { let r = e.pon(args); assert!(r.code == Some(0) && r.out.starts_with(want), "{args}: {r:?}") };
+    e.write("t.pon", good);
+    says("test t.pon --release", "ok: 2 passed, 0 failed\n");
+    says("test t.pon --release", "ok: 0 passed, 0 failed, 2 skipped");
+    e.write("t.pon", &good.replace("{ 2 }", "{ 1 + 1 }"));
+    says("test t.pon --release", "ok: 1 passed, 0 failed, 1 skipped");
+    says("test t.pon", "ok: 2 passed, 0 failed\n");
+    says("test t.pon --release", "ok: 2 passed, 0 failed\n");
+    // A file that is checked once more for tests.
+    e.write("t.pon", &format!("{good}trait T {{ fn f(&self) -> u8; }}\n#[cfg(test)] impl T for u8 {{ fn f(&self) -> u8 {{ self + 1 }} }}\n#[test] fn c() {{ assert_eq!(std::hint::black_box(255u8).f(), 0); }}\n"));
+    says("test t.pon --release", "ok: 3 passed, 0 failed\n");
+    assert_eq!(e.pon("test t.pon").code, Some(1));
+    says("test t.pon --release --no-daemon", "ok: 3 passed, 0 failed\n");
+    // One that looks outside runs again, also if the function that does is part of another by then.
+    e.write("t.pon", "fn look() -> bool { std::path::Path::new(\"there\").exists() }\n#[test] fn a() { assert!(!look()); }\n#[test] fn b() {}\n");
+    says("test t.pon --release", "ok: 2 passed, 0 failed\n");
+    says("test t.pon --release", "ok: 1 passed, 0 failed, 1 skipped");
+    e.write("there", "");
+    assert_eq!(e.pon("test t.pon --release").code, Some(1));
+}
+
 /// Ordinary code sees the traits and `impl` blocks with `#[cfg(test)]` for `test`, as in `rustc --test`, and only there.
 #[test]
 fn tests_see_what_is_only_for_tests() {

@@ -38,7 +38,6 @@ found/yh01 refused: a constant made by a function whose parameter is of a type t
 found/zj06 refused: a trait brought in with `as _`, while two `*` bring traits of the same name
 ordinary/app_json refused: a static of an enum that can own memory
 ordinary/app_vfs refused: a default for the type parameter of an alias
-ordinary/app_template refused: `(Cow::Borrowed)(x)`, a function of the library as `$f:expr` in a macro
 ordinary/app_args refused: `+ use<..>`
 ordinary/app_tree refused: `self: &Rc<Self>` and thread_local!
 ordinary/app_workers refused: threads

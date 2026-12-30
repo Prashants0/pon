@@ -119,7 +119,7 @@ pub fn verify(f: &Func) -> Result<(), String> {
                 Op::Packet { kind, lane, a, b } => {
                     let (b, ptr) = (b.map(t), Some(Ty::Usize));
                     let out = node.ty;
-                    let byte_count = lane == Ty::U8 && matches!(kind, Packet::Count(CmpOp::Eq | CmpOp::Ne));
+                    let byte_count = lane.is_int() && lane.bits() == 8 && matches!(kind, Packet::Count(_));
                     t(a) == Ty::Usize && (lane.bits() >= 32 || byte_count) && match kind {
                         Packet::Sum => lane.is_int() && b.is_none() &&
                             (lane == out || lane == Ty::U32 && matches!(out, Ty::U64 | Ty::Usize)),

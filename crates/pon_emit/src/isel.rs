@@ -991,25 +991,30 @@ impl Isel {
 
     // ------------------------------------------------------------ Nodes
 
-    // Match the contiguous run of widening sums made by group. Only
+    // Match the contiguous run of widening sums, or of counts of bytes, made by group. Only
     // address arithmetic and wrapping adds may separate the reads.
-    fn sums(&self, f: &Func, index: usize) -> Option<(Value, Value, u32)> {
+    fn sums(&self, f: &Func, index: usize, last: Value) -> Option<(Value, Value, u32)> {
         let nodes = &f.blocks[self.cur as usize].nodes;
+        let Op::Packet { kind, lane, b: than, .. } = f.node(last).op else { return None };
+        let n = match kind {
+            pon_ssa::Packet::Sum if lane == Ty::U32 && f.ty(last).bits() == 64 => 8,
+            pon_ssa::Packet::Count(_) if lane.size() == 1 => 4,
+            _ => return None,
+        };
         let packet = |v: Value| match f.node(v).op {
-            Op::Packet { kind: pon_ssa::Packet::Sum, lane: Ty::U32, a, .. } if self.once(v) => Some(a),
+            Op::Packet { kind: k, lane: l, a, b } if (k, l, b) == (kind, lane, than) && self.once(v) => Some(a),
             _ => None,
         };
-        const N: usize = 8;
-        let run = &nodes[index.checked_sub(3 * (N - 1))?..=index];
+        let run = &nodes[index.checked_sub(3 * (n - 1))?..=index];
         let base = packet(run[0])?;
-        for k in 1..N {
+        for k in 1..n {
             let (prev, addr, part, sum) = (run[3 * k - 3], run[3 * k - 2], run[3 * k - 1], run[3 * k]);
             let Op::Bin { op: BinOp::Add, a, b, trap: false, .. } = f.node(sum).op else { return None };
             if a != prev || b != part || !self.once(prev) || packet(part)? != addr { return None }
             let Op::Bin { op: BinOp::Add, a, b, trap: false, .. } = f.node(addr).op else { return None };
             if a != base || f.node(b).op != Op::Const(16 * k as u64) { return None }
         }
-        Some((base, run[0], N as u32))
+        Some((base, run[0], n as u32))
     }
 
     fn node(&mut self, f: &Func, v: Value, index: usize) {
@@ -1214,10 +1219,14 @@ impl Isel {
                         if trap { self.check_small(ty, t, T_NEG, loc); }
                         if t != d { self.extend(ty, d, t); }
                     }
-                    Op::Bin { op: BinOp::Add, b, .. } if x && matches!(f.node(b).op, Op::Packet { .. })
-                        && let Some((base, first, enc)) = self.sums(f, index) => {
+                    Op::Bin { op: BinOp::Add, b, .. } if matches!(f.node(b).op, Op::Packet { .. })
+                        && let Some((base, first, enc)) = self.sums(f, index, b) => {
                         let a = self.reg(f, true, base);
-                        self.t.push(Mi { k: K::Packet, enc, a, b: NONE, c: NONE, d, n: first.0, ..Mi::default() });
+                        let b = match f.node(first).op {
+                            Op::Packet { kind: pon_ssa::Packet::Count(_), b: Some(b), .. } => { self.expressions = true; self.reg(f, false, b) }
+                            _ => NONE,
+                        };
+                        self.t.push(Mi { k: K::Packet, enc, a, b, c: NONE, d, n: first.0, ..Mi::default() });
                     }
                     Op::Bin { op, a, b, trap, loc } => self.bin(f, op, ty, d, a, b, trap, loc),
                     Op::DivUnchecked { a, b } => self.div_rem(f, true, ty, d, a, b, None),

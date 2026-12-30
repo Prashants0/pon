@@ -575,7 +575,7 @@ impl X64Out {
     fn spill_mem(&self, slot: Loc) -> Mem {
         let mut k = (slot - SLOT) as i32;
         // The lower address is that of the second word.
-        if self.is_wide(slot) { k += 1 + self.wide_by; }
+        if self.is_wide(slot) { k += 1 + self.wide_by; if std::env::var_os("PON_REVIEW").is_some() { eprintln!("REVIEW wide") } }
         Mem::base(RBP, -(self.spill_base + (k + 1) * 8))
     }
 
@@ -978,6 +978,7 @@ impl X64Out {
             return;
         }
         // Store to stack slot `dst`.
+        assert!(!self.is_wide(dst) || src < SLOT, "REVIEW: a vector from stack to stack");
         let m = self.spill_mem(dst);
         if self.is_wide(dst) {
             let from = if src >= SLOT {
@@ -1054,6 +1055,7 @@ impl X64Out {
                 scan += 1;
             }
             let l = self.pend[scan].dst;
+            assert!(l < SLOT || !self.is_wide(l), "REVIEW: a vector on the stack in a circle");
             let free = if (FLOAT..SLOT).contains(&l) {
                 FLOAT + SCRATCH_X0 as Loc
             } else {
@@ -3016,31 +3018,44 @@ impl X64Out {
         self.vec_broadcast(V_SB, lane, than);
         let bias = !lane.is_signed() && !matches!(op, CmpOp::Eq | CmpOp::Ne);
         if bias {
-            self.vec_sign_bias(V_REUSE, 4);
+            self.vec_sign_bias(V_REUSE, lane.size());
             pxor(&mut self.code, V_SB, V_REUSE);
         }
-        for k in 0..2 {
+        let bytes = lane.size() == 1;
+        let (eq, gt, add) = if bytes { (pcmpeqb as fn(&mut Vec<u8>, u8, u8), pcmpgtb as fn(&mut Vec<u8>, u8, u8), paddb as fn(&mut Vec<u8>, u8, u8)) } else { (pcmpeqd as _, pcmpgtd as _, paddd as _) };
+        let packets = if bytes { 4 } else { 2 };
+        for k in 0..packets {
             self.held = 0;
             let mem = self.pkt_mem(is, ra, m, i, at, 16 * k);
             movdqu_rm(&mut self.code, V_TMP, mem);
             if bias { pxor(&mut self.code, V_TMP, V_REUSE); }
             let mask = match op {
-                CmpOp::Eq | CmpOp::Ne => { pcmpeqd(&mut self.code, V_TMP, V_SB); V_TMP }
-                CmpOp::Gt | CmpOp::Le => { pcmpgtd(&mut self.code, V_TMP, V_SB); V_TMP }
+                CmpOp::Eq | CmpOp::Ne => { eq(&mut self.code, V_TMP, V_SB); V_TMP }
+                CmpOp::Gt | CmpOp::Le => { gt(&mut self.code, V_TMP, V_SB); V_TMP }
                 CmpOp::Lt | CmpOp::Ge => {
                     movdqa_rr(&mut self.code, V_SC, V_SB);
-                    pcmpgtd(&mut self.code, V_SC, V_TMP);
+                    gt(&mut self.code, V_SC, V_TMP);
                     V_SC
                 }
             };
-            if k == 0 { movdqa_rr(&mut self.code, V_ACC, mask); } else { paddd(&mut self.code, V_ACC, mask); }
+            if k == 0 { movdqa_rr(&mut self.code, V_ACC, mask); } else { add(&mut self.code, V_ACC, mask); }
         }
         self.held = 0;
-        self.vec_hsum_same(V_ACC, V_TMP, Ty::U32, false);
+        if bytes {
+            // Every byte of the sum is minus how often it was so, at most 4.
+            pxor(&mut self.code, V_SC, V_SC);
+            pxor(&mut self.code, V_TMP, V_TMP);
+            psubb(&mut self.code, V_TMP, V_ACC);
+            psadbw(&mut self.code, V_TMP, V_SC);
+            pshufd(&mut self.code, V_ACC, V_TMP, 0x4E);
+            paddd(&mut self.code, V_ACC, V_TMP);
+        } else { self.vec_hsum_same(V_ACC, V_TMP, Ty::U32, false); }
         let (dl, rd) = self.target_gpr(ra, m.d, i);
         mov_gx(&mut self.code, false, rd, V_ACC);
         // The others are counted if it was tested the other way round.
-        if matches!(op, CmpOp::Ne | CmpOp::Le | CmpOp::Ge) { alu_ri(&mut self.code, Alu::Add, false, rd, 8); } else { neg(&mut self.code, false, rd); }
+        let other = matches!(op, CmpOp::Ne | CmpOp::Le | CmpOp::Ge);
+        if bytes { if other { neg(&mut self.code, false, rd); alu_ri(&mut self.code, Alu::Add, false, rd, 64); } }
+        else if other { alu_ri(&mut self.code, Alu::Add, false, rd, 8); } else { neg(&mut self.code, false, rd); }
         self.extend_abi(ret_ty, rd);
         self.finish_gpr(m.d, dl, rd);
     }
