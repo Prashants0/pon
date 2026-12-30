@@ -1795,6 +1795,18 @@ impl X64Out {
                 }
             }
             XOp::Cast { from, to } => self.emit_cast(is, ra, m, i, from, to),
+            XOp::Bits { to_float: true, wide } => {
+                let a = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
+                let (dl, xd) = self.target_xmm(ra, m.d, i);
+                mov_xg(&mut self.code, wide, xd, a);
+                self.finish_xmm(m.d, dl, xd);
+            }
+            XOp::Bits { to_float: false, wide } => {
+                let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
+                let (dl, rd) = self.target_gpr(ra, m.d, i);
+                mov_gx(&mut self.code, wide, rd, xa);
+                self.finish_gpr(m.d, dl, rd);
+            }
             XOp::Select { ty } => self.emit_select(is, ra, m, i, ty),
             XOp::SelectCmp { op: cmp, cmp_ty } => {
                 let ra_r = self.read_gpr(is, ra, m.a, i, SCRATCH_G0);
