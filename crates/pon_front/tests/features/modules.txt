@@ -1424,7 +1424,7 @@ ok | #[cfg(any())] fn f() { m!("{" '{' b'(' r"("); } fn main() { println!("a"); 
 unsupported | #[cfg(any())] fn f() { m!(}; } fn main() { println!("a"); }
 unclosed-brace | #[cfg(any())] fn f() { m!{(}; } fn main() { println!("a"); }
 unsupported | #[cfg(any())] fn f() } fn main() { println!("a"); }
-# Paths that begin with `::` or `<` in patterns, and in what a macro takes as one.
+// Paths that begin with `::` or `<` in patterns, and in what a macro takes as one.
 ok | macro_rules! q { ($x:pat) => { match 3.0 { $x => println!("pi"), _ => println!("no") } }; } fn main() { q!(::std::f64::consts::PI); }
 ok | macro_rules! q { ($x:pat) => { println!("{}", stringify!($x)) }; } fn main() { q!(::std::f64::consts::PI); }
 ok | macro_rules! q { ($x:pat) => { println!("p") }; } fn main() { q!(::foo::BAR); q!(::foo::B(1, ..)); q!(::a::S { x, .. }); }
@@ -1479,7 +1479,7 @@ unsupported | fn main() { match 5 { ::std::cmp::max => println!("c"), _ => print
 refutable-pattern | fn main() { let f = |<u8>::MAX: u8| 1; }
 syntax | fn f(<u8>::MAX: u8) {} fn main() {}
 ok | macro_rules! q { ($x:pat) => { match 7u8 { $x => println!("c"), _ => println!("n") } }; } fn main() { q!(<u8>::MIN..=<u8>::MAX); q!(::std::u8::MIN | 7); q!(::std::u8::MAX); }
-# A `use` of a macro by its bare name, and another one of that name further down.
+// A `use` of a macro by its bare name, and another one of that name further down.
 unsupported | macro_rules! q { () => { 1 } } mod a { pub(crate) use q as p; macro_rules! r { () => { 2 } } pub(crate) use r as q; } fn main() { println!("{}", a::p!()); }
 unsupported | macro_rules! q { () => { 1 } } mod a { pub(crate) use q as p; #[macro_export] macro_rules! r { () => { 2 } } pub(crate) use r as q; } fn main() { println!("{}", a::p!()); }
 unsupported | macro_rules! q { () => { 1 } } mod a { pub(crate) use q as p; macro_rules! r { () => { 2 } } pub(crate) use r as q; } fn main() { println!("{}", 1); }
@@ -1491,7 +1491,7 @@ unsupported | macro_rules! q { () => { 1 } } mod a { pub(crate) use q as p; #[ma
 unsupported | macro_rules! q { () => { 1 } } pub(crate) use q as q; mod a { pub(crate) use q as z; #[macro_export] macro_rules! p { () => { 9 } } pub(crate) use p as q; } fn main() { println!("{}", 1); }
 unsupported | macro_rules! q { () => { 1 } } mod a { #[macro_export] macro_rules! p { () => { 9 } } pub(crate) use p as q; pub(crate) use q as z; } fn main() { println!("{}", 1); }
 ok | macro_rules! q { () => { 1 } } mod a { pub(crate) use q as p; #[macro_export] macro_rules! q { () => { 9 } } } fn main() { println!("{}", 1); }
-ok | macro_rules! q { () => { 1 } } mod a { pub(crate) use q as p; } mod b { #[macro_export] macro_rules! q { () => { 9 } } } fn main() { println!("{}", a::p!()); }
+ok | macro_rules! alone { () => { 1 } } mod a { pub(crate) use alone as p; } mod b { #[macro_export] macro_rules! alone { () => { 9 } } } fn main() { println!("{}", a::p!()); }
 ok | macro_rules! q { () => { 1 } } pub(crate) use q; mod a { pub(crate) use q as p; } fn main() { println!("{}", a::p!()); }
 ok | macro_rules! q { () => { 1 } } mod a { pub(crate) use q as p; } pub(crate) use q; fn main() { println!("{}", a::p!()); }
 ok | macro_rules! q { () => { 1 } } pub(crate) use q as p; macro_rules! q { () => { 2 } } pub(crate) use q; fn main() { println!("{} {}", p!(), q!()); }
