@@ -19,12 +19,15 @@ use pon_ssa::interp;
 use pon_ssa::{Func, Op, Value};
 
 /// What a called function does with addresses it is given.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Lent {
     pub sym: SymId,
     /// Bits of the parameters whose addresses may be around after the call.
     pub kept: u32,
     /// Parameters and sizes of places that nobody writes during the call.
     pub fixed: Vec<(u32, u32)>,
+    /// The parameter and size of the place where the result goes (`Promise::out`).
+    pub out: Option<(u32, u32)>,
 }
 
 /// An object that is not a slot. `frozen`: nothing writes to it. `out`: nothing was written to it before.
@@ -121,7 +124,7 @@ impl Slots {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Base { Slot(u32), Own(u32), Text, At(Value) }
+pub enum Base { Slot(u32), Own(u32), Text(Value), At(Value) }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Index { No, Scaled(Value, u64), Other }
@@ -219,8 +222,8 @@ pub fn place(f: &Func, s: &Slots, addr: Value, off: i64, size: u64, range: impl 
     let id = of[at.0 as usize];
     p.base = match f.node(at).op {
         Op::SlotAddr(s) => Base::Slot(s.0),
-        Op::StrAddr(_) => Base::Text,
-        Op::TableAddr(n) if f.tables[n as usize].writable.is_empty() => Base::Text,
+        Op::StrAddr(_) => Base::Text(at),
+        Op::TableAddr(n) if f.tables[n as usize].writable.is_empty() => Base::Text(at),
         _ if id == NONE => Base::At(at),
         op => {
             if !matches!(op, Op::Param | Op::CallC { .. }) { p.index = Index::Other; span = None }
@@ -260,7 +263,7 @@ fn apart(a: &Place, b: &Place) -> bool {
 /// May two accesses touch the same byte? One of them is a write.
 pub fn overlap(a: &Place, b: &Place, s: &Slots) -> bool {
     match (a.base, b.base) {
-        (Base::Text, _) | (_, Base::Text) => return false,
+        (Base::Text(_), _) | (_, Base::Text(_)) => return false,
         (x, y) if x == y => {}
         (Base::Slot(_), Base::Slot(_) | Base::Own(_)) | (Base::Own(_), Base::Slot(_)) => return false,
         // Fresh memory is no other object, and of a promised place only its own
@@ -325,14 +328,14 @@ impl Write {
             Write::At(w) if !s.raw_access && w.word.is_some() && p.word.is_some() && w.word != p.word && !s.mixes => false,
             Write::At(w) => overlap(&w, p, s),
             Write::Object(id) => s.base(id) == p.base,
-            Write::Shared => p.base != Base::Text && !s.alone(p),
+            Write::Shared => !matches!(p.base, Base::Text(_)) && !s.alone(p),
             Write::Outside => match p.base {
-                Base::Slot(_) | Base::Text => false,
+                Base::Slot(_) | Base::Text(_) => false,
                 // Nobody asks for the result of a call that panicked.
                 Base::Own(id) => { let t = s.thing(id); !(p.inside && (t.out || t.fresh && s.private[id as usize])) }
                 Base::At(_) => true,
             },
-            Write::All => p.base != Base::Text,
+            Write::All => !matches!(p.base, Base::Text(_)),
         }
     }
 }

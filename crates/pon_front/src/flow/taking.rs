@@ -51,7 +51,7 @@ impl Flow<'_, '_, '_> {
                 if made != NO {
                     out = self.fresh(ret.1, NONE);
                     self.defines(out);
-                    let (to, t) = (self.part_val(ret.1, 1, out), self.part_type(ret.1, 1));
+                    let (to, t) = if self.tt.kind(ret.1) == Some(T::Result) { (self.part_val(ret.1, 1, out), self.part_type(ret.1, 1)) } else { (out, ret.1) };
                     self.relate(made, to, t, false, at);
                 }
                 self.scope.truncate(scope);
@@ -207,28 +207,18 @@ impl Flow<'_, '_, '_> {
             self.hold_one_guard_place(q, kind, at);
         }
     }
-    /// Borrow `q` across a match guard. Temporaries and `&`-shared targets cannot be mutated directly,
-    /// so keeping their non-outer regions live avoids creating redundant loans in large guarded matches (bx08).
+    /// Borrow `q` across a match guard. Temporaries and `&`-shared targets cannot be mutated directly, so for them it is
+    /// enough that their lifetimes are in use (bx08).
     fn hold_one_guard_place(&mut self, q: Place, kind: Kind, at: (u32, u32)) {
-        if q.root != NONE && (q.root as usize) < self.c.decls.len() && !q.shared {
-            self.borrow(q, kind, at);
-            return;
-        }
-        if !self.full {
+        if q.root == NONE || self.full && q.shared { return }
+        if (q.root as usize) >= self.c.decls.len() {
             // In the quick walk, a reference inside a temporary (`match (&mut x,) { .. }`) must run full checks if mutated.
-            if q.root != NONE && (q.root as usize) >= self.c.decls.len() && (q.exclusive || q.frozen) {
-                self.clash = true;
-            }
-            return;
-        }
-        let via: Vec<u32> = q.via.iter().copied().filter(|&r| !self.l.is_outer(r)).collect();
-        if !via.is_empty() {
-            let v = self.pooled(&via);
-            self.borrows.push(Borrow::value(v, ERR, at));
-        }
-        if q.val.n > 0 && self.regions_of(q.val).iter().any(|&r| !self.l.is_outer(r)) {
-            self.borrows.push(Borrow::value(q.val, ERR, at));
-        }
+            self.clash |= !self.full && (q.exclusive || q.frozen);
+        } else if !self.full && q.exclusive {
+            // It is lent to `match &mut x { .. }`, so nobody else may even look at it.
+            let ty = q.ty;
+            self.borrows.push(Borrow { place: q, kind: Kind::Mut, val: NO, ty, by: None, loan: NONE, at });
+        } else if !q.shared { self.borrow(q, kind, at) }
     }
     pub(super) fn read_length(&mut self, s: &Spot, at: (u32, u32)) { self.look(s, How::Length, at) }
     pub(super) fn read(&mut self, s: &Spot, at: (u32, u32)) { self.look(s, How::Read, at) }
@@ -348,6 +338,36 @@ impl Flow<'_, '_, '_> {
         if self.full { self.scope.push(d) }
     }
 
+    /// Does it surely not move, change or lend as `&mut` anything? No if that takes more than `depth` steps to see.
+    fn only_looks(&self, id: u32, depth: u32) -> bool {
+        if depth == 0 { return false }
+        let n = self.node(id);
+        let looks = |id: u32| self.only_looks(id, depth - 1);
+        // To use its value takes nothing away.
+        let copied = |id: u32| {
+            let (n, t) = (self.node(id), self.tt.vars.settle(self.c.ty(id)));
+            t < PRIMS || t == REF_STR || self.tt.kind(t) == Some(T::Ref) || matches!(n.kind, K::Path) && n.op & (PASS_ON | PASS_MUT) == PASS_ON
+        };
+        match n.kind {
+            K::Unit | K::Lit | K::Float | K::Bool | K::Char | K::Str | K::Const | K::Number => true,
+            K::Path => n.op & PASS_MUT == 0,
+            K::Field | K::Deref => looks(n.a),
+            K::Not | K::Neg | K::Cast => copied(n.a) && looks(n.a),
+            K::Ref => n.op & PASS_MUT == 0 && looks(n.a),
+            K::Index | K::And | K::Or | K::Same => looks(n.a) && looks(n.b),
+            K::Bin => copied(n.a) && copied(n.b) && looks(n.a) && looks(n.b),
+            K::Call | K::Method => (0..n.c).all(|i| {
+                let a = self.p.extra[(n.b + i) as usize];
+                copied(a) && looks(a)
+            }) && (n.kind == K::Call || looks(n.a) && match n.op {
+                method::BY_REF => true,
+                m if m < method::BY_VALUE => match METHODS[m as usize].takes { Takes::Look => true, Takes::Value => copied(n.a), _ => false },
+                _ => false,
+            }),
+            _ => false,
+        }
+    }
+
     pub(super) fn match_expr(&mut self, id: u32, n: Node) -> Val {
         let t = self.c.ty(id);
         let value = self.fresh(t, NONE);
@@ -357,10 +377,12 @@ impl Flow<'_, '_, '_> {
         let patterns: Vec<u32> = (0..n.c).map(|i| part(self, i, 0)).collect();
         let mut tested = vec![];
         let mut decided = None;
-        let mut lent = NO;
+        let (mut lent, mut still) = (NO, false);
         if (0..n.c).any(|i| part(self, i, 1) != NONE) {
             let change = s.place.called.is_some() && patterns.iter().any(|p| self.lends(*p, true));
-            lent = self.lent_to_guards(&mut s, change, self.span(n.a));
+            // Most conditions could not change it anyway.
+            still = self.full && (0..n.c).all(|i| part(self, i, 1) == NONE || self.only_looks(part(self, i, 1), 8));
+            if change || !still || s.place.root == NONE { lent = self.lent_to_guards(&mut s, change, self.span(n.a)) }
             let mut names = vec![];
             for &p in &patterns { self.collect_tested(p, &s, &mut tested); self.names(p, &mut names) }
             // Nothing looks at it.
@@ -397,7 +419,7 @@ impl Flow<'_, '_, '_> {
                     let after = ways.get_mut(k).map(|w| (std::mem::take(&mut w.0.chosen), std::mem::take(&mut w.1)));
                     self.bound.truncate(bound);
                     let before = self.diags.len();
-                    (all, more) = self.condition_of(p, guard, &s, (&tested, lent), next, after);
+                    (all, more) = self.condition_of(p, guard, &s, (&tested, lent, still), next, after);
                     // The same condition again says the same.
                     if k > 0 { let new = self.diags.split_off(before); for d in new { if !self.diags[known..].iter().any(|o| o.code == d.code && (o.start, o.end) == (d.start, d.end)) { self.diags.push(d) } } }
                     self.jump(body);
@@ -424,7 +446,7 @@ impl Flow<'_, '_, '_> {
     }
     /// The condition of an arm, after its pattern `p` has fitted. If it says no, the code goes on at `next`, or, with the choice in
     /// each `|`, at any of the places in `after`. Gives what is in scope there, and what the condition has bound for the arm.
-    fn condition_of(&mut self, p: u32, guard: u32, s: &Spot, (tested, lent): (&[Place], Val), next: u32, after: Option<(Vec<(u32, u32)>, Vec<u32>)>) -> (Vec<u32>, Vec<u32>) {
+    fn condition_of(&mut self, p: u32, guard: u32, s: &Spot, (tested, lent, still): (&[Place], Val, bool), next: u32, after: Option<(Vec<(u32, u32)>, Vec<u32>)>) -> (Vec<u32>, Vec<u32>) {
         let (base, held, bound) = (self.scope.len(), self.borrows.len(), self.bound.len());
         let at = self.span(guard);
         let (chosen, after) = after.map_or((vec![], None), |(c, a)| (c, Some(a)));
@@ -443,8 +465,22 @@ impl Flow<'_, '_, '_> {
         self.bind(p, s, Some(&mut holds));
         self.chosen.clear();
         // Nor may what the patterns look at be changed. That is said after the names have their references.
-        for q in tested { self.hold_one_guard_place(q.clone(), Kind::Shallow, at) }
-        for (place, span, lent) in holds { self.hold_guard_place(&place, span, lent) }
+        if self.full {
+            // What they are reached through, and what is in them, is still in use.
+            let mut lives = vec![];
+            for (q, lent) in tested.iter().map(|q| (q, false)).chain(holds.iter().map(|h| (&h.0, h.2))) {
+                lives.extend_from_slice(&q.via);
+                if !lent && q.val.n > 0 { lives.extend_from_slice(self.regions_of(q.val)) }
+            }
+            lives.sort_unstable();
+            lives.dedup();
+            lives.retain(|r| !self.l.is_outer(*r));
+            if !lives.is_empty() { let v = self.pooled(&lives); self.borrows.push(Borrow::value(v, ERR, at)) }
+        }
+        if !still {
+            for q in tested { self.hold_one_guard_place(q.clone(), Kind::Shallow, at) }
+            for (place, span, lent) in holds { self.hold_guard_place(&place, span, lent) }
+        }
         let mut names = vec![];
         self.names(p, &mut names);
         let outer = self.guarded.len();

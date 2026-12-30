@@ -67,13 +67,20 @@ pub struct Out {
     tables: Tables,
     /// Where tables have their address computed.
     table_at: Vec<u32>,
-    /// Where the moves of edges from tables are.
-    table_sides: Vec<(Edge, u32)>,
+    /// The places in them have 32 bits, as code may be more than 128 KB away.
+    wide: bool,
+    /// Per edge, if there is a table: where its moves are, 0 if they are still to come, or NONE.
+    table_sides: Vec<u32>,
     /// 0: every conditional branch reaches its target. 1: tbz may not. 2: none may.
     far: u32,
     /// Some branch does not reach.
     bad: bool,
     out_words: u32,
+    /// From `Isel`: moves between registers have to take all 16 bytes.
+    vectors: bool,
+    /// Where values of 16 bytes are on the stack, and by how many words they are moved to be at multiples of 16.
+    wide_slots: (u32, u32),
+    wide_by: u32,
     /// The last place that is jumped to.
     label: u32,
     in_loop: bool,
@@ -102,6 +109,7 @@ impl Out {
             || is.traps.iter().any(|t| t.loc.pos == Pos::CALLER));
         self.unwinds = cleanup() && self.returns;
         let words = is.code.len() + ra.moves.len() + ra.edge_moves.len();
+        self.wide = words > 16000;
         // Four words per instruction and trap is more than any function needs on average.
         self.far = if (words + is.traps.len()) * 4 < 8000 { 0 } else { 1 };
         loop {
@@ -172,6 +180,9 @@ impl Out {
         // block's K::Frame, or at the start of a block.
         let calls = self.returns;
         self.out_words = is.prints.iter().map(|p| p.tys.len() as u32).max().unwrap_or(0);
+        self.vectors = is.vectors;
+        self.wide_slots = ra.wide_slots;
+        self.wide_by = (self.out_words + ra.wide_slots.0) % 2;
         self.plan_frame(f, is, ra, calls);
         let home = if self.saved == 0 && self.body == 0 { None }
             else if is.slot_used.contains(&true) || calls && is.traps.iter().any(|t| t.loc.pos == Pos::CALLER) { Some(0) }
@@ -181,7 +192,7 @@ impl Out {
 
         self.forward(cfg, is, ra, home);
         let edges = &self.edge_at;
-        self.tables.find(cfg, is, ra, home, self.far == 2, |(b, k)| { let (from, to) = edges[b as usize * 2 + k]; from != to });
+        self.tables.find(cfg, is, ra, home, self.far == 2, |(b, k)| edges[b as usize * 2 + k]);
         if home == Some(0) { self.prologue(); }
         if let Some(t) = &mut self.trace { t.block(0); for &(p, r) in &is.params { if p != NONE { t.push(Ev::Def(p, r)); } } }
         for &(p, src) in &is.params {
@@ -488,7 +499,7 @@ impl Out {
         for Side { at, b, k } in std::mem::take(&mut self.sides) {
             // Side blocks are few and near, but a tbz may still not reach.
             let here = self.label();
-            if !self.table_at.is_empty() { self.table_sides.push(((b, k), here)); }
+            if let Some(at) = self.table_sides.get_mut(b as usize * 2 + k) { *at = here; }
             if at != NONE { self.bad |= !patch(&mut self.code, at, here); }
             if let Some(t) = &mut self.trace { t.enter_side(b, k as u32); }
             self.in_loop = cfg.blocks[b as usize].lp != NONE;
@@ -514,7 +525,9 @@ impl Out {
         from != to && cfg.preds(cfg.blocks[b as usize].succ[k]).len() > 1
     }
     fn table_side(&mut self, e: Edge) {
-        if self.sides.iter().any(|s| (s.b, s.k) == e) || self.table_sides.iter().any(|s| s.0 == e) { return; }
+        let at = &mut self.table_sides[e.0 as usize * 2 + e.1];
+        if *at != NONE { return; }
+        *at = 0;
         self.sides.push(Side { at: NONE, b: e.0, k: e.1 });
     }
 
@@ -532,9 +545,14 @@ impl Out {
             else { mov_imm(&mut self.code, X16, from); self.push(sh(SUB, x, LSL, 0) | X16 << 16 | r << 5 | X16); }
             r = X16;
         }
-        self.push(arith_i(SUBS, x, width - 1) | r << 5 | 31);
+        if width <= 4096 { self.push(arith_i(SUBS, x, width - 1) | r << 5 | 31); }
+        else { mov_imm(&mut self.code, X17, width as u64 - 1); self.push(sh(SUBS, x, LSL, 0) | X17 << 16 | r << 5 | 31); }
         let at = self.cond_branch(b_cond(HI));
-        if self.on_the_side(cfg, other) { self.sides.push(Side { at, b: other.0, k: other.1 }); }
+        if self.table_sides.is_empty() { self.table_sides.resize(cfg.blocks.len() * 2, NONE); }
+        if self.on_the_side(cfg, other) {
+            self.table_sides[other.0 as usize * 2 + other.1] = 0;
+            self.sides.push(Side { at, b: other.0, k: other.1 });
+        }
         else { self.fixes.push(Fix { at, to: cfg.blocks[other.0 as usize].succ[other.1] }); }
         for j in 0..width as usize {
             let e = self.tables.list[n].plan.to[j];
@@ -543,7 +561,7 @@ impl Out {
         self.table_at.push(self.here());
         self.table_at.push(n as u32);
         self.push(ADR | X17);
-        self.push(mem_index(mem_op(1, false, 2), UXTW, true) | r << 16 | X17 << 5 | X16);
+        self.push(mem_index(mem_op(if self.wide { 2 } else { 1 }, false, 2), UXTW, true) | r << 16 | X17 << 5 | X16);
         self.push(sh(ADD, true, LSL, 2) | X16 << 16 | X17 << 5 | X17);
         self.push(BR | X17 << 5);
         for k in 0..2 { self.table_edge(cfg, (b, k)); }
@@ -558,11 +576,12 @@ impl Out {
             self.code[at[0] as usize] |= (far & 0x3FFFF) << 5;
             let mut half = None;
             for &(b, k) in &t.plan.to {
-                let to = match self.table_sides.iter().find(|s| s.0 == (b, k)) {
-                    Some(s) => s.1,
-                    None => self.labels[self.fwd[cfg.blocks[b as usize].succ[k] as usize] as usize],
+                let to = match self.table_sides[b as usize * 2 + k] {
+                    NONE => self.labels[self.fwd[cfg.blocks[b as usize].succ[k] as usize] as usize],
+                    at => at,
                 };
                 let to = to as i32 - here as i32;
+                if self.wide { self.code.push(to as u32); continue; }
                 self.bad |= to < i16::MIN as i32;
                 let to = to as u32 & 0xFFFF;
                 half = match half { None => Some(to), Some(low) => { self.code.push(low | to << 16); None } };
@@ -579,14 +598,24 @@ impl Out {
     /// Loads or stores `reg`, of either class. Overwrites x17, or x15 for a
     /// store, if the slot is out of reach.
     fn spill(&mut self, load: bool, reg: Loc, slot: Loc) {
-        let w = self.word(slot);
+        let mut w = self.word(slot);
         let float = reg >= FLOAT;
-        let op = mem_op(3, float, load as u32);
-        if w < 4096 { self.stack(load, reg, w); return; }
+        let op = if self.is_wide(slot) {
+            debug_assert!(float);
+            w += self.wide_by;
+            let op = if load { LDR_Q } else { STR_Q };
+            if let Some(enc) = mem_at(op, w as i64 * 8) { self.memory(enc | SP << 5 | reg % FLOAT); return; }
+            op
+        } else {
+            if w < 4096 { self.stack(load, reg, w); return; }
+            mem_op(3, float, load as u32)
+        };
         let at = if !load { X15 } else if float { X17 } else { reg };
         mov_imm(&mut self.code, at, w as u64 * 8);
         self.push(mem_index(op, UXTX, false) | at << 16 | SP << 5 | reg % FLOAT);
     }
+
+    fn is_wide(&self, slot: Loc) -> bool { (self.wide_slots.0..self.wide_slots.1).contains(&(slot - SLOT)) }
 
     /// Loads or stores one of the first 4096 stack words.
     fn stack(&mut self, load: bool, reg: Loc, w: u32) {
@@ -650,6 +679,7 @@ impl Out {
                 s if s >= SLOT => self.spill(true, dst, s),
                 s => self.push(match (float(dst), float(s)) {
                     (false, false) => mov(dst, s),
+                    (true, true) if self.vectors => mov_q(dst - FLOAT, s - FLOAT),
                     (true, true) => FMOV | (s - FLOAT) << 5 | dst - FLOAT,
                     (true, false) => FMOV_DX | s << 5 | dst - FLOAT,
                     (false, true) => FMOV_XD | (s - FLOAT) << 5 | dst,
@@ -658,6 +688,7 @@ impl Out {
             return;
         }
         let from = match src {
+            s if s >= SLOT && s != REMAT && self.is_wide(s) => { self.spill(true, D31, s); D31 }
             REMAT if c == Con::Num(0) => ZR,
             REMAT => { self.make(X17, c); X17 }
             s if s >= SLOT => { self.spill(true, X17, s); X17 }
@@ -799,6 +830,7 @@ impl Out {
         let pon_ssa::Op::Packet { kind, lane, .. } = node.op else { unreachable!() };
         let float = lane.is_float();
         let wide = lane.bits() == 64;
+        if let Count(op) = kind && lane.size() == 1 { return self.count_bytes(is, ra, m, i, op, lane.is_signed()) }
         if kind == Fill {
             let r = self.read(is, ra, m.b, i, if float { D31 } else { X16 });
             self.push(dup_lane(lane.size().ilog2(), float, V30, r));
@@ -817,14 +849,6 @@ impl Out {
             Fill | Copy => {}
             Sum => self.push(if wide || m.enc != 0 { 0x5ef1bbde } else if node.ty.bits() == 64 { 0x6eb03bde } else { 0x4eb1bbde }),
             Min | Max => self.push(0x4eb0abde | ((kind == Min) as u32) << 16 | (!lane.is_signed() as u32) << 29),
-            Count(op) if lane == Ty::U8 => {
-                let r = self.read(is, ra, m.b, i, X16);
-                self.push(0x4e010c1f | r << 5); // dup v31.16b
-                self.push(0x6e3f8fde); // cmeq
-                if op == CmpOp::Ne { self.push(0x6e205bde) }
-                self.push(0x6e20bbde); // negate masks to ones
-                self.push(0x4e31bbde); // addv b30, v30.16b
-            }
             Count(op) => {
                 let r = self.read(is, ra, m.b, i, X16);
                 let log = lane.size().ilog2();
@@ -849,6 +873,29 @@ impl Out {
             self.push(if node.ty.bits() == 64 { 0x9e6603c0 } else { 0x1e2603c0 } | r);
             self.finish(m.d, l, r);
         }
+    }
+
+    /// How many of 16 bytes, or of `enc` times 16, are `op` to a number. For more than 16 also v24, v28 and v29 are free.
+    fn count_bytes(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, op: CmpOp, signed: bool) {
+        let (than, sum, mask) = if m.enc == 0 { (V31, V30, V30) } else { (29, 28, 24) };
+        let r = self.read(is, ra, m.b, i, X16);
+        self.push(dup_lane(0, false, than, r));
+        let r = self.read(is, ra, m.a, i, X16);
+        for k in 0..m.enc.max(1) {
+            let d = if k == 0 { sum } else { mask };
+            self.push(0x3dc0_0000 | k << 10 | r << 5 | d);
+            let (word, flip) = match op { CmpOp::Eq | CmpOp::Ne => (0x6e20_8c00, false), CmpOp::Gt => (0x4e20_3400, false), CmpOp::Ge => (0x4e20_3c00, false), CmpOp::Lt => (0x4e20_3400, true), CmpOp::Le => (0x4e20_3c00, true) };
+            let unsigned = (!signed && !matches!(op, CmpOp::Eq | CmpOp::Ne)) as u32;
+            let (x, y) = if flip { (than, d) } else { (d, than) };
+            self.push(word | unsigned << 29 | y << 16 | x << 5 | d);
+            if op == CmpOp::Ne { self.push(0x6e20_5800 | d << 5 | d); } // mvn
+            if k != 0 { self.push(lane_op(pon_ssa::Lane::Add, 0, false, sum, sum, d)); }
+        }
+        self.push(0x6e20_b800 | sum << 5 | sum); // negate masks to ones
+        self.push(0x4e31_b800 | sum << 5 | sum); // addv b, v.16b: at most 64
+        let (l, r) = self.target(is, ra, m.d, i);
+        self.push(FMOV_WS | sum << 5 | r);
+        self.finish(m.d, l, r);
     }
 
     fn op(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32) {

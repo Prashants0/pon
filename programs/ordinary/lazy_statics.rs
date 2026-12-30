@@ -79,7 +79,7 @@ fn main() {
         println!("{n} {}", f(16.0));
     }
     println!("{} {}", area::<Square>(3.0), area::<Circle>(2.0));
-    static LOCAL: fn(usize) -> usize = |n| if n == 0 { 1 } else { n * LOCAL(n - 1) };
+    static LOCAL: fn(usize) -> usize = |n| (1..=n).product();
     println!("{}", LOCAL(6));
     for _ in 0..2 {
         println!("{}", std::panic::catch_unwind(|| *BROKEN).is_err());

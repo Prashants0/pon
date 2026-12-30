@@ -156,9 +156,9 @@ pub struct Copy { pub to: Place, pub from: Place, pub size: u32 }
 
 /// Register numbers of this back end: x0-x30 are 0-30, d0-d31 follow from here.
 pub const FLOAT: u32 = 32;
-/// `con` counts only if `is_const`.
+/// `con` counts only if `is_const`. `wide`: 16 bytes, which need two places on the stack one after the other.
 #[derive(Clone, Copy, Debug)]
-pub struct Vreg { pub con: Con, pub is_const: bool, pub float: bool }
+pub struct Vreg { pub con: Con, pub is_const: bool, pub float: bool, pub wide: bool }
 
 /// Half-open range of `Isel::code`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -203,6 +203,8 @@ enum Cond {
 pub struct Isel {
     pub linux: bool,
     pub expressions: bool,
+    /// Some register holds 16 bytes.
+    pub vectors: bool,
     /// Final code, in layout order.
     pub code: Vec<Mi>,
     /// Per block.
@@ -327,6 +329,7 @@ impl Isel {
     }
 
     fn start(&mut self, f: &Func, cfg: &Cfg) {
+        self.vectors = false;
         let (n, blocks) = (f.nodes.len(), cfg.blocks.len());
         self.code.clear();
         self.vregs.clear();
@@ -507,17 +510,19 @@ impl Isel {
     // ------------------------------------------------------------ Operands
 
     fn new_vreg(&mut self) -> u32 {
-        self.vregs.push(Vreg { con: Con::Num(0), is_const: false, float: false });
+        self.vregs.push(Vreg { con: Con::Num(0), is_const: false, float: false, wide: false });
         self.vregs.len() as u32 - 1
     }
     fn new_float_vreg(&mut self) -> u32 {
-        self.vregs.push(Vreg { con: Con::Num(0), is_const: false, float: true });
+        self.vregs.push(Vreg { con: Con::Num(0), is_const: false, float: true, wide: false });
         self.vregs.len() as u32 - 1
     }
     fn vreg(&mut self, f: &Func, v: Value) -> u32 {
         if self.vreg_of[v.0 as usize] == NONE {
             let r = self.new_vreg();
-            self.vregs[r as usize].float = f.ty(v).is_float();
+            let ty = f.ty(v);
+            self.vregs[r as usize].float = ty.is_float();
+            if ty.size() == 16 { self.vregs[r as usize].wide = true; self.vectors = true; }
             self.vreg_of[v.0 as usize] = r;
         }
         self.vreg_of[v.0 as usize]
@@ -679,6 +684,15 @@ impl Isel {
 
 const NO_ARGS: [Arg; 2] = [Arg { v: NONE, float: false, c: Con::Num(0) }; 2];
 
+/// The number that all lanes of the vector `v` are.
+fn equal_lanes(f: &Func, v: Value) -> Option<Value> {
+    let Op::Join { a, b } = f.node(v).op else { return None };
+    if a != b { None } else if f.ty(a).is_vector() { equal_lanes(f, a) } else { Some(a) }
+}
+/// The vector whose two numbers these are.
+fn halves(f: &Func, a: Value, b: Value) -> Option<Value> {
+    match (f.node(a).op, f.node(b).op) { (Op::Half { a: v, high: p }, Op::Half { a: w, high: q }) if v == w && p != q => Some(v), _ => None }
+}
 /// The constant that `v` is, as its register holds it.
 fn con(f: &Func, v: Value) -> Option<Con> {
     match f.node(v).op {
@@ -981,25 +995,30 @@ impl Isel {
 
     // ------------------------------------------------------------ Nodes
 
-    // Match the contiguous run of widening sums made by group. Only
+    // Match the contiguous run of widening sums, or of counts of bytes, made by group. Only
     // address arithmetic and wrapping adds may separate the reads.
-    fn sums(&self, f: &Func, index: usize) -> Option<(Value, Value, u32)> {
+    fn sums(&self, f: &Func, index: usize, last: Value) -> Option<(Value, Value, u32)> {
         let nodes = &f.blocks[self.cur as usize].nodes;
+        let Op::Packet { kind, lane, b: than, .. } = f.node(last).op else { return None };
+        let n = match kind {
+            pon_ssa::Packet::Sum if lane == Ty::U32 && f.ty(last).bits() == 64 => 8,
+            pon_ssa::Packet::Count(_) if lane.size() == 1 => 4,
+            _ => return None,
+        };
         let packet = |v: Value| match f.node(v).op {
-            Op::Packet { kind: pon_ssa::Packet::Sum, lane: Ty::U32, a, .. } if self.once(v) => Some(a),
+            Op::Packet { kind: k, lane: l, a, b } if (k, l, b) == (kind, lane, than) && self.once(v) => Some(a),
             _ => None,
         };
-        const N: usize = 8;
-        let run = &nodes[index.checked_sub(3 * (N - 1))?..=index];
+        let run = &nodes[index.checked_sub(3 * (n - 1))?..=index];
         let base = packet(run[0])?;
-        for k in 1..N {
+        for k in 1..n {
             let (prev, addr, part, sum) = (run[3 * k - 3], run[3 * k - 2], run[3 * k - 1], run[3 * k]);
             let Op::Bin { op: BinOp::Add, a, b, trap: false, .. } = f.node(sum).op else { return None };
             if a != prev || b != part || !self.once(prev) || packet(part)? != addr { return None }
             let Op::Bin { op: BinOp::Add, a, b, trap: false, .. } = f.node(addr).op else { return None };
             if a != base || f.node(b).op != Op::Const(16 * k as u64) { return None }
         }
-        Some((base, run[0], N as u32))
+        Some((base, run[0], n as u32))
     }
 
     fn node(&mut self, f: &Func, v: Value, index: usize) {
@@ -1073,7 +1092,8 @@ impl Isel {
             }
             Op::Load { addr, off } => {
                 let op = match ty {
-                    Ty::F64 => mem_op(3, true, 1),
+                    Ty::F64 | Ty::F32x2 => mem_op(3, true, 1),
+                    Ty::F64x2 | Ty::F32x4 => LDR_Q,
                     Ty::F32 => mem_op(2, true, 1),
                     _ if self.wide[v.0 as usize] => mem_op(ty.size().ilog2(), false, 2),
                     Ty::I8 | Ty::I16 => mem_op(ty.size().ilog2(), false, 3),
@@ -1085,7 +1105,9 @@ impl Isel {
             Op::Store { addr, off, a } => {
                 let ty = f.ty(a);
                 let log = ty.size().ilog2();
-                let (op, value) = if ty.is_float() {
+                let (op, value) = if ty.size() == 16 {
+                    (STR_Q, self.reg(f, true, a))
+                } else if ty.is_float() {
                     let v = self.strip(f, a);
                     match f.node(v).op {
                         // Zero is there already, and other constants are cheaper to make in x registers.
@@ -1138,6 +1160,36 @@ impl Isel {
             _ => {
                 let d = self.vreg(f, v);
                 match node.op {
+                    Op::Bin { op: BinOp::Mul, a, b, .. } if ty.is_vector() && (equal_lanes(f, a).is_some() || equal_lanes(f, b).is_some()) => {
+                        let (all, one) = match equal_lanes(f, b) { Some(one) => (a, one), None => (b, equal_lanes(f, a).unwrap()) };
+                        let (n, m) = (self.reg(f, x, all), self.reg(f, x, one));
+                        self.op(vector(FMUL_BY_2D, ty), d, n, m);
+                    }
+                    Op::Bin { op, a, b, .. } if ty.is_vector() => {
+                        let (n, m) = (self.reg(f, x, a), self.reg(f, x, b));
+                        let enc = match op { BinOp::Add => FADD_2D, BinOp::Sub => FSUB_2D, BinOp::Mul => FMUL_2D, _ => FDIV_2D };
+                        self.op(vector(enc, ty), d, n, m);
+                    }
+                    Op::Neg { a, .. } if ty.is_vector() => {
+                        let n = self.reg(f, x, a);
+                        self.op(vector(FNEG_2D, ty), d, n, NONE);
+                    }
+                    Op::Float { a, .. } if ty.is_vector() => {
+                        let n = self.reg(f, x, a);
+                        self.op(vector(FSQRT_2D, ty), d, n, NONE);
+                    }
+                    Op::Join { a, b } => {
+                        let (n, m) = (self.reg(f, x, a), self.reg(f, x, b));
+                        self.op(if ty == Ty::F32x2 { ZIP1_2S } else { ZIP1_2D }, d, n, m);
+                    }
+                    Op::Half { a, high } => {
+                        let n = self.reg(f, x, a);
+                        self.op(if !high { FMOV } else if ty == Ty::F32 { DUP_S1 } else { DUP_D1 }, d, n, NONE);
+                    }
+                    Op::Bin { op: BinOp::Add, a, b, .. } if ty.is_float() && self.once(a) && self.once(b) && halves(f, a, b).is_some() => {
+                        let n = self.reg(f, x, halves(f, a, b).unwrap());
+                        self.op(fp_s(FADDP_2D, ty == Ty::F32), d, n, NONE);
+                    }
                     Op::Bin { op, a, b, .. } if ty.is_float() => {
                         let (n, m) = (self.reg(f, x, a), self.reg(f, x, b));
                         let enc = match op { BinOp::Add => FADD, BinOp::Sub => FSUB, BinOp::Mul => FMUL, _ => FDIV };
@@ -1177,10 +1229,14 @@ impl Isel {
                         if trap { self.check_small(ty, t, T_NEG, loc); }
                         if t != d { self.extend(ty, d, t); }
                     }
-                    Op::Bin { op: BinOp::Add, b, .. } if x && matches!(f.node(b).op, Op::Packet { .. })
-                        && let Some((base, first, enc)) = self.sums(f, index) => {
+                    Op::Bin { op: BinOp::Add, b, .. } if matches!(f.node(b).op, Op::Packet { .. })
+                        && let Some((base, first, enc)) = self.sums(f, index, b) => {
                         let a = self.reg(f, true, base);
-                        self.t.push(Mi { k: K::Packet, enc, a, b: NONE, c: NONE, d, n: first.0, ..Mi::default() });
+                        let b = match f.node(first).op {
+                            Op::Packet { kind: pon_ssa::Packet::Count(_), b: Some(b), .. } => { self.expressions = true; self.reg(f, false, b) }
+                            _ => NONE,
+                        };
+                        self.t.push(Mi { k: K::Packet, enc, a, b, c: NONE, d, n: first.0, ..Mi::default() });
                     }
                     Op::Bin { op, a, b, trap, loc } => self.bin(f, op, ty, d, a, b, trap, loc),
                     Op::DivUnchecked { a, b } => self.div_rem(f, true, ty, d, a, b, None),

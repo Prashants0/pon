@@ -74,7 +74,7 @@ unknown-method | struct S { f: fn(i32) -> i32 }\Nfn main() { let s = S { f: |x| 
 rust unsupported | fn main() { let f: fn(i32, i32, i32, i32, i32, i32, i32) -> i32 = |a, b, c, d, e, f, g| a + b + c + d + e + f + g; println!("{}", f(1, 2, 3, 4, 5, 6, 7)); }
 ok | fn main() { let f: fn(&str, &str, &str, &str) -> usize = |a, b, c, d| a.len() + b.len() + c.len() + d.len(); println!("{}", f("a", "b", "c", "d")); }
 ok | const T: [(&str, fn(i32) -> i32); 2] = [("a", |x| x), ("b", dbl)];\Nfn dbl(x: i32) -> i32 { 2 * x }\Nfn main() { for (n, f) in T { println!("{n} {}", f(4)); } }
-rust not-a-function | static F: fn(i32) -> i32 = dbl;\Nfn dbl(x: i32) -> i32 { 2 * x }\Nfn main() { println!("{}", F(4)); }
+ok | static F: fn(i32) -> i32 = dbl;\Nfn dbl(x: i32) -> i32 { 2 * x }\Nfn main() { println!("{}", F(4)); }
 rust unsupported | fn main() { let f: fn(x: i32, _: u8) -> i32 = |x, _| x; println!("{}", f(1, 2)); let g: unsafe fn(i32) -> i32 = |x| x; }
 rust unsupported | fn main() { let f: extern "C" fn(i32) -> i32; }
 ok | use std::collections::BTreeMap;\Ntype Cmd = fn(&mut Vec<i64>, &[&str]) -> Result<(), String>;\Nfn push(s: &mut Vec<i64>, a: &[&str]) -> Result<(), String> { let x = a.first().ok_or("no arg")?.parse::<i64>().map_err(|e| e.to_string())?; s.push(x); Ok(()) }\Nfn sum(s: &mut Vec<i64>, _: &[&str]) -> Result<(), String> { if s.is_empty() { return Err("empty".to_string()); } let t = s.iter().sum(); s.clear(); s.push(t); Ok(()) }\Nfn main() { let mut cmds: BTreeMap<String, Cmd> = BTreeMap::new(); cmds.insert("push".into(), push); cmds.insert("sum".into(), sum); let mut s = vec![]; for l in ["sum", "push 1", "push x", "push 41", "push", "sum", "what"] { let p: Vec<&str> = l.split_whitespace().collect(); match cmds.get(p[0]) { Some(c) => match c(&mut s, &p[1..]) { Ok(()) => println!("{l}: {s:?}"), Err(e) => println!("{l}: error {e}") }, None => println!("{l}: unknown") } } }
@@ -179,3 +179,10 @@ rust unsupported | #[repr(align(64))] struct A(u8); fn main() { let (x, y) = ([0
 rust unsupported | #[repr(align(64))] struct A(u8); fn main() { let x = [1u8, 2]; println!("{} {}", std::ptr::eq(&x[..1], &x[..1]), A(1).0); }
 rust unsupported | #[repr(align(64))] struct A(u8); fn same<T: ?Sized>(a: &T, b: &T) -> bool { std::ptr::eq(a, b) } fn main() { println!("{} {}", same("a", "b"), A(1).0); }
 ok | #[repr(align(64))] struct A(u8); impl PartialEq for A { fn eq(&self, o: &A) -> bool { std::ptr::eq(self, o) || self.0 == o.0 } } fn main() { let (a, b) = (A(1), A(1)); println!("{} {} {}", a == a, a == b, std::ptr::eq(&a, &b)); }
+rust unsupported | fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", format!("{:?}", g).len() > 2); }
+rust unsupported | fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", format!("{:?}", vec![(1, Some(g))]).len() > 2); }
+rust unsupported | #[derive(Debug)] struct W<T>(T); fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", format!("{:?}", W(g)).len() > 2); }
+rust unsupported | fn main() { println!("{}", format!("{:?}", Option::<u8>::Some as fn(u8) -> Option<u8>).len() > 2); }
+not-printable | struct N; fn f() {} fn main() { println!("{:?}", (N, f as fn())); }
+not-printable | fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", g); }
+not-printable | fn main() { let g = |x: u8| x; println!("{:?}", Some(g)); }

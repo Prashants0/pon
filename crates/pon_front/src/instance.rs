@@ -4,7 +4,7 @@ use crate::check::Plan;
 use crate::consts::Tree;
 use crate::run::{Machine, Stop};
 use crate::{Body, FnSig, Helper, Known, Item, Lowered, Sig, Sigs, Type, scan};
-use crate::written::{ANON, ALWAYS_SO, FIRST, LINK, Lt, deeper};
+use crate::written::{ANON, FIRST, LINK, Lt, deeper};
 use pon_ir::{Platform, SymId};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, MutexGuard, OnceLock, atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed}};
@@ -142,6 +142,14 @@ impl Table {
 
 impl Sigs {
     fn table(&self) -> MutexGuard<'_, Table> { self.made.lock().unwrap_or_else(|e| e.into_inner()) }
+    /// Transfer the private symbol table of a library copy after preparation.
+    /// Hidden types and closures would also need their own side tables.
+    pub(crate) fn into_copy_symbols(self) -> Option<Vec<Arc<Made>>> {
+        let t = self.made.into_inner().ok()?;
+        if !t.hidden.is_empty() || !t.code.is_empty() || t.lost.is_some() || !t.left.is_empty()
+            || !t.values.is_empty() || !t.hopeless.is_empty() { return None }
+        Some(t.list)
+    }
     /// The number of a function that is made from this.
     pub(crate) fn make(&self, from: Made) -> SymId { self.make_deep(from).0 }
     /// The same, and how many types stand in each other in those that this is made for.
@@ -445,7 +453,7 @@ fn net_cache() -> &'static OnceLock<NetStd> {
     static NET: [OnceLock<NetStd>; 5] = [const { OnceLock::new() }; 5];
     &NET[target_platform() as usize]
 }
-fn build_net_live() -> NetStd {
+fn net_files() -> Vec<(&'static str, &'static str)> {
     let platform = match target_platform() {
         // This is all that Windows needs.
         Platform::WinX64 => ("crates/pon_front/src/sys_windows_net.pon", include_str!("sys_windows_net.pon")),
@@ -458,6 +466,10 @@ fn build_net_live() -> NetStd {
         ("crates/pon_front/src/net.pon", include_str!("net.pon")),
     ];
     if target_platform() == Platform::WinX64 { files.remove(1); }
+    files
+}
+fn build_net_live() -> NetStd {
+    let files = net_files();
     let items = scan_files(&files).unwrap_or_else(|e| panic!("net library scan failed:\n{}", e.join("\n")));
     let mut sigs = Sigs::for_library();
     for (i, _, _) in items {
@@ -526,7 +538,7 @@ macro_rules! darwin_arch {
     (arm64) => { "pub const ENV_ARCH: &str = \"aarch64\";\nfn hash_group() -> usize { 8 }\n" };
     (x64) => { "pub const ENV_ARCH: &str = \"x86_64\";\nfn hash_group() -> usize { 16 }\n" };
 }
-const fn darwin_files(arch: &'static str) -> [(&'static str, &'static str); 15] {
+const fn darwin_files(arch: &'static str) -> [(&'static str, &'static str); 14] {
     [
         ("crates/pon_front/src/std.pon", include_str!("std.pon")),
         ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
@@ -541,7 +553,6 @@ const fn darwin_files(arch: &'static str) -> [(&'static str, &'static str); 15] 
         ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
         ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
         ("crates/pon_front/src/pointer.pon", include_str!("pointer.pon")),
-        ("crates/pon_front/src/any.pon", include_str!("any.pon")),
         ("crates/pon_front/src/threads.pon", include_str!("threads.pon")),
     ]
 }
@@ -561,7 +572,6 @@ const STD_FILES_LINUX_ARM64: &[(&str, &str)] = &[
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
     ("crates/pon_front/src/pointer.pon", include_str!("pointer.pon")),
-    ("crates/pon_front/src/any.pon", include_str!("any.pon")),
     ("crates/pon_front/src/threads.pon", include_str!("threads.pon")),
 ];
 const STD_FILES_LINUX_X64: &[(&str, &str)] = &[
@@ -578,7 +588,6 @@ const STD_FILES_LINUX_X64: &[(&str, &str)] = &[
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
     ("crates/pon_front/src/pointer.pon", include_str!("pointer.pon")),
-    ("crates/pon_front/src/any.pon", include_str!("any.pon")),
     ("crates/pon_front/src/threads.pon", include_str!("threads.pon")),
 ];
 const STD_FILES_WIN_X64: &[(&str, &str)] = &[
@@ -596,27 +605,37 @@ const STD_FILES_WIN_X64: &[(&str, &str)] = &[
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
     ("crates/pon_front/src/pointer.pon", include_str!("pointer.pon")),
-    ("crates/pon_front/src/any.pon", include_str!("any.pon")),
 ];
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_MAC_ARM64;
-#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_MAC_X64;
-#[cfg(windows)]
-pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_WIN_X64;
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_LINUX_ARM64;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_LINUX_X64;
-#[cfg(windows)]
-pub(crate) const STD_TEXT: &str = concat!(
+pub(crate) const fn std_files(target: Platform) -> &'static [(&'static str, &'static str)] {
+    match target {
+        Platform::MacArm64 => STD_FILES_MAC_ARM64,
+        Platform::MacX64 => STD_FILES_MAC_X64,
+        Platform::LinuxArm64 => STD_FILES_LINUX_ARM64,
+        Platform::LinuxX64 => STD_FILES_LINUX_X64,
+        Platform::WinX64 => STD_FILES_WIN_X64,
+    }
+}
+#[cfg(test)]
+pub(crate) const STD_FILES: &[(&str, &str)] = std_files(Platform::host());
+
+/// Bodies in the prepared file can refer to byte offsets in this text.
+/// The generator and reader must agree on the text for the target.
+pub(crate) const fn std_text(target: Platform) -> &'static str {
+    match target {
+        Platform::MacArm64 | Platform::MacX64 => STD_TEXT_MAC,
+        Platform::LinuxArm64 => STD_TEXT_LINUX_ARM64,
+        Platform::LinuxX64 => STD_TEXT_LINUX_X64,
+        Platform::WinX64 => STD_TEXT_WIN,
+    }
+}
+pub(crate) const STD_TEXT: &str = std_text(Platform::host());
+const STD_TEXT_WIN: &str = concat!(
     include_str!("std.pon"),
     include_str!("collections.pon"),
     include_str!("process.pon"),
     include_str!("sys_windows.pon"),
     include_str!("sys_windows_thread.pon"),
     include_str!("pointer.pon"),
-    include_str!("any.pon"),
     include_str!("threads.pon"),
     include_str!("windows.pon"),
     include_str!("fs.pon"),
@@ -626,8 +645,7 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("shared.pon"),
     include_str!("atomic.pon"),
 );
-#[cfg(target_os = "macos")]
-pub(crate) const STD_TEXT: &str = concat!(
+const STD_TEXT_MAC: &str = concat!(
     include_str!("std.pon"),
     include_str!("collections.pon"),
     include_str!("process.pon"),
@@ -641,11 +659,9 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("shared.pon"),
     include_str!("atomic.pon"),
     include_str!("pointer.pon"),
-    include_str!("any.pon"),
     include_str!("threads.pon"),
 );
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-pub(crate) const STD_TEXT: &str = concat!(
+const STD_TEXT_LINUX_ARM64: &str = concat!(
     include_str!("std.pon"),
     include_str!("collections.pon"),
     include_str!("process.pon"),
@@ -659,11 +675,9 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("shared.pon"),
     include_str!("atomic.pon"),
     include_str!("pointer.pon"),
-    include_str!("any.pon"),
     include_str!("threads.pon"),
 );
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub(crate) const STD_TEXT: &str = concat!(
+const STD_TEXT_LINUX_X64: &str = concat!(
     include_str!("std.pon"),
     include_str!("collections.pon"),
     include_str!("process.pon"),
@@ -677,7 +691,6 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("shared.pon"),
     include_str!("atomic.pon"),
     include_str!("pointer.pon"),
-    include_str!("any.pon"),
     include_str!("threads.pon"),
 );
 /// Format a diagnostic inside `text` at byte `start` against a `.pon` file.
@@ -768,7 +781,7 @@ fn with_ints_mapped(text: &str, base_line: u32) -> (String, Vec<u32>) {
     while let Some((idx, l)) = lines.next() {
         let orig = base_line + idx as u32;
         if l == "@tries" {
-            let sure: Vec<(&str, &str)> = STD_TEXT.lines().filter_map(|l| l.strip_prefix("@into ")?.split_once(": ")).flat_map(|(a, all)| all.split(' ').map(move |b| (a, b))).collect();
+            let sure: Vec<(&str, &str)> = include_str!("std.pon").lines().filter_map(|l| l.strip_prefix("@into ")?.split_once(": ")).flat_map(|(a, all)| all.split(' ').map(move |b| (a, b))).collect();
             for a in ALL { for b in ALL { if a != b && !sure.contains(&(a, b)) {
                 push_lines(&mut out, &mut map, &format!("impl TryFrom<{a}> for {b} {{ type Error = TryFromIntError; fn try_from(x: {a}) -> Result<{b}, TryFromIntError> {{ let y = x as {b}; if y as {a} == x && (y < 0) == (x < 0) {{ Ok(y) }} else {{ Err(TryFromIntError(if x < 0 {{ Overflow::NegOverflow }} else {{ Overflow::PosOverflow }})) }} }} }}\n"), orig);
             } } }
@@ -804,6 +817,35 @@ fn with_ints_mapped(text: &str, base_line: u32) -> (String, Vec<u32>) {
     }
     (out, map)
 }
+/// Library method lookup uses the spelling in the expanded source, for
+/// both x.method() and T::method(). Include calls with explicit type
+/// arguments and the networking library even if it has not been loaded.
+pub(crate) fn library_calls(name: &str) -> bool {
+    use crate::lex::{Lexer, T};
+    static CALLS: [OnceLock<HashSet<Box<str>>>; 5] = [const { OnceLock::new() }; 5];
+    CALLS[target_platform() as usize].get_or_init(|| {
+        let files = std_files(target_platform());
+        // The parser also turns write! and writeln! into write_fmt.
+        let mut names = HashSet::from([Box::<str>::from("write_fmt")]);
+        for (_, file) in files.iter().copied().chain(net_files()) {
+            let (src, _) = with_ints_mapped(file, 1);
+            let mut lx = Lexer::new(&src, false);
+            let mut qualified = false;
+            lx.next();
+            while lx.tok != T::Eof {
+                let (tok, start, end) = (lx.tok, lx.start, lx.end);
+                lx.next();
+                if tok == T::Ident && (qualified || matches!(lx.tok, T::LParen | T::PathSep)) {
+                    let word = &src[start as usize..end as usize];
+                    if !names.contains(word) { names.insert(Box::<str>::from(word)); }
+                }
+                qualified = matches!(tok, T::Dot | T::PathSep);
+            }
+        }
+        names
+    }).contains(name)
+}
+
 fn std_item_core(name: &str) -> Option<(SymId, &'static Sig)> {
     if let Some(p) = crate::pre::get() {
         let i = p.find(name.as_bytes(), crate::lex::hash(name.as_bytes()))?;
@@ -867,6 +909,29 @@ pub fn operator(sym: SymId) -> Option<usize> {
     let list = if let Some(p) = crate::pre::get() { &p.operators[..] } else { &std().operators[..] };
     list.iter().position(|k| *k == sym)
 }
+/// References forward a comparison to the referents, tuples to the last
+/// element after an equal prefix. The default `lt`, for example, would
+/// call `partial_cmp` even when the program supplies its own `lt`.
+pub fn forwarded(name: &str, args: &[Type], text: &str) -> Option<String> {
+    if matches!(args, [Type::Tuple(_), Type::Tuple(_)]) {
+        let op = match name {
+            "PartialOrd::lt" => "<", "PartialOrd::le" => "<=",
+            "PartialOrd::gt" => ">", "PartialOrd::ge" => ">=",
+            _ => return None,
+        };
+        let head = text.split_once('{')?.0;
+        return Some(format!("{head}{{ *self {op} *other }}"));
+    }
+    if !matches!(args, [Type::Ref(..), Type::Ref(..)] | [Type::RefMut(..), Type::RefMut(..)]) { return None }
+    let head = match name {
+        "PartialEq::ne" | "PartialOrd::lt" | "PartialOrd::le" | "PartialOrd::gt" | "PartialOrd::ge" => text.split_once('{')?.0,
+        // The raw order operation expects the same layout on both sides.
+        "PartialOrd::partial_cmp" if args[0] != args[1] => text.strip_suffix(';')?,
+        _ => return None,
+    };
+    Some(format!("{head}{{ {name}(&**self, &**other) }}"))
+}
+
 /// What the compiler itself writes for a function of a trait of the library that has no body there.
 pub fn built(name: &str) -> &'static str {
     match name {
@@ -947,6 +1012,8 @@ pub struct Impls {
     pub(crate) of: HashMap<SymId, Vec<SymId>>,
     /// Those of the program with the heads of the type and of the first argument of the trait.
     heads: HashMap<SymId, Vec<(SymId, Heads)>>,
+    /// Built-in trait answers can also come from written_traits_of without impls_for.
+    foreign_receiver: bool,
     pub(crate) methods: HashMap<Box<str>, Vec<SymId>>,
     written: HashMap<SymId, WrittenTraits>,
     pub(crate) std_written: Vec<WrittenTraits>,
@@ -963,7 +1030,7 @@ pub struct Impls {
 pub(crate) fn subst_type(t: &Type, lives: &[Lt], args: &[Type]) -> Type {
     let subst_type = |t: &Type, args: &[Type]| subst_type(t, lives, args);
     // One that is left out is left out in what it stands for.
-    let life = |l: Lt| if (FIRST..ALWAYS_SO).contains(&l) { lives.get((l - FIRST) as usize).copied().unwrap_or(ANON) } else { l };
+    let life = |l: Lt| if (FIRST..LINK).contains(&l) { lives.get((l - FIRST) as usize).copied().unwrap_or(ANON) } else { l };
     let trait_ref = |of: &crate::TraitRef| crate::TraitRef {
         name: of.name.clone(),
         lives: of.lives.iter().map(|l| life(*l)).collect(),
@@ -1056,7 +1123,7 @@ fn named_in(sigs: &Sigs, std: bool, t: &Type, (depth, left): (u32, &mut u32)) ->
         Type::Array(a) => all.extend(named_in(sigs, std, &a.0, (depth - 1, left))),
         Type::Result(b) => for u in [&b.0, &b.1] { all.extend(named_in(sigs, std, u, (depth - 1, left))) },
         Type::Tuple(parts) => for u in parts { all.extend(named_in(sigs, std, u, (depth - 1, left))) },
-        Type::Dyn(of) => { if !matches!(of.1, LINK | ALWAYS_SO) { all.push(of.1) } all.extend(&of.0.lives); for u in of.0.parts() { all.extend(named_in(sigs, std, u, (depth - 1, left))) } }
+        Type::Dyn(of) => { if of.1 != LINK { all.push(of.1) } all.extend(&of.0.lives); for u in of.0.parts() { all.extend(named_in(sigs, std, u, (depth - 1, left))) } }
         Type::Pointer(of) => for u in of.parts() { all.extend(named_in(sigs, std, u, (depth - 1, left))) },
         t => all = t.lifetimes(),
     }
@@ -1075,7 +1142,7 @@ fn components_in(sigs: &Sigs, std: bool, t: &Type, lives: &mut Vec<Lt>, types: &
         Type::Of(of) if !std::ptr::eq(u, t.as_ref()) && matches!(sigs.look(&of.name, std), Some((_, Sig::Alias(_)))) => { components_in(sigs, std, u, lives, types, (depth - 1, left)); false }
         Type::Named(_) if !std::ptr::eq(u, t.as_ref()) => { components_in(sigs, std, u, lives, types, (depth - 1, left)); false }
         Type::Of(of) => { lives.extend(&of.lives); true }
-        Type::Dyn(of) => { lives.extend(Some(of.1).filter(|l| !matches!(*l, LINK | ALWAYS_SO))); lives.extend(of.0.lives.iter().filter(|l| **l < crate::written::BOUND)); true }
+        Type::Dyn(of) => { lives.extend(Some(of.1).filter(|l| *l != LINK)); lives.extend(&of.0.lives); true }
         _ => true,
     });
 }
@@ -1130,6 +1197,10 @@ fn record_written(sigs: &Sigs, std: bool, k: usize, trait_sym: SymId, imp: SymId
 /// if that is not known. With many `impl`s of one trait, most are left out by this.
 pub(crate) type Heads = [u64; 2];
 pub(crate) const ANY_HEAD: u64 = 0;
+fn compatible(a: Heads, b: Heads) -> bool {
+    let same = |a: u64, b: u64| a == b || a == ANY_HEAD || b == ANY_HEAD;
+    same(a[0], b[0]) && same(a[1], b[1])
+}
 pub(crate) const fn head(what: HeadOf, number: u32) -> u64 { (what as u64) << 32 | number as u64 }
 #[derive(Clone, Copy)]
 pub(crate) enum HeadOf { Prim = 1, Struct, Kind, Object, Closure }
@@ -1182,6 +1253,13 @@ fn list_impls(sigs: &Sigs, std: bool, known: Option<&[SymId]>, tests: bool) -> I
             })).collect());
         }
     }
+    if !std {
+        // An impl such as Display for Mine cannot apply to a closed library
+        // receiver. References, blanket impls and uncertain heads stay live.
+        all.foreign_receiver = all.heads.iter().any(|(&of, list)| self::known(of).is_some() && list.iter().any(|(_, [receiver, _])| {
+            *receiver != head(HeadOf::Struct, *receiver as u32) || is_std(SymId(*receiver as u32))
+        }));
+    }
     if std {
         let known = known.expect("known traits required for std");
         all.std_written = vec![WrittenTraits::default(); sigs.syms.len()];
@@ -1210,6 +1288,24 @@ fn std_impls() -> &'static Impls {
 }
 impl Sigs {
     fn own_impls(&self, tests: bool) -> &Impls { if tests { self.known_impls.get_or_init(|| list_impls(self, false, None, true)) } else { self.known_impls_without.get_or_init(|| list_impls(self, false, None, false)) } }
+    /// Is code that was made without this program right for it, as far as no body shows it? That is so if it ends at its
+    /// first panic, has one thread and uses no network. pon_opt and pon_emit too make other code where `cleanup` or `threads` is set.
+    pub(crate) fn is_plain(&self) -> bool { net_cache().get().is_none() && !pon_ir::cleanup() }
+    /// Nor may a value of its own have a `drop`, or an address say how something is aligned.
+    pub(crate) fn can_use_closed_copies(&self) -> bool {
+        if !self.is_plain() || self.asks_for_place() { return false }
+        if !self.has_impls() { return true }
+        let own = self.own_impls(true);
+        !own.foreign_receiver && !own.for_some && own.ref_written == 0 && !own.drops
+    }
+    pub(crate) fn permits_closed_copy(&self, queries: &[(SymId, Heads)], methods: &[Box<str>]) -> bool {
+        if !self.has_impls() { return true }
+        let own = self.own_impls(true);
+        if methods.iter().any(|name| own.methods.contains_key(name)) { return false }
+        !queries.iter().any(|(of, heads)| {
+            own.heads.get(of).is_some_and(|list| list.iter().any(|(_, h)| compatible(*h, *heads)))
+        })
+    }
     /// The implementations of the file for types such as `fn(A)` and `dyn Fn(A)`, or for what has one in it.
     pub(crate) fn impls_by_call(&self) -> &[SymId] { &self.own_impls(true).by_call }
     /// The traits that have a function of this name.
@@ -1223,7 +1319,10 @@ impl Sigs {
         own.into_iter().flatten().chain(pre_it.into_iter().flatten()).chain(live_it.into_iter().flatten()).chain(net_it.into_iter().flatten())
     }
     /// Has a trait of the file a function of this name?
-    pub(crate) fn own_traits_with(&self, name: &str, tests: bool) -> bool { self.own_impls(tests).methods.contains_key(name) }
+    pub(crate) fn own_traits_with(&self, name: &str, tests: bool) -> bool {
+        crate::pre::copies::asked_method(name);
+        self.has_impls() && self.own_impls(tests).methods.contains_key(name)
+    }
     /// Has the file an implementation of this trait?
     pub(crate) fn has_own_impl(&self, of: SymId, tests: bool) -> bool { self.has_impls() && self.own_impls(tests).heads.contains_key(&of) }
     /// Those of the file first.
@@ -1234,14 +1333,16 @@ impl Sigs {
         let (pre_it, live_it) = if is_std(of) && !is_net(of) {
             match crate::pre::get() {
                 Some(p) => (Some(p.impls_of(of, owner)), None),
-                None => (None, Some(std_impls().of.get(&of).map_or(&[][..], |v| &v[..]).iter().copied())),
+                None => {
+                    crate::pre::copies::asked(of, heads);
+                    (None, Some(std_impls().of.get(&of).map_or(&[][..], |v| &v[..]).iter().copied()))
+                }
             }
         } else { (None, None) };
         let net_it = if is_std(of) {
             net_cache().get().and_then(|n| n.impls.of.get(&of)).map(|v| v.iter().copied())
         } else { None };
-        let same = |a: u64, b: u64| a == b || a == ANY_HEAD || b == ANY_HEAD;
-        let own = own.into_iter().flatten().filter(move |i| same(i.1[0], heads[0]) && same(i.1[1], heads[1])).map(|i| i.0);
+        let own = own.into_iter().flatten().filter(move |i| compatible(i.1, heads)).map(|i| i.0);
         own.chain(pre_it.into_iter().flatten()).chain(live_it.into_iter().flatten()).chain(net_it.into_iter().flatten())
     }
     /// Does the file implement known trait `k` directly for any reference type?
@@ -1250,7 +1351,9 @@ impl Sigs {
     }
     /// Has the file something to write to, which can see the pieces in which a text comes?
     pub(crate) fn sees_pieces(&self, tests: bool) -> bool {
-        self.has_impls() && ["FmtWrite", "IoWrite"].iter().any(|name| std_item(name).is_some_and(|(of, _)| self.own_impls(tests).heads.contains_key(&of)))
+        let names = ["FmtWrite", "IoWrite"];
+        crate::pre::copies::asked_about_writers(names);
+        self.has_impls() && names.iter().any(|name| std_item(name).is_some_and(|(of, _)| self.own_impls(tests).heads.contains_key(&of)))
     }
     /// Does the file implement this trait for a `dyn` that lasts for ever, as `dyn T` in an `impl` does?
     #[cold]
@@ -1258,7 +1361,7 @@ impl Sigs {
         let Some((of, _)) = std_item(Known::NAMES[k as usize]) else { return false };
         self.impls_of(of, tests).filter(|i| !is_std(*i)).any(|i| {
             let mut fixed = false;
-            if let Some(Sig::Impl(s)) = self.signature(i) { s.around.this.walk(&mut |t| fixed |= matches!(t, Type::Dyn(d) if matches!(d.1, LINK | ALWAYS_SO | crate::written::STATIC))) }
+            if let Some(Sig::Impl(s)) = self.signature(i) { s.around.this.walk(&mut |t| fixed |= matches!(t, Type::Dyn(d) if matches!(d.1, LINK | crate::written::STATIC))) }
             fixed
         })
     }

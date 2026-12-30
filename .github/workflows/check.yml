@@ -12,6 +12,7 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: 0
 # Two versions of macOS, because each has waiting jobs and computers of its own.
+# GitHub runs 20 jobs at once for us, 5 of them on Macs: only main, `work-join…` and `work-…mac…` ask for a Mac.
 jobs:
   intel:
     if: github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/work-') && contains(github.ref_name, 'mac'))
@@ -23,10 +24,14 @@ jobs:
       BIN: target/x86_64-apple-darwin/release
       CARGO_BUILD_JOBS: 2
       RUST_TEST_THREADS: 2
+      PON_PRE_HASHES: "1"
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release --target $TRIPLE -p pon -p pon_fuzz
+      - run: $BIN/pon __pre_hashes > pre-hashes.txt
+      - uses: actions/upload-artifact@v7
+        with: { name: pre-mac-x64, path: pre-hashes.txt, if-no-files-found: error, retention-days: 1 }
       # The daemon tests need a clean descriptor table. Inherited descriptors
       # deliberately move execution to the client instead of the daemon.
       - run: python3 tools/suites.py 1/1 1 -p pon --release --target $TRIPLE --bin pon --test e2e --test x64_edges
@@ -39,6 +44,7 @@ jobs:
           $BIN/pon_fuzz fuzz --pon $BIN/pon --seed ${{ github.run_number }}000 --cases 60 --jobs 2
           $BIN/pon_fuzz fuzz --release --pon $BIN/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
   tests:
+    if: github.ref == 'refs/heads/main' || contains(github.ref_name, 'join') || contains(github.ref_name, 'mac')
     # Those that need a Mac. The others run on Linux below.
     name: tests ${{ matrix.part }}
     runs-on: macos-26
@@ -52,18 +58,25 @@ jobs:
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: python3 tools/suites.py ${{ matrix.part }} 2 -p pon -p pon_codegen -p pon_emit -p pon_link -p pon_fuzz
   programs:
+    if: github.ref == 'refs/heads/main' || contains(github.ref_name, 'join') || contains(github.ref_name, 'mac')
     name: programs
     runs-on: macos-15
     timeout-minutes: 90
+    env:
+      PON_PRE_HASHES: "1"
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
+      - run: target/release/pon __pre_hashes > pre-hashes.txt
+      - uses: actions/upload-artifact@v7
+        with: { name: pre-mac-arm64, path: pre-hashes.txt, if-no-files-found: error, retention-days: 1 }
       - run: python3 tools/programs.py target/release/pon
       - name: Programs that grow without an end
         if: success() || failure()
         run: python3 tools/endless.py target/release/pon
   random:
+    if: github.ref == 'refs/heads/main' || contains(github.ref_name, 'join') || contains(github.ref_name, 'mac')
     name: random programs
     runs-on: macos-15
     timeout-minutes: 90
@@ -132,14 +145,21 @@ jobs:
         run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
       - name: Programs that must be refused
         run: target/release/pon_fuzz reject --pon out/bin/pon
+      - name: Random modules, also in files of their own, and edits of them
+        run: target/release/pon_fuzz modules --pon out/bin/pon --seed ${{ github.run_number }}0000 --cases 1500 --jobs 4
   linux-compat:
     name: Linux ARM64 old glibc containers
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
+    env:
+      PON_PRE_HASHES: "1"
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
+      - run: target/release/pon __pre_hashes > pre-hashes.txt
+      - uses: actions/upload-artifact@v7
+        with: { name: pre-linux-arm64, path: pre-hashes.txt, if-no-files-found: error, retention-days: 1 }
       - name: Build five programs and run them in old glibc containers
         run: |
           mkdir -p /tmp/compat
@@ -252,14 +272,21 @@ jobs:
           target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
           target/release/pon_fuzz reject --pon out/bin/pon
           target/release/pon_fuzz garbage --pon out/bin/pon --seed ${{ github.run_number }}
+      - name: Random modules, also in files of their own, and edits of them
+        run: target/release/pon_fuzz modules --pon out/bin/pon --seed ${{ github.run_number }}5000 --cases 1500 --jobs 4
   linux-x64-compat:
     name: Linux x86-64 old glibc containers
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      PON_PRE_HASHES: "1"
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
+      - run: target/release/pon __pre_hashes > pre-hashes.txt
+      - uses: actions/upload-artifact@v7
+        with: { name: pre-linux-x64, path: pre-hashes.txt, if-no-files-found: error, retention-days: 1 }
       - name: Build five programs and run them in old glibc containers
         run: |
           mkdir -p /tmp/compat
@@ -331,7 +358,7 @@ jobs:
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
       - run: python3 tools/windows.py build target/release/pon out
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with: { name: windows, path: out, retention-days: 1 }
   windows:
     name: Windows x86-64 programs
@@ -342,7 +369,7 @@ jobs:
       run: { shell: bash }
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with: { name: windows, path: out }
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: python tools/windows.py run out
@@ -355,12 +382,39 @@ jobs:
     timeout-minutes: 60
     defaults:
       run: { shell: bash }
+    env:
+      PON_PRE_HASHES: "1"
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with: { name: windows, path: out }
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
+      - run: target/release/pon.exe __pre_hashes > pre-hashes.txt
+      - uses: actions/upload-artifact@v7
+        with: { name: pre-windows-x64, path: pre-hashes.txt, if-no-files-found: error, retention-days: 1 }
       - run: cargo test --release -p pon --bins --test on_windows
       - run: python tools/windows.py native target/release/pon.exe out
         if: always()
+
+  prepared-libraries:
+    name: Same prepared libraries on every host
+    needs: [intel, programs, linux-compat, linux-x64-compat, windows-pon]
+    # The Mac jobs only run on main and selected work branches.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8
+        with: { pattern: pre-*, path: hashes }
+      - name: Compare all five targets with those of one computer
+        run: |
+          cd hashes
+          base=pre-mac-arm64/pre-hashes.txt
+          hosts="linux-arm64 linux-x64 windows-x64"
+          if [ '${{ needs.programs.result }}' = skipped ]; then base=pre-linux-arm64/pre-hashes.txt; fi
+          cat "$base"
+          test "$(wc -l < "$base")" -eq 5
+          if [ '${{ needs.intel.result }}' != skipped ]; then hosts="$hosts mac-x64"; fi
+          for host in $hosts; do
+            diff -u "$base" "pre-$host/pre-hashes.txt"
+          done

@@ -125,7 +125,7 @@ unknown-method | struct B<T>(T); impl B<f64> { fn a(&self) -> i32 { 3 } } fn f<T
 unknown-constant | struct B<T>(T); impl B<f64> { const K: i32 = 3; } fn main() { println!("{}", B::<i32>::K); }
 ok | struct B<T>(T); impl B<f64> { const K: i32 = 3; } fn main() { println!("{} {}", B::<f64>::K, B::<_>::K); }
 ok | struct B<T>(T); impl B<f64> { const K: usize = 3; fn a(&self) -> [u8; Self::K] { [1; Self::K] } } fn main() { println!("{:?}", B(1.0).a()); }
-rust unsupported | struct B<T>(T); impl B<f64> { const K: usize = 3; } fn main() { let a = [0; B::<f64>::K]; match 3 { B::<f64>::K => println!("{a:?}"), _ => {} } }
+ok | struct B<T>(T); impl B<f64> { const K: usize = 3; } fn main() { let a = [0; B::<f64>::K]; match 3 { B::<f64>::K => println!("{a:?}"), _ => {} } }
 ok | struct B<T>(T); impl B<f64> { fn a(&self) -> i32 { 3 } } trait Q { fn a(&self) -> i32; } impl Q for B<i32> { fn a(&self) -> i32 { 4 } } fn main() { println!("{} {}", B(1).a(), B(1.0).a()); }
 ok | struct B<T>(T); impl B<f64> { fn a(&self) -> i32 { 3 } } trait Q { fn a(&self) -> i32; } impl<T> Q for B<T> { fn a(&self) -> i32 { 4 } } fn main() { println!("{} {} {}", B(1).a(), B(1.0).a(), B("a").a()); }
 ok | struct B<T>(T); impl B<f64> { fn a(&self) -> i32 { 3 } } trait Q { fn a(&self) -> i32; } impl<T> Q for B<T> { fn a(&self) -> i32 { 4 } } fn f<T>(b: &B<T>) -> i32 { b.a() } fn main() { println!("{}", f(&B(1.0))); }

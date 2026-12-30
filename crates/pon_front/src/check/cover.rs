@@ -315,7 +315,7 @@ impl Checker<'_, '_, '_> {
         // rustc does not look into types of the library, nor at fields that cannot be seen from here.
         if self.tt.as_struct(t).is_some_and(|s| crate::is_std(s.sym)) { return self.is_std_never(t) }
         let none = if let Some(d) = self.tt.get(t).filter(|d| d.kind == Kind::Array) { d.len > 0 && !crate::types::is_open(d.len) && self.none_in(d.elem, known, depth + 1) } else {
-            let hidden = |i: u32| self.tt.as_struct(t).is_some_and(|s| self.tt.fields_of(s).get(i as usize).is_some_and(|f| !self.tt.sees_field(f)));
+            let hidden = |i: u32| self.tt.as_struct(t).is_some_and(|s| self.tt.fields_of(s).get(i as usize).is_some_and(|f| self.tt.is_private(f)));
             match self.count_ways(t) {
                 Some(n) => (0..n).all(|w| { let (first, count) = self.way_of(t, w); (first..first + count).any(|i| self.none_in(self.part_type(t, i), known, depth + 1)) }),
                 None if self.tt.is_compound(t) || self.tt.as_struct(t).is_some() => (0..self.count_parts(t, NONE) as u32).any(|i| !hidden(i) && self.none_in(self.part_type(t, i), known, depth + 1)),

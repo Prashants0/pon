@@ -489,21 +489,41 @@ impl Lower<'_, '_, '_> {
                 let v = self.constant(Ty::Usize, self.tt.kind_of(&self.c.vars, self.c.ty(n.a)));
                 self.finish(v, to)
             }
-            special::SIZE | special::ALIGN => {
+            special::ALIGN => {
                 let t = self.c.ty(n.a);
                 let l = self.layout(t);
                 // What says that a value is there has an alignment only here.
                 let bare = l.size > 0 && self.tt.is_weightless(&self.c.vars, t);
-                let v = self.constant(Ty::Usize, if n.op == special::SIZE { l.size } else if bare { 1 } else { l.align as u64 });
+                let v = self.constant(Ty::Usize, if bare { 1 } else { l.align as u64 });
                 self.finish(v, to)
             }
-            special::NUMBER => {
-                let mut name = String::new();
-                self.tt.write(self.c.ty(n.a)).write(&mut name);
-                // FNV-1a, and then every bit depends on every other one.
-                let mut h = name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-                h = (h ^ h >> 32).wrapping_mul(0xd6e8_feb8_6659_fd93);
-                let v = self.constant(Ty::Usize, h ^ h >> 32);
+            special::SIZE_OF | special::ALIGN_OF | special::ROOM_OF => {
+                let t = self.tt.each_of(&self.c.vars, self.c.ty(n.a));
+                let v = match self.tt.exact(&self.c.vars, t) {
+                    Ok(e) => {
+                        let own = self.layout(t);
+                        if self.sigs.raw && (own.size, own.align as u64) != (e.size, e.align) && n.op != special::ROOM_OF {
+                            let why = format!("`{}` has another size or alignment here than in Rust, which a program with `unsafe` could see", self.tt.show(&self.c.vars, t));
+                            self.p.diags.push(crate::diag("unsupported", n.start, n.end, why));
+                        }
+                        if n.op == special::ALIGN_OF { e.align } else { e.size }
+                    }
+                    Err(_) if n.op == special::ROOM_OF => self.layout(t).size,
+                    Err(why) => { self.p.diags.push(crate::diag("unsupported", n.start, n.end, why)); 1 }
+                };
+                let v = self.constant(Ty::Usize, v);
+                self.finish(v, to)
+            }
+            special::TYPE_KEY | special::TYPE_NAME | special::TYPE_NAME_LEN => {
+                let t = self.c.vars.settle(self.c.ty(n.a));
+                let t = self.tt.write(t);
+                let found = if n.op == special::TYPE_KEY { crate::type_text::number(self.sigs, &t).map(Err) } else { crate::type_text::shown(self.sigs, &t).map(Ok) };
+                let v = match found {
+                    Ok(Err(key)) => self.constant(Ty::Usize, key),
+                    Ok(Ok(name)) if n.op == special::TYPE_NAME_LEN => self.constant(Ty::Usize, name.len() as u64),
+                    Ok(Ok(name)) => { self.p.strs.push(name); self.emit(Inst::StrAddr(self.p.strs.len() as u32 - 1)) }
+                    Err(why) => { self.p.diags.push(crate::diag("unsupported", n.start, n.end, why.0)); self.constant(Ty::Usize, 0) }
+                };
                 self.finish(v, to)
             }
             special::STEP => {

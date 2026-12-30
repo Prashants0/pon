@@ -42,7 +42,11 @@ fn term(t: &mut Term, mut visit: impl FnMut(&mut Value)) {
 pub(super) fn split(f: &mut IrFn, sites: &[(u32, BlockId)], labels: &[u32]) {
     let mut old = std::mem::take(&mut f.insts);
     let mut last = vec![0; old.len()];
-    for (i, inst) in old.iter_mut().enumerate() { operands(inst, |v| last[v.0 as usize] = i as u32) }
+    for (i, inst) in old.iter_mut().enumerate() {
+        let mut lost = false;
+        operands(inst, |v| match last.get_mut(v.0 as usize) { Some(at) => *at = i as u32, None => lost = true });
+        assert!(!lost, "{:?}: {inst:?} at {i} needs a value that there is none of", f.sym);
+    }
     for b in &mut f.blocks { term(&mut b.term, |v| last[v.0 as usize] = b.end) }
     let mut map = vec![Value(0); old.len()];
     let mut saved = vec![None; old.len()];

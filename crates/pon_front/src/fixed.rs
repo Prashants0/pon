@@ -76,7 +76,7 @@ impl Look<'_, '_, '_> {
             K::Index if !matches!(self.tt.kind(self.behind(n.a)), Some(Kind::Array | Kind::Slice)) => never("this takes an element with a function of a trait"),
             _ if id == self.c.turned => never("this turns a Vec or String into a reference to its elements with a function of a trait"),
             K::Deref if !self.tt.is_ref(self.ty(n.a)) && self.ty(n.a) != REF_STR && self.tt.boxed(self.ty(n.a)).is_none() => never("this goes through a pointer with a function of a trait"),
-            K::Raw if matches!(n.op, special::SIZE | special::ALIGN) => None,
+            K::Raw if matches!(n.op, special::ALIGN | special::SIZE_OF | special::ALIGN_OF) => None,
             K::Raw if n.op == special::PTR_CAST => if self.ty(id) == USIZE { never("this makes a number of a pointer") } else { None },
             K::Raw => here("this"),
             K::Call => self.call(self.c.calls.iter().find(|c| c.node == id).map_or(SymId(n.a), |c| c.sym)),
@@ -190,7 +190,7 @@ fn is_later(name: &str) -> bool {
         || matches!(name, "ptr_read" | "read_unaligned" | "read_volatile" | "ptr_write" | "write_unaligned" | "write_volatile" | "write_bytes" | "ptr_copy" | "ptr_copy_apart"
             | "ptr_swap" | "ptr_replace" | "ptr_from_ref" | "ptr_from_mut" | "from_raw_parts" | "from_raw_parts_mut" | "slice_from_ref" | "slice_from_mut" | "from_utf8_unchecked"
             | "[]::as_ptr" | "[]::as_mut_ptr" | "[]::get_unchecked" | "[]::get_unchecked_mut" | "str::as_ptr" | "Vec::as_ptr" | "Vec::as_mut_ptr" | "Option::unwrap_unchecked"
-            | "size_of_val" | "align_of_val" | "mem_zeroed" | "spin_loop")
+            | "mem_zeroed" | "spin_loop")
 }
 /// Functions of the library that are `const`, besides those of the integers.
 const STD: &[&str] = &[
@@ -222,6 +222,6 @@ const STD: &[&str] = &[
     "[]::last_chunk_mut", "[]::split_at_checked", "[]::split_at_mut_checked", "[]::split_first_chunk", "[]::split_first_chunk_mut",
     "[]::split_last_chunk", "[]::split_last_chunk_mut", "[]::trim_ascii", "[]::trim_ascii_end", "[]::trim_ascii_start", "array_from_mut",
     "array_from_ref", "Result::flatten", "[]::as_mut_array", "char::encode_utf16", "char::make_ascii_lowercase", "char::make_ascii_uppercase", "char::is_control", "char::len_utf16", "char_from_digit", "char_from_u32", "cold_path", "discriminant", "empty",
-    "f32::classify", "f32::next_down", "f32::next_up", "f64::classify", "f64::next_down", "f64::next_up", "forget", "mem_forget", "needs_drop", "slice_from_mut",
+    "f32::classify", "f32::next_down", "f32::next_up", "f64::classify", "f64::next_down", "f64::next_up", "mem_forget", "needs_drop", "align_of", "align_of_val", "size_of", "size_of_val", "slice_from_mut",
     "slice_from_ref", "str::is_ascii", "str::split_at_checked", "str::trim_ascii", "str::trim_ascii_end", "str::trim_ascii_start",
 ];

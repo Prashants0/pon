@@ -26,7 +26,6 @@ fn lacking_help(path: &str) -> Option<&'static str> {
         }
         "std::mem::transmute" | "std::mem::transmute_copy" => "use `to_bits` and `from_bits`, `as`, or a cast of a raw pointer instead",
         "std::ptr::slice_from_raw_parts" | "std::ptr::slice_from_raw_parts_mut" => "a raw pointer to a slice is not supported, so use `std::slice::from_raw_parts` or `from_raw_parts_mut` instead",
-        "std::any::type_name" | "std::any::type_name_of_val" => "runtime type names are not supported and have no replacement",
         "std::fmt::Pointer" => "addresses are not shown, so there is no replacement",
         p if p == "std::pin" || p.starts_with("std::pin::") => "Pon has no `Pin`, so there is no replacement",
         "std::ffi::CStr" | "std::ffi::CString" => "Pon has no C FFI; use `&[u8]` or `String` instead",

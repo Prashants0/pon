@@ -1147,17 +1147,18 @@ impl<T: 'static> LocalKey<T> {
         match self.try_with(f) { Ok(value) => value, Err(_) => panic!("cannot access a Thread Local Storage value during or after destruction: AccessError") }
     }
 }
+impl<T: 'static> Debug for LocalKey<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("LocalKey").finish_non_exhaustive() } }
 /// What a `Cell` and a `RefCell` in a key have in common.
-trait HasInside { type Of; fn around(value: Self::Of) -> Self; fn swapped(&self, value: Self::Of) -> Self::Of; }
-impl<T> HasInside for Cell<T> { type Of = T; fn around(value: T) -> Self { Cell::new(value) } fn swapped(&self, value: T) -> T { self.replace(value) } }
-impl<T> HasInside for RefCell<T> { type Of = T; fn around(value: T) -> Self { RefCell::new(value) } fn swapped(&self, value: T) -> T { self.replace(value) } }
+trait HasInside { type Of; fn around(value: Self::Of) -> Self; fn swapped(&self, value: Self::Of) -> Self::Of; fn put(&self, value: Self::Of); }
+impl<T> HasInside for Cell<T> { type Of = T; fn around(value: T) -> Self { Cell::new(value) } fn swapped(&self, value: T) -> T { self.replace(value) } fn put(&self, value: T) { self.set(value) } }
+impl<T> HasInside for RefCell<T> { type Of = T; fn around(value: T) -> Self { RefCell::new(value) } fn swapped(&self, value: T) -> T { self.replace(value) } fn put(&self, value: T) { *self.borrow_mut() = value } }
 impl<C: 'static + HasInside> LocalKey<C> {
     pub fn set(&'static self, value: C::Of) {
         if !self.eager && self.find_local() == 0 { self.put_local(C::around(value)); }
-        else { self.with(|c| { c.swapped(value); }); }
+        else { self.with(|c| c.put(value)) }
     }
     pub fn replace(&'static self, value: C::Of) -> C::Of { self.with(|c| c.swapped(value)) }
-    pub fn take(&'static self) -> C::Of where C::Of: Default { self.replace(Default::default()) }
+    pub fn take(&'static self) -> C::Of where C::Of: Default { self.with(|c| c.swapped(Default::default())) }
 }
 impl<T: 'static + Copy> LocalKey<Cell<T>> { pub fn get(&'static self) -> T { self.with(|c| c.get()) } }
 impl<T: 'static> LocalKey<RefCell<T>> {

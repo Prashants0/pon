@@ -60,22 +60,32 @@ impl AtomicOp {
 pub struct SymId(pub u32);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Ty { Unit, Bool, I32, U32, I64, U64, Usize, I8, U8, I16, U16, F32, F64 }
+pub enum Ty {
+    Unit, Bool, I32, U32, I64, U64, Usize, I8, U8, I16, U16, F32, F64,
+    /// Several numbers side by side in one register. Only the optimizer makes them: they are in no `IrFn`.
+    F32x2, F32x4, F64x2,
+}
 // Addresses are Usize values. Language types that need no code of their own are
 // expressed with these: isize is I64, char is U32, structs are memory or scalars.
 
 impl Ty {
-    pub fn is_float(self) -> bool { matches!(self, Ty::F32 | Ty::F64) }
-    pub fn is_int(self) -> bool { !matches!(self, Ty::Unit | Ty::Bool | Ty::F32 | Ty::F64) }
-    /// Signed integers; not F32/F64.
+    /// Kept in the registers for floating-point numbers.
+    pub fn is_float(self) -> bool { matches!(self, Ty::F32 | Ty::F64) || self.is_vector() }
+    pub fn is_vector(self) -> bool { matches!(self, Ty::F32x2 | Ty::F32x4 | Ty::F64x2) }
+    /// The type of each number of a vector, or the type itself.
+    pub fn lane(self) -> Ty { match self { Ty::F32x2 | Ty::F32x4 => Ty::F32, Ty::F64x2 => Ty::F64, t => t } }
+    /// Two of this type side by side.
+    pub fn twice(self) -> Option<Ty> { Some(match self { Ty::F32 => Ty::F32x2, Ty::F32x2 => Ty::F32x4, Ty::F64 => Ty::F64x2, _ => return None }) }
+    pub fn is_int(self) -> bool { !matches!(self, Ty::Unit | Ty::Bool) && !self.is_float() }
+    /// Signed integers; not floating-point numbers.
     pub fn is_signed(self) -> bool { matches!(self, Ty::I8 | Ty::I16 | Ty::I32 | Ty::I64) }
-    /// Bytes in memory, which is also the alignment. Bool is one byte, 0 or 1.
+    /// Bytes in memory, which is also the alignment, but for vectors: those are aligned as their numbers. Bool is one byte, 0 or 1.
     pub fn size(self) -> u32 { self.bits().div_ceil(8) }
     /// Width of the value in bits. Bool is 1, Unit is 0.
     pub fn bits(self) -> u32 {
         match self {
             Ty::Unit => 0, Ty::Bool => 1, Ty::I8 | Ty::U8 => 8, Ty::I16 | Ty::U16 => 16,
-            Ty::I32 | Ty::U32 | Ty::F32 => 32, Ty::I64 | Ty::U64 | Ty::Usize | Ty::F64 => 64,
+            Ty::I32 | Ty::U32 | Ty::F32 => 32, Ty::I64 | Ty::U64 | Ty::Usize | Ty::F64 | Ty::F32x2 => 64, Ty::F32x4 | Ty::F64x2 => 128,
         }
     }
 }

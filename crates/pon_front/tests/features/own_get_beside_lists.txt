@@ -92,5 +92,5 @@ rust ambiguous-integer | trait T{fn abs(self)->u8;} impl T for u8{fn abs(self)->
 ambiguous-integer | trait T{fn abs(self)->u8;} impl T for u8{fn abs(self)->u8{9}} fn main(){println!("{}",(-6).abs());}
 ambiguous-float | trait T{fn abs(self)->u8;} impl T for u8{fn abs(self)->u8{9}} fn main(){println!("{}",2.5f64.abs());let x=vec![2.5];println!("{}",x[0].abs());}
 not-a-function | trait T{const Q:i32;} impl T for i32{const Q:i32=1;} fn f<F:Fn()->char>(f:F){} fn main(){f(<i32 as T>::Q(||'c'))}
-not-a-function | trait T{const Q:i32;} fn main(){let x=<i32 as T>::Q(||{let y=1;move||y});}
+missing-trait | trait T{const Q:i32;} fn main(){let x=<i32 as T>::Q(||{let y=1;move||y});}
 unknown-function | trait T{const Q:i32;} fn main(){let x=<i32 as T>::Z(||'c');println!("{}",x)}

@@ -129,7 +129,12 @@ impl Gen<'_> {
             // What a reference borrows is in the list as well, unless it is a parameter.
             let passed = x.mode != Mode::Val && !x.temp;
             let (stays, fine) = match limit {
-                Limit::Block(n) => (i < n, passed),
+                Limit::Block(n) => {
+                    // Once the block ends we lose the name of the reborrow. Do not let
+                    // a later return bypass the check on that name (seed 695022).
+                    let tied = x.loans.iter().any(|l| self.tied.contains(&l.0.0));
+                    (i < n, passed && (!tied || x.out))
+                }
                 Limit::Return => (self.tied.contains(&i), passed && x.out),
             };
             if !stays && !fine {
@@ -142,6 +147,11 @@ impl Gen<'_> {
         Some(out)
     }
 
+    /// Is something given back in one of two ways that a `&mut` from before them borrows, and which the other one borrows itself?
+    /// If it is returned, rustc keeps that `&mut` on both ways: `let r = &mut *x; if c { r } else { &mut *x }`.
+    fn crosses(&self, one: &[(Path, bool)], other: &[(Path, bool)]) -> bool {
+        one.iter().any(|(r, _)| !other.iter().any(|(o, _)| o.0 == r.0) && self.scope[r.0].loans.iter().any(|(p, m)| *m && other.iter().any(|(q, _)| overlap(p, q))))
+    }
     /// A reference of exactly this type. What it borrows is left in `locks`.
     fn reference(&mut self, t: Ty, mode: Mode, d: u32) -> Expr {
         let ty = refer(t, mode);
@@ -156,7 +166,7 @@ impl Gen<'_> {
                 let ((x, k), (y, l)) = self.either(arm, arm);
                 // What is returned through a `ref mut` stays borrowed on the other way too.
                 let meets = |a: &[(Path, bool)], b: &[(Path, bool)]| a.iter().any(|(p, m)| *m && b.iter().any(|(q, n)| !n && overlap(p, q)));
-                if matches!(self.ret, Ty::R(_)) && (meets(&k, &l) || meets(&l, &k) || self.past(&k, &l) || self.past(&l, &k)) {
+                if matches!(self.ret, Ty::R(_)) && (meets(&k, &l) || meets(&l, &k) || self.crosses(&k, &l) || self.crosses(&l, &k)) {
                     self.lost = true;
                 }
                 self.locks.extend(k.into_iter().chain(l));
@@ -177,35 +187,27 @@ impl Gen<'_> {
                         self.locks.extend_from_slice(&l.loans);
                     }
                     let n = self.locks.len();
-                    let mut all: Vec<(Path, bool)> = vec![];
-                    let returns = matches!(self.ret, Ty::R(_));
+                    let mut all: Vec<Vec<(Path, bool)>> = vec![];
                     let arms = self.arms(&l, of, d - 1, &mut |g, _| {
                         let x = g.inner(t, mode, d - 1);
                         let loans = g.locks.split_off(n);
                         match g.outlive(loans, Limit::Block(from)) {
-                            Some(l) => {
-                                g.lost |= returns && (g.past(&all, &l) || g.past(&l, &all));
-                                all.extend(l)
-                            }
+                            Some(l) => all.push(l),
                             None => g.lost = true,
                         }
                         Expr::Block(x)
                     });
                     self.locks.truncate(start);
-                    self.locks.extend(all);
+                    if matches!(self.ret, Ty::R(_)) && all.iter().any(|x| all.iter().any(|y| self.crosses(x, y))) {
+                        self.lost = true;
+                    }
+                    self.locks.extend(all.into_iter().flatten());
                     return Expr::Match(b(e), arms);
                 }
             }
             _ => {}
         }
         if mode == Mode::Str { self.look(false, d) } else { self.arg(&Param { v: 0, ty: t, mutable: false, mode, tied: false }, d) }
-    }
-    /// Whether one way gives a `&mut` in a variable and the other what that borrows, past the variable. If the
-    /// first is returned, that is borrowed on the other way too.
-    fn past(&self, one: &[(Path, bool)], other: &[(Path, bool)]) -> bool {
-        one.iter().filter(|(v, _)| !other.iter().any(|(w, _)| w.0 == v.0)).any(|(v, _)| {
-            self.scope.get(v.0).is_some_and(|x| x.loans.iter().any(|(p, m)| *m && other.iter().any(|(q, _)| overlap(p, q))))
-        })
     }
     /// The same at the end of a block.
     fn inner(&mut self, t: Ty, mode: Mode, d: u32) -> Block {

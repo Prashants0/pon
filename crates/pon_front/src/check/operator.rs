@@ -24,6 +24,56 @@ impl Checker<'_, '_, '_> {
         self.select();
         Some((sym, ret))
     }
+    /// The same for something and what stands on its right. As in rustc, that turns into the only type that can stand there,
+    /// as an argument does, so a `&mut` is borrowed again. If there are more of them, it is moved as it is. Gives its type too,
+    /// and whether it turned into that.
+    fn operates_on(&mut self, key: u32, (name, function): (&str, &str), this: Tv, r: (u32, Tv)) -> Option<(SymId, Tv, Tv, bool)> {
+        self.numbers_as_planned(key, &[this, r.1]);
+        let (this, t) = (self.res(this), self.res(r.1));
+        // A copy does what the template did, and a `&mut` that is the right one may be borrowed again.
+        if self.plan.is_none() && self.tt.kind(t) != Some(Kind::RefMut) && let Some((sym, ret)) = self.operates(name, function, &[this, t]) { return Some((sym, ret, t, false)) }
+        let want = if t < STRUCT { None } else { self.only_right(key, name, this) };
+        let t = want.map_or(t, |want| if self.coerce(r.0, t, want) { self.res(want) } else { ERR });
+        let (sym, ret) = self.operates(name, function, &[this, t])?;
+        Some((sym, ret, t, want.is_some()))
+    }
+    /// Is there more than one `impl` for a number whose type is still open, as in `v * 2` with `Mul<i32>` and `Mul<u8>`? What
+    /// follows may say which one is meant, and if nothing does, it is an `i32` or `f64`.
+    pub(super) fn number_waits(&mut self, op: u8, assigns: bool, l: Tv, r: Tv) -> bool {
+        if self.last || self.plan.is_some() || l < STRUCT && r < STRUCT { return false }
+        let (mut a, mut b) = (self.res(l), self.res(r));
+        if op >= CMP { while let (Some(x), Some(y)) = (self.pointee(a), self.pointee(b)) { (a, b) = (x.1, y.1) } }
+        if !(self.number_in(b).is_some() && self.is_declared(a) || self.number_in(a).is_some() && self.is_declared(b)) { return false }
+        let name = match op { CMP.. if op >= CMP + 2 => "PartialOrd", CMP.. => "PartialEq", _ => instance::OPERATORS[op as usize].0 };
+        self.is_ambiguous(if assigns { format!("{name}Assign") } else { name.into() }, a, b)
+    }
+    fn is_ambiguous(&mut self, name: String, a: Tv, b: Tv) -> bool {
+        let Some((of, _)) = self.sigs.look(&format!("::{name}"), true) else { return false };
+        matches!(self.tt.attempt(|tt| tt.ask(&Trait { of, args: vec![a, b] }, 0)), Answer::Wait)
+    }
+    /// The same for `a[i]`, which has to be known at once. Says so.
+    #[cold]
+    pub(super) fn index_waits(&mut self, n: Node, t: Tv) -> bool {
+        let i = self.res(self.c.tys[n.b as usize]);
+        if self.number_in(self.base_of(i)).is_none() || !self.is_ambiguous("Index".into(), t, i) { return false }
+        self.report("unsupported", self.span(n.b), format!("which `Index` of `{}` this means depends on the type of this number, which is not known yet; write it, as in `1i32`", self.show(t)), None);
+        true
+    }
+    /// In a copy, a number whose type was open has the one that the template found.
+    fn numbers_as_planned(&mut self, key: u32, args: &[Tv]) {
+        let Some(p) = self.plan else { return };
+        let Some(c) = p.calls.iter().find(|c| c.key == key) else { return };
+        for (t, is) in args.iter().zip(&c.env) { if let Some((v, _)) = self.number_in(*t) { let is = self.tt.known(is); let is = self.base_of(is); if is < STRUCT { self.unify(v, is); } } }
+    }
+    fn only_right(&mut self, key: u32, name: &str, this: Tv) -> Option<Tv> {
+        if let Some(p) = self.plan { let t = p.calls.iter().find(|c| c.key == key)?.env.get(1)?; return Some(self.tt.known(t)) }
+        let (of, _) = self.sigs.look(&format!("::{name}"), true)?;
+        if let (Some(k), Some(s)) = (instance::known(of), self.tt.as_struct(this)) && self.tt.derives(s, k) { return None }
+        let is = Trait { of, args: vec![this, self.tt.new_var()] };
+        if !matches!(self.tt.attempt(|tt| tt.ask(&is, 0)), Answer::Yes(_)) { return None }
+        self.tt.ask(&is, 0);
+        Some(self.res(is.args[1])).filter(|t| !self.is_unknown(*t))
+    }
     /// Make a node a call of a function with these arguments, whose types are right.
     pub(super) fn becomes_call(&mut self, id: u32, sym: SymId, env: Vec<Tv>, args: &[u32]) {
         let at = self.span(id);
@@ -97,8 +147,8 @@ impl Checker<'_, '_, '_> {
     /// `a[i]`, or `a[i..j]` with a range `i`, where a trait says what that is: it becomes `*index(&a, i)`.
     /// `t` is the type of `a` without references.
     pub(super) fn overloaded_index(&mut self, id: u32, base: u32, i: u32, t: Tv) -> Option<Tv> {
-        let env = vec![t, self.res(self.c.tys[i as usize])];
-        let (sym, ret) = self.operates("Index", "index", &env)?;
+        let (sym, ret, by, _) = self.operates_on(iterate::HEAD | id, ("Index", "index"), t, (i, self.c.tys[i as usize]))?;
+        let env = vec![t, by];
         if self.is_reference(self.res(self.c.tys[base as usize])) { self.star(base) }
         self.borrow(base, Kind::Ref);
         let call = self.add(self.node(id));
@@ -151,8 +201,8 @@ impl Checker<'_, '_, '_> {
         if !self.is_declared(l.1) && !self.is_declared(r.1) { return None }
         let (name, function) = instance::OPERATORS[op as usize];
         let (name, function) = if assigns { (format!("{name}Assign"), format!("{function}_assign")) } else { (name.to_string(), function.to_string()) };
-        let env = vec![l.1, r.1];
-        let (sym, ret) = self.operates(&name, &function, &env)?;
+        let (sym, ret, by, _) = self.operates_on(self.key_of(id), (&name, &function), l.1, r)?;
+        let env = vec![l.1, by];
         if assigns { self.borrow(l.0, Kind::RefMut) }
         self.becomes_call(id, sym, env, &[l.0, r.0]);
         Some(ret)
@@ -165,19 +215,48 @@ impl Checker<'_, '_, '_> {
         self.becomes_call(id, sym, vec![t], &[n.a]);
         Some(ret)
     }
+    /// What is compared, `id`, turned into something of type `to`, and a `&` will lead to that.
+    fn becomes_right(&mut self, id: u32, to: Tv, asserts: bool) {
+        let (n, have) = (self.node(id), self.res(self.c.tys[id as usize]));
+        // An assertion has it behind a `&`, where it cannot be borrowed as `&mut`.
+        if asserts && self.plan.is_none() && self.tt.kind(to) == Some(Kind::RefMut) { self.report("immutable-reference", (n.start, n.end), format!("`{}` is a `&mut`, which cannot be passed on in an assertion; use `assert!` with `==`", self.text((n.start, n.end))), None) }
+        if n.kind == K::Path && n.op & (PASS_ON | PASS_MUT) == PASS_ON | PASS_MUT {
+            // Only this new `&mut` is looked at.
+            self.p.nodes[id as usize].op = 0;
+            self.star(id);
+            self.wrap(id, K::Ref, to);
+            self.p.nodes[id as usize].op = PASS_MUT;
+        } else if !self.tt.same(self.behind(have), self.behind(to)) {
+            // As for `as`. In a block, what others are made of would end too early.
+            match n.kind {
+                K::Ref => self.c.tys[id as usize] = to,
+                K::Path | K::Field | K::Index | K::Deref => { self.wrap(id, K::Block, to); let node = &mut self.p.nodes[id as usize]; (node.c, node.a, node.b) = (node.a, 0, 0) }
+                _ => self.report("unsupported", (n.start, n.end), format!("comparing with this as a `{}` is not supported; put it into a `let` of that type first", self.show(to)), None),
+            }
+        }
+    }
     /// A comparison of values of two types, `a` and `b` without the references that both have, that a
     /// trait allows.
-    pub(super) fn overloaded_comparison(&mut self, id: u32, op: u8, l: (u32, Tv), r: (u32, Tv), (a, b): (Tv, Tv)) -> bool {
+    pub(super) fn overloaded_comparison(&mut self, id: u32, op: u8, l: (u32, Tv), mut r: (u32, Tv), (a, mut b): (Tv, Tv)) -> bool {
         if !self.is_declared(a) && !self.is_declared(b) { return false }
         let (name, function) = [("PartialEq", "eq"), ("PartialEq", "ne"), ("PartialOrd", "lt"), ("PartialOrd", "le"), ("PartialOrd", "gt"), ("PartialOrd", "ge")][(op - CMP) as usize];
-        let Some((sym, _)) = self.operates(name, function, &[a, b]) else { return false };
+        let asserts = self.node(id).kind == K::AssertCmp;
+        self.numbers_as_planned(if asserts { iterate::HEAD | id } else { self.key_of(id) }, &[a, b]);
+        let found = if self.is_reference(self.res(l.1)) { self.operates(name, function, &[a, b]).map(|f| f.0) } else {
+            self.operates_on(if asserts { iterate::HEAD | id } else { self.key_of(id) }, (name, function), a, (r.0, b)).map(|(sym, _, t, turned)| {
+                (r.1, b) = (t, t);
+                if turned { self.becomes_right(r.0, t, asserts) }
+                sym
+            })
+        };
+        let Some(sym) = found else { return false };
         for (node, t, to) in [(l.0, l.1, a), (r.0, r.1, b)] {
             // Another comparison would not need the address of `x` in `&x`.
             if let Node { kind: K::Ref, a: x, .. } = self.node(node) { if self.tt.is_ref(self.res(self.c.tys[x as usize])) { self.keep_place(x) } else { self.fix_address(x) } }
             if self.res(t) == self.res(to) { self.borrow(node, Kind::Ref) } else { let want = self.tt.def(Kind::Ref, to, 0); self.refer(node, t, want, true); }
         }
         let mut call = id;
-        if self.node(id).kind == K::AssertCmp {
+        if asserts {
             call = self.add(self.node(id));
             self.keys.push((call, iterate::HEAD | id));
             self.c.asserts.push((id, call));

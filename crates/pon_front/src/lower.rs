@@ -702,7 +702,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             strs: std::mem::take(&mut self.p.strs), tables: self.tables.into_iter().map(|t| t.2).collect(),
         };
         let mut low = Some(Lowered { ir, callees, uses: self.tt.all_uses() });
-        if self.skipped || !self.flags.sites.is_empty() { split_up(low.as_mut()?, &self.flags.sites, &self.labels, self.skipped) }
+        // Where a type was not complete yet, a value may be missing: then all of this is done again.
+        let again = self.tt.unmet && crate::types::was_missed();
+        if !again && (self.skipped || !self.flags.sites.is_empty()) { split_up(low.as_mut()?, &self.flags.sites, &self.labels, self.skipped) }
         low
     }
     /// Report the outcome of a main function or test after dropping its locals.
@@ -874,7 +876,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     #[inline(never)]
     fn lands(&mut self, msg: u32, pos: Pos) -> bool {
         // Rust's library makes these with what it knows of the error.
-        if self.tt.frame.std && pon_ir::cleanup() && ["RefCell already", "a Display implementation"].iter().any(|t| self.p.strs[msg as usize].starts_with(t)) {
+        if pon_ir::cleanup() && (self.tt.frame.std && ["RefCell already", "a Display implementation"].iter().any(|t| self.p.strs[msg as usize].starts_with(t)) || pos == Pos::LIBRARY && self.p.strs[msg as usize].starts_with("a formatting trait")) {
             self.panic_with_text(msg, pos);
             return true;
         }

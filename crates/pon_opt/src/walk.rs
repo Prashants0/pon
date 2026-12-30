@@ -11,8 +11,8 @@
 //! F64 has rules of its own, in `decimal` and `compare_decimals`: ranges and
 //! orders say nothing about it, because of NaN and the two zeros.
 use crate::cfg::*;
-use crate::mem::{self, Index, Lent, Place, Slots, Write, Writes};
-use pon_ir::{BinOp, BitOp, CmpOp, FloatOp, Ty};
+use crate::mem::{self, Base, Index, Lent, Place, Slots, Write, Writes};
+use pon_ir::{BinOp, BitOp, CmpOp, FloatOp, SlotId, SymId, Ty};
 use pon_ssa::interp::{self, mask, wide};
 use pon_ssa::{Args, Edge, Func, Loc, Node, Op, Term, Value};
 use std::cell::Cell;
@@ -52,7 +52,7 @@ impl Range {
             Ty::I8 | Ty::U8 | Ty::I16 | Ty::U16 => { let (lo, hi) = pon_ssa::interp::limits(ty); Range { lo, hi } }
             Ty::Unit | Ty::Bool => Range { lo: 0, hi: 1 },
             // Meaningless for floats: nothing may be concluded from it.
-            Ty::F32 | Ty::F64 => Range { lo: i128::MIN, hi: i128::MAX },
+            Ty::F32 | Ty::F64 | Ty::F32x2 | Ty::F32x4 | Ty::F64x2 => Range { lo: i128::MIN, hi: i128::MAX },
             Ty::U64 | Ty::Usize => Range { lo: 0, hi: u64::MAX as i128 },
         }
     }
@@ -198,6 +198,8 @@ struct Step {
 struct Walk<'f> {
     f: &'f mut Func,
     lent: &'f [Lent],
+    /// The slots whose addresses calls are given, once that was asked for.
+    given: Option<Vec<bool>>,
     use_ranges: bool,
     rep: Vec<Value>,
     range: Vec<Range>,
@@ -327,7 +329,7 @@ pub fn walk(f: &mut Func, lent: &[Lent], use_ranges: bool, use_memory: bool) -> 
     buf.above_heads.clear();
     if bounds { buf.above_heads.resize(size, NONE); }
     let mut w = Walk {
-        lent, use_ranges, rep: std::mem::take(&mut buf.rep), range: first_ranges(f, use_ranges),
+        lent, given: None, use_ranges, rep: std::mem::take(&mut buf.rep), range: first_ranges(f, use_ranges),
         undo: std::mem::take(&mut buf.undo), heads: std::mem::take(&mut buf.heads),
         entries: std::mem::take(&mut buf.entries),
         const_heads: std::mem::take(&mut buf.const_heads), const_next: std::mem::take(&mut buf.const_next),
@@ -455,6 +457,7 @@ impl Walk<'_> {
                     let mut pool = std::mem::take(&mut self.f.pool);
                     map_operands(&mut op, &mut pool, |x| { let v = self.arg(x); self.bare(v) });
                     self.f.pool = pool;
+                    if let Op::Call { callee, args, .. } = op { self.sources(callee, args) }
                 }
                 Op::Bin { .. } | Op::Bounds { .. } | Op::Copy { .. } if ty == Ty::Usize || ty == Ty::Unit => map_operands(&mut op, &mut [], |x| { let v = self.arg(x); self.bare(v) }),
                 _ => map_operands(&mut op, &mut [], |x| self.arg(x)),
@@ -1263,6 +1266,74 @@ impl Walk<'_> {
         }
         self.keep(v, Op::Copy { to, from, size, align });
         self.wrote(to, 0, size as u64, None, Source::Copy { from, align });
+    }
+
+    /// A call only looks at a thing that was copied from another one, and both are still the same: it may look at that one.
+    /// In `r = r.mul(&b); r = a.mul(&r);` nobody needs the first copy then.
+    fn sources(&mut self, callee: SymId, args: Args) {
+        let Some(m) = &self.mem else { return };
+        if !self.f.args(args).iter().any(|v| (m.slots.of[v.0 as usize] as usize) < self.f.slots.len()) { return }
+        let Some(l) = self.lent.iter().find(|l| l.sym == callee) else { return };
+        let looks = |i: usize| l.fixed.iter().find(|p| p.0 as usize == i && i < 32 && l.kept >> i & 1 == 0).map(|p| p.1);
+        for i in 0..args.len as usize {
+            let Some(size) = looks(i) else { continue };
+            for _ in 0..4 {
+                let all = self.f.args(args);
+                let (a, of) = (all[i], |v: Value| m.slots.of[v.0 as usize]);
+                let here = self.place(m, a, 0, size as u64);
+                let Base::Slot(d) = here.base else { break };
+                if here.index != Index::No || !m.slots.private[d as usize] { break }
+                let from = match m.log.iter().enumerate().rev().take(MAX_LOG).find(|(_, w)| w.0.hits(&here, &m.slots)) {
+                    Some((at, &(Write::At(w), Source::Copy { from, .. }))) if w.base == here.base && w.index == Index::No && w.off == here.off && w.size >= here.size => {
+                        let source = self.place(m, from, 0, size as u64);
+                        if m.log[at + 1..].iter().any(|w| w.0.hits(&source, &m.slots)) { break }
+                        from
+                    }
+                    Some((_, (_, Source::Value(_)))) => { let Some(from) = self.copied(m, &here) else { break }; from }
+                    _ => break,
+                };
+                // All of that slot, so that the call does not count as a write to it.
+                let Op::SlotAddr(s) = self.op(from) else { break };
+                let (slot, old) = (self.f.slots[s.0 as usize], self.f.slots[d as usize]);
+                if slot.size != size || slot.align < old.align || !m.slots.private[s.0 as usize] { break }
+                // The function may compare addresses: what was one thing stays one, and what was two stays two.
+                if all.iter().enumerate().any(|(k, &v)| of(v) == s.0 || of(v) == d && (v != a || looks(k).is_none_or(|n| n > size))) { break }
+                // A slot that no call is given may still go to registers. See `lend`.
+                if !self.given.get_or_insert_with(|| {
+                    let mut given = vec![false; self.f.slots.len()];
+                    for n in &self.f.nodes {
+                        if let Op::Call { args, .. } = n.op { for a in self.f.args(args) { if let Op::SlotAddr(s) = self.f.node(*a).op { given[s.0 as usize] = true } } }
+                    }
+                    given
+                })[s.0 as usize] { break }
+                for v in &mut self.f.pool[args.start as usize..(args.start + args.len) as usize] { if *v == a { *v = from } }
+            }
+        }
+    }
+
+    /// A slot whose first bytes were written to this place number by number, and are still the same. Small structs are copied like that.
+    fn copied(&self, m: &Memory, here: &Place) -> Option<Value> {
+        let mut left = u128::MAX.checked_shr(128u32.checked_sub(here.size as u32)?)?;
+        let mut from: Option<(SlotId, Value)> = None;
+        for (w, source) in m.log.iter().rev().take(MAX_LOG).filter(|w| w.0.hits(here, &m.slots)) {
+            let (Write::At(w), Source::Value(v)) = (w, *source) else { return None };
+            let off = w.off.wrapping_sub(here.off);
+            if w.base != here.base || w.index != Index::No || off < 0 || off + w.size as i64 > here.size as i64 { return None }
+            let bytes = (1u128 << w.size) - 1 << off;
+            // Written again later.
+            if left & bytes == 0 { continue }
+            let op = self.op(v);
+            let Op::Load { addr, off: at } = op else { return None };
+            let Op::SlotAddr(s) = self.op(addr) else { return None };
+            if left & bytes != bytes || at as i64 != off || from.is_some_and(|f| f.0 != s) { return None }
+            let e = self.entry(&op, self.ty(v)).filter(|e| e.v == v)?;
+            let p = self.place(m, addr, off, w.size);
+            if m.log.len() - e.log as usize > MAX_LOG || m.log[e.log as usize..].iter().any(|w| w.0.hits(&p, &m.slots)) { return None }
+            from = Some((s, addr));
+            left &= !bytes;
+            if left == 0 { return from.map(|f| f.1) }
+        }
+        None
     }
 
     // -------------------------------------------- Checks of indexes

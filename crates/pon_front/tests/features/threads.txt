@@ -90,3 +90,9 @@ use-after-move | use std::sync::Arc; fn f(x: Arc<i32>) -> i32 { *x } fn main() {
 missing-mut | use std::sync::Mutex; fn main() { let m = Mutex::new(1); let a = m.lock().unwrap(); let b: &mut i32 = &mut *a; *b = 2; }
 missing-trait | use std::thread; use std::sync::{Arc, Mutex, MutexGuard}; fn g<T: Send>(_: T) {} fn main() { let m = Mutex::new(1); let g1: MutexGuard<i32> = m.lock().unwrap(); g(g1); }
 ok | use std::sync::{Mutex, MutexGuard}; fn g<T: Sync>(_: T) {} fn main() { let m = Mutex::new(1); let g1: MutexGuard<i32> = m.lock().unwrap(); g(g1); }
+ambiguous-method | use std::cell::Cell; use std::thread::LocalKey; thread_local! { static B: Cell<i32> = Cell::new(1); } fn main() { println!("{}", LocalKey::take(&B)); }
+ambiguous-method | use std::cell::Cell; use std::thread::LocalKey; thread_local! { static B: Cell<i32> = Cell::new(1); } fn main() { LocalKey::set(&B, 3); }
+ambiguous-method | use std::cell::Cell; use std::thread::LocalKey; thread_local! { static B: Cell<i32> = Cell::new(1); } fn main() { println!("{}", LocalKey::replace(&B, 3)); }
+ambiguous-method | use std::cell::Cell; use std::thread::LocalKey; thread_local! { static B: Cell<i32> = Cell::new(1); } fn main() { println!("{:?}", [&B].map(LocalKey::take)); }
+ok | use std::cell::*; use std::thread::LocalKey; thread_local! { static B: Cell<i32> = Cell::new(1); static C: RefCell<i32> = RefCell::new(5); } fn main() { LocalKey::<Cell<i32>>::set(&B, 8); println!("{} {}", LocalKey::get(&B), LocalKey::<Cell<_>>::replace(&B, 3)); println!("{:?} {}", [&B].map(LocalKey::<Cell<i32>>::take), LocalKey::with_borrow(&C, |x| *x)); println!("{:?}", B); }
+missing-trait | use std::cell::*; thread_local! { static A: OnceCell<i32> = OnceCell::new(); } fn main() { A.set(3); }

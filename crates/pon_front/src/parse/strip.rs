@@ -40,6 +40,7 @@ fn strip(src: &str, release: bool, test: bool, made: bool) -> Result<Option<(Str
     if src.starts_with('\u{feff}') { p.lx.pos = 3 }
     let rest = &src[p.lx.pos..];
     if rest.starts_with("#!") && !rest[2..].trim_start().starts_with('[') { p.lx.pos += rest.find('\n').unwrap_or(rest.len()) }
+    let first = p.lx.pos;
     p.lx.next();
     p.made.checking = true;
     let world = 1u8 << (!release as u8 | (test as u8) << 1);
@@ -58,6 +59,7 @@ fn strip(src: &str, release: bool, test: bool, made: bool) -> Result<Option<(Str
         let m = if d.code == "syntax" { format!("this is not known where `#[cfg(..)]` or the like must be read: {}", d.message) } else { d.message.clone() };
         return Err(diag(if d.code == "syntax" { "unsupported" } else { d.code }, d.start, d.end, m));
     }
+    all_closed(src, first, made)?;
     let apart = strip.cuts.iter().any(|c| !c.plain && { let w = c.is.unwrap_or(c.when); w & 3 != w >> 2 });
     let mut out = src.as_bytes().to_vec();
     let holds = |c: &&Cut| apart || !c.plain;
@@ -81,6 +83,29 @@ fn strip(src: &str, release: bool, test: bool, made: bool) -> Result<Option<(Str
     }
     let out = String::from_utf8(out).map_err(|_| diag("internal-error", 0, 0, "a part of a character was taken out".into()))?;
     Ok(Some((out, apart)))
+}
+
+/// rustc matches the brackets of a whole file before it knows what `#[cfg(..)]` takes out, and reads the literals. What stays is
+/// read again by others, but nobody else sees the rest, or what macros and attributes in it get.
+fn all_closed(src: &str, from: usize, made: bool) -> Result<(), Diag> {
+    let mut lx = Lexer::new(src, false);
+    (lx.pos, lx.marked) = (from, made);
+    let mut open: Vec<(u32, T)> = vec![];
+    loop {
+        lx.next();
+        match lx.tok {
+            T::LParen => open.push((lx.start, T::RParen)),
+            T::LBracket => open.push((lx.start, T::RBracket)),
+            T::LBrace => open.push((lx.start, T::RBrace)),
+            T::RParen | T::RBracket | T::RBrace if open.last().is_some_and(|o| o.1 == lx.tok) => { open.pop(); }
+            T::RParen | T::RBracket | T::RBrace | T::Eof => {
+                let Some(&(at, of)) = open.last() else { if lx.tok == T::Eof { return Ok(()) } return Err(crate::macros::unbalanced(&lx, 0, "")) };
+                return Err(crate::macros::unbalanced(&lx, at, match of { T::RParen => ")", T::RBracket => "]", _ => "}" }))
+            }
+            T::Bad => return Err(diag(lx.bad.code, lx.start, lx.end, lx.bad.msg.into())),
+            _ => if let Some(d) = super::unreadable(&lx) { return Err(d) },
+        }
+    }
 }
 
 /// Is there an `allow(unsafe_code)` or the like that a `forbid` of the same may stand around, or that a macro may make? If
@@ -372,6 +397,12 @@ impl<'a> Parser<'a> {
         self.settle_value(g, place, e)
     }
 
+    /// From the `!` of a macro to the end of what it gets.
+    #[cold]
+    pub(super) fn skip_given(&mut self) {
+        self.lx.next();
+        if matches!(self.lx.tok, T::LParen | T::LBracket | T::LBrace) { crate::item::skip_group(&mut self.lx) } else { self.unexpected("`(`, `[` or `{`"); }
+    }
     /// A call of a macro, from its `!`. What it gets is for the macro to read.
     #[cold]
     pub(super) fn passed_over(&mut self, start: u32, name_at: u32) -> u32 {

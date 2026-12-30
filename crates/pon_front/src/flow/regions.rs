@@ -5,7 +5,7 @@ use super::*;
 use crate::builtin::{Arg, Gives, HOLDER, Needs};
 use crate::types::Kind as T;
 use crate::instance::is_std;
-use crate::written::{ANON, BOUND, ALWAYS_SO, FIRST, LINK, Lt, STATIC, TraitRef};
+use crate::written::{ANON, BOUND, FIRST, LINK, Lt, STATIC, TraitRef};
 use std::sync::Arc;
 
 /// The regions of a value: `n` of them in `Loans::pool`, from `at` on.
@@ -229,8 +229,7 @@ impl Flow<'_, '_, '_> {
         if s.object {
             // Of what it is about nothing can be another.
             let all = s.closure.map_or(args, |c| { let c = &self.tt.closures[c as usize]; vec![c.params, c.ret] });
-            f(self, *i, way);
-            *i += 1;
+            for k in 0..lives { f(self, *i, if k == 0 { way } else { Way::Both }); *i += 1 }
             for t in all { self.each_slot(t, i, Way::Both, f) }
             return;
         }
@@ -363,6 +362,8 @@ impl Flow<'_, '_, '_> {
     /// The same for `dyn of`, whose own lifetime is `r`.
     fn object_run(&mut self, of: &TraitRef, r: u32, as_: Tv, n: Names, out: &mut Vec<u32>) {
         out.push(r);
+        let lives = self.tt.look_trait(&of.name, is_std(n.of)).map_or(0, |t| self.lives_of(t));
+        for i in 0..lives { let l = self.named(of.lives.get(i).copied().unwrap_or(ANON), n); out.push(l) }
         let from = out.len();
         let n = if of.is_call() { Names { calls: false, own: true, anon: Anon::Own, ..n } } else { n };
         for (i, p) in self.tt.object_parts(of).into_iter().enumerate() {
@@ -427,7 +428,7 @@ impl Flow<'_, '_, '_> {
             l if l >= BOUND && n.own => NOBODY,
             l if l >= BOUND && n.calls => EACH + (l - BOUND) as u32,
             l if l >= BOUND => self.declared_by_bound(l, n.at),
-            LINK | ALWAYS_SO => ALWAYS,
+            LINK => ALWAYS,
             l => n.named.get((l - FIRST) as usize).copied().unwrap_or_else(|| { self.unknown(n.at); ALWAYS }),
         }
     }
@@ -494,14 +495,14 @@ impl Flow<'_, '_, '_> {
     fn lasts(&self, new: &mut Facts, t: &Type, l: Lt, std: bool) {
         let (mut lives, mut types) = (vec![], vec![]);
         crate::instance::components(self.tt.sigs, std, t, &mut lives, &mut types);
-        if l != STATIC && !(FIRST..ALWAYS_SO).contains(&l) { return }
-        for longer in lives { if (FIRST..ALWAYS_SO).contains(&longer) && longer != l { add(&mut new.longer, (longer, l)) } }
+        if l != STATIC && !(FIRST..LINK).contains(&l) { return }
+        for longer in lives { if (FIRST..LINK).contains(&longer) && longer != l { add(&mut new.longer, (longer, l)) } }
         for t in types { add(&mut new.lasting, (t, l)) }
     }
     /// What one field adds to that.
     fn learn(&mut self, t: &Type, way: Way, std: bool, new: &mut Facts) {
         let t = &*crate::instance::expand_alias(self.tt.sigs, std, t);
-        let mark = |new: &mut Facts, l: Lt, way: Way| if (FIRST..ALWAYS_SO).contains(&l) { way.mark(&mut new.lives, (l - FIRST) as usize) };
+        let mark = |new: &mut Facts, l: Lt, way: Way| if (FIRST..LINK).contains(&l) { way.mark(&mut new.lives, (l - FIRST) as usize) };
         match t {
             Type::Ref(l, inner) | Type::RefMut(l, inner) => {
                 mark(new, *l, if matches!((t, &**inner), (Type::RefMut(..), Type::Dyn(of)) if of.1 == LINK) { Way::Both } else { way });
@@ -527,7 +528,7 @@ impl Flow<'_, '_, '_> {
             Type::Dyn(of) => {
                 for p in of.0.parts() { self.learn(p, Way::Both, std, new); p.walk(&mut |t| if let Type::Param(i) = t { Way::Both.mark(&mut new.types, *i as usize) }) }
                 if of.1 != LINK { mark(new, of.1, way) }
-                for l in of.0.parts().flat_map(Type::lifetimes) { mark(new, l, Way::Both) }
+                for l in of.0.parts().flat_map(Type::lifetimes).chain(of.0.lives.iter().copied()) { mark(new, l, Way::Both) }
             }
             Type::Of(of) => {
                 let Some((sym, sig)) = self.tt.sigs.look(&of.name, std) else { return };
@@ -539,7 +540,7 @@ impl Flow<'_, '_, '_> {
                 for (i, l) in of.lives.iter().enumerate() { if let Some(way) = inner(known.lives, i) { mark(new, *l, way) } }
                 let life = |l: Lt| if !(FIRST..LINK).contains(&l) { Some(l) } else { of.lives.get((l - FIRST) as usize).copied() };
                 for (a, b) in &known.longer {
-                    if let (Some(a), Some(b)) = (life(*a), life(*b)) && (FIRST..ALWAYS_SO).contains(&a) && ((FIRST..ALWAYS_SO).contains(&b) || b == STATIC) && a != b { add(&mut new.longer, (a, b)) }
+                    if let (Some(a), Some(b)) = (life(*a), life(*b)) && (FIRST..LINK).contains(&a) && ((FIRST..LINK).contains(&b) || b == STATIC) && a != b { add(&mut new.longer, (a, b)) }
                 }
                 for (t, l) in &known.lasting { if let Some(l) = life(*l) { self.lasts(new, &crate::instance::subst_type(t, &of.lives, &of.args), l, std) } }
                 for (i, a) in of.args.iter().enumerate() { if let Some(way) = inner(known.types, i) { self.learn(a, way, std, new) } }

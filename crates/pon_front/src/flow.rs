@@ -491,7 +491,7 @@ impl<'p> Flow<'p, '_, '_> {
         self.held.resize(self.c.decls.len(), NO);
         self.dead = true;
     }
-    fn life(&self, l: Lt, named: &[u32]) -> u32 { if !(crate::written::FIRST..crate::written::ALWAYS_SO).contains(&l) { ALWAYS } else { named[(l - crate::written::FIRST) as usize] } }
+    fn life(&self, l: Lt, named: &[u32]) -> u32 { if !(crate::written::FIRST..crate::written::LINK).contains(&l) { ALWAYS } else { named[(l - crate::written::FIRST) as usize] } }
 
     /// Give the variable or value `to` the value `from`.
     fn hand_over(&mut self, from: Val, to: Val, t: Tv, at: (u32, u32)) {
@@ -858,7 +858,11 @@ impl<'p> Flow<'p, '_, '_> {
             return p;
         }
         let mut p = self.find(id, change);
-        if is_ref && self.is_place(id) { self.into_target(&mut p) } else if is_ref { (p.ty, p.frozen) = (self.behind_type(t), p.frozen || self.tt.kind(t) == Some(crate::types::Kind::Ref)) }
+        if is_ref && self.is_place(id) {
+            // A `&` on the way from a `&mut`.
+            p.frozen |= p.exclusive && self.tt.kind(t) == Some(crate::types::Kind::Ref);
+            self.into_target(&mut p)
+        } else if is_ref { (p.ty, p.frozen) = (self.behind_type(t), p.frozen || self.tt.kind(t) == Some(crate::types::Kind::Ref)) }
         p
     }
     /// Use what leads to a place.

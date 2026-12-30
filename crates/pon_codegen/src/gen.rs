@@ -282,6 +282,8 @@ struct Gen {
     early: u32,
     fmt: Vec<u8>,
     tables: Tables,
+    /// The places in them have 32 bits, as code may be more than 128 KB away.
+    wide: bool,
     /// Where a table has its address computed, and which one.
     table_at: Vec<(u32, usize)>,
     /// Something is too far away from a table.
@@ -321,6 +323,8 @@ impl Gen {
         // Of a function that large hardly anything is known to be near.
         self.tables = Tables::default();
         if !self.far { self.tables.find(f, FEW_ARM64) }
+        // Few instructions of the IR are more than 4 of the machine.
+        self.wide = f.insts.len() > 8000;
         let regular = self.scan_blocks(f);
         let words = f.locals.len().div_ceil(64);
         self.unset.clear();
@@ -1477,12 +1481,15 @@ impl Gen {
             r = X16;
         }
         if round && bits < 32 { self.push(ext(false, bits, X16, r)); r = X16 }
-        self.push(subs_imm(x, ZR, r, last));
+        if last < 4096 { self.push(subs_imm(x, ZR, r, last)) } else {
+            mov_imm(&mut self.code, X17, last as u64);
+            self.push(shifted(SUBS, x, ZR, r, X17, LSL, 0));
+        }
         let at = self.cond_branch(b_cond(HI));
         self.fixes.push(Fix { at, block: self.blocks[other.0 as usize].fwd });
         self.table_at.push((self.here(), n));
         self.push(adr(X17));
-        self.push(ldrsh_index(X16, X17, r));
+        self.push(if self.wide { ldrsw_index(X16, X17, r) } else { ldrsh_index(X16, X17, r) });
         self.push(shifted(ADD, true, X17, X17, X16, LSL, 2));
         self.push(br(X17));
     }
@@ -1493,10 +1500,11 @@ impl Gen {
             let here = self.here();
             self.unfit |= here - at >= 1 << 18;
             self.code[at as usize] |= (here - at & 0x3FFFF) << 5;
-            for two in self.tables.list[n].plan.to.chunks(2) {
+            for two in self.tables.list[n].plan.to.chunks(if self.wide { 1 } else { 2 }) {
                 let mut word = 0;
                 for (k, b) in two.iter().enumerate() {
                     let to = self.blocks[self.blocks[b.0 as usize].fwd as usize].label as i32 - here as i32;
+                    if self.wide { word = to as u32; break }
                     self.unfit |= to < i16::MIN as i32;
                     word |= (to as u32 & 0xFFFF) << (16 * k);
                 }

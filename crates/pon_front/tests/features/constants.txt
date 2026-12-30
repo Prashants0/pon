@@ -90,3 +90,13 @@ returns-local-reference | fn f() -> &'static i32 { &(1 / 0) } fn main() { printl
 ok | fn main() { let r: &'static [i32]; { r = &[1, 2, 3]; } println!("{r:?}"); let c = || &7; println!("{}", c()); let g: Vec<&'static str> = vec!["a"; 2]; println!("{g:?}"); let k = |i: usize| &[1, 2, 3][i]; println!("{}", k(2)); }
 ok | fn t(v: &[i32]) -> &[i32] { if v.is_empty() { &[0] } else { v } } fn u<'a>(o: Option<&'a i32>) -> &'a i32 { o.unwrap_or(&0) } fn main() { println!("{:?} {:?} {} {}", t(&[]), t(&[4]), u(None), u(Some(&3))); let m = [1, 5, 2]; println!("{}", m.iter().max().unwrap_or(&0)); println!("{}", m.contains(&5)); println!("{}", *m.iter().fold(&0, |a, b| if a > b { a } else { b })); }
 ok | fn f() -> Option<&'static i32> { Some(&5) } fn g() -> (&'static i32, &'static str) { (&6, "g") } fn h() -> Vec<&'static i32> { vec![&1, &2] } fn main() { println!("{} {} {} {:?}", f().unwrap(), g().0, g().1, h()); let x = f().unwrap(); println!("{}", x + 1); println!("{}", *h()[1] + *f().unwrap_or(&3)); }
+not-a-function | const N: i32 = 3; fn main() { println!("{}", N(3)); }
+not-a-function | struct S; impl S { const N: i32 = 3; } fn main() { println!("{}", S::N(3)); }
+wrong-argument-count | struct S; impl S { const F: fn(i32) -> i32 = |x| x; } fn main() { println!("{}", S::F(3, 4)); }
+type-mismatch | struct S; impl S { const F: fn(i32) -> i32 = |x| x; } fn main() { println!("{}", S::F("a")); }
+not-a-function | struct S; impl S { const F: fn(i32) -> i32 = |x| x; } fn main() { println!("{}", S::F::<i32>(3)); }
+ok | struct G<T>(T); impl<T: Copy + std::ops::Add<Output = T>> G<T> { const D: fn(T) -> T = |x| x + x; fn go(self) -> T { Self::D(self.0) } } fn main() { println!("{} {}", G(4).go(), G(1.5).go()); println!("{}", G::<u8>::D(7)); }
+not-constant | const F: fn(i32) -> i32 = |x| x + 1; const B: i32 = F(2); fn main() { println!("{}", B); }
+ok | const Q: fn(i32) = |x| println!("q{x}"); fn main() { let v: Vec<i32> = vec![1, 2]; v.into_iter().for_each(Q); [3].into_iter().for_each(|x| Q(x)); }
+rust unsupported | trait A { const G: &'static dyn Fn(i32) -> i32; } struct X; impl A for X { const G: &'static dyn Fn(i32) -> i32 = &|a| a * 3; } fn main() { println!("{}", X::G(1)); }
+rust recursive-constant | static F: fn(usize) -> usize = |n| if n == 0 { 1 } else { n * F(n - 1) }; fn main() { println!("{}", F(4)); }

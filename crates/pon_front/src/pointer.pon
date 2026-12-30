@@ -72,7 +72,7 @@ impl<T> RawMut<T> {
     pub unsafe fn drop_in_place(self) { let_go::<T>(self.at) }
 }
 fn fetch<T>(at: usize) -> T { if weight::<T>() == 0 { there::<T>() } else { peek(at) } }
-fn put<T>(at: usize, x: T) { if weight::<T>() == 0 { forget(x) } else { write(at, x) } }
+fn put<T>(at: usize, x: T) { if weight::<T>() == 0 { mem_forget(x) } else { write(at, x) } }
 fn let_go<T>(at: usize) { if weight::<T>() == 0 { drop(there::<T>()) } else { dropped::<T>(at, 1) } }
 pub const fn null<T>() -> RawConst<T> { RawConst { at: 0, marker: PhantomData } }
 pub const fn null_mut<T>() -> RawMut<T> { RawMut { at: 0, marker: PhantomData } }
@@ -235,11 +235,6 @@ impl<T> MaybeUninit<T> {
     pub unsafe fn assume_init_mut(&mut self) -> &mut T { refer(address(self)) }
     pub unsafe fn assume_init_drop(&mut self) { dropped::<T>(address(self), 1) }
 }
-impl<T> Debug for MaybeUninit<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.pad(&format!("MaybeUninit<{}>", type_text::<T>())) } }
+impl<T> Debug for MaybeUninit<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.pad(&format!("MaybeUninit<{}>", type_name::<T>())) } }
 
-pub fn forget<T>(x: T) { let _kept = ManuallyDrop { own: x }; }
 pub unsafe fn mem_zeroed<T>() -> T { zeroed::<T>() }
-pub const fn size_of<T>() -> usize { size_in_rust::<T>() }
-pub const fn align_of<T>() -> usize { align_in_rust::<T>() }
-pub fn size_of_val<T>(_x: &T) -> usize { size_in_rust::<T>() }
-pub fn align_of_val<T>(_x: &T) -> usize { align_in_rust::<T>() }

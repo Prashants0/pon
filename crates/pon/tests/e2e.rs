@@ -815,6 +815,65 @@ fn tests_report_failures_and_skip_unchanged_passes() {
     assert!(e.pon("test t.pon").out.starts_with("ok: 1 passed, 0 failed, 3 skipped"));
 }
 
+/// What `rustc --test` says about these, and with `-O` the opposite of the first four.
+const TWO_WAYS: &str = r##"fn add(a: u8, b: u8) -> u8 { a + b }
+fn small(v: &[i32], i: usize) -> i32 { v[i] }
+#[cfg(debug_assertions)] fn way() -> &'static str { "debug" }
+#[cfg(not(debug_assertions))] fn way() -> &'static str { "release" }
+#[test] fn wraps() { let b = std::hint::black_box(200); assert_eq!(add(b, 100), 44); }
+#[test] #[should_panic(expected = "attempt to add with overflow")] fn overflows() { let b = std::hint::black_box(200); add(b, 100); }
+#[test] #[should_panic] fn checks() { debug_assert!(way().len() == 1); }
+#[test] fn is_release() { assert_eq!((way(), cfg!(debug_assertions)), ("release", false)); }
+#[test] #[should_panic(expected = "the len is 2 but the index is 5")] fn index() { small(&[1, 2], std::hint::black_box(5)); }
+#[test] #[ignore] fn later() { panic!("x") }
+fn main() { println!("{} {}", way(), small(&[7], 0)); }
+"##;
+
+#[test]
+fn tests_with_release() {
+    let e = Env::new();
+    e.write("t.pon", TWO_WAYS);
+    // All three that pass are run, or known.
+    let three = |r: &Res| { let n = |w: &str| r.out.rsplit_once(w).map_or(0, |(a, _)| a.rsplit([' ', '\n']).next().unwrap().parse::<u32>().unwrap()); n(" passed, 2 failed") + n(" skipped (") };
+    let failed = |r: &Res| r.out.lines().filter_map(|l| Some(l.strip_prefix("FAILED ")?.split_once(" at ")?.0.to_string())).collect::<Vec<_>>();
+    for more in ["", " --no-daemon"] {
+        // One after the other, so that what one way knows is there for the next.
+        for _ in 0..2 {
+            let r = e.pon(&format!("test t.pon{more}"));
+            assert_eq!((r.code, failed(&r)), (Some(1), vec!["wraps".into(), "is_release".into()]), "{}", r.out);
+            assert_eq!(three(&r), 3, "{}", r.out);
+            let r = e.pon(&format!("test --release t.pon{more}"));
+            assert_eq!((r.code, failed(&r)), (Some(1), vec!["overflows".into(), "checks".into()]), "{}", r.out);
+            assert!(three(&r) == 3 && r.out.contains(", 2 failed, 1 ignored"), "{}", r.out);
+            let r = e.pon(&format!("run --release t.pon{more}"));
+            assert_eq!((r.code, &*r.out), (Some(0), "release 7\n"), "{}", r.err);
+        }
+        let r = e.pon(&format!("test --release --json t.pon{more}"));
+        assert!(r.out.contains("\"name\":\"overflows\",\"status\":\"failed\",\"reason\":\"it did not panic, as `#[should_panic]` wants\""), "{}", r.out);
+    }
+    // What passed runs again only if something changed that it uses, or the way to build.
+    let good = "fn two() -> i32 { 2 }\nfn three() -> i32 { 3 }\n#[test] fn a() { assert_eq!(two(), 2); }\n#[test] fn b() { assert_eq!(three(), 3); }\n";
+    let says = |args: &str, want: &str| { let r = e.pon(args); assert!(r.code == Some(0) && r.out.starts_with(want), "{args}: {r:?}") };
+    e.write("t.pon", good);
+    says("test t.pon --release", "ok: 2 passed, 0 failed\n");
+    says("test t.pon --release", "ok: 0 passed, 0 failed, 2 skipped");
+    e.write("t.pon", &good.replace("{ 2 }", "{ 1 + 1 }"));
+    says("test t.pon --release", "ok: 1 passed, 0 failed, 1 skipped");
+    says("test t.pon", "ok: 2 passed, 0 failed\n");
+    says("test t.pon --release", "ok: 2 passed, 0 failed\n");
+    // A file that is checked once more for tests.
+    e.write("t.pon", &format!("{good}trait T {{ fn f(&self) -> u8; }}\n#[cfg(test)] impl T for u8 {{ fn f(&self) -> u8 {{ self + 1 }} }}\n#[test] fn c() {{ assert_eq!(std::hint::black_box(255u8).f(), 0); }}\n"));
+    says("test t.pon --release", "ok: 3 passed, 0 failed\n");
+    assert_eq!(e.pon("test t.pon").code, Some(1));
+    says("test t.pon --release --no-daemon", "ok: 3 passed, 0 failed\n");
+    // One that looks outside runs again, also if the function that does is part of another by then.
+    e.write("t.pon", "fn look() -> bool { std::path::Path::new(\"there\").exists() }\n#[test] fn a() { assert!(!look()); }\n#[test] fn b() {}\n");
+    says("test t.pon --release", "ok: 2 passed, 0 failed\n");
+    says("test t.pon --release", "ok: 1 passed, 0 failed, 1 skipped");
+    e.write("there", "");
+    assert_eq!(e.pon("test t.pon --release").code, Some(1));
+}
+
 /// Ordinary code sees the traits and `impl` blocks with `#[cfg(test)]` for `test`, as in `rustc --test`, and only there.
 #[test]
 fn tests_see_what_is_only_for_tests() {
@@ -1061,7 +1120,7 @@ fn crash_before_the_answer_means_doing_it_directly() {
     });
     let r = e.pon("run a.pon --time");
     assert_eq!((r.code, &*r.out), (Some(0), "hello\n"));
-    assert!(r.err.contains("no background process: it stopped before answering"), "{}", r.err);
+    assert!(r.err.contains("no background process: it gave no answer"), "{}", r.err);
     t.join().unwrap();
 }
 
@@ -2958,6 +3017,293 @@ fn main() {
     }
 }
 
+/// A test that passed counts as long as nothing changes in any of the files that its code comes from. `mock`: then
+/// another engine runs the tests, see `Engine::for_tests`.
+#[test]
+fn passes_hang_on_all_files() {
+    for mock in ["", "#[cfg(test)] impl a::T for u8 { fn t(&self) -> i32 { 9 } }\n"] {
+        let e = Env::new();
+        fs::create_dir_all(e.path("a")).unwrap();
+        e.write("main.rs", &format!("mod a;\nmod b;\nuse a::T;\n{mock}fn main() {{ println!(\"{{}}\", 1i32.t() + b::h()); }}\n#[test] fn uses_a() {{ assert_eq!(a::f(), 7); }}\n#[test] fn uses_b() {{ assert_eq!(b::h(), 2); }}\n#[test] fn uses_t() {{ assert!(1i32.t() < 5); }}\n"));
+        let (a, c, b) = ("mod c;\nuse c::*;\npub trait T { fn t(&self) -> i32; }\nimpl T for i32 { fn t(&self) -> i32 { 1 } }\npub fn f() -> i32 { N + g() }\n", "pub const N: i32 = 3;\npub fn g() -> i32 { 4 }\n", "pub fn h() -> i32 { 2 }\n#[cfg(test)] mod tests { #[test] fn own() { assert_eq!(super::h(), 2); } }\n");
+        for (name, text) in [("a.rs", a), ("a/c.rs", c), ("b.rs", b)] { e.write(name, text) }
+        let says = |code: i32, want: &str| { let r = e.pon("test main.rs"); assert!(r.code == Some(code) && r.out.lines().last().is_some_and(|l| l.starts_with(want)), "{want}: {r:?}") };
+        says(0, "ok: 4 passed, 0 failed");
+        says(0, "ok: 0 passed, 0 failed, 4 skipped");
+        // Two files further on: a function, a constant, and what a `*` brings.
+        for (to, code, want) in [
+            (c.replace("{ 4 }", "{ 2 + 2 }"), 0, "ok: 1 passed, 0 failed, 3 skipped"), (c.replace("= 3", "= 2"), 1, "FAILED: 0 passed, 1 failed, 3 skipped"), (c.into(), 0, "ok: 1 passed, 0 failed, 3 skipped"),
+            (c.replace("pub fn g()", "pub fn k() -> i32 { 1 }\npub fn g()"), 0, "ok: 0 passed, 0 failed, 4 skipped"),
+        ] { e.write("a/c.rs", &to); says(code, want) }
+        e.write("a.rs", &a.replace("{ 1 }", "{ 6 }"));
+        says(1, "FAILED: 0 passed, 1 failed, 3 skipped");
+        e.write("a.rs", &a.replace("use c::*;", "use c::*;\nfn g() -> i32 { 5 }"));
+        says(1, "FAILED: 1 passed, 1 failed, 2 skipped");
+        e.write("a.rs", a);
+        says(0, "ok: 1 passed, 0 failed, 3 skipped");
+        e.write("b.rs", &b.replace("{ 2 }", "{ 3 }"));
+        says(1, "FAILED: 0 passed, 2 failed, 2 skipped");
+        e.write("b.rs", b);
+        says(0, "ok: 2 passed, 0 failed, 2 skipped");
+        // The same text in another file.
+        fs::remove_file(e.path("b.rs")).unwrap();
+        fs::create_dir_all(e.path("b")).unwrap();
+        e.write("b/mod.rs", b);
+        says(0, "ok: 0 passed, 0 failed, 4 skipped");
+        e.write("b/mod.rs", &b.replace("#[test]", "#[test] #[should_panic]"));
+        says(1, "FAILED: 0 passed, 1 failed, 3 skipped");
+    }
+}
+
+/// What is kept of a file with macros is what it would become now: under another name of the program, and where a file that
+/// it asks for says something else than before.
+#[test]
+fn what_macros_made_is_kept_only_as_it_would_be_made() {
+    let e = Env::new();
+    let modes = ["", "", " --release", " --release", " --no-daemon"];
+    e.write("m.rs", "mod b;\nfn main() { println!(\"{} {}\", b::b(), module_path!()); }\n");
+    e.write("b.rs", "pub fn b() -> &'static str { module_path!() }\n#[test] fn t() { assert_eq!(b(), \"other::b\"); }\n");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(e.path("m.rs"), e.path("other.rs")).unwrap();
+        for name in ["m", "other", "m", "other"] {
+            for mode in modes { let r = e.pon(&format!("run {name}.rs{mode}")); assert_eq!(r.out, format!("{name}::b {name}\n"), "{mode}: {}", r.err) }
+            for mode in ["", "", " --no-daemon"] { assert_eq!(e.pon(&format!("test {name}.rs{mode}")).code, Some((name == "m") as i32), "{name} {mode}") }
+        }
+    }
+    // Whether the function hides the macro is only known after `mod child;`, both times.
+    let child = "macro_rules! k { () => { println!(\"macro\") } }\npub(crate) use k as m;\n";
+    let more = format!("{child}pub fn m() {{}}\n");
+    let user = "mod child;\nuse child::m;\npub fn run() { m!(); }\n";
+    fs::create_dir_all(e.path("user")).unwrap();
+    fs::create_dir_all(e.path("root")).unwrap();
+    e.write("u.rs", "mod user;\nmod third;\nfn main() { user::run(); println!(\"{}\", third::N); }\n");
+    e.write("user.rs", user);
+    e.write("root/main.rs", "mod child;\nmod third;\nuse child::m;\nfn main() { m!(); println!(\"{}\", third::N); }\n");
+    let mut round = 0;
+    for text in [child, &more, child, &more, &more] {
+        round += 1;
+        for f in ["user/child.rs", "root/child.rs"] { e.write(f, text) }
+        for f in ["third.rs", "root/third.rs"] { e.write(f, &format!("pub const N: i32 = {round};\n")) }
+        for f in ["u.rs", "root/main.rs"] {
+            for mode in modes {
+                let r = e.pon(&format!("run {f}{mode}"));
+                if text == child { assert_eq!(r.out, format!("macro\n{round}\n"), "{f}{mode}: {}", r.err) } else { assert!(r.code == Some(1) && r.err.contains("something else has this name"), "{f}{mode} {round}: {r:?}") }
+            }
+        }
+    }
+    // The file that asks is another one too now.
+    e.write("user.rs", &format!("{user}// more\n"));
+    e.write("user/child.rs", child);
+    for mode in modes { assert_eq!(e.pon(&format!("run u.rs{mode}")).out, format!("macro\n{round}\n"), "{mode}") }
+}
+
+/// The first file alone may lack macros of the others: what it says then does not count.
+#[test]
+fn macros_of_other_files_come_before_an_error_in_the_first() {
+    let e = Env::new();
+    for (name, macros, call, other, says) in [
+        ("a", "macro_rules! y { () => { include_str!(\"none.txt\") } }", "y!()", "macro_rules! y { () => { \"other\" } }", Ok("other")),
+        ("b", "macro_rules! y { ($x:ident) => { 1 } }", "y!(2 + 3)", "macro_rules! y { ($x:expr) => { $x } }", Ok("5")),
+        ("c", "macro_rules! y { ($x:ident) => { 1 } }", "y!(2 + 3)", "", Err("no rule")),
+        ("d", "", "y!()", "macro_rules! y { () => { y!(1) } }", Err("no rule")),
+    ] {
+        e.write(&format!("{name}.rs"), &format!("{macros}\n#[macro_use] mod {name}x;\nfn main() {{ println!(\"{{}}\", {call}); }}\n"));
+        e.write(&format!("{name}x.rs"), &format!("{other}\n"));
+        for mode in [" --no-daemon", "", "", " --release"] {
+            let r = e.pon(&format!("run {name}.rs{mode}"));
+            match says { Ok(s) => assert_eq!(r.out, format!("{s}\n"), "{name}{mode}: {}", r.err), Err(s) => assert!(r.code == Some(1) && r.err.contains(s), "{name}{mode}: {r:?}") }
+        }
+    }
+    // A file of the tests alone that cannot be read is left to the command, which may be allowed to.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        e.write("t.rs", "#[cfg(not(debug_assertions))] fn x() {}\n#[cfg(all(test, debug_assertions))] mod tests;\nfn main() {}\n");
+        e.write("tests.rs", "#[test] fn t() {}\n");
+        assert_eq!(e.pon("test t.rs").code, Some(0));
+        fs::set_permissions(e.path("tests.rs"), fs::Permissions::from_mode(0)).unwrap();
+        if fs::read(e.path("tests.rs")).is_err() { let r = e.pon("test --time t.rs"); assert!(r.code == Some(1) && r.err.contains("cannot read") && r.err.contains("no background process"), "{r:?}") }
+    }
+    // Here only a name of the first file is not known before the other one is read.
+    e.write("m.rs", "mod c;\nmod s;\nuse s::*;\nmod inner { macro_rules! q { () => { 1 } } pub(crate) use q; pub fn g() -> i32 { q!() } }\nuse c::q;\nfn main() { println!(\"{} {} {}\", q!(), g2(), inner::g()); }\n");
+    e.write("c.rs", "macro_rules! q { () => { 5 } }\npub(crate) use q;\n");
+    e.write("s.rs", "pub fn g2() -> i32 { 2 }\n");
+    for mode in [" --no-daemon", "", " --release"] { let r = e.pon(&format!("run m.rs{mode}")); assert_eq!(r.out, "5 2 1\n", "{mode}: {}", r.err) }
+}
+
+/// What a call in a file that is not the main one takes from outside is there anew in each run, though no source
+/// file changed: also where the macro stands in one file and the call in another, and while only a third file changes.
+#[test]
+fn files_and_variables_reach_every_file() {
+    let e = Env::new();
+    fs::create_dir_all(e.path("deep")).unwrap();
+    e.write("m.rs", "#[macro_use] mod a;\nmod b;\nmod deep;\nmod third;\nfn main() { b::show(); deep::show(); println!(\"{}\", third::N); }\n");
+    e.write("a.rs", "macro_rules! text { ($f:literal) => { include_str!($f) } }\nmacro_rules! maybe { ($v:literal) => { option_env!($v) } }\n");
+    e.write("b.rs", "const T: &str = include_str!(\"t.txt\");\npub fn show() { println!(\"{T} {:?} {} {:?}\", include_bytes!(\"t.txt\"), env!(\"PON_A\"), option_env!(\"PON_B\")); }\n#[test] fn t() { assert_eq!((T, option_env!(\"PON_B\")), (\"one\", Some(\"b\"))); }\n");
+    // The folder of a file that is taken in is that of the call, not that of the macro.
+    e.write("deep/mod.rs", "pub fn show() { println!(\"{} {:?}\", text!(\"t.txt\"), maybe!(\"PON_B\")); }\n#[test] fn t() { assert_eq!((text!(\"t.txt\"), maybe!(\"PON_B\")), (\"far\", Some(\"b\"))); }\n");
+    let with = |mut c: Command, a: Option<&str>, b: Option<&str>| {
+        for (name, value) in [("PON_A", a), ("PON_B", b)] { match value { Some(v) => c.env(name, v), None => c.env_remove(name) }; }
+        finish(c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
+    };
+    // t.txt, deep/t.txt, PON_A and PON_B; nothing where there is no such file or variable.
+    let steps = [
+        (Some("one"), Some("far"), Some("x"), Some("b")),
+        (Some("two"), Some("far"), Some("x"), Some("b")), (None, Some("far"), Some("x"), Some("b")), (Some("one"), Some("far"), Some("x"), Some("b")),
+        (Some("one"), Some("away"), Some("x"), Some("b")), (Some("one"), None, Some("x"), Some("b")), (Some("one"), Some("far"), Some("x"), Some("b")),
+        (Some("one"), Some("far"), Some("y"), Some("b")), (Some("one"), Some("far"), None, Some("b")), (Some("one"), Some("far"), Some("x"), Some("b")),
+        (Some("one"), Some("far"), Some("x"), None), (Some("one"), Some("far"), Some("x"), Some("")), (Some("one"), Some("far"), Some("x"), Some("b")),
+    ];
+    let mut round = 0;
+    for (near, far, a, b) in steps {
+        for (file, text) in [("t.txt", near), ("deep/t.txt", far)] { match text { Some(t) => e.write(file, t), None => { let _ = fs::remove_file(e.path(file)); } } }
+        // The second time only a third file is another one, so what is kept of those with the calls is asked for.
+        for _ in 0..2 {
+            round += 1;
+            e.write("third.rs", &format!("pub const N: i32 = {round};\n"));
+            let mut c = Command::new("rustc");
+            c.current_dir(e.path("")).args(["--edition=2024", "-Awarnings", "m.rs", "-o", "reference"]);
+            let made = with(c, a, b).code == Some(0);
+            assert_eq!(made, near.is_some() && far.is_some() && a.is_some());
+            let want = made.then(|| with(Command::new(e.path("reference")), None, None).out);
+            // Twice each, as nothing at all changed in between then.
+            for mode in ["", "", " --release", " --release", " --no-daemon"] {
+                let r = with(e.cmd(&format!("run m.rs{mode}")), a, b);
+                match &want {
+                    Some(w) => assert_eq!((r.code, &r.out), (Some(0), w), "{mode} {round}: {}", r.err),
+                    None => assert!(r.code == Some(1) && r.out.is_empty() && r.err.starts_with("error"), "{mode} {round}: {r:?}"),
+                }
+            }
+            let good = made && near == Some("one") && far == Some("far") && b == Some("b");
+            for mode in ["", "", " --no-daemon"] { assert_eq!(with(e.cmd(&format!("test m.rs{mode}")), a, b).code, Some(!good as i32), "{mode} {round}"); }
+        }
+    }
+    // Nothing runs before the variables are there, also if a program can be made without them.
+    e.write("o.rs", "#[macro_use] mod a;\nmod p;\nfn main() { p::run() }\n");
+    e.write("p.rs", "pub fn run() { println!(\"{:?}\", maybe!(\"PON_A\")); let n = std::fs::read(\"ran\").map_or(0, |r| r.len()); std::fs::write(\"ran\", vec![b'x'; n + 1]).unwrap(); }\n#[test] fn t() { run(); assert_eq!(maybe!(\"PON_A\"), Some(\"b\")); }\n");
+    let mut runs = 0;
+    for mode in ["", " --release", "", " --no-daemon"] {
+        for a in [Some("a"), Some("b"), Some("b"), None, Some("a")] {
+            let r = with(e.cmd(&format!("run o.rs{mode}")), a, None);
+            runs += 1;
+            assert_eq!((r.out, r.code), (format!("{a:?}\n"), Some(0)), "{mode} {}", r.err);
+            assert_eq!(fs::read(e.path("ran")).unwrap().len(), runs, "{mode} {a:?}");
+        }
+    }
+    for (a, code) in [("b", 0), ("c", 1), ("b", 0)] { assert_eq!(with(e.cmd("test o.rs"), Some(a), None).code, Some(code)); }
+    assert_eq!(fs::read(e.path("ran")).unwrap().len(), runs + 3);
+}
+
+/// Programs with macros in several files: what they print, where they panic and which tests fail is as with rustc. Those that begin
+/// with `stricter` are refused only here, and with `unsupported`.
+fn macros_in_files(part: usize) {
+    let e = Env::new();
+    let text = include_str!("macros_in_files.txt");
+    let places = |r: &Res| r.err.lines().filter_map(|l| l.split_once("panicked at ")).map(|l| l.1.to_string()).collect::<Vec<_>>();
+    let failed = |t: &str, end: &str| { let mut v: Vec<_> = t.lines().filter_map(|l| if end.is_empty() { l.strip_prefix("FAILED ")?.split_once(" at ").map(|l| l.0) } else { l.strip_prefix("test ")?.strip_suffix(end) }).map(str::to_string).collect(); v.sort(); v };
+    for (n, program) in text.split("//### ").skip(1).enumerate().filter(|p| p.0 % 2 == part) {
+        let mut parts = program.split("//## ");
+        let title = parts.next().unwrap().trim();
+        for p in parts {
+            let (name, text) = p.split_once('\n').unwrap();
+            let to = format!("p{n}/{name}");
+            fs::create_dir_all(e.path(&to).parent().unwrap()).unwrap();
+            e.write(&to, text);
+        }
+        let main = format!("p{n}/main.rs");
+        let rust = |args: &[&str], run: &[&str]| {
+            let mut c = Command::new("rustc");
+            c.current_dir(e.path("")).args(["--edition=2024", "-Awarnings", &main, "-o", "reference"]).args(args);
+            let made = finish(c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+            (made.code == Some(0)).then(|| finish(Command::new(e.path("reference")).args(run).current_dir(e.path("")).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()))
+        };
+        for release in [false, true] {
+            let want = rust(if release { &["-O"] } else { &[] }, &[]);
+            for mode in ["", " --no-daemon"] {
+                let r = e.pon(&format!("run {main}{mode}{}", if release { " --release" } else { "" }));
+                match &want {
+                    _ if title.starts_with("stricter") => assert!(want.is_some() && r.code == Some(1) && r.err.starts_with("error[unsupported]"), "{title}: {r:?}"),
+                    Some(w) => assert_eq!((r.code, &r.out, places(&r)), (w.code, &w.out, places(w)), "{title}{mode} {release}: {}", r.err),
+                    None => assert!(r.code == Some(1) && r.out.is_empty() && r.err.starts_with("error["), "{title}: {r:?}"),
+                }
+            }
+        }
+        if program.contains("#[test]") && let Some(want) = rust(&["--test"], &[]) {
+            for mode in ["", " --no-daemon"] {
+                let r = e.pon(&format!("test {main}{mode}"));
+                assert_eq!((r.code != Some(0), failed(&r.out, "")), (want.code != Some(0), failed(&want.out, " ... FAILED")), "{title}: {r:?}");
+            }
+        }
+    }
+}
+#[test]
+fn macros_in_files_1() { macros_in_files(0) }
+#[test]
+fn macros_in_files_2() { macros_in_files(1) }
+
+/// A program of several files, with and without the background process, while files come, change and go.
+#[test]
+fn several_files() {
+    let e = Env::new();
+    fs::create_dir_all(e.path("src/shapes")).unwrap();
+    let both = |args: &str| {
+        let (warm, cold) = (e.pon(args), e.pon(&format!("{args} --no-daemon")));
+        // `test` may leave out what passed before.
+        if !args.starts_with("test") { assert_eq!(warm, cold, "{args}") } else { assert_eq!((warm.code, warm.out.contains("FAILED t")), (cold.code, cold.out.contains("FAILED t"))) }
+        cold
+    };
+    e.write("src/main.rs", "mod shapes;\nmod far { pub mod off; }\nuse shapes::area;\nfn main() {\n    println!(\"{} {}\", area(3), far::off::f(1));\n}\n#[test]\nfn t() { assert_eq!(area(2), 4); }\n");
+    e.write("src/shapes.rs", "pub mod round;\n\npub fn area(n: usize) -> i32 { round::sure(n) }\n");
+    let gone = both("run src/main.rs");
+    assert!(gone.code == Some(1) && gone.err.contains("error[missing-file]") && gone.err.contains(" --> src/main.rs:2:19") && gone.err.contains(" --> src/shapes.rs:1:9")
+        && gone.err.contains("`src/shapes/round.rs` or `src/shapes/round/mod.rs`") && gone.err.contains("2 errors in 2 files"), "{gone:?}");
+    e.write("src/shapes/round.rs", "// one\npub fn sure(n: usize) -> i32 {\n    let v = [0, 1, 4, 9];\n    v.get(n).copied().unwrap()\n}\n");
+    fs::create_dir_all(e.path("src/far")).unwrap();
+    e.write("src/far/off.rs", "pub fn f(x: i32) -> i32 { x }\n");
+    assert_eq!(both("run src/main.rs").out, "9 1\n");
+    assert_eq!(both("test src/main.rs").code, Some(0));
+    // A panic names the file of the function, and that of the caller.
+    e.write("src/shapes.rs", "pub mod round;\n\npub fn area(n: usize) -> i32 { round::sure(n + 2) }\n");
+    let r = both("run src/main.rs");
+    assert!(r.code == Some(101) && r.err.contains("src/shapes/round.rs:4:23"), "{r:?}");
+    let r = both("run src/main.rs --release");
+    assert!(r.code == Some(101) && r.err.contains("src/shapes/round.rs:4:23"), "{r:?}");
+    // 2 + 2 is outside of the table, so the test fails now.
+    assert_eq!(both("test src/main.rs").code, Some(1));
+    // `index` reports the place of its caller, here in another file, as in Rust.
+    e.write("src/shapes/round.rs", "pub struct U(pub Vec<i32>);\nimpl std::ops::Index<usize> for U {\n    type Output = i32;\n    fn index(&self, n: usize) -> &i32 { self.0.get(n).unwrap() }\n}\n");
+    e.write("src/shapes.rs", "pub mod round;\n\npub fn area(n: usize) -> i32 { let u = round::U(vec![0, 1]); u[n + 2] }\n");
+    for args in ["run src/main.rs", "run src/main.rs --release"] {
+        let r = both(args);
+        assert!(r.code == Some(101) && r.err.contains("src/shapes.rs:3:63") && !r.err.contains("round.rs"), "{r:?}");
+    }
+    e.write("src/shapes.rs", "pub mod round;\n\npub fn area(n: usize) -> i32 { round::sure(n + 2) }\n");
+    // The other form, then both, then with an error in it.
+    fs::create_dir_all(e.path("src/shapes/round")).unwrap();
+    e.write("src/shapes/round/mod.rs", "pub fn sure(n: usize) -> i32 { n as i32 }\n");
+    assert!(both("run src/main.rs").err.contains("error[ambiguous-file]"));
+    fs::remove_file(e.path("src/shapes/round.rs")).unwrap();
+    assert_eq!(both("run src/main.rs").out, "5 1\n");
+    e.write("src/shapes/round/mod.rs", "\u{feff}#!/usr/bin/pon\npub fn sure(n: usize) -> i32 { n }\n");
+    let r = both("check src/main.rs --json");
+    assert!(r.out.contains("\"file\":\"src/shapes/round/mod.rs\"") && r.out.contains("\"line\":2,\"column\":32"), "{r:?}");
+    e.write("src/shapes/round/mod.rs", "pub fn sure(n: usize) -> i32 { n as i32 }\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn ten() { assert_eq!(super::sure(9), 10); }\n}\n");
+    let r = both("test src/main.rs --json");
+    assert!(r.code == Some(1) && r.out.contains("\"name\":\"shapes::round::tests::ten\",\"status\":\"failed\"") && r.out.contains("\"file\":\"src/shapes/round/mod.rs\",\"line\":5"), "{r:?}");
+    // From another folder the names are others, and the program is the same.
+    let mut c = e.cmd("run main.rs");
+    let r = finish(c.current_dir(e.path("src")).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    assert_eq!((r.code, &*r.out), (Some(0), "5 1\n"));
+    e.write("src/far/off.rs", "pub fn f(x: i32) -> i32 { x / (x - 1) }\n");
+    assert!(both("run src/main.rs").err.contains("src/far/off.rs:1:27"));
+    // Not text, not a file, and not for us.
+    fs::write(e.path("src/far/off.rs"), b"pub fn f\xff").unwrap();
+    assert!(both("run src/main.rs").err.contains("`src/far/off.rs` is not valid UTF-8 at byte 8"));
+    fs::remove_file(e.path("src/far/off.rs")).unwrap();
+    fs::create_dir_all(e.path("src/far/off.rs")).unwrap();
+    assert!(both("run src/main.rs").err.contains("cannot read src/far/off.rs"));
+}
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_review_fixes_lx01_to_lx05_and_relro() {

@@ -339,7 +339,7 @@ impl<'s> Types<'s> {
             let parts = (0..words as u32).map(|i| Part { ty: USIZE, off: 8 * i, scalar: i }).collect();
             return Some(Shape { ways: vec![(0, words as u32)], parts, niche: Some(ADDRESS), ..Shape::empty(Layout { size: 8 * words, align: 8, scalars: words }) });
         }
-        let c = !is_std(s.sym) && matches!(self.sigs.signature(s.sym), Some(crate::Sig::Struct(d)) if d.laid & crate::item::C != 0);
+        let c = !is_std(s.sym) && matches!(self.sigs.signature(s.sym), Some(crate::Sig::Struct(d)) if d.repr & crate::item::C != 0);
         let mut said = Said { choice: variants.is_some(), marked: s.marked(), fixed: c || is_std(s.sym) || s.closure.is_some(), c, ..Said::default() };
         let (whole, list): (_, Vec<&[Tv]>) = ([types], match variants {
             None => vec![],
