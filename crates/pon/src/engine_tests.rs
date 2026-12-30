@@ -68,7 +68,7 @@ impl Stages for &Fake {
         if !diags.is_empty() { return Err(diags); }
         let insts: Vec<_> = callees.iter().map(|&callee| pon_ir::Inst::Call { caller: Default::default(), callee, args: vec![].into(), ret: Ty::Unit }).collect();
         let blocks = vec![pon_ir::Block { start: 0, end: insts.len() as u32, term: pon_ir::Term::Return(None), loop_depth: 0 }];
-        let ir = IrFn { sym: SymId(0), locals: vec![], param_count: 0, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], strs, tables: vec![] };
+        let ir = IrFn { sym: SymId(0), locals: vec![], param_count: 0, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], mixes: 0, strs, tables: vec![] };
         Ok(Lowered { ir, callees, uses: vec![] })
     }
     /// The "code" is everything the result may depend on.

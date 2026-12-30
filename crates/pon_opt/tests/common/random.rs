@@ -280,7 +280,8 @@ impl Gen<'_> {
             1 | 2 => {
                 let from = match ty { Ty::Bool => ty, Ty::F64 if self.r.one_in(4) => ty, Ty::F64 => self.r.pick(&INTS), _ => self.any() };
                 let a = self.expr(from, d);
-                self.push(Inst::Cast { from, to: ty, a })
+                // From Usize to Usize it would say that the number is less than 2^63.
+                if (from, ty) == (Ty::Usize, Ty::Usize) { a } else { self.push(Inst::Cast { from, to: ty, a }) }
             }
             _ if ty == Ty::F64 => self.decimal(d),
             3 => { let a = self.expr(ty, d); self.push(Inst::Not { ty, a }) }
@@ -1616,7 +1617,7 @@ pub fn program(seed: u64) -> Program {
         }
         let bare = bare && outs.is_empty();
         let mut g = Gen {
-            f: IrFn { sym: SymId(sym as u32), param_count: locals.len() as u32, locals, ret: s.ret, insts: vec![], blocks: vec![], slots: vec![], promises, strs: vec![], tables: vec![] },
+            f: IrFn { sym: SymId(sym as u32), param_count: locals.len() as u32, locals, ret: s.ret, insts: vec![], blocks: vec![], slots: vec![], promises, mixes: 0, strs: vec![], tables: vec![] },
             vectors, root, frozen_roots, given,
             sigs: if recursive { &sigs } else { &sigs[..sym] }, shapes: &shapes, objs, slices, spare: vec![], outs,
             dense, types, r: &mut r, blocks: vec![], layout: vec![], at: 0, values: 0, line: 0, depth: 0,

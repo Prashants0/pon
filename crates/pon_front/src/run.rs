@@ -72,16 +72,28 @@ pub struct Machine<'s> {
     frames: Vec<u8>,
     fixed: Vec<u8>,
     turns: u32,
+    /// Is this as in a debug build, and did it matter?
+    checks: bool, asked: std::cell::Cell<bool>,
     /// What the value depends on.
     pub uses: Vec<SymId>,
 }
 
 impl<'s> Machine<'s> {
-    pub fn new(sigs: &'s Sigs) -> Self { Machine { sigs, code: HashMap::new(), placed: HashMap::new(), frames: vec![], fixed: vec![], turns: 0, uses: vec![] } }
+    pub fn new(sigs: &'s Sigs) -> Self { Machine { sigs, code: HashMap::new(), placed: HashMap::new(), frames: vec![], fixed: vec![], turns: 0, checks: true, asked: false.into(), uses: vec![] } }
 
     /// The value, of type `t`, that the function `of` without parameters gives.
     pub fn value_of(&mut self, of: SymId, tt: &Types, t: Tv) -> Run<Arc<Tree>> { let f = self.function(of)?; self.value(f, tt, t) }
     pub fn value(&mut self, f: Rc<IrFn>, tt: &Types, t: Tv) -> Run<Arc<Tree>> {
+        self.asked.set(false);
+        let v = self.once(f.clone(), tt, t)?;
+        if !self.asked.get() { return Ok(v) }
+        (self.checks, self.turns) = (false, 0);
+        let other = self.once(f, tt, t);
+        self.checks = true;
+        if other.as_ref() != Ok(&v) { return cannot("its value is not the same in `--release`") }
+        Ok(v)
+    }
+    fn once(&mut self, f: Rc<IrFn>, tt: &Types, t: Tv) -> Run<Arc<Tree>> {
         let vars = Vars::default();
         let layout = tt.layout(&vars, t);
         let to = self.room(layout.size, 16)?;
@@ -202,7 +214,7 @@ impl<'s> Machine<'s> {
         if tt.is_object(t) || tt.owns(vars, t) { return odd() }
         let Some(d) = tt.get(t) else {
             let Some(s) = tt.as_struct(t).filter(|s| s.closure.is_none()) else { return odd() };
-            return self.parts(tt, vars, &*tt.shape_of(vars, s), at);
+            return self.parts(tt, vars, &tt.shape_of(vars, s), s.variants.is_some(), at);
         };
         match d.kind {
             Kind::Ref => {
@@ -218,12 +230,12 @@ impl<'s> Machine<'s> {
                 Ok(Tree::Link(value).into())
             }
             Kind::Array => list(vars.settle(d.elem), at, d.len).map(Arc::new),
-            Kind::Tuple | Kind::Option | Kind::Result => match tt.arrange(vars, d) { Some(s) => self.parts(tt, vars, &s, at), None => odd() },
+            Kind::Tuple | Kind::Option | Kind::Result => match tt.compound_shape(vars, t, d) { Some(s) => self.parts(tt, vars, &s, d.kind != Kind::Tuple, at), None => odd() },
             _ => odd(),
         }
     }
-    fn parts(&self, tt: &Types, vars: &Vars, s: &Shape, at: u64) -> Run<Arc<Tree>> {
-        let way = if s.tag == Ty::Unit { NONE } else { self.load(at, s.tag)? as u32 };
+    fn parts(&self, tt: &Types, vars: &Vars, s: &Shape, choice: bool, at: u64) -> Run<Arc<Tree>> {
+        let way = if !choice { NONE } else { s.way(if s.tag == Ty::Unit { 0 } else { self.load(at + s.tag_at.0 as u64, s.tag)? }) };
         let Some((first, count)) = s.ways.get(if way == NONE { 0 } else { way as usize }) else { return cannot("its value is none of its type") };
         let parts = s.parts[*first as usize..][..*count as usize].iter().map(|p| self.read(tt, vars, p.ty, at + p.off as u64));
         Ok(Tree::Parts(way, parts.collect::<Run<Vec<_>>>()?).into())
@@ -317,7 +329,7 @@ impl<'s> Machine<'s> {
         let float = |a: &Value| f64::from_bits(v(a));
         Ok(match inst {
             Inst::Const { bits, .. } => *bits,
-            Inst::Checked => 1,
+            Inst::Checked => { self.asked.set(true); self.checks as u64 }
             Inst::Get(l) => now.locals[l.0 as usize],
             Inst::Bin { op, ty, a, b, trap, .. } => binary(*op, *ty, v(a), v(b), *trap)?,
             Inst::Cmp { op, ty, a, b } => compare(*op, *ty, v(a), v(b)) as u64,
@@ -329,6 +341,7 @@ impl<'s> Machine<'s> {
                 if *trap && r != 0 && r == v(a) { return Err(Stop::Overflow("attempt to negate with overflow".into())) }
                 r
             }
+            Inst::Cast { from: Ty::Usize, to: Ty::Usize, a } => { debug_assert!(v(a) >> 63 == 0, "neither an address nor a length"); v(a) }
             Inst::Cast { from, to, a } => convert(*from, *to, v(a)),
             Inst::Float { op, ty: Ty::F32, a } => {
                 let x = f32::from_bits(v(a) as u32);

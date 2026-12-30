@@ -536,7 +536,7 @@ fn both_tiers_together() {
             Inst::Cast { from: Ty::I32, to: Ty::U32, a: pon_ir::Value(3) },
         ],
         blocks: vec![pon_ir::Block { start: 0, end: 5, term: pon_ir::Term::Return(Some(pon_ir::Value(4))), loop_depth: 0 }],
-        slots: vec![], promises: vec![], strs: vec![], tables: vec![],
+        slots: vec![], promises: vec![], mixes: 0, strs: vec![], tables: vec![],
     };
     // Tier 2: two(x, y) = three(x - y) ^ x, all i32
     let (mut b, p) = Builder::new(1, &[Ty::I32, Ty::I32], Ty::I32);
@@ -553,7 +553,7 @@ fn both_tiers_together() {
             Inst::Bin { op: Mul, ty: Ty::I32, a: pon_ir::Value(1), b: pon_ir::Value(2), trap: false, pos: Pos::default() },
         ],
         blocks: vec![pon_ir::Block { start: 0, end: 4, term: pon_ir::Term::Return(Some(pon_ir::Value(3))), loop_depth: 0 }],
-        slots: vec![], promises: vec![], strs: vec![], tables: vec![],
+        slots: vec![], promises: vec![], mixes: 0, strs: vec![], tables: vec![],
     };
     let image = Image::new(&[(SymId(0), pon_codegen::compile_fn(&one)), (SymId(1), common::compile(&b.f)), (SymId(2), pon_codegen::compile_fn(&three))], false);
     let mut r = Rng(5);

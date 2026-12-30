@@ -916,3 +916,70 @@ fn atomic_and_shared_load_stay_in_loop() {
     }
     assert!(pon_ssa::verify::verify(&f).is_err());
 }
+
+/// Two variants have an address and a number at one place: with `mixes`, a load depends on the last store of either.
+#[test]
+fn mixed_places_keep_their_order() {
+    for ty in [Ty::U64, Ty::I64, Ty::F64] {
+        let mut f = Fun::new(0, &[ty, Ty::Usize], Ty::U64);
+        f.f.mixes = 1 << ty as u32;
+        let s = f.slot(8, 8);
+        let (at, x, n) = (f.i(Inst::SlotAddr(s)), f.i(Inst::Get(Local(0))), f.i(Inst::Get(Local(1))));
+        f.i(Inst::Store { ty: Ty::Usize, addr: at, off: 0, a: n });
+        f.i(Inst::Store { ty, addr: at, off: 0, a: x });
+        let v = f.i(Inst::Load { ty: Ty::Usize, addr: at, off: 0 });
+        let v = f.i(Inst::Cast { from: Ty::Usize, to: Ty::U64, a: v });
+        let f = f.ret(Some(v));
+        check(&[f]);
+    }
+}
+
+/// Two slots of an enum whose variants have a length and smaller numbers at one place, copied to and fro: random ones.
+/// Whatever is written is found, and nothing stays in memory.
+#[test]
+fn lengths_and_numbers_in_one_cell() {
+    const TYPES: [Ty; 7] = [Ty::U8, Ty::U16, Ty::I32, Ty::U32, Ty::I64, Ty::U64, Ty::Usize];
+    let mut r = Rng(12);
+    for seed in 0..300 {
+        let mut f = Fun::new(0, &[Ty::Usize, Ty::U64], Ty::U64);
+        f.f.mixes = !(1 << Ty::Usize as u32);
+        let (slots, i, sum) = ([f.slot(16, 8), f.slot(16, 8)], f.local(Ty::Usize), f.local(Ty::U64));
+        // Every number begins where the word does, or some are the upper half of it.
+        let halves = seed % 2 == 1;
+        for s in slots { for k in 0..2 { let (at, v) = (f.at(s), f.u(r.next() >> 1)); f.store(Ty::Usize, at, k * 8, v) } }
+        let mut some = |f: &mut Fun, most: usize| for _ in 0..1 + r.below(most) {
+            let (ty, s) = (r.pick(&TYPES), r.below(2));
+            let (at, off) = (f.at(slots[s]), r.below(2) as i32 * 8);
+            let off = off + if halves && ty.size() == 4 && r.one_in(2) { 4 } else { 0 };
+            match r.below(3) {
+                0 => { let from = f.at(slots[1 - s]); f.copy(at, from, 16) }
+                1 => {
+                    let v = if r.one_in(3) { f.c(Ty::U64, r.next()) } else { let l = r.pick(&[Local(1), sum]); f.get(l) };
+                    let v = if ty == Ty::U64 { v } else { f.i(Inst::Cast { from: Ty::U64, to: ty, a: v }) };
+                    f.store(ty, at, off, v);
+                }
+                _ => {
+                    let v = f.load(ty, at, off);
+                    let v = if ty == Ty::U64 { v } else { f.i(Inst::Cast { from: ty, to: Ty::U64, a: v }) };
+                    let (old, k, pos) = (f.get(sum), f.c(Ty::U64, 31), f.pos());
+                    let old = f.i(Inst::Bin { op: BinOp::Mul, ty: Ty::U64, a: old, b: k, trap: false, pos });
+                    let v = f.bin(BinOp::Xor, Ty::U64, old, v);
+                    f.set(sum, v);
+                }
+            }
+        };
+        some(&mut f, 8);
+        f.jump(0, 1);
+        f.head(i, |f| f.u(3), 2, 3);
+        some(&mut f, 8);
+        f.next(i, 1);
+        some(&mut f, 8);
+        let v = f.get(sum);
+        let f = f.ret(Some(v));
+        let args: Vec<Vec<u64>> = (0..4).map(|n| vec![n, r.next()]).collect();
+        for passes in [u32::MAX, 0, pass::PROMOTE, !pass::PROMOTE, pass::SIMPLIFY | pass::MEMORY] {
+            if let Err(e) = compare(&[f.clone()], f.sym, &args, Options { overflow_checks: false, passes }, 20_000) { panic!("seed {seed} passes {passes:#x}: {e}") }
+        }
+        assert_eq!(count(&best(&[f], false), false, memory), 0, "seed {seed}");
+    }
+}

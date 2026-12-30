@@ -64,6 +64,9 @@ pub(super) struct Loans {
     outer: Vec<Outer>,
     /// The regions of what the result hides, which are for the caller too.
     pub hidden: Vec<u32>,
+    /// Regions in the type of something hidden whose bound says that it lasts for longer: whoever uses it, or asks how long it
+    /// lasts, asks nothing of them. In all else they are like others.
+    quiet: std::collections::HashSet<u32>,
     /// The regions of lifetimes that can be any, and where they are needed.
     pub any: Vec<(u32, (u32, u32))>,
 }
@@ -132,6 +135,8 @@ impl Loans {
         }
         all
     }
+    pub fn hush(&mut self, r: u32) { if r != ALWAYS && r < NOBODY { self.quiet.insert(r); } }
+    pub fn is_quiet(&self, r: u32) -> bool { !self.quiet.is_empty() && self.quiet.contains(&r) }
     pub fn owned_by(&mut self, r: u32, owner: u32) { self.owner[r as usize] = owner }
     pub fn flow(&mut self, from: u32, to: u32, at: (u32, u32)) { if from != to && from != NOBODY && to != NOBODY { self.edges.push((from, to, at)) } }
     /// How much has been asked for so far.
@@ -573,6 +578,8 @@ impl Flow<'_, '_, '_> {
                 (None, _) if constant => ("unsupported", borrow, "in a constant, `&` of a temporary value is only supported where the reference is itself a part of the value".into()),
                 (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && (n.start, n.end) == borrow && (n.op & PASS_MUT == 0 || self.is_empty(n.a)) && self.lasts_anyway(whole_of(self.p, n.a), 1)) =>
                     ("unsupported", borrow, "Rust keeps this value for ever, but Pon only does so where no statement or branch is in it; write the `&` right before the value, as in `{ f(); &2 }` instead of `&{ f(); 2 }`".into()),
+                (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && n.op & PASS_MUT == 0 && (n.start, n.end) == borrow && self.c.inner.iter().any(|i| i.node == n.a && i.keeps.is_empty())) =>
+                    ("unsupported", borrow, "Rust keeps a closure that uses no variables from around it for ever, but Pon does not; put it into a variable first, with `let`, or write a function".into()),
                 (Some(p), Some(g)) if returned => ("returns-local-reference", g, format!("this returns a reference to `{p}`, which is gone when the function ends; return the value itself")),
                 (None, Some(g)) if returned => ("returns-local-reference", g, "this returns a reference to a temporary value, which is gone when the function ends; return the value itself".into()),
                 (Some(p), _) if next.is_none() && reached.contains(&ALWAYS) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but a `'static` reference to it is needed here, which lasts for ever, as a literal does")),
@@ -585,6 +592,7 @@ impl Flow<'_, '_, '_> {
             self.diags.push(diag(code, at.0, at.1, m));
             return;
         }
+        if self.c.coarse.iter().any(|c| *c == borrow || *c == at) { return self.diags.push(diag("unsupported", at.0, at.1, format!("{}; put the part that it uses into a variable before it", super::MORE))) }
         let name = self.text(at);
         let since = if by_loop { String::new() } else { format!(" on line {}", self.line(borrow.0)) };
         let (code, m) = if how == How::Write {
