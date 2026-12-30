@@ -988,8 +988,8 @@ impl<'s> Types<'s> {
         match self.sigs.name(s.sym) {
             "FlatMap" | "Flatten" if self.is_loud(vars, t) => true,
             "Rev" => self.tells(vars, s.args[0], !back),
-            // `fold` knows how many there are and does not ask the first one for an item that the second one has none for.
-            "Zip" if !back && self.makes(vars, s.args[0]) && self.iterator_kind(t) & 2 == 0 && self.is_counted(vars, t) => true,
+            // `fold` knows how many there are and does not ask the first one for an item that the second one has none for, or the second one for one more.
+            "Zip" if !back && (self.makes(vars, s.args[0]) || self.lends(vars, s.args[0]) || self.passes_over(vars, s.args[1])) && self.iterator_kind(t) & 2 == 0 && self.is_counted(vars, t) => true,
             // Forwards `take` counts what it got or how often it asked, which is not the same if one goes on after its end.
             "Take" if !back && self.resumes(vars, s.args[0]) => true,
             // Backwards they ask for the length, and `take` lets go of the rest.
@@ -1003,6 +1003,16 @@ impl<'s> Types<'s> {
         let t = vars.settle(t);
         if let Some(d) = self.get(t).filter(|d| d.kind == Kind::RefMut) { return self.makes(vars, d.elem) }
         self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| matches!(self.sigs.name(s.sym), "Map" | "Cloned" | "RepeatWith" | "OnceWith" | "RepeatN" | "Repeat" | "FlatMap" | "Flatten") || s.args.iter().any(|a| self.makes(vars, *a)))
+    }
+    /// Does it take from an iterator behind `&mut`, of which the program still sees how far it is?
+    fn lends(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        self.get(t).is_some_and(|d| d.kind == Kind::RefMut) || self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| s.args.iter().any(|a| self.lends(vars, *a)))
+    }
+    /// Can such code run for items that are left out, when it is asked for one that it does not have?
+    fn passes_over(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| matches!(self.sigs.name(s.sym), "Skip" | "StepBy") && self.makes(vars, t) || s.args.iter().any(|a| self.passes_over(vars, *a)))
     }
     fn in_place(&self, vars: &Vars, t: Tv, item: Tv) -> u64 {
         let (mut from, mut counted) = (vars.settle(t), true);
@@ -1068,7 +1078,8 @@ impl<'s> Types<'s> {
         };
         let of = |i: usize| self.iterator_kind(s.args[i]);
         match self.sigs.name(s.sym) {
-            "Iter" | "IterMut" | "Windows" | "Chunks" | "ChunksMut" | "RChunks" | "Bytes" | "DequeIter" | "DequeIterMut" => 3,
+            "Iter" | "IterMut" | "Windows" | "ArrayWindows" | "Chunks" | "ChunksMut" | "ChunksExact" | "ChunksExactMut" | "RChunks" | "RChunksMut" | "RChunksExact" | "RChunksExactMut"
+            | "Bytes" | "DequeIter" | "DequeIterMut" | "ToUppercase" | "ToLowercase" => 3,
             "Range" => if matches!(s.args[0], CHAR | I128 | U128) { 1 } else { 3 },
             "Map" | "Cloned" => of(0) | 4,
             "Copied" | "Enumerate" | "Fuse" => of(0),
@@ -1078,10 +1089,10 @@ impl<'s> Types<'s> {
             "Chain" => of(0) & of(1) & 1,
             "Rev" | "Take" | "Peekable" => of(0) & 1,
             "FlatMap" if self.width_of(s.args[1]) < u64::MAX - 1 => of(0) & 1,
+            "Flatten" if let Some(i) = self.as_struct(s.args[0]) && matches!(self.sigs.name(i.sym), "Iter" | "IterMut" | "IntoIter" | "ArrayIter") && self.width_of(i.args[0]) < u64::MAX - 1 => 1,
             "RangeInclusive" | "RangeFrom" | "Once" | "OptionIter" | "OptionIterMut" | "OptionIntoIter" | "ResultIter" | "ResultIterMut" | "ResultIntoIter" | "OnceWith" | "RepeatN" | "Repeat" | "RepeatWith" | "Empty" | "IntoIter" | "ArrayIter" | "Drain"
-            | "HeapIter" | "HeapIntoIter" | "HeapDrain"
-            | "DequeIntoIter" | "BTreeIter" | "BTreeIterMut" | "BTreeIntoIter" | "BTreeKeys" | "BTreeValues" | "BTreeValuesMut" | "BTreeSetIter"
-            | "BTreeSetIntoIter" => 1,
+            | "BoxedArrayIter" | "DequeIntoIter" | "BTreeIter" | "BTreeIterMut" | "BTreeIntoIter" | "BTreeKeys" | "BTreeValues" | "BTreeValuesMut" | "BTreeSetIter"
+            | "BTreeSetIntoIter" | "BTreeIntoKeys" | "BTreeIntoValues" | "LinkedIter" | "LinkedIterMut" | "LinkedIntoIter" => 1,
             _ => 0,
         }
     }
@@ -1169,7 +1180,7 @@ impl<'s> Types<'s> {
                 _ => self.owns(vars, t),
             };
         }
-        if let Some(s) = self.as_struct(t) && (s.object || is_std(s.sym) && matches!(self.sigs.name(s.sym), "ArrayIter" | "Args" | "ArgsOs")) { return true }
+        if let Some(s) = self.as_struct(t) && (s.object || is_std(s.sym) && matches!(self.sigs.name(s.sym), "ArrayIter" | "BoxedArrayIter" | "Args" | "ArgsOs")) { return true }
         self.owns(vars, t)
     }
 
@@ -2336,12 +2347,13 @@ impl<'s> Types<'s> {
         self.in_vec -= 1;
         known.unwrap_or(t)
     }
+    /// Does it name a variable, also one that stands for something or is gone already? So nobody may look it up.
     pub fn mentions_var(&self, t: Tv) -> bool {
         if is_var(t) { return true }
         if t < STRUCT { return false }
         let all = |parts: &[Tv]| self.is_many(parts) || parts.iter().any(|p| self.mentions_var(*p));
         if let Some(s) = self.as_struct(t) { return all(&s.args) }
-        self.get(t).is_some_and(|d| t < STR && if d.kind.is_compound() { all(self.parts_of(d)) } else { self.mentions_var(d.elem) })
+        t < STR && self.defs.get((t - DEF) as usize).is_some_and(|d| if d.kind.is_compound() { all(self.parts_of(*d)) } else { d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) || self.mentions_var(d.elem) })
     }
 
     /// Look at a struct's declaration, for the first time.
@@ -2895,7 +2907,7 @@ impl Types<'_> {
                     "Discriminant" => continue,
                     // Library storage often uses integers in place of Rust's
                     // pointers. Only audited types may inherit from their fields.
-                    "Alignment" | "Ancestors" | "ArrayIter" | "AtomicBool" | "AtomicI16" | "AtomicI32" | "AtomicI64" | "AtomicI8" |
+                    "Alignment" | "Ancestors" | "ArrayIter" | "BoxedArrayIter" | "AtomicBool" | "AtomicI16" | "AtomicI32" | "AtomicI64" | "AtomicI8" |
                     "AtomicIsize" | "AtomicOrdering" | "AtomicU16" | "AtomicU32" | "AtomicU64" | "AtomicU8" |
                     "AtomicUsize" | "BTreeDifference" | "BTreeEntry" | "BTreeExtractIf" | "BTreeSetExtractIf" | "BuildHasherDefault" | "BTreeIntersection" | "BTreeIntoIter" |
                     "BTreeIter" | "BTreeIterMut" | "BTreeMap" | "BTreeOccupied" | "BTreeRange" | "BTreeRangeMut" |

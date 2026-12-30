@@ -1623,3 +1623,29 @@ ambiguous | pub use crate::d::*; pub use crate::b::*; pub mod a { pub struct S; 
 ambiguous | pub mod r { pub struct K; } pub mod a { #[derive(Clone)] pub struct H; } pub mod x { pub use crate::a::H as K; } pub mod b { use super::x::*; pub(crate) use super::r::*; } pub mod c { pub use crate::b::*; pub use crate::x::*; pub fn f() { let _ = K; } } fn main() { }
 ambiguous | pub mod r { pub struct V; } pub mod a { #[derive(Clone)] pub enum H { V } } pub mod b { use super::a::H::*; pub(crate) use super::r::*; } pub mod c { pub use crate::b::*; pub use crate::a::H::*; pub fn f() { let _ = V; } } fn main() { }
 ok | pub mod r { pub struct V; } pub mod a { pub enum H { V } } pub mod b { use super::a::H::*; pub(crate) use super::r::*; } pub mod c { pub use crate::b::*; pub use crate::a::H::*; pub fn f() { let _ = V; } } fn main() { }
+// `*` that bring each other the same in a ring, each to be seen from elsewhere.
+private | pub mod o { pub mod a { pub(crate) struct T; pub use super::e::*; } pub mod b { pub use super::e::*; pub(super) use super::a::*; } pub mod c { pub(crate) use super::a::*; } pub mod d { pub use super::c::*; pub(super) use super::b::*; } pub mod e { pub enum S { S, T } pub(super) use super::d::*; } } fn f(_: Option<&o::d::S>) {} fn main() { }
+private | pub mod o { pub mod a { pub use super::e::*; } pub mod b { pub use super::e::*; pub(super) use super::a::*; } pub mod c { pub(crate) use super::a::*; } pub mod d { pub use super::c::*; pub(super) use super::b::*; } pub mod e { pub enum S { S, T } pub(super) use super::d::*; } } fn f(_: Option<&o::d::S>) {} fn main() { }
+ok | pub mod o { pub mod a { pub use super::e::*; } pub mod b { pub use super::e::*; pub(super) use super::a::*; } pub mod c { pub(crate) use super::a::*; } pub mod d { pub use super::c::*; pub(super) use super::b::*; } pub mod e { pub enum S { S, T } pub(super) use super::d::*; pub fn f(_: super::d::S) {} } } fn f(_: o::e::S) {} fn main() { }
+ok | pub use a::*; pub use b::*; pub mod a { use super::*; pub struct A(pub B); } pub mod b { pub(crate) use super::*; pub struct B; pub fn f(_: A) {} } fn f(_: A, _: b::A) {} fn main() { }
+// What a `*` brings to a module that a later `*` reads is the first there only for these names, not for all that the module has (random programs 6030997).
+ambiguous | use crate::a::b::*; pub mod a { fn q() { use crate::b::*; c::S(4); } pub mod c { pub struct S(pub i32); } pub mod b { pub enum E { X, Y } } } pub mod b { pub use super::a::*; use super::*; } pub mod c {} fn main() {}
+// What makes a tuple struct with a field for the crate alone is seen by the crate alone, though the type is seen everywhere (6030509).
+private | pub mod a { pub struct S(pub(crate) i32); pub trait Q {} pub mod c { pub use crate::a::*; use self::Q as S; pub use self::S as P; } } fn main() {}
+private | pub mod a { pub struct S(pub(super) i32); pub trait Q {} pub mod c { pub use crate::a::*; use self::Q as S; pub use self::S as P; } } fn main() {}
+ok | pub mod a { pub struct S(pub(crate) i32); pub trait Q {} pub mod c { pub use crate::a::*; use self::Q as S; pub(crate) use self::S as P; } } fn main() { println!("{}", a::c::P(3).0); }
+ok | pub mod a { pub struct S(pub i32); pub trait Q {} pub mod c { pub use crate::a::*; use self::Q as S; pub use self::S as P; } } fn main() { println!("{}", a::c::P(3).0); }
+ok | pub mod a { pub struct S(pub(crate) i32); pub struct T(pub(in crate) i32, pub i32); pub mod b { pub struct U(pub(in crate::a) i32); pub fn u() -> i32 { U(3).0 } } } fn main() { let a::T(x, y) = a::T(1, 2); println!("{} {}", a::S(4).0 + a::b::u(), x + y); }
+// The length is not the constant that only the module has in which the type of this name stands (6030592).
+unknown-name | use a::*; impl Q for [i32; Q] {} mod a { pub trait Q {} use crate::b::*; } mod b { pub(crate) const Q: usize = 2; } fn main() {}
+unknown-name | use a::*; fn f(_: [i32; Q]) {} mod a { pub trait Q {} use crate::b::*; } mod b { pub(crate) const Q: usize = 2; } fn main() {}
+not-a-value | mod c { use crate::a; pub fn f(_: [i32; a::Q]) {} } mod a { pub trait Q {} mod d { use super::*; const Q: usize = 2; } } fn main() {}
+// The first that brought it found it where it is declared, so the ring takes nothing from it.
+ok | mod o { pub mod b { pub(super) use super::d::*; pub use super::d::*; } pub mod d { use super::b::*; pub struct T; } } fn f(_: Option<o::b::T>) {} fn main() {}
+ok | mod o { pub mod a { pub use super::d::*; pub(crate) struct S; pub(crate) use super::b::*; } pub mod b { pub(super) use super::d::*; pub(crate) struct S; pub use super::d::*; } pub mod d { pub use super::a::*; use super::b::*; pub struct S; pub struct T; } } fn f(_: Option<o::b::T>) {} fn main() {}
+// What is private when a `use` first comes to it stays so for that one, even if another `*` then lets more see it (6030132).
+ambiguous | pub struct T(pub i32); pub mod c { pub use crate::*; } fn main() {} pub fn f() { use crate::a::c::*; } pub mod a { pub use crate::a::c::*; use crate::*; }
+ambiguous | pub struct T(pub i32); pub mod c { pub use crate::*; } fn main() {} pub mod g { use crate::a::c::T; } pub mod a { use crate::*; pub use crate::a::c::*; }
+ambiguous | pub struct T(pub i32); pub mod c { pub use crate::*; } fn main() {} pub mod g { use crate::a::*; use c::T as U; } pub mod a { pub use crate::a::c::*; use crate::*; }
+ok | pub struct T(pub i32); pub mod c { pub use crate::*; } fn main() {} pub mod g { fn g() { let _ = crate::a::c::T(1); } } pub mod a { pub use crate::a::c::*; use crate::*; }
+ok | pub struct T(pub i32); pub mod c { pub use crate::*; } fn main() {} pub mod g { use crate::a::c::*; use crate::a::c::T as U; use crate::a::T as V; } pub mod a { use crate::*; pub use crate::c::*; }

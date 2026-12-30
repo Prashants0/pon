@@ -1768,6 +1768,12 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.tt.ask(&Trait { of, args: vec![l, r] }, 0);
             return self.is_open_var(self.res(r));
         }
+        // As with a direct comparison, a unique implementation for a
+        // named element can tell us what an empty list contains.
+        if list && self.tt.as_struct(l).is_some() && !self.is_open(l) && self.tt.boxed(l).is_none() {
+            let element = self.compared_with(l, r, false);
+            return self.is_open_var(element);
+        }
         if !self.sigs.has_impls() || !self.sigs.has_own_impl(of, self.tt.tests) { return false }
         if l >= PRIMS && self.tt.as_struct(l).is_none() && !matches!(self.tt.kind(l), Some(Kind::Tuple | Kind::Option | Kind::Result)) { return false }
         self.tt.other_comparison(&Trait { of, args: vec![l, r] })
