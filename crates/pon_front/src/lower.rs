@@ -30,6 +30,7 @@ mod list;
 mod object;
 mod own;
 mod table;
+mod tag;
 mod text;
 mod wide;
 pub(crate) use wide::guarded_std_int;
@@ -177,6 +178,8 @@ struct Lower<'l, 'a, 's> {
     homes: &'l mut List<Place>,
     /// Shapes of tuples and the like, as far as they were needed.
     shapes: RefCell<Vec<(Tv, Rc<Shape>)>>,
+    /// See `IrFn::mixes`.
+    mixes: Cell<bool>,
     /// Where a result of several scalars goes.
     ret_to: Place,
     /// This is a `main` or test that returns a `Result` of this type: it stays in `ret_to`,
@@ -294,6 +297,33 @@ pub fn fits_in(tt: &Types, vars: &Vars, params: &[Tv], ret: Tv, room: u64) -> Op
         needs[largest] = [1, 0];
         mask |= 1 << largest;
     }
+}
+
+/// With only scalar locals and operations, lowering introduces no calls,
+/// dependencies or ABI checks beyond the function's own signature. Leave
+/// everything else to the ordinary lowering path, including unresolved types.
+pub fn scalar_body(p: &Parser, c: &Checked, params: &[Tv], ret: Tv) -> bool {
+    if p.nodes.len() != c.tys.len() || params.len() > ROOM as usize || !is_single(ret) || !params.iter().copied().all(is_single)
+        || c.vars.2.get() || !c.inner.is_empty() || !c.callees.all.is_empty() || !c.calls.is_empty() {
+        return false;
+    }
+    // Inspect defaults without settling an unknown variable, which would
+    // record an error even for a node that lowering never visits.
+    let scalar = |t| {
+        let t = c.vars.find(t);
+        is_single(t) || t == NEVER || is_var(t) && matches!(c.vars.state(t), INT | FLOAT | ANY_NEVER)
+    };
+    c.decls.iter().all(|d| scalar(d.ty)) && p.nodes.iter().zip(c.tys.iter()).all(|(n, &t)| {
+        match n.kind {
+            K::Let => return true, // The declaration carries the type.
+            K::Unit | K::Lit | K::Bool | K::Float | K::Char | K::Path | K::Neg | K::Not | K::Bin
+            | K::And | K::Or | K::Assign | K::AssignOp | K::Cast | K::Block | K::If | K::While
+            | K::Loop | K::Break | K::Continue | K::Return => {}
+            K::Method if n.op < method::WRAPPING => {}
+            _ => return false,
+        }
+        scalar(t)
+    })
 }
 
 /// None if a function that is called cannot be, which its declaration reports. The code of the
@@ -548,7 +578,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
             loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), cuts: None, floor: 0, tail: NONE, held: Vec::new(), fail: None, flags: 0, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), firsts: Default::default(), tables: Vec::new(), params: 0,
-            fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, end_label: None, early: false, ret: Ty::Unit, too_many: false,
+            fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), mixes: Cell::new(false), ret_label: None, end_label: None, early: false, ret: Ty::Unit, too_many: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
         }
@@ -583,7 +613,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if self.too_many { return None }
         if self.c.vars.2.get() || self.tt.is_over() { if !self.tt.is_over() { self.sigs.lose("a type in it is not known".into()) } return None }
         let ir = IrFn {
-            sym, locals: self.locals, param_count, ret: self.ret, insts: self.insts.exact(), blocks: self.blocks.exact(), slots: self.slots, promises,
+            sym, locals: self.locals, param_count, ret: self.ret, insts: self.insts.exact(), blocks: self.blocks.exact(), slots: self.slots, promises, mixes: self.mixes.get(),
             strs: std::mem::take(&mut self.p.strs), tables: self.tables.into_iter().map(|t| t.2).collect(),
         };
         let callees = std::mem::take(&mut self.c.callees).all;
@@ -606,7 +636,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             return;
         };
         let (fine, wrong) = (self.label(), self.label());
-        let cond = self.second(at);
+        let cond = self.second(at, t);
         self.end(Term::Branch { cond, then: wrong, els: fine });
         self.place_label(wrong);
         let out = self.new_text();
@@ -969,11 +999,13 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             _ => {
                 let a = self.expr(n.a, To::Value);
                 let trap = !ty.is_float();
-                let pos = if trap { self.pos_of(n) } else { Pos::default() };
+                let pos = if trap { self.neg_pos(n) } else { Pos::default() };
                 self.emit(Inst::Neg { ty, a, trap, pos })
             }
         }
     }
+    /// Where a negation panics: behind a reference that is a function of Rust's library.
+    fn neg_pos(&self, n: Node) -> Pos { if self.tt.is_ref(self.c.ty(n.a)) { Pos::LIBRARY } else { self.pos_of(n) } }
     #[inline(never)]
     fn assign_op(&mut self, n: Node) {
         if self.ty(n.a) == STRING {
@@ -1176,10 +1208,15 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// How a struct, enum, tuple or the like lies in memory.
     fn shape(&self, t: Tv) -> Rc<Shape> {
         let t = self.c.vars.settle(t);
-        if let Some(s) = self.tt.as_struct(t) { return self.tt.shape_of(&self.c.vars, s) }
+        let shape = if let Some(s) = self.tt.as_struct(t) { self.tt.shape_of(&self.c.vars, s) } else { self.compound_shape(t) };
+        self.mixes.set(self.mixes.get() | shape.mixed);
+        shape
+    }
+    fn compound_shape(&self, t: Tv) -> Rc<Shape> {
+        if t >= DEF && let Some(Some(s)) = self.tt.shapes.borrow().get((t - DEF) as usize) { return s.clone() }
+        // Something in it was open once. Now it is clear.
         if let Some(s) = self.shapes.borrow().iter().find(|s| s.0 == t) { return s.1.clone() }
-        let new = self.tt.get(t).and_then(|d| self.tt.arrange(&self.c.vars, d));
-        let new = Rc::new(new.unwrap_or(Shape { layout: Layout { size: 0, align: 1, scalars: 0 }, tag: Ty::Unit, ways: vec![], parts: vec![], mark: None }));
+        let new = self.tt.get(t).and_then(|d| self.tt.compound_shape(&self.c.vars, t, d)).unwrap_or_else(|| Rc::new(self.tt.no_shape(&self.c.vars, t)));
         self.shapes.borrow_mut().push((t, new.clone()));
         new
     }
@@ -1192,6 +1229,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     }
     fn scalars(&self, t: Tv) -> Vec<(Ty, u32)> {
         let mut list = Vec::new();
+        self.is_mixed(t);
         self.tt.scalars(&self.c.vars, t, 0, &mut list);
         list
     }
@@ -1210,6 +1248,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             _ => self.new_slot(t),
         }
     }
+    /// Do different scalars lie at the same bytes in it? Then it is copied by its bytes in memory.
+    fn is_mixed(&self, t: Tv) -> bool { let is = self.tt.mixed(&self.c.vars, t); self.mixes.set(self.mixes.get() | is); is }
     /// May it have scalars that are unset? They cannot be read one by one. See `set_way`.
     fn is_loose(&self, t: Tv) -> bool {
         let t = self.c.vars.settle(t);
@@ -1290,6 +1330,11 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         match p {
             _ if ty == Ty::Unit => NO_VALUE,
             Place::Zero => NO_VALUE,
+            // It also says which variant something is.
+            Place::Locals(l) if ty == Ty::Bool && self.is_wider(l) => {
+                let (a, b) = (self.emit(Inst::Get(Local(l))), self.constant(Ty::U8, 0));
+                self.emit(Inst::Cmp { op: CmpOp::Ne, ty: Ty::U8, a, b })
+            }
             Place::Locals(l) => self.emit(Inst::Get(Local(l))),
             _ => { let (addr, off) = self.base(p); self.emit(Inst::Load { ty, addr, off: off as i32 }) }
         }
@@ -1298,10 +1343,14 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         match p {
             _ if ty == Ty::Unit => {}
             Place::Zero => {}
+            Place::Locals(l) if ty == Ty::Bool && self.is_wider(l) => { let a = self.emit(Inst::Cast { from: Ty::Bool, to: Ty::U8, a }); self.emit(Inst::Set(Local(l), a)); }
             Place::Locals(l) => { self.emit(Inst::Set(Local(l), a)); }
             _ => { let (addr, off) = self.base(p); self.emit(Inst::Store { ty, addr, off: off as i32, a }); }
         }
     }
+
+    /// Is this local for a bool one that can be more than that?
+    fn is_wider(&self, l: u32) -> bool { !self.dead && self.locals[l as usize] == Ty::U8 }
 
     /// Copy a value of type `t`. The places are the same or do not overlap.
     fn copy(&mut self, from: Place, to: Place, t: Tv) {
@@ -1312,7 +1361,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             return self.store(to, machine(t), v);
         }
         let split = matches!(from, Place::Locals(_)) || matches!(to, Place::Locals(_));
-        if !split && l.scalars > BY_SCALARS {
+        if !split && (l.scalars > BY_SCALARS || l.scalars > 1 && self.is_mixed(t)) {
             let (to, from) = (self.address(to), self.address(from));
             self.emit(Inst::Copy { to, from, size: l.size as u32, align: l.align });
             return;
@@ -1321,6 +1370,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let v = self.load(Self::part(from, off, i as u32), ty);
             self.store(Self::part(to, off, i as u32), ty, v);
         }
+        if self.is_mixed(t) && !matches!(to, Place::Locals(_) | Place::Zero) { self.uncover(from, to, t, None) }
     }
 
     /// Make a place usable after expressions with these flags.
@@ -1532,7 +1582,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             // Nobody wants it: a part of a value that is only made.
             Place::Zero => { self.expr(id, To::Nowhere); }
             _ if self.is_reference(t) => { let to = self.stable(to, self.flags(id)); self.expr(id, To::Ref(to, self.is_wide(t))); }
-            Place::Locals(l) if is_single(t) => { self.expr(id, To::Local(Local(l))); }
+            Place::Locals(l) if is_single(t) && !(t == BOOL && self.is_wider(l)) => { self.expr(id, To::Local(Local(l))); }
             _ => {
                 let to = self.stable(to, self.flags(id));
                 if !is_single(t) { self.expr(id, To::Place(to)); return }
@@ -1622,6 +1672,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                     if jumps && t >= STRUCT { if is_tail { self.own(part, t) } else { self.own_part(part, t) }; parts.push(part) }
                 }
                 if n.kind == K::Struct && n.op & REST != 0 { self.other_fields(n, p, t, shape.parts.len() as u32) }
+                if n.kind == K::Variant { self.vouch(p, &shape, way) }
             }
             // A pointer coerced to a less general signature keeps its address.
             K::Point if self.tt.is_pointer(self.c.ty(n.a)) => self.expr_into(n.a, p, t),
@@ -1662,7 +1713,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let ((from, t), (part, _)) = (self.field(from, t, k), self.field(p, t, k));
             match part {
                 Place::Zero => {}
-                Place::Locals(l) if is_single(t) => { self.hand(from, t, To::Local(Local(l)), true); }
+                Place::Locals(l) if is_single(t) && t != BOOL => { self.hand(from, t, To::Local(Local(l)), true); }
                 _ if is_single(t) => { let v = self.load(from, machine(t)); self.store(part, machine(t), v) }
                 _ if self.is_reference(t) => { self.hand(from, t, To::Ref(part, self.is_wide(t)), true); }
                 _ => { self.hand(from, t, To::Place(part), true); }

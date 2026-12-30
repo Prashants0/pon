@@ -182,8 +182,13 @@ impl Daemon {
         let t = Instant::now();
         sys::alarm(COMPILE_LIMIT_SECS);
         let path = sys::fd_path(file.as_raw_fd());
-        let mut source = vec![];
-        if io::Read::read_to_end(&mut File::from(file), &mut source).is_err() { c.gone = true; sys::alarm(0); return; }
+        // Check the name as the caller gave it, even if the open file has since been renamed.
+        // If it changed, leave the retry to the caller before doing any work or keeping any answer.
+        let name = Path::new(&req.file);
+        let full = if name.is_absolute() { Some(name.to_owned()) } else { sys::fd_path(cwd.as_raw_fd()).map(|d| d.join(name)) };
+        let Ok(Some(source)) = crate::files::background(full.as_deref(), &File::from(file)) else {
+            c.gone = true; sys::alarm(0); return;
+        };
         let mut spare = None;
         let engine = match &path {
             Some(p) => self.files.engine(p),

@@ -54,7 +54,7 @@ pub fn map_operands(op: &mut Op, pool: &mut [Value], mut f: impl FnMut(Value) ->
         Op::Param | Op::Const(_) | Op::PrintStr(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) => {}
         Op::Bin { a, b, .. } | Op::Cmp { a, b, .. } | Op::MulHi { a, b }
         | Op::Rotate { a, b, .. } | Op::DivUnchecked { a, b } | Op::RemUnchecked { a, b } => { *a = f(*a); *b = f(*b) }
-        Op::Not(a) | Op::Neg { a, .. } | Op::Cast(a) | Op::PrintVal(a) | Op::PrintFixed { a, .. }
+        Op::Not(a) | Op::Neg { a, .. } | Op::Cast(a) | Op::Bits(a) | Op::PrintVal(a) | Op::PrintFixed { a, .. }
         | Op::Float { a, .. } | Op::Bit { a, .. } | Op::Load { addr: a, .. } => *a = f(*a),
         Op::Store { addr, a, .. } => { *addr = f(*addr); *a = f(*a) }
         Op::Vector { a, b, c, .. } => { *a = f(*a); *b = f(*b); *c = f(*c) }

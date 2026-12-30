@@ -118,6 +118,23 @@ fn every_unary_operation() {
     }
 }
 
+/// The bits of a decimal as a number and back: alone, computed with, and of what was just computed.
+#[test]
+fn bits_of_decimals() {
+    for (float, ints) in [(Ty::F64, &[Ty::I64, Ty::U64, Ty::Usize][..]), (Ty::F32, &[Ty::I32, Ty::U32])] {
+        for &int in ints {
+            let bits = |b: &mut Builder, a, ty| b.push(Op::Bits(a), ty);
+            all_pairs([int, int], float, |_, _| true, |b, x, _| bits(b, x, float));
+            all_pairs([int, int], int, |_, _| true, |b, x, y| { let x = bits(b, x, float); let x = bits(b, x, int); b.bin(Xor, x, y, false) });
+            all_pairs([int, int], float, |_, _| true, |b, x, y| { let x = b.bin(Xor, x, y, false); bits(b, x, float) });
+            all_pairs([int, int], Ty::Bool, |_, _| true, |b, x, y| { let (x, y) = (bits(b, x, float), bits(b, y, float)); b.push(Op::Cmp { op: CmpOp::Lt, a: x, b: y }, Ty::Bool) });
+            all_pairs([float, int], int, |_, _| true, |b, x, _| bits(b, x, int));
+            all_pairs([float, int], int, |_, _| true, |b, x, y| { let x = bits(b, x, int); b.bin(Add, x, y, false) });
+            all_pairs([float, int], Ty::U8, |_, _| true, |b, x, _| { let x = bits(b, x, int); let x = b.bini(Shr, x, int.bits() as i64 - 8, false); b.cast(x, Ty::U8) });
+        }
+    }
+}
+
 /// F64 against both the interpreter, which follows Rust, and all edge values.
 #[test]
 fn float_operations() {
@@ -536,7 +553,7 @@ fn both_tiers_together() {
             Inst::Cast { from: Ty::I32, to: Ty::U32, a: pon_ir::Value(3) },
         ],
         blocks: vec![pon_ir::Block { start: 0, end: 5, term: pon_ir::Term::Return(Some(pon_ir::Value(4))), loop_depth: 0 }],
-        slots: vec![], promises: vec![], strs: vec![], tables: vec![],
+        slots: vec![], promises: vec![], mixes: false, strs: vec![], tables: vec![],
     };
     // Tier 2: two(x, y) = three(x - y) ^ x, all i32
     let (mut b, p) = Builder::new(1, &[Ty::I32, Ty::I32], Ty::I32);
@@ -553,7 +570,7 @@ fn both_tiers_together() {
             Inst::Bin { op: Mul, ty: Ty::I32, a: pon_ir::Value(1), b: pon_ir::Value(2), trap: false, pos: Pos::default() },
         ],
         blocks: vec![pon_ir::Block { start: 0, end: 4, term: pon_ir::Term::Return(Some(pon_ir::Value(3))), loop_depth: 0 }],
-        slots: vec![], promises: vec![], strs: vec![], tables: vec![],
+        slots: vec![], promises: vec![], mixes: false, strs: vec![], tables: vec![],
     };
     let image = Image::new(&[(SymId(0), pon_codegen::compile_fn(&one)), (SymId(1), common::compile(&b.f)), (SymId(2), pon_codegen::compile_fn(&three))], false);
     let mut r = Rng(5);
