@@ -303,29 +303,29 @@ fn local_keys(args: &[Tree], site: &Tree, file: &str) -> Res<Vec<Tree>> {
             expr => stringify(expr)?,
         };
         let id = format!("{file}/{}/{name}", site.at).bytes().fold(14695981039346656037u64, |h, b| (h ^ b as u64).wrapping_mul(1099511628211));
-        let proxy = format!("PonThreadKey{id}");
+        let proxy = format!("__pon_tls_proxy{id}");
         writeln!(text, "
             {vis}struct {proxy};
             {vis}static {name}: {proxy} = {proxy};
-            fn __pon_init{id}() -> {ty} {{ return {init} }}
+            fn __pon_tls_init{id}() -> {ty} {{ return {init} }}
             impl {proxy} {{
-                fn key(&self) -> std::thread::LocalKey<{ty}> {{ std::thread::LocalKey::__pon_local_key({id}usize, __pon_init{id}) }}
-                pub fn with<F: FnOnce(&{ty}) -> R, R>(&self, f: F) -> R {{ self.key().with(f) }}
-                pub fn try_with<F: FnOnce(&{ty}) -> R, R>(&self, f: F) -> Result<R, std::thread::AccessError> {{ self.key().try_with(f) }}").unwrap();
+                fn __pon_tls_key{id}(&self) -> std::thread::LocalKey<{ty}> {{ std::thread::LocalKey::__pon_local_key({id}usize, __pon_tls_init{id}) }}
+                pub fn with<F: FnOnce(&{ty}) -> R, R>(&self, f: F) -> R {{ self.__pon_tls_key{id}().with(f) }}
+                pub fn try_with<F: FnOnce(&{ty}) -> R, R>(&self, f: F) -> Result<R, std::thread::AccessError> {{ self.__pon_tls_key{id}().try_with(f) }}").unwrap();
         if let Some((base, rest)) = ty.split_once('<') && let Some(value) = rest.trim().strip_suffix('>') {
             let cell = base.trim().rsplit("::").next().unwrap().trim();
             if matches!(cell, "Cell" | "RefCell") {
                 let prefix = if cell == "RefCell" { "__ref_" } else { "" };
                 writeln!(text, "
-                    pub fn set(&self, v: {value}) {{ self.key().{prefix}set(v) }}
-                    pub fn replace(&self, v: {value}) -> {value} {{ self.key().{prefix}replace(v) }}
-                    pub fn take(&self) -> {value} {{ self.key().{prefix}take() }}").unwrap();
+                    pub fn set(&self, v: {value}) {{ self.__pon_tls_key{id}().{prefix}set(v) }}
+                    pub fn replace(&self, v: {value}) -> {value} {{ self.__pon_tls_key{id}().{prefix}replace(v) }}
+                    pub fn take(&self) -> {value} {{ self.__pon_tls_key{id}().{prefix}take() }}").unwrap();
                 if cell == "Cell" {
-                    writeln!(text, "pub fn get(&self) -> {value} {{ self.key().get() }}").unwrap();
+                    writeln!(text, "pub fn get(&self) -> {value} {{ self.__pon_tls_key{id}().get() }}").unwrap();
                 } else {
                     writeln!(text, "
-                        pub fn with_borrow<F: FnOnce(&{value}) -> R, R>(&self, f: F) -> R {{ self.key().with_borrow(f) }}
-                        pub fn with_borrow_mut<F: FnOnce(&mut {value}) -> R, R>(&self, f: F) -> R {{ self.key().with_borrow_mut(f) }}").unwrap();
+                        pub fn with_borrow<F: FnOnce(&{value}) -> R, R>(&self, f: F) -> R {{ self.__pon_tls_key{id}().with_borrow(f) }}
+                        pub fn with_borrow_mut<F: FnOnce(&mut {value}) -> R, R>(&self, f: F) -> R {{ self.__pon_tls_key{id}().with_borrow_mut(f) }}").unwrap();
                 }
             }
         }

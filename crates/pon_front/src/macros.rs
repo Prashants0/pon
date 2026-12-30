@@ -937,6 +937,18 @@ pub fn expand(src: &str) -> Result<Option<(String, Map)>, Vec<Diag>> { expand_fi
 
 /// `file`: its name, for `file!()`.
 pub fn expand_file(src: &str, file: &str) -> Result<Option<(String, Map)>, Vec<Diag>> {
+    // The generated proxy has privileged access to LocalKey constructors.
+    // Never let source code name its type, initializer or helper method.
+    if src.contains("__pon_tls_") {
+        let mut l = written(src);
+        loop {
+            l.next();
+            if l.tok == T::Eof { break }
+            if l.tok == T::Ident && src[l.start as usize..l.end as usize].contains("__pon_tls_") {
+                return Err(vec![diag("unsupported", l.start, l.end, "reserved thread-local implementation name".into())])
+            }
+        }
+    }
     if !may_define(src) { return Ok(None) }
     let mut lexer = written(src);
     if src.starts_with('\u{feff}') { lexer.pos = 3 }

@@ -282,6 +282,16 @@ jobs:
           fn main(){let _=std::thread::LocalKey::__pon_local_key(0usize, || 1);}
           RS
           if timeout 15 target/release/pon check --no-daemon /tmp/t.rs; then echo WRONG_ACCEPT; failed=1; fi
+          echo ==== private4
+          cat >/tmp/t.rs <<'RS'
+          thread_local! {static X: i32 = 0;} fn main(){let _=X.key();}
+          RS
+          if timeout 15 target/release/pon check --no-daemon /tmp/t.rs; then echo WRONG_ACCEPT; failed=1; fi
+          echo ==== private5
+          cat >/tmp/t.rs <<'RS'
+          struct __pon_tls_proxy0; impl __pon_tls_proxy0 {fn bad(){let _=std::thread::LocalKey::__pon_local_key(0usize, || 1);}} fn main(){}
+          RS
+          if timeout 15 target/release/pon check --no-daemon /tmp/t.rs; then echo WRONG_ACCEPT; failed=1; fi
           exit $failed
       - if: success() || failure()
         run: |
