@@ -1,0 +1,299 @@
+// What fails whenever it runs, and whether rustc sees that it never does.
+always-fails | fn f() -> i32 { 1 / 0 } fn main() {}
+always-fails | fn f() -> i32 { 1 % 0 } fn main() {}
+always-fails | fn f(x: i32) -> i32 { x / 0 } fn main() {}
+always-fails | fn f(x: i32) -> i32 { x % 0 } fn main() {}
+always-fails | fn f(mut x: i32) -> i32 { x /= 0; x } fn main() {}
+always-fails | fn f(mut x: i32) -> i32 { x <<= 32; x } fn main() {}
+ok | fn f(mut x: i32) -> i32 { x += 1; x } fn main() {}
+always-fails | fn f(x: i32) -> i32 { x << 32 } fn main() {}
+always-fails | fn f(x: i32) -> i32 { x >> 32 } fn main() {}
+always-fails | fn f(x: i32) -> i32 { x << -1 } fn main() {}
+ok | fn f(x: i32) -> i32 { x << 31 } fn main() {}
+always-fails | fn f(x: u8) -> u8 { x << 8 } fn main() {}
+always-fails | fn f() -> i32 { i32::MAX + 1 } fn main() {}
+always-fails | fn f() -> i32 { 2147483647 + 1 } fn main() {}
+always-fails | fn f() -> u8 { 255 + 1 } fn main() {}
+always-fails | fn f() -> u8 { 1 - 2 } fn main() {}
+always-fails | fn f() -> u32 { 1 - 2 + 5 } fn main() {}
+always-fails | fn f() -> i32 { -i32::MIN } fn main() {}
+always-fails | fn f() -> i32 { i32::MIN / -1 } fn main() {}
+always-fails | fn f() -> i32 { i32::MIN % -1 } fn main() {}
+ok | fn f() -> i32 { i32::MIN.abs() } fn main() {}
+ok | fn f(x: i32) -> i32 { x + i32::MAX } fn main() {}
+always-fails | const A: i32 = 0; fn f(x: i32) -> i32 { x / A } fn main() {}
+always-fails | const A: i32 = 0; fn f(x: i32) -> i32 { 5 / A } fn main() {}
+always-fails | const A: i32 = i32::MAX; fn f() -> i32 { A + 1 } fn main() {}
+always-fails | const A: i32 = i32::MAX; fn f() -> i32 { A * 2 } fn main() {}
+ok | static A: i32 = 0; fn f() -> i32 { 5 / A } fn main() {}
+always-fails | const A: [i32; 2] = [10, 20]; fn f() -> i32 { A[5] } fn main() {}
+always-fails | const A: [i32; 2] = [10, 20]; fn f() -> i32 { A[2] } fn main() {}
+always-fails | const A: [i32; 2] = [10, 20]; fn f() -> &'static i32 { &A[5] } fn main() {}
+always-fails | static A: [i32; 2] = [10, 20]; fn f() -> &'static i32 { &A[5] } fn main() {}
+always-fails | static A: [i32; 2] = [10, 20]; fn f() -> i32 { A[5] } fn main() {}
+always-fails | fn f(a: [i32; 2]) -> i32 { a[2] } fn main() {}
+always-fails | fn f(a: &[i32; 2]) -> i32 { a[2] } fn main() {}
+ok | fn f(a: &[i32]) -> i32 { a[2] } fn main() {}
+always-fails | fn f(a: [i32; 2]) { let r = &a[2]; } fn main() {}
+always-fails | fn f(mut a: [i32; 2]) { a[2] = 1; } fn main() {}
+always-fails | fn f(mut a: [i32; 2]) { a[2] += 1; } fn main() {}
+always-fails | fn f(a: [i32; 2]) -> i32 { a[1 + 1] } fn main() {}
+always-fails | const N: usize = 7; fn f(a: [i32; 2]) -> i32 { a[N] } fn main() {}
+always-fails | fn f(a: [[i32; 2]; 3]) -> i32 { a[2][2] } fn main() {}
+always-fails | fn f() -> i32 { [1, 2, 3][3] } fn main() {}
+always-fails | fn f() -> i32 { [1; 3][3] } fn main() {}
+ok | const A: &[i32] = &[1, 2]; fn f() -> i32 { A[5] } fn main() {}
+ok | fn f() { if false { let y = 1 / 0; } } fn main() {}
+always-fails | fn f(b: bool) { if b { let y = 1 / 0; } } fn main() {}
+ok | fn f(b: bool) { if b && false { let y = 1 / 0; } } fn main() {}
+ok | fn f() { while false { let y = 1 / 0; } } fn main() {}
+ok | fn f() -> i32 { return 1; 1 / 0 } fn main() {}
+ok | fn f() -> i32 { panic!(); 1 / 0 } fn main() {}
+ok | fn f() -> i32 { loop {} 1 / 0 } fn main() {}
+ok | fn f() { false && 1 / 0 == 1; } fn main() {}
+ok | fn f() { true || 1 / 0 == 1; } fn main() {}
+always-fails | fn f(b: bool) { b && 1 / 0 == 1; } fn main() {}
+always-fails | fn f(b: bool) -> i32 { match b { true => 1 / 0, false => 2 } } fn main() {}
+ok | fn f() -> i32 { match 1 { 1 => 3, _ => 1 / 0 } } fn main() {}
+always-fails | fn f() { let c = || 1 / 0; } fn main() {}
+always-fails | fn f<T>(t: T) -> i32 { 1 / 0 } fn main() {}
+always-fails | trait T { fn f(&self) -> i32 { 1 / 0 } } fn main() {}
+always-fails | struct S; impl S { fn f(&self) -> i32 { 1 / 0 } } fn main() {}
+always-fails | trait T { const B: i32 = 1 / 0; } fn main() {}
+always-fails | trait T { const B: i32 = i32::MAX + 1; } fn main() {}
+always-fails | trait T { const B: i32 = [1, 2][2]; } fn main() {}
+always-fails | struct S<T>(T); impl<T> S<T> { const B: i32 = 1 / 0; } fn main() {}
+always-fails | struct S<T>(T); impl<T> S<T> { const B: i32 = i32::MAX + 1; } fn main() {}
+constant-overflow | struct S; impl S { const B: i32 = 1 / 0; } fn main() {}
+constant-overflow | const B: i32 = 1 / 0; fn main() {}
+constant-overflow | const _: i32 = 1 / 0; fn main() {}
+ok | const B: i32 = if true { 1 } else { 1 / 0 }; fn main() {}
+ok | const B: i32 = if false { 1 / 0 } else { 1 }; fn main() {}
+always-fails | const fn f(b: bool) -> i32 { if b { 1 } else { 1 / 0 } } const X: i32 = f(true); fn main() {}
+always-fails | const fn f(b: bool) -> i32 { if b { 1 } else { i32::MAX + 1 } } const X: i32 = f(true); fn main() {}
+ok | fn f<const N: usize>(a: [i32; 2]) -> i32 { a[N] } fn main() { f::<1>([1, 2]); }
+ok | fn f<const N: usize>(a: [i32; 2]) -> i32 { a[N] } fn main() { let b = false; if b { f::<5>([1, 2]); } }
+ok | fn f<const N: usize>(a: [i32; N]) -> i32 { a[3] } fn main() { let b = false; if b { f::<2>([1, 2]); } }
+always-fails | fn f<const N: usize>() -> i32 { 10 / 0 + N as i32 } fn main() { }
+ok | fn f<const N: i32>() -> i32 { 10 / N } fn main() { let b = false; if b { f::<0>(); } }
+always-fails | fn f() -> i32 { 1 / (1 - 1) } fn main() {}
+always-fails | fn f() -> i32 { 1 / (0 as i32) } fn main() {}
+always-fails | fn f() -> i32 { 1 / (2 * 0) } fn main() {}
+ok | fn f(x: i32) -> i32 { 1 / (x * 0) } fn main() {}
+always-fails | fn f() -> u8 { 200u8 + 100u8 - 50 } fn main() {}
+ok | fn f() -> f64 { 1.0 / 0.0 } fn main() {}
+always-fails | fn f() -> i32 { 1i32.wrapping_add(1) / 0 } fn main() {}
+syntax | fn f() -> i32 { { 1 } / { 0 } } fn main() {}
+always-fails | fn f() -> i32 { 1 / { let a = 1; 0 } } fn main() {}
+ok | fn f() -> i32 { 1 / if true { 0 } else { 0 } } fn main() {}
+always-fails | fn f() -> u8 { b'a' + 200 } fn main() {}
+ok | fn f() -> usize { "abc".len() - 4 } fn main() {}
+ok | fn f() -> usize { [1, 2].len() - 4 } fn main() {}
+ok | fn f() -> usize { let a = [1, 2]; a.len() - 4 } fn main() {}
+ok | const A: (i32, i32) = (0, 1); fn f() -> i32 { 1 / A.0 } fn main() {}
+ok | struct S { a: i32 } const A: S = S { a: 0 }; fn f() -> i32 { 1 / A.a } fn main() {}
+always-fails | fn f() -> i32 { 1 / (0, 1).0 } fn main() {}
+ok | const A: &i32 = &0; fn f() -> i32 { 1 / *A } fn main() {}
+ok | const A: &i32 = &0; fn f() -> i32 { 1 / A } fn main() {}
+ok | fn f() -> i32 { 1 / &0 } fn main() {}
+ok | fn f() -> i32 { 1 / *&0 } fn main() {}
+always-fails | fn f() -> i32 { -(-2147483648) } fn main() {}
+always-fails | fn f() -> i32 { -(-2147483647 - 1) } fn main() {}
+always-fails | fn f() -> i64 { (1 << 40) as i64 } fn main() {}
+always-fails | fn f() -> u32 { !0 + 1 } fn main() {}
+always-fails | fn f() -> bool { (1u8 - 2) > 3 } fn main() {}
+always-fails | fn f() { let _ = 1 / 0; } fn main() {}
+always-fails | fn f() { 1 / 0; } fn main() {}
+always-fails | fn f() { println!("{}", 1 / 0); } fn main() {}
+always-fails | fn f() { assert_eq!(1 / 0, 3); } fn main() {}
+constant-overflow | fn f() { let a = [0u8; 1 - 2]; } fn main() {}
+ok | fn f() { let v = vec![1, 2]; v[5]; } fn main() {}
+ok | const A: i32 = 0; fn f() { if A == 1 { let x = 3 / A; } } fn main() {}
+ok | const A: bool = false; fn f() { if A { let x = 3 / 0; } } fn main() {}
+ok | const A: usize = 3; const L: [i32; 2] = [1, 2]; fn f() -> i32 { if A < 2 { L[A] } else { 0 } } fn main() {}
+always-fails | const A: usize = 3; fn f(l: [i32; 2]) -> i32 { if A < l.len() { l[A] } else { 0 } } fn main() {}
+ok | const A: u32 = 40; fn f(x: u32) -> u32 { if A < 32 { x >> A } else { 0 } } fn main() {}
+ok | const A: u32 = 40; fn f(x: u32) -> u32 { if A >= 32 { 0 } else { x >> A } } fn main() {}
+ok | const A: u32 = 40; fn f(x: u32) -> u32 { match A { 40 => 0, _ => x >> A } } fn main() {}
+ok | const A: u32 = 40; fn f(x: u32) -> u32 { if A >= 32 { return 0; } x >> A } fn main() {}
+always-fails | fn f(x: u128) -> u128 { x << 128 } fn main() {}
+always-fails | fn f() -> u128 { u128::MAX + 1 } fn main() {}
+always-fails | fn f(x: u64) -> u64 { x << 64u8 } fn main() {}
+always-fails | fn f() -> usize { usize::MAX + 1 } fn main() {}
+always-fails | fn f() -> usize { 0usize - 1 } fn main() {}
+always-fails | fn f(c: char) -> u32 { c as u32 / 0 } fn main() {}
+always-fails | fn f() -> u32 { 'a' as u32 - 98 } fn main() {}
+always-fails | fn f() -> i8 { 100 * 2 } fn main() {}
+ok | fn f() -> i8 { (100i32 * 2) as i8 } fn main() {}
+always-fails | fn f() -> u8 { 300u16 as u8 - 45 } fn main() {}
+ok | fn f() -> i32 { true as i32 - 1 } fn main() {}
+always-fails | fn f() -> i32 { 5 / (true as i32 - 1) } fn main() {}
+ok | struct D; impl std::ops::Div<i32> for D { type Output = i32; fn div(self, o: i32) -> i32 { o } } fn f() -> i32 { D / 0 } fn main() {}
+always-fails | fn f(b: Box<[i32; 2]>) -> i32 { b[2] } fn main() {}
+always-fails | const A: &[i32; 2] = &[1, 2]; fn f() -> i32 { A[5] } fn main() {}
+always-fails | fn f(b: &&[i32; 2]) -> i32 { b[2] } fn main() {}
+always-fails | fn f(b: &mut [i32; 2]) { b[2] = 1; } fn main() {}
+always-fails | struct S { a: [i32; 2] } fn f(s: &S) -> i32 { s.a[2] } fn main() {}
+always-fails | fn g() -> [i32; 2] { [1, 2] } fn f() -> i32 { g()[2] } fn main() {}
+ok | fn f<const N: usize>(a: [i32; N]) -> i32 { a[N] } fn main() {}
+always-fails | fn f<T: Copy>(a: [T; 2]) -> T { a[2] } fn main() {}
+always-fails | fn f(a: [String; 2]) { let x = &a[2]; } fn main() {}
+ok | fn f(a: [i32; 2]) -> &'static [i32] { let b = &a[3..]; &[] } fn main() {}
+always-fails | struct S; impl S { const N: usize = 5; fn f(a: [i32; 2]) -> i32 { a[Self::N] } } fn main() {}
+ok | trait T { const N: usize = 5; fn f(a: [i32; 2]) -> i32 { a[Self::N] } } fn main() {}
+always-fails | trait T { const N: usize = 5; } struct S; impl T for S {} fn f(a: [i32; 2]) -> i32 { a[S::N] } fn main() {}
+ok | struct S<T>(T); impl<T> S<T> { const N: usize = 5; fn f(a: [i32; 2]) -> i32 { a[Self::N] } } fn main() {}
+always-fails | struct S<T>(T); impl<T> S<T> { const N: usize = 5; } fn f(a: [i32; 2]) -> i32 { a[S::<u8>::N] } fn main() {}
+always-fails | enum E { A, B = 7 } fn f() -> u8 { 250 + E::B as u8 } fn main() {}
+always-fails | enum E { A, B = 7 } fn f() -> i32 { 1 / E::A as i32 } fn main() {}
+always-fails | fn f() -> i32 { 5 / (0.5 as i32) } fn main() {}
+ok | fn f() -> i32 { if 1.0 > 2.0 { 1 / 0 } else { 2 } } fn main() {}
+ok | fn f() -> i32 { if 'a' > 'b' { 1 / 0 } else { 2 } } fn main() {}
+ok | fn f() -> i32 { if 1 > 2 { 1 / 0 } else { 2 } } fn main() {}
+ok | fn f() -> i32 { if !(1 < 2) { 1 / 0 } else { 2 } } fn main() {}
+ok | fn f() -> i32 { let d = false; if d { 1 / 0 } else { 2 } } fn main() {}
+ok | fn f() -> i32 { let mut d = false; if d { 1 / 0 } else { 2 } } fn main() {}
+ok | fn f() -> i32 { let x = 3; if x == 4 { 1 / 0 } else { 2 } } fn main() {}
+ok | fn f() -> i32 { let x = (false, 1); if x.0 { 1 / 0 } else { 2 } } fn main() {}
+ok | fn f() -> i32 { let x: Option<i32> = None; if let Some(y) = x { 1 / 0 } else { 2 } } fn main() {}
+ok | fn f() -> i32 { let Some(x) = None::<i32> else { return 1 }; 1 / 0 } fn main() {}
+always-fails | fn f(o: Option<i32>) -> i32 { if let Some(y) = o { 1 / 0 } else { 2 } } fn main() {}
+always-fails | fn f(o: Option<i32>) -> i32 { let Some(x) = o else { return 1 }; 1 / 0 } fn main() {}
+always-fails | fn f(o: Option<i32>) -> i32 { let Some(x) = o else { return 1 / 0 }; 1 } fn main() {}
+always-fails | fn f() -> i32 { loop { break; } 1 / 0 } fn main() {}
+ok | fn f() -> i32 { while true {} 1 / 0 } fn main() {}
+always-fails | fn f() -> i32 { while true { break; } 1 / 0 } fn main() {}
+always-fails | fn f(b: bool) -> i32 { while b {} 1 / 0 } fn main() {}
+always-fails | fn f(b: bool) -> i32 { while b { return 1; } 1 / 0 } fn main() {}
+always-fails | fn f() -> i32 { for i in 0..0 { return 1 / 0; } 1 } fn main() {}
+always-fails | fn f() -> i32 { for i in 0..3 { return 1; } 1 / 0 } fn main() {}
+always-fails | fn f() { return; let c = || 1 / 0; } fn main() {}
+always-fails | fn f() { if false { let c = || 1 / 0; } } fn main() {}
+ok | fn f() -> i32 { assert!(false); 1 / 0 } fn main() {}
+always-fails | fn f() -> i32 { assert!(true); 1 / 0 } fn main() {}
+always-fails | fn f() -> i32 { assert!(1 == 2, "{}", 1 / 0); 3 } fn main() {}
+ok | fn f() -> i32 { assert!(1 == 1, "{}", 1 / 0); 3 } fn main() {}
+always-fails | fn f() -> i32 { assert_eq!(1, 2); 1 / 0 } fn main() {}
+ok | fn f() -> i32 { std::process::exit(1); 1 / 0 } fn main() {}
+ok | fn f() -> i32 { unreachable!(); 1 / 0 } fn main() {}
+ok | fn f() -> i32 { todo!(); 1 / 0 } fn main() {}
+ok | fn f(b: bool) -> i32 { if b { return 1 } else { return 2 } 1 / 0 } fn main() {}
+always-fails | fn f(b: bool) -> i32 { if b { return 1 } 1 / 0 } fn main() {}
+ok | fn f(b: bool) -> i32 { match b { true => return 1, false => return 2 } 1 / 0 } fn main() {}
+always-fails | fn f() -> i32 { let x = 1 / 0; let y = 2 / 0; x } fn main() {}
+ok | fn f() -> i32 { 'a: { break 'a 1; 1 / 0 } } fn main() {}
+type-mismatch | fn f() -> i32 { 'a: { break 'a 1; } 1 / 0 } fn main() {}
+always-fails | fn f(b: bool) -> i32 { 'a: { if b { break 'a; } return 1; } 1 / 0 } fn main() {}
+always-fails | fn f<T>() -> i32 { if std::mem::size_of::<T>() == 0 { 1 } else { 1 / 0 } } fn main() {}
+ok | fn f() -> i32 { 1 / ((true && false) as i32) } fn main() {}
+ok | const A: i32 = 0; fn f(x: i32) -> i32 { if A != 0 { x / A } else { 0 } } fn main() {}
+ok | const A: i32 = 0; fn f(x: i32) -> i32 { if A != 0 && x / A > 3 { 1 } else { 0 } } fn main() {}
+ok | const A: i32 = 0; fn f(x: i32) -> i32 { if A == 0 || x / A > 3 { 1 } else { 0 } } fn main() {}
+ok | const A: i32 = 0; fn f(x: i32, b: bool) -> i32 { if b && A != 0 { x / A } else { 0 } } fn main() {}
+ok | const A: i32 = 0; fn f(x: i32, b: bool) -> i32 { if A != 0 && b { x / A } else { 0 } } fn main() {}
+ok | const A: i32 = 0; fn f(x: i32, b: bool) -> i32 { let ok = A != 0; if ok { x / A } else { 0 } } fn main() {}
+ok | const A: i32 = 0; fn f(x: i32) -> i32 { match A { 0 => 0, 1..=5 => x / A, n => x / n } } fn main() {}
+ok | const A: i32 = 0; fn f(x: i32) -> i32 { match A { 0 => 0, a => x / a } } fn main() {}
+ok | const A: i32 = 0; fn f(x: i32) -> i32 { match A { 0 | 3 => 0, _ if x > 3 => x / A, _ => 1 } } fn main() {}
+ok | const A: i32 = 0; fn f(x: i32) -> i32 { match (A, x) { (0, _) => 0, _ => x / A } } fn main() {}
+always-fails | const A: [i32; 0] = []; fn f() -> i32 { if A.len() > 0 { A[0] } else { 0 } } fn main() {}
+always-fails | const A: [i32; 0] = []; fn f() -> i32 { if A.is_empty() { 0 } else { A[0] } } fn main() {}
+ok | const A: [i32; 2] = [1, 2]; const N: usize = A.len(); fn f() -> i32 { if N > 2 { A[2] } else { 0 } } fn main() {}
+ok | fn f<const N: usize>(a: [i32; N]) -> i32 { if N > 2 { a[2] } else { 0 } } fn main() { f([1]); }
+ok | fn f(x: i8) -> i8 { x + 127 + 1 } fn main() {}
+literal-out-of-range | fn f(x: i32) -> i32 { x - 1 - 2147483648 } fn main() {}
+always-fails | fn f() -> i32 { 1 + 2147483647 - 1 } fn main() {}
+always-fails | fn f() -> i32 { 7 % (3 - 3) } fn main() {}
+always-fails | fn f(x: u32) -> u32 { x >> (40 - 8) } fn main() {}
+ok | fn f(x: i32) -> i32 { i32::MIN / x } fn main() {}
+ok | fn f(x: i32) -> i32 { x / -1 } fn main() {}
+always-fails | fn f(mut a: Vec<i32>) { a[0] /= 0; } fn main() {}
+always-fails | struct S { a: i32 } fn f(s: &mut S) { s.a %= 0; } fn main() {}
+always-fails | fn f() -> u8 { (255 as u8) + 1 } fn main() {}
+always-fails | fn f() -> i32 { let c = |x: i32| x / 0; c(1) } fn main() {}
+ok | fn f() { let c = |x: i32| -> i32 { return 1; x / 0 }; } fn main() {}
+always-fails | use std::cell::Cell; fn f(c: &Cell<i32>) { c.set(1 / 0); } fn main() {}
+always-fails | fn f(o: Option<i32>) -> Option<i32> { let x = o?; Some(x / 0) } fn main() {}
+always-fails | fn f(o: Option<i32>) -> Option<i32> { None?; Some(1 / 0) } fn main() {}
+unsupported | const F: fn(i32) -> i32 = |x| x / 0; fn main() {}
+ok | static F: i32 = { if false { 1 / 0 } else { 2 } }; fn main() {}
+ok | trait T { const B: i32 = if false { 1 / 0 } else { 2 }; } fn main() {}
+always-fails | trait T { const A: i32; const B: i32 = if Self::A > 0 { 1 / 0 } else { 2 }; } fn main() {}
+unsupported | trait T { const B: i32 = { let mut i = 0; while i < 3 { i += 1 } 1 / 0 }; } fn main() {}
+ok | trait T { const A: i32; const B: i32 = 10 / Self::A; } struct S; impl T for S { const A: i32 = 0; } fn main() {}
+constant-overflow | trait T { const A: i32; const B: i32 = 10 / Self::A; } struct S; impl T for S { const A: i32 = 0; } fn main() { if false { S::B; } }
+constant-overflow | struct S; impl S { const B: i32 = i32::MAX + 1; } fn main() {}
+ok | fn f() -> i32 { let n = 0; if n > 0 { 10 / 0 } else { 1 } } fn main() {}
+always-fails | fn f(x: i32) -> i32 { let g = move |y: i32| { if y > 3 { return 0; } x + y / 0 }; g(1) } fn main() {}
+ok | fn f(v: Vec<i32>) -> Vec<i32> { v.iter().map(|x| x % 0).collect() } fn main() {}
+always-fails | fn f(v: Vec<i32>) -> Vec<i32> { v.into_iter().map(|x| x % 0).collect() } fn main() {}
+always-fails | fn f(o: Option<i32>) -> i32 { o.map(|x| x << 40).unwrap_or(1 / 0) } fn main() {}
+always-fails | fn f(o: Option<i32>) -> i32 { o.unwrap_or_else(|| { let c = |z: i32| z / 0; c(1) }) } fn main() {}
+ok | fn f(x: i32) -> i32 { let r = &x; r / 0 } fn main() {}
+always-fails | fn f(x: &i32) -> i32 { *x / 0 } fn main() {}
+always-fails | fn f(x: i32) -> String { format!("{}", x / 0) } fn main() {}
+always-fails | fn f(x: i32) { eprintln!("{:?}", (x / 0, 1)); } fn main() {}
+always-fails | fn f(x: i32) -> (i32, i32) { (x, x % 0) } fn main() {}
+always-fails | struct S { a: i32, b: i32 } fn f(x: i32) -> S { S { a: x / 0, b: 1 } } fn main() {}
+always-fails | struct S { a: i32, b: i32 } fn f(x: i32) -> S { S { a: 1, ..S { a: 1, b: x / 0 } } } fn main() {}
+always-fails | fn f(x: i32) -> Vec<i32> { vec![x / 0; 3] } fn main() {}
+always-fails | fn f(x: i32) -> [i32; 3] { [x / 0; 3] } fn main() {}
+always-fails | fn f(x: i32) -> Vec<i32> { vec![x, x / 0] } fn main() {}
+always-fails | fn f(x: usize) -> Vec<i32> { Vec::with_capacity(x / 0) } fn main() {}
+always-fails | fn f(x: usize, v: &[i32]) -> &[i32] { &v[x / 0..] } fn main() {}
+always-fails | fn f(x: usize) { for i in x / 0..3 {} } fn main() {}
+always-fails | fn f(x: usize) { for i in 0..x / 0 {} } fn main() {}
+always-fails | fn f(x: usize) { for (i, y) in vec![x / 0].iter().enumerate() {} } fn main() {}
+always-fails | fn f(x: i32) -> Option<i32> { Some(x / 0) } fn main() {}
+always-fails | fn f(x: i32) -> Result<i32, i32> { Err(x / 0)? } fn main() {}
+always-fails | fn f(x: i32) -> Box<i32> { Box::new(x / 0) } fn main() {}
+always-fails | fn f(x: i32) -> Box<dyn Fn() -> i32> { Box::new(move || x / 0) } fn main() {}
+always-fails | fn f(x: i32) -> i32 { let (a, b) = (x / 0, 1); a } fn main() {}
+always-fails | fn f(x: i32) -> i32 { let y; y = x / 0; y } fn main() {}
+always-fails | fn f(x: i32) -> i32 { match x / 0 { 1 => 2, _ => 3 } } fn main() {}
+always-fails | fn f(x: i32) -> i32 { match x { 1 if x / 0 == 3 => 2, _ => 3 } } fn main() {}
+always-fails | fn f(x: i32) -> i32 { match x { 1 => 2, _ => return x / 0 } } fn main() {}
+always-fails | fn f(x: i32) -> i32 { while x / 0 > 3 {} 3 } fn main() {}
+always-fails | fn f(x: i32) -> i32 { loop { break x / 0; } } fn main() {}
+ok | fn f(x: i32) -> i32 { 'a: loop { loop { if x > 3 { break 'a; } } x / 0; } 1 } fn main() {}
+always-fails | fn f(x: i32) -> i32 { 'a: loop { loop { if x > 3 { break 'a; } } } x / 0 } fn main() {}
+ok | fn f(x: i32) -> i32 { loop { if x > 3 { continue; } else { break; } x / 0; } 1 } fn main() {}
+always-fails | fn f(x: i32) -> bool { x / 0 == 1 && x > 3 } fn main() {}
+always-fails | fn f(x: i32) -> i32 { -(x / 0) } fn main() {}
+always-fails | fn f(x: i32) -> i64 { (x / 0) as i64 } fn main() {}
+always-fails | fn f(x: i32) -> i32 { (x / 0).abs() } fn main() {}
+always-fails | fn f(x: i32) -> i32 { 3i32.pow((x / 0) as u32) } fn main() {}
+always-fails | fn g(x: i32) -> i32 { x } fn f(x: i32) -> i32 { g(g(x / 0)) } fn main() {}
+always-fails | fn f(x: i32) -> i32 { assert!(x / 0 == 1); 1 } fn main() {}
+always-fails | fn f(x: i32) -> i32 { assert_ne!(x / 0, 1, "{}", 3); 1 } fn main() {}
+always-fails | fn f(x: i32) -> i32 { panic!("{}", x / 0); } fn main() {}
+always-fails | fn f(x: i32) -> i32 { if let 3 = x / 0 { 1 } else { 2 } } fn main() {}
+always-fails | fn f(x: i32) -> i32 { let 3 = x / 0 else { return 1 }; 2 } fn main() {}
+always-fails | fn f(x: i32) -> i32 { if x > 3 && let 3 = x / 0 { 1 } else { 2 } } fn main() {}
+always-fails | fn f(x: i32) -> i32 { 'a: { if x > 3 { break 'a x / 0; } 1 } } fn main() {}
+always-fails | fn f(a: [i32; 3], x: i32) -> i32 { a[(x / 0) as usize] } fn main() {}
+always-fails | fn f(a: [[i32; 3]; 3], x: usize) -> i32 { a[x][3] } fn main() {}
+always-fails | fn f(a: &mut Vec<i32>, x: i32) { a.push(x / 0); a[1] = x / 0; } fn main() {}
+always-fails | fn f(a: &mut [i32; 3]) { a.swap(0, 3); a[3] += 1; } fn main() {}
+always-fails | trait T { fn g(x: i32) -> i32 { x / 0 } } impl T for i32 {} fn main() {}
+always-fails | impl std::fmt::Display for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "{}", 1 / 0) } } struct S; fn main() {}
+always-fails | fn main() { let x = std::env::args().count() as i32; if x > 100 { println!("{}", x / 0); } }
+rust always-fails | #[test] fn t() { assert_eq!(1 / 0, 1); } fn main() {}
+always-fails | mod m { pub fn f(x: i32) -> i32 { x / 0 } } fn main() {}
+always-fails | fn f(x: i32) -> i32 { fn g(x: i32) -> i32 { x / 0 } 1 } fn main() {}
+ok | fn f() -> i32 { std::process::abort(); 1 / 0 } fn main() {}
+ok | fn f(x: char) -> u8 { x as u8 + 1 } fn main() {}
+always-fails | fn f() -> u8 { 'z' as u8 + 200 } fn main() {}
+ok | const M: usize = 4; fn f(b: [u8; M]) -> u8 { b[M - 1] } fn main() {}
+always-fails | const M: usize = 4; fn f(b: [u8; M]) -> u8 { b[M] } fn main() {}
+always-fails | const M: usize = 0; fn f(b: [u8; 3]) -> u8 { b[M - 1] } fn main() {}
+ok | const M: usize = 0; fn f(b: &[u8]) -> usize { if M > 0 { M - 1 } else { 0 } } fn main() {}
+always-fails | const M: usize = 0; fn f(b: &[u8]) -> usize { M - 1 } fn main() {}
+ok | const S: u32 = 64; fn f(x: u64) -> u64 { x >> (64 - S) } fn main() {}
+always-fails | const S: u32 = 0; fn f(x: u64) -> u64 { x >> (64 - S) } fn main() {}
+ok | const S: u32 = 0; fn f(x: u64) -> u64 { if S == 0 { x } else { x >> (64 - S) } } fn main() {}
+always-fails | fn f(x: i32) -> i32 { let y = x + 1; let z = y * 2; if z > 3 { 1 / 0 } else { 2 } } fn main() {}
+always-fails | fn f(x: i32) -> i32 { let y = x; if y > 3 { 1 / 0 } else { 2 } } fn main() {}
+ok | fn f(x: i32) -> i32 { let y = (x, false); if y.1 { 1 / 0 } else { 2 } } fn main() {}
+always-fails | fn f()->i32{ --2147483648 }
+always-fails | fn f()->i32{ -(-(2147483648)) }

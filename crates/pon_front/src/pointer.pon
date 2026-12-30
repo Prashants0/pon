@@ -170,7 +170,6 @@ impl<T> Box<T> {
         RawMut { at, marker: PhantomData }
     }
     pub unsafe fn from_raw(ptr: RawMut<T>) -> Box<T> { if weight::<T>() == 0 { Box::new(there::<T>()) } else { read(address(&ptr)) } }
-    pub fn leak<'a>(this: Box<T>) -> &'a mut T { let mut at = 0usize; write(address(&mut at), this); refer(at) }
 }
 // An empty list has no memory, but its address is never null.
 fn start_of<T>(at: usize) -> usize { if at == 0 { align::<T>() } else { at } }
@@ -191,7 +190,6 @@ impl<T> Vec<T> {
         let all = [ptr.at, room, len];
         read(address(&all))
     }
-    pub fn leak<'a>(self) -> &'a mut [T] { let all = parts_of(self); refer(all[0], all[2]) }
 }
 pub unsafe fn from_raw_parts<'a, T>(ptr: RawConst<T>, n: usize) -> &'a [T] { refer(ptr.at, n) }
 pub unsafe fn from_raw_parts_mut<'a, T>(ptr: RawMut<T>, n: usize) -> &'a mut [T] { refer(ptr.at, n) }

@@ -1,5 +1,6 @@
 //! Tokens to a syntax tree held in flat arenas.
 use crate::item::{check_binding, prim, skip_group, text, unexpected};
+use crate::marks;
 use crate::lex::{self, Lexer, T};
 use crate::list::{List, reused};
 use crate::modules::Space;
@@ -10,6 +11,8 @@ use crate::consts::Tree;
 use std::sync::Arc;
 use pon_ir::{Diag, Fix};
 
+mod grammar;
+mod group;
 mod pattern;
 pub use pattern::*;
 
@@ -160,7 +163,7 @@ pub enum K {
     Panic,
     /// `std::process::exit(a)` or `abort()` with a = NONE. Only the checker makes these.
     Exit,
-    /// An operation on memory, for the library only: `op` is an index into
+    /// An operation on memory, for the library only. When `op` is zero, `a` indexes
     /// `library::RAW`, and `extra[b..b+c]` are the arguments.
     Raw,
 }
@@ -191,7 +194,8 @@ pub const FOREVER: u8 = 64;
 /// What `Node::op` means for a For, Range or Part.
 /// `Node::op` of a Raw that only the generic part of the library has.
 pub mod special {
-    pub const ORDER: u8 = 208; pub const TOTAL: u8 = 209; pub const DEFAULT: u8 = 210; pub const CLONED: u8 = 211;
+    pub const RESUME: u8 = 205;
+    pub const ORDER: u8 = 206; pub const TOTAL: u8 = 209; pub const DEFAULT: u8 = 210; pub const CLONED: u8 = 211;
     /// The size of a type, but at least 1, so that addresses can count what has none.
     pub const STEP: u8 = 212;
     /// The size and alignment of a type, where both are as in Rust.
@@ -251,6 +255,8 @@ pub mod special {
     pub const ON_PANIC: u8 = 254;
     /// This and the next 13 numbers are `ATOMICS`.
     pub const ATOMIC: u8 = 229;
+    pub const FORGET: u8 = 207;
+    pub const DISCRIM: u8 = 208;
     pub const ATOMICS: &[(&[u8], pon_ir::AtomicOp)] = {
         use pon_ir::AtomicOp::*;
         &[(b"load", Load), (b"store", Store), (b"cas", CompareExchange), (b"swap", Swap),
@@ -324,6 +330,9 @@ pub const ERR_TY: u8 = 0xFE;
 pub const BIG_TY: u8 = 0xFD;
 /// `&raw const a` or `&raw mut a`: a Cast of the Ref at `a`.
 pub const RAW_TY: u8 = 0xFC;
+/// For a Bool: true in debug builds, for what only those check; and the same as a value of the program.
+pub const ONLY_DEBUG: u8 = 1;
+pub const IS_DEBUG: u8 = 2;
 /// For a Call.
 pub const TYPED: u8 = 0xFC;
 pub const CMP: u8 = 10;
@@ -368,7 +377,6 @@ const MAX_NEST: u32 = 120;
 // ------------------------------------------------ Bodies
 
 pub struct Parser<'a> {
-    pub origins: Option<&'a Vec<crate::macros::hygiene::Origin>>,
     pub lx: Lexer<'a>,
     pub nodes: List<Node>,
     pub extra: List<u32>,
@@ -395,6 +403,11 @@ pub struct Parser<'a> {
     pub inner: Vec<[u32; 4]>,
     /// A syntax error ended parsing early.
     pub fatal: bool,
+    /// Is there an operation that can fail with known values? `certain` looks for no others.
+    pub risky: bool,
+    /// The names of variables that got a tuple, array or struct written on the spot, whose parts `certain` may know, and
+    /// how many nodes have been looked at for that. Only where a part is read does anybody look.
+    made_of_parts: (Vec<u32>, usize),
     tmp: List<u32>,
     nest: u32,
     pub unsafe_blocks: Vec<(u32, u32)>,
@@ -407,6 +420,8 @@ pub struct Parser<'a> {
     /// The loops and blocks with a label around this, the innermost last: the start and end of the label,
     /// or NONE, and whether it is a block.
     around: Vec<(u32, u32, bool)>,
+    /// What only text from macros needs.
+    made: group::Made,
 }
 
 /// Something from a `use` in a block, and where that begins and ends. `spaces`: whether it is known as a type and as a
@@ -422,7 +437,7 @@ enum Macro { Print(u8, bool), Panic(&'static str, &'static str), Assert, AssertC
 impl<'a> Parser<'a> {
     /// Where the `[` of an index stands: rustc reports it there when it is a call of `Index`.
     pub fn bracket(&self, n: Node) -> u32 {
-        let text = self.src(self.nodes[n.a as usize].end, n.end);
+        let text = self.raw(self.nodes[n.a as usize].end, n.end);
         let mut p = 0;
         while p < text.len() && text[p] != b'[' {
             let close: &[u8] = match &text[p..] { [b'/', b'/', ..] => b"\n", [b'/', b'*', ..] => b"*/", _ => { p += 1; continue } };
@@ -435,12 +450,14 @@ impl<'a> Parser<'a> {
     pub fn new(src: &'a str, owner: Option<&'a str>) -> Self {
         let n = src.len();
         Parser {
-            origins: None, lx: Lexer::new(src, true),
+            lx: Lexer::new(src, true),
             nodes: List::with_room(n / 4 + 8),
             extra: List::with_room(n / 8 + 8),
             strs: Vec::new(), trees: Vec::new(), big: Vec::new(), types: Vec::new(), pats: Vec::new(), specs: Vec::new(), holes: Vec::new(), scope: crate::written::Scope { owner, ..Default::default() },
             diags: Vec::new(), uses: Vec::new(), blocks: Vec::new(), homes: Vec::new(), inner: Vec::new(),
             fatal: false,
+            risky: false,
+            made_of_parts: (vec![], 0),
             tmp: List::with_room(16),
             nest: 0,
             unsafe_blocks: vec![],
@@ -448,10 +465,21 @@ impl<'a> Parser<'a> {
             in_function: false,
             lets: 0,
             around: vec![],
+            made: group::Made::default(),
         }
     }
 
-    pub fn src(&self, start: u32, end: u32) -> &'a [u8] { &self.lx.src[start as usize..end as usize] }
+    /// The text of one token.
+    pub fn src(&self, start: u32, end: u32) -> &'a [u8] {
+        let s = &self.lx.src[start as usize..end as usize];
+        debug_assert!(!marks::between(s), "marks in {:?}", String::from_utf8_lossy(s));
+        s
+    }
+    /// All bytes there, marks too: for what is inside of a text, to look for one of them, or to compare what may be more than a name.
+    #[inline]
+    pub fn raw(&self, start: u32, end: u32) -> &'a [u8] { &self.lx.src[start as usize..end as usize] }
+    /// The text of any number of them.
+    pub fn piece(&self, start: u32, end: u32) -> std::borrow::Cow<'a, [u8]> { marks::plain(&self.lx.src[start as usize..end as usize]) }
 
     /// Report a syntax error and give up on this function.
     #[cold]
@@ -516,7 +544,7 @@ impl<'a> Parser<'a> {
     /// A `{ .. }` block. `body`: this is a function body.
     pub fn block(&mut self, body: bool) -> u32 {
         let start = self.lx.start;
-        if self.lx.tok != T::LBrace { return self.unexpected("`{`") }
+        if self.lx.tok != T::LBrace { return self.no_brace(body) }
         self.nest += 1;
         if self.nest > MAX_NEST { return self.too_deep(start) }
         let cond = std::mem::replace(&mut self.in_cond, false);
@@ -536,11 +564,14 @@ impl<'a> Parser<'a> {
             std::mem::replace(&mut self.scope.mods, inside)
         });
         loop {
+            if self.made.checking && matches!(self.lx.tok, T::OuterDoc | T::Hash | T::Fn | T::Struct | T::Const | T::Impl | T::Pub | T::ItemKw) && self.item_in_block() { continue }
             if self.lx.tok == T::Hash && self.skip_allow() { continue }
             if self.in_function && matches!(self.lx.tok, T::OuterDoc | T::Hash | T::Fn | T::Struct | T::Const | T::Impl | T::Pub | T::ItemKw | T::OtherKw) && self.skip_item(start) { items = true; continue }
             match self.lx.tok {
                 T::RBrace => break,
                 T::Semi => { self.lx.next(); continue }
+                T::Close | T::Defined => { self.between_statements(); continue }
+                T::Open => if self.opens_statements() { continue },
                 T::ItemKw if text(&self.lx) == b"use" => {
                     if !self.begins_statement() || self.scope.mods.is_some() && own.is_none() { hidden = Some((self.lx.start, self.lx.end)) }
                     if !self.use_here(start, types) { break }
@@ -555,7 +586,7 @@ impl<'a> Parser<'a> {
             }
             let (id, is_tail) = self.stmt();
             self.join(&mut up, id);
-            if is_tail { tail = id; break }
+            if is_tail && (self.lx.tok != T::Close || self.is_last(id)) { tail = id; break }
             self.tmp.push(id);
         }
         if let Some((s, e)) = hidden.filter(|_| items || self.scope.mods.is_some()) { self.diags.push(diag("unsupported", s, e, "a `use` can only stand here in the body of a function, and with no comment before it in its line".into())) }
@@ -695,11 +726,11 @@ impl<'a> Parser<'a> {
             _ => {}
         }
         // A block-like expression that starts a statement ends it, unless `.` follows.
-        if matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match | T::Lifetime) || self.lx.tok == T::OtherKw && text(&self.lx) == b"unsafe" {
+        if matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match | T::Lifetime | T::Open) || self.lx.tok == T::OtherKw && text(&self.lx) == b"unsafe" {
             let mut e = self.primary();
-            if !matches!(self.lx.tok, T::Dot | T::Question) {
+            if !matches!(self.lx.tok, T::Dot | T::Question) && self.has_ended(e) {
                 match self.lx.tok {
-                    T::RBrace => return (e, true),
+                    T::RBrace | T::Close => return (e, true),
                     T::Semi => { self.lx.next(); self.nodes[e as usize].flags |= SEMI }
                     _ => {}
                 }
@@ -724,7 +755,7 @@ impl<'a> Parser<'a> {
     #[cold]
     fn block_as_operand(&mut self, e: u32) -> u32 {
         let n = self.nodes[e as usize];
-        let s = String::from_utf8_lossy(self.src(n.start, n.end));
+        let s = String::from_utf8_lossy(&self.piece(n.start, n.end)).into_owned();
         let fix = Fix { description: "add parentheses".into(), start: n.start, end: n.end, replacement: format!("({s})") };
         let msg = "the statement ended at the `}` before this; to use that value, put it in parentheses".into();
         let d = diag_fix("syntax", self.lx.start, self.lx.end, msg, Some(fix));
@@ -742,7 +773,8 @@ impl<'a> Parser<'a> {
     fn no_block_operand(&mut self, mut e: u32, behind_range: bool) {
         loop {
             let n = self.nodes[e as usize];
-            if n.flags & PAREN != 0 { return }
+            // What is in a fragment or call was no part of this statement.
+            if n.flags & PAREN != 0 || self.whole(e).is_some() { return }
             let ends = match n.kind {
                 K::Range => {
                     if n.b != NONE { self.no_block_operand(n.b, true) }
@@ -756,8 +788,8 @@ impl<'a> Parser<'a> {
             };
             e = n.a;
             let b = self.nodes[e as usize];
-            if !ends || b.flags & PAREN != 0 || !matches!(b.kind, K::Block | K::If | K::While | K::For | K::Loop | K::Match) { continue }
-            let s = self.src(b.start, b.end);
+            if !ends || b.flags & PAREN != 0 || self.whole(e) == Some(true) || !matches!(b.kind, K::Block | K::If | K::While | K::For | K::Loop | K::Match) { continue }
+            let s = self.raw(b.start, b.end);
             // What a macro of the library is made of does not look like one.
             let word = s.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
             if !matches!(&s[..word], b"" | b"if" | b"while" | b"for" | b"loop" | b"match") { return }
@@ -768,7 +800,7 @@ impl<'a> Parser<'a> {
 
     fn end_stmt(&mut self, e: u32) -> (u32, bool) {
         self.whole_value(e);
-        if self.lx.tok == T::RBrace { return (e, true) }
+        if matches!(self.lx.tok, T::RBrace | T::Close) { return (e, true) }
         self.nodes[e as usize].flags |= SEMI;
         self.semi();
         (e, false)
@@ -778,7 +810,7 @@ impl<'a> Parser<'a> {
     /// what follows clearly begins something new.
     fn semi(&mut self) {
         if self.lx.tok == T::Semi { return self.lx.next() }
-        if self.fatal { return }
+        if self.fatal || self.fragment_ends() { return }
         let at = self.lx.prev_end;
         let new_line = self.lx.lines.last().is_some_and(|&l| l > at);
         let starts = matches!(
@@ -797,12 +829,12 @@ impl<'a> Parser<'a> {
         self.lx.next();
         // A name that a type or value follows is the common case.
         let mut flags = 0;
-        let next = self.lx.src[self.lx.pos..].trim_ascii_start();
+        let next = self.lx.ahead();
         let plain = self.lx.tok == T::Ident && matches!(next.first(), Some(b':' | b'=' | b';')) && !next.starts_with(b"::") && text(&self.lx) != b"None";
         // `mut name @ pattern`
         let bound = self.lx.tok == T::Mut && {
             let rest = next.iter().position(|&c| !lex::is_ident(c)).map_or(&[][..], |i| &next[i..]);
-            rest.trim_ascii_start().starts_with(b"@")
+            rest.iter().find(|c| !c.is_ascii_whitespace() && !crate::marks::is_mark(**c)) == Some(&b'@')
         };
         if !plain && (self.lx.tok != T::Mut || bound) { return self.let_pattern(start) }
         if self.lx.tok == T::Mut {
@@ -843,6 +875,7 @@ impl<'a> Parser<'a> {
         }
     }
     fn whole_ty(&mut self, generic: bool) -> Option<Type> {
+        if self.made.checking { self.a_type(false); return (!self.fatal).then_some(Type::Open) }
         let n = self.diags.len();
         self.lx.open = generic;
         let t = crate::written::ty(&mut self.lx, &mut self.diags, generic, &mut self.scope, 0);
@@ -877,8 +910,7 @@ impl<'a> Parser<'a> {
     /// An expression made of operators binding at least as tightly as `min`.
     fn expr(&mut self, min: u8) -> u32 {
         self.nest += 1;
-        // A generated grouping delimiter and its operand each take a frame.
-        if self.nest > MAX_NEST && (self.origins.is_none() || self.nest > MAX_NEST + 6) { return self.too_deep(self.lx.start) }
+        if self.nest > MAX_NEST { return self.too_deep(self.lx.start) }
         let e = if self.lx.tok == T::Underscore && min <= 1 {
             self.discard()
         } else {
@@ -930,11 +962,12 @@ impl<'a> Parser<'a> {
     fn climb(&mut self, mut lhs: u32, min: u8) -> u32 {
         loop {
             let t = self.lx.tok;
-            let start = self.nodes[lhs as usize].start;
             let prec = match t {
                 T::As => {
                     // `as` binds tighter than every other operator here.
+                    let (start, left, word) = (self.start_of(lhs), self.left(lhs), self.lx.start);
                     self.lx.next();
+                    let to = self.lx.start;
                     // After these, `<` is no comparison.
                     let leads = matches!(self.lx.tok, T::And | T::Star)
                         || self.lx.tok == T::Ident && (crate::item::prim(self.src(self.lx.start, self.lx.end)).is_none()
@@ -943,8 +976,9 @@ impl<'a> Parser<'a> {
                     let ty = if self.lx.tok == T::Underscore { self.lx.next(); NO_TY } else { self.ty(leads) };
                     let end = self.lx.prev_end;
                     let up = self.up(0, &[lhs]);
+                    self.joins(start, end, &[left, word, to]);
                     lhs = self.mk(K::Cast, ty, start, end, [lhs, (self.types.len() as u32).wrapping_sub(1), 0], up);
-                    if matches!(self.lx.tok, T::Lt | T::Shl) && !self.fatal && !self.src(start, end).ends_with(b")") { self.cast_before_less(start, end) }
+                    if matches!(self.lx.tok, T::Lt | T::Shl) && !self.fatal && !matches!(self.lx.src[end as usize - 1], b')' | marks::CLOSE) { self.cast_before_less(start, end) }
                     continue;
                 }
                 T::Star | T::Slash | T::Percent => 11,
@@ -974,6 +1008,7 @@ impl<'a> Parser<'a> {
                 _ => return lhs,
             };
             if prec < min { return lhs }
+            let (start, left) = (self.start_of(lhs), self.left(lhs));
             let op_start = self.lx.start;
             if matches!(t, T::Plus | T::Minus) && self.step_operator(lhs, t) {
                 lhs = self.err(start, self.lx.prev_end);
@@ -983,6 +1018,7 @@ impl<'a> Parser<'a> {
             if prec == 1 {
                 let rhs = self.expr(1);
                 let end = self.nodes[rhs as usize].end;
+                self.joins(start, end, &[left, op_start, self.right(rhs)]);
                 if t == T::Eq && matches!(self.nodes[lhs as usize].kind, K::Tuple | K::Array) { lhs = self.assign_parts(lhs, rhs); continue }
                 if !matches!(self.nodes[lhs as usize].kind, K::Path | K::Field | K::Index | K::Part | K::Deref) {
                     if self.nodes[lhs as usize].kind != K::Err {
@@ -994,11 +1030,13 @@ impl<'a> Parser<'a> {
                 }
                 let up = self.up(ASG, &[lhs, rhs]);
                 let (k, op) = if t == T::Eq { (K::Assign, 0) } else { (K::AssignOp, t as u8 - T::PlusEq as u8) };
+                if k == K::AssignOp { self.risks(op, lhs, rhs, true) }
                 lhs = self.mk(k, op, start, end, [lhs, rhs, 0], up);
                 continue;
             }
             let rhs = self.expr(prec + 1);
             let end = self.nodes[rhs as usize].end;
+            self.joins(start, end, &[left, op_start, self.right(rhs)]);
             if prec == 5 {
                 let l = &self.nodes[lhs as usize];
                 if l.kind == K::Bin && l.op >= CMP && l.flags & PAREN == 0 {
@@ -1018,14 +1056,68 @@ impl<'a> Parser<'a> {
                 if l.kind == K::Bin {
                     up.depth = l.depth.max(self.nodes[rhs as usize].depth.saturating_add(1));
                 }
+                self.risks(t as u8 - T::Plus as u8, lhs, rhs, false);
                 self.mk(K::Bin, t as u8 - T::Plus as u8, start, end, [lhs, rhs, op_start], up)
             };
         }
     }
 
+    /// Could `certain` know the value of this?
+    fn may_be_known(&mut self, id: u32) -> bool {
+        let n = self.nodes[id as usize];
+        match n.kind {
+            K::Deref | K::Ref | K::Str => false,
+            K::Field | K::Index => self.part_may_be_known(n.a),
+            _ => true,
+        }
+    }
+    /// The same for a part of this.
+    #[inline(never)]
+    fn part_may_be_known(&mut self, of: u32) -> bool {
+        let n = self.nodes[of as usize];
+        if n.kind != K::Path { return self.has_parts(of) }
+        for i in self.made_of_parts.1..self.nodes.len() {
+            let n = self.nodes[i];
+            match n.kind {
+                K::Let if n.b != NONE && self.has_parts(n.b) => self.made_of_parts.0.push(self.extra[n.a as usize + 2]),
+                K::Assign if self.nodes[n.a as usize].kind == K::Path && self.has_parts(n.b) => self.made_of_parts.0.push(self.nodes[n.a as usize].c),
+                _ => {}
+            }
+        }
+        self.made_of_parts.1 = self.nodes.len();
+        self.made_of_parts.0.contains(&n.c)
+    }
+    /// Is this a tuple, array or struct that is written here?
+    fn has_parts(&self, mut id: u32) -> bool {
+        loop {
+            let n = &self.nodes[id as usize];
+            match n.kind {
+                K::Block if n.c != NONE => id = n.c,
+                K::Tuple | K::Array | K::Struct => return true,
+                // Perhaps one with a `struct S(..);`.
+                K::Call => return self.lx.src[self.extra[n.b as usize - 3] as usize].is_ascii_uppercase(),
+                _ => return false,
+            }
+        }
+    }
+    /// Set `risky` if this operator can fail with known values. `assigns`: it changes what stands on its left.
+    fn risks(&mut self, op: u8, a: u32, b: u32, assigns: bool) {
+        self.risky |= match op {
+            // Of what is changed, only a variable may be known, and only if nothing but simple statements stand between that
+            // and where it got its value.
+            0..=2 if assigns => matches!(self.nodes[a as usize].kind, K::Path | K::Field) && self.may_be_known(a) && self.may_be_known(b) && !(a as usize).checked_sub(1).is_some_and(|i| {
+                matches!(self.nodes[i].kind, K::If | K::Bin | K::Method | K::Call | K::While | K::For | K::Loop | K::Match | K::Index | K::Invoke | K::Print)
+            }),
+            0..=2 => self.may_be_known(a) && self.may_be_known(b),
+            // Dividing by a small number that is not zero is always right, and so is shifting by one.
+            3 | 4 | 8 | 9 => self.may_be_known(b) && { let r = &self.nodes[b as usize]; !(r.kind == K::Lit && r.b == 0 && r.a.wrapping_sub(1) < 7) },
+            _ => false,
+        }
+    }
+
     #[cold]
     fn cast_before_less(&mut self, start: u32, end: u32) {
-        let s = String::from_utf8_lossy(self.src(start, end));
+        let s = String::from_utf8_lossy(&self.piece(start, end)).into_owned();
         let fix = Fix { description: "add parentheses".into(), start, end, replacement: format!("({s})") };
         let (s, e) = (self.lx.start, self.lx.end);
         let msg = "`<` after a type in `as` starts generic arguments; put the cast in parentheses".into();
@@ -1073,7 +1165,10 @@ impl<'a> Parser<'a> {
                 let e = self.prefix();
                 self.nest -= 1;
                 let end = self.nodes[e as usize].end;
-                if t == T::Minus && self.nodes[e as usize].kind == K::Lit { self.nodes[e as usize].flags |= NEGLIT }
+                self.joins(start, end, &[start, self.right(e)]);
+                if t == T::Minus {
+                    if self.nodes[e as usize].kind == K::Lit { self.nodes[e as usize].flags |= NEGLIT } else { self.risky |= self.may_be_known(e) }
+                }
                 let up = self.up(if mutable { ASG } else { 0 }, &[e]);
                 let kind = match t { T::Minus => K::Neg, T::Not => K::Not, T::Star => K::Deref, _ => K::Ref };
                 let first = start + (t == T::AndAnd) as u32;
@@ -1123,10 +1218,10 @@ impl<'a> Parser<'a> {
 
     /// `a..b` from its `..`, where `from` is NONE if nothing stands before it.
     fn range(&mut self, from: u32) -> u32 {
-        let start = if from == NONE { self.lx.start } else { self.nodes[from as usize].start };
+        let start = if from == NONE { self.lx.start } else { self.start_of(from) };
         let op = match text(&self.lx) { b".." => range::OPEN, b"..=" => range::CLOSED, _ => return self.unexpected("`..` or `..=`") };
         self.lx.next();
-        let open = matches!(self.lx.tok, T::RBracket | T::RParen | T::Comma | T::Semi | T::RBrace | T::Eof) || self.in_cond && self.lx.tok == T::LBrace;
+        let open = matches!(self.lx.tok, T::RBracket | T::RParen | T::Comma | T::Semi | T::RBrace | T::Close | T::Eof) || self.in_cond && self.lx.tok == T::LBrace;
         if open && op == range::CLOSED { return self.unexpected("the end of the range") }
         let to = if open { NONE } else { self.expr(3) };
         let mut up = Up { flags: 0, depth: 0 };
@@ -1141,21 +1236,21 @@ impl<'a> Parser<'a> {
             T::Ident | T::SelfValue | T::SelfType | T::Up | T::Const | T::Underscore | T::Int | T::Float | T::Str | T::Char | T::Lifetime | T::Bad | T::Break
                 | T::Continue | T::Return | T::False | T::True | T::For | T::If | T::Loop | T::Match | T::While
                 | T::OtherKw | T::LParen | T::LBrace | T::LBracket | T::DotDot | T::PathSep | T::Not | T::AndAnd
-                | T::OrOr | T::Minus | T::Star | T::And | T::Or | T::Lt | T::Shl | T::LArrow | T::Hash
+                | T::OrOr | T::Minus | T::Star | T::And | T::Or | T::Lt | T::Shl | T::LArrow | T::Hash | T::Open
         )
     }
 
     /// Fields, method calls and indexing.
     fn postfix(&mut self, mut e: u32) -> u32 {
         loop {
-            let start = self.nodes[e as usize].start;
             match self.lx.tok {
                 T::Dot => {
+                    let (start, left) = (self.start_of(e), self.left(e));
                     self.lx.next();
                     let (s, end, hash) = (self.lx.start, self.lx.end, self.lx.hash);
                     match self.lx.tok {
                         T::Ident => {}
-                        T::Int | T::Float => { e = self.parts(e, start); continue }
+                        T::Int | T::Float => { e = self.parts(e, start, left); continue }
                         _ => return self.unexpected("a field or method name"),
                     }
                     self.lx.next();
@@ -1167,6 +1262,7 @@ impl<'a> Parser<'a> {
                     }
                     if self.lx.tok != T::LParen {
                         let up = self.up(0, &[e]);
+                        self.joins_end(start, end, left);
                         e = self.mk(K::Field, 0, start, end, [e, s, end], up);
                         continue;
                     }
@@ -1174,14 +1270,18 @@ impl<'a> Parser<'a> {
                     // The method may change its receiver.
                     let mut up = self.up(ASG, &[e]);
                     let (args, n) = self.named([written[0], written[1], s, end, hash], base, &mut up);
+                    self.joins_end(start, self.lx.prev_end, left);
                     e = self.mk(K::Method, 0, start, self.lx.prev_end, [e, args, n], up);
                 }
                 T::Question => {
+                    let (start, left) = (self.start_of(e), self.left(e));
                     self.lx.next();
                     let up = self.up(CF | JUMP, &[e]);
+                    self.joins_end(start, self.lx.prev_end, left);
                     e = self.mk(K::Try, 0, start, self.lx.prev_end, [e, 0, 0], up);
                 }
                 T::LParen => {
+                    let (start, left) = (self.start_of(e), self.left(e));
                     if self.nodes[e as usize].kind == K::Err {
                         // Already reported.
                         let base = self.args();
@@ -1194,14 +1294,17 @@ impl<'a> Parser<'a> {
                     let mut up = self.up(ASG, &[e]);
                     for i in base..self.tmp.len() { self.join(&mut up, self.tmp[i]) }
                     let [a, n] = self.listed(base);
+                    self.joins_end(start, self.lx.prev_end, left);
                     e = self.mk(K::Invoke, 0, start, self.lx.prev_end, [e, a, n], up);
                 }
                 T::LBracket => {
+                    let (start, left) = (self.start_of(e), self.left(e));
                     let cond = std::mem::replace(&mut self.in_cond, false);
                     self.lx.next();
                     let i = self.expr(0);
                     self.in_cond = cond;
                     self.expect(T::RBracket, "`]`");
+                    self.joins_end(start, self.lx.prev_end, left);
                     let r = self.nodes[i as usize];
                     e = if r.kind == K::Range {
                         // Checking the ends branches.
@@ -1209,6 +1312,7 @@ impl<'a> Parser<'a> {
                         self.mk(K::Part, r.op, start, self.lx.prev_end, [e, r.a, r.b], up)
                     } else {
                         let up = self.up(0, &[e, i]);
+                        self.risky |= self.may_be_known(i);
                         self.mk(K::Index, 0, start, self.lx.prev_end, [e, i, 0], up)
                     };
                 }
@@ -1218,7 +1322,7 @@ impl<'a> Parser<'a> {
     }
 
     /// The `0` of `t.0`, or the `0.1` of `t.0.1`, which looks like one number.
-    fn parts(&mut self, mut e: u32, start: u32) -> u32 {
+    fn parts(&mut self, mut e: u32, start: u32, left: u32) -> u32 {
         let (mut s, end) = (self.lx.start, self.lx.end);
         let digits = self.src(s, end);
         if !digits.iter().all(|c| c.is_ascii_digit() || *c == b'.') { return self.unexpected("the number of a part") }
@@ -1227,6 +1331,7 @@ impl<'a> Parser<'a> {
             // `t.0.` may go on with a method.
             if !part.is_empty() {
                 let up = self.up(0, &[e]);
+                self.joins_end(start, to, left);
                 e = self.mk(K::Field, 0, start, to, [e, s, to], up);
             } else { self.lx.pos = s as usize - 1; self.lx.end = s - 1; break }
             s = to + 1;
@@ -1243,6 +1348,7 @@ impl<'a> Parser<'a> {
     }
     /// `<A, B>` after `::`: the index of the first one in `types`, and how many there are.
     fn angles(&mut self) -> [u32; 2] {
+        if self.made.checking { self.arguments(); return [0; 2] }
         if !self.lx.at_angle() { self.unexpected("`<`"); return [0; 2] }
         let start = self.types.len() as u32;
         loop {
@@ -1314,7 +1420,7 @@ impl<'a> Parser<'a> {
 
     /// The type `Name::<..>`, which stands before a `::`.
     fn holder(&mut self, at: (u32, u32), mut args: Vec<Type>) -> Option<Type> {
-        let mut name = crate::written::path(self.src(at.0, at.1));
+        let mut name = crate::written::path(&self.piece(at.0, at.1));
         let (first, rest) = name.split_at(name.find("::").unwrap_or(name.len()));
         if let Some(k) = self.scope.known.iter().rev().find(|k| *k.0 == *first) { name = format!("{}{rest}", k.1).into() }
         let name = self.scope.type_name(name);
@@ -1424,14 +1530,13 @@ impl<'a> Parser<'a> {
                     return self.mk(K::Tuple, 0, start, self.lx.prev_end, [a, n, 0], up);
                 }
                 self.expect(T::RParen, "`)`");
-                if self.interpolated(start).is_some() {return e}
                 let n = &mut self.nodes[e as usize];
+                n.flags |= PAREN;
                 // A panic in a macro is located at the macro, not its parentheses.
-                if !matches!(n.kind, K::Panic | K::Assert | K::AssertCmp) {
+                if self.lx.marked { self.in_parentheses(start, e) } else if !matches!(n.kind, K::Panic | K::Assert | K::AssertCmp) {
                     n.start = start;
                     n.end = self.lx.prev_end;
                 }
-                n.flags |= PAREN;
                 e
             }
             // A loop that ends in a `break` with the value of the block.
@@ -1520,13 +1625,14 @@ impl<'a> Parser<'a> {
             }
             T::Underscore => {
                 let d = "`_` is not a value; to discard one, write `let _ = ..`".into();
-                let next_eq = self.lx.src[end as usize..].trim_ascii_start();
+                let next_eq = self.lx.ahead();
                 let fix = (next_eq.starts_with(b"=") && !next_eq.starts_with(b"=="))
                     .then(|| insert(start, "let ", "use `let`"));
                 let d = diag_fix("unsupported", start, end, d, fix);
                 self.stop(d)
             }
             T::Lt | T::Shl => self.qualified(start, end, leaf),
+            T::Open => self.group(),
             _ => self.unexpected("an expression"),
         }
     }
@@ -1538,7 +1644,7 @@ impl<'a> Parser<'a> {
         let Some(t) = self.whole_ty(true) else { return self.err(start, end) };
         let of = if self.lx.tok == T::As {
             self.lx.next();
-            match crate::written::trait_ref(&mut self.lx, &mut self.diags, &mut self.scope, 0) { Some(of) => Some(of), None => { self.fatal = true; return self.err(start, end) } }
+            if self.made.checking { self.a_path(); None } else { match crate::written::trait_ref(&mut self.lx, &mut self.diags, &mut self.scope, 0) { Some(of) => Some(of), None => { self.fatal = true; return self.err(start, end) } } }
         } else { None };
         if !self.lx.close_angle() { return self.unexpected("`>`") }
         let at = (start, self.lx.prev_end);
@@ -1564,7 +1670,8 @@ impl<'a> Parser<'a> {
         if self.lx.tok != T::LParen {
             let a = self.extra.len() as u32;
             self.extra.extend(name);
-            return self.mk(K::Long, 0, start, e, [a, 0, 0], leaf);
+            self.extra.extend(typed);
+            return if typed[1] > 0 { self.mk(K::Long, TYPED, start, self.lx.prev_end, [a, 0, 0], leaf) } else { self.mk(K::Long, 0, start, e, [a, 0, 0], leaf) };
         }
         let base = self.args();
         let mut up = leaf;
@@ -1767,7 +1874,9 @@ impl<'a> Parser<'a> {
     }
 
     /// An identifier: variable, call, macro, struct literal or path.
-    fn name(&mut self) -> u32 {
+    fn name(&mut self) -> u32 { self.name_in(false) }
+    /// `whole`: it is a path from a macro, which does not go on after its group.
+    fn name_in(&mut self, whole: bool) -> u32 {
         let (start, mut end, mut hash) = (self.lx.start, self.lx.end, self.lx.hash);
         let first = self.lx.tok;
         self.lx.next();
@@ -1786,7 +1895,8 @@ impl<'a> Parser<'a> {
                 if self.lx.at_angle() {
                     let list = self.angles();
                     if self.fatal { return self.err(start, end) }
-                    if self.lx.tok != T::PathSep { (typed, name[1]) = (list, before); break }
+                                if self.lx.tok != T::PathSep { (typed, name[1]) = (list, before); break }
+                    if self.made.checking { continue }
                     // `Name::<T>::..`
                     let args: Vec<Type> = self.types.drain(list[0] as usize..).map(|t| t.0).collect();
                     of = self.holder((start, end), args);
@@ -1799,11 +1909,11 @@ impl<'a> Parser<'a> {
                     of = Some(t);
                 }
                 inner = true;
-                if self.lx.tok != T::Ident && !crate::written::goes_up(&self.lx, &crate::written::path(self.src(start, end))) { return self.stop_unsupported("this kind of path is not supported") }
+                if self.lx.tok != T::Ident && !crate::written::goes_up(&self.lx, &crate::written::path(&self.piece(start, end))) { return self.stop_unsupported("this kind of path is not supported") }
                 (end, hash) = (self.lx.end, self.lx.hash);
                 name[2] = self.lx.start;
                 self.lx.next();
-            }
+                    }
             if let Some(t) = of && name[1] != 0 {
                 self.types.push((t, (start, name[1])));
                 name = [self.types.len() as u32 - 1, IN_TYPES, name[2], end, hash];
@@ -1811,7 +1921,12 @@ impl<'a> Parser<'a> {
             if self.lx.tok == T::Not { return self.stop_unsupported("macro paths are not supported; use the bare name") }
         }
         let long = name[1] != 0;
+        if whole {
+            if self.lx.tok != T::Close { return self.unexpected("the end of the path that the macro got") }
+            self.lx.next();
+        }
         match self.lx.tok {
+            T::LBrace | T::Not | T::PathSep if whole => self.unexpected("an operator or the end"),
             T::LParen if long || matches!(first, T::Ident | T::SelfType) => {
                 let base = self.args();
                 let mut up = Up { flags: 0, depth: 0 };
@@ -1826,6 +1941,7 @@ impl<'a> Parser<'a> {
                 self.stop(d)
             }
             _ if long || typed[1] > 0 => {
+                let end = if typed[1] > 0 && !whole { self.lx.prev_end } else { end };
                 let a = self.extra.len() as u32;
                 self.extra.extend(name);
                 self.extra.extend(typed);
@@ -1839,7 +1955,7 @@ impl<'a> Parser<'a> {
     /// `Self::T` or `X::T` before another `::`, where the first part is `t`: the type that a trait calls `T`.
     /// `at`: where all of it begins, and where the name does and ends.
     fn type_in(&mut self, t: Type, (start, from, to): (u32, u32, u32)) -> Option<Type> {
-        let own = self.scope.this.as_ref() == Some(&t) && self.src(start, from).starts_with(b"Self");
+        let own = self.scope.this.as_ref() == Some(&t) && self.raw(start, from).starts_with(b"Self");
         // Rust looks for it only in the trait around, or in what the bounds of a parameter say.
         if !matches!(t, Type::Param(_)) && !(own && self.scope.of.is_some()) {
             let name = String::from_utf8_lossy(self.src(from, to));
@@ -1853,7 +1969,7 @@ impl<'a> Parser<'a> {
     fn looks_like_fields(&self, name: u32) -> bool {
         let s = self.lx.src;
         if !s[name as usize].is_ascii_uppercase() { return false }
-        let rest = s[self.lx.end as usize..].trim_ascii_start();
+        let rest = self.lx.ahead();
         let n = rest.iter().take_while(|c| c.is_ascii_alphanumeric() || **c == b'_').count();
         let rest = rest[n..].trim_ascii_start();
         n > 0 && rest.first() == Some(&b':') && rest.get(1) != Some(&b':')
@@ -1919,6 +2035,9 @@ impl<'a> Parser<'a> {
 
     fn macro_call(&mut self, start: u32, name_end: u32) -> u32 {
         let name = self.src(start, name_end);
+        self.macro_of(start, name, name_end)
+    }
+    fn macro_of(&mut self, start: u32, name: &[u8], name_end: u32) -> u32 {
         let mac = match name {
             b"println" => Macro::Print(print::STDOUT, true),
             b"print" => Macro::Print(print::STDOUT, false),
@@ -1926,6 +2045,7 @@ impl<'a> Parser<'a> {
             b"eprint" => Macro::Print(print::STDERR, false),
             b"format" => Macro::Print(print::STRING, false),
             b"write" => Macro::Print(print::ARGS, false),
+            b"debug_assert" | b"debug_assert_eq" | b"debug_assert_ne" => return self.only_debug(start, name_end),
             b"writeln" => Macro::Print(print::ARGS, true),
             b"panic" => Macro::Panic("explicit panic", ""),
             b"unreachable" => Macro::Panic("internal error: entered unreachable code", "internal error: entered unreachable code: "),
@@ -1939,15 +2059,17 @@ impl<'a> Parser<'a> {
             _ => {
                 let bang = self.lx.end;
                 self.lx.next();
+                let inside = self.lx.end;
                 skip_group(&mut self.lx);
+                if name == b"cfg" && is_debug_assertions(self.src(inside, self.lx.prev_end.max(inside + 1) - 1)) {
+                    return self.mk(K::Bool, IS_DEBUG, start, self.lx.prev_end, [1, 0, 0], Up { flags: 0, depth: 0 });
+                }
                 let m = match name {
-                    b"debug_assert" => "macro `debug_assert!` is not supported; there is no debug-only check (`assert!` also runs in `--release`)".into(),
-                    b"debug_assert_eq" => "macro `debug_assert_eq!` is not supported; there is no debug-only check (`assert_eq!` also runs in `--release`)".into(),
-                    b"debug_assert_ne" => "macro `debug_assert_ne!` is not supported; there is no debug-only check (`assert_ne!` also runs in `--release`)".into(),
-                    b"format_args" => "macro `format_args!` is not supported; use `format!`, `write!` or `writeln!` instead".into(),
+                    // Without `std::` it is no macro of the parser.
+                    b"format_args" => "macro `format_args!` is only supported without a path before it".into(),
                     b"include_str" => "macro `include_str!` is not supported; use a string literal or `std::fs::read_to_string` instead".into(),
                     b"include_bytes" => "macro `include_bytes!` is not supported; use a byte string literal `b\"..\"` or `std::fs::read` instead".into(),
-                    b"cfg" => "macro `cfg!` is not supported; only `#[cfg(test)]` on items is supported, so there is no expression replacement".into(),
+                    b"cfg" => "macro `cfg!` is only supported as `cfg!(debug_assertions)`; for the rest there is `#[cfg(test)]` on items".into(),
                     b"env" | b"option_env" => format!("macro `{}!` is not supported; read environment variables at run time with `std::env::var` instead", String::from_utf8_lossy(name)),
                     b"thread_local" => "macro `thread_local!` is not supported; pass `&mut` or use a local variable instead".into(),
                     b"compile_error" => "macro `compile_error!` is not supported; there is no replacement".into(),
@@ -1982,7 +2104,7 @@ impl<'a> Parser<'a> {
                 let Some([cond]) = self.operands(start, "`assert!` needs a condition") else { return self.err(start, start) };
                 let n = self.nodes[cond as usize];
                 let (id, msg) = if self.lx.tok == T::Comma && !self.last_comma() { self.message(start, "", "") } else {
-                    let shown = format!("assertion failed: {}", stringify(&self.assertion_text(n.start, n.end)));
+                    let shown = format!("assertion failed: {}", stringify(&self.lx.src[n.start as usize..n.end as usize]));
                     self.close();
                     (NONE, self.string(shown))
                 };
@@ -1998,6 +2120,22 @@ impl<'a> Parser<'a> {
                 self.mk(K::AssertCmp, op, start, self.lx.prev_end, [a, b, id], up)
             }
         }
+    }
+
+    /// `debug_assert!(..)` is `if cfg!(debug_assertions) { assert!(..) }`.
+    fn only_debug(&mut self, start: u32, name_end: u32) -> u32 {
+        let cond = self.mk(K::Bool, ONLY_DEBUG, start, name_end, [1, 0, 0], Up { flags: 0, depth: 0 });
+        let mac = match self.src(start, name_end) { b"debug_assert" => b"assert".as_slice(), b"debug_assert_eq" => b"assert_eq", _ => b"assert_ne" };
+        let id = self.macro_of(start, mac, name_end);
+        if self.fatal || self.nodes[id as usize].kind == K::Err { return id }
+        let end = self.lx.prev_end;
+        self.nodes[id as usize].flags |= SEMI;
+        let a = self.extra.len() as u32;
+        self.extra.push(id);
+        let up = self.up(CF, &[id]);
+        let then = self.mk(K::Block, 0, start, end, [a, 1, NONE], up);
+        let up = self.up(CF, &[then]);
+        self.mk(K::If, 0, start, end, [cond, then, NONE], up)
     }
 
     /// The first `N` arguments of an assertion, up to the comma or parenthesis after them.
@@ -2029,7 +2167,7 @@ impl<'a> Parser<'a> {
     /// node, or NONE and a string if no values are in it.
     fn message(&mut self, start: u32, default: &str, before: &str) -> (u32, u32) {
         let (nodes, strs) = (self.nodes.len(), self.strs.len());
-        if self.lx.tok == T::LParen && self.lx.src[self.lx.pos..].trim_ascii_start().starts_with(b")") {
+        if self.lx.tok == T::LParen && self.lx.ahead().starts_with(b")") {
             self.lx.next();
             self.lx.next();
             return (NONE, self.string(default.into()));
@@ -2049,7 +2187,7 @@ impl<'a> Parser<'a> {
     }
 
     /// With `,` current: is it directly followed by `)`?
-    fn last_comma(&self) -> bool { self.lx.src[self.lx.pos..].trim_ascii_start().starts_with(b")") }
+    fn last_comma(&self) -> bool { self.lx.ahead().starts_with(b")") }
 
     #[cold]
     fn not_literal(&mut self) -> u32 {
@@ -2095,6 +2233,7 @@ impl<'a> Parser<'a> {
         self.lx.next();
         if self.lx.tok != T::Str || self.lx.src[self.lx.start as usize] == b'b' { return self.not_literal() }
         let (fs, fe) = (self.lx.start, self.lx.end);
+        self.in_text(fs, fe);
         let errors = self.diags.len();
         if !before.is_empty() { let s = self.string(before.into()); self.tmp.push(PIECE | s) }
         self.format(fs, fe);
@@ -2193,7 +2332,7 @@ impl<'a> Parser<'a> {
     /// The text of a string literal that is a value.
     fn unquote(&mut self, start: u32, end: u32) -> String {
         let (from, to, raw) = self.inside(start, end);
-        let src = self.src(from, to);
+        let src = self.raw(from, to);
         let mut out = String::with_capacity(src.len());
         let (mut at, mut run, mut non_ascii) = (0, 0, 0);
         while at < src.len() {
@@ -2210,7 +2349,7 @@ impl<'a> Parser<'a> {
     /// The bytes of `b"..."`.
     fn byte_string(&mut self, start: u32, end: u32) -> Vec<u8> {
         let (from, to, raw) = self.inside(start + 1, end);
-        let (src, mut out, mut at) = (self.src(from, to), vec![], 0);
+        let (src, mut out, mut at) = (self.raw(from, to), vec![], 0);
         while at < src.len() {
             let c = src[at];
             let place = (from + at as u32, from + at as u32 + 1);
@@ -2244,7 +2383,7 @@ impl<'a> Parser<'a> {
     }
     /// An escape, `\r` or NUL at `at` in the string whose text is `from..to`. Returns where it ends.
     fn special(&mut self, from: u32, to: u32, at: usize, format: bool, out: &mut String) -> usize {
-        let s = self.src(from, to);
+        let s = self.raw(from, to);
         let off = |i: usize| from + i as u32;
         match s[at] {
             b'\\' => match unescape(&s[at..]) {
@@ -2276,7 +2415,7 @@ impl<'a> Parser<'a> {
 
     /// The number of a character literal, or of a byte literal without its `b`.
     fn character(&mut self, start: u32, end: u32, byte: bool) -> Option<u32> {
-        let s = self.src(start + 1, end - 1);
+        let s = self.raw(start + 1, end - 1);
         let mut bad = |m: &str| { self.soft("bad-escape", start, end, m.into(), None); None };
         if s[0] == b'\\' {
             if let (true, [_, b'x', h, l]) = (byte, s) {
@@ -2299,7 +2438,7 @@ impl<'a> Parser<'a> {
     /// an index into `holes`.
     fn format(&mut self, start: u32, end: u32) {
         let (from, to, raw) = self.inside(start, end);
-        let s = self.src(from, to);
+        let s = self.raw(from, to);
         let off = |i: usize| from + i as u32;
         // Runs of plain text are copied whole.
         let mut out = String::new();
@@ -2483,7 +2622,7 @@ fn byte_escape(s: &[u8]) -> Result<(Option<u8>, usize), usize> {
 }
 
 /// The text of an expression with rustc's spacing, for assertion messages.
-fn stringify(src: &[u8]) -> String {
+pub(crate) fn stringify(src: &[u8]) -> String {
     let Ok(src) = std::str::from_utf8(src) else { return String::new() };
     let mut lx = Lexer::new(src, false);
     let mut out = String::with_capacity(src.len() + 8);
@@ -2493,12 +2632,44 @@ fn stringify(src: &[u8]) -> String {
     #[derive(PartialEq, Clone, Copy)]
     enum P { Op, Unary, Open, Name, Value, Brace }
     let mut prev = P::Open;
+    // In the `|..|` of a closure, and how many `<` of a type are open.
+    let (mut params, mut angles) = (false, 0);
     while !matches!(lx.tok, T::Eof | T::Bad) {
         let t = lx.tok;
         let s = &src[lx.start as usize..lx.end as usize];
         lx.next();
         if t == T::Comma && lx.tok == T::RParen { continue }
-        let macro_bang = t == T::Not && prev == P::Name && lx.tok == T::LParen;
+        // The arguments of a macro stay as they were written.
+        if t == T::Not && prev == P::Name && matches!(lx.tok, T::LParen | T::LBracket | T::LBrace) {
+            let (from, brace, mut depth) = (lx.end as usize, lx.tok == T::LBrace, 1);
+            while depth > 0 {
+                lx.next();
+                match lx.tok { T::LParen | T::LBracket | T::LBrace => depth += 1, T::RParen | T::RBracket | T::RBrace => depth -= 1, T::Eof | T::Bad => break, _ => {} }
+            }
+            let inside = crate::macros::spaced(&src[from..lx.start as usize]);
+            out.push('!');
+            if brace { out.push(' ') }
+            out.push_str(&src[from - 1..from]);
+            if brace { out.push(' ') }
+            out.push_str(&inside);
+            if brace { out.push(' ') }
+            out.push_str(&src[lx.start as usize..lx.end as usize]);
+            prev = P::Value;
+            lx.next();
+            continue;
+        }
+        let operand = !matches!(prev, P::Name | P::Value);
+        // `|x|`, `::<i32>` and `<T as A>`
+        let opens = !params && angles == 0 && t == T::Or && operand || t == T::Lt && (angles > 0 || operand);
+        let closes = !opens && params && angles == 0 && t == T::Or || angles > 0 && matches!(t, T::Gt | T::Shr);
+        if t == T::Or { params = opens }
+        if t == T::Lt && opens { angles += 1 } else if closes && t != T::Or { angles -= 1 + (t == T::Shr) as i32 }
+        if opens || closes {
+            if opens && !(t == T::Lt && angles > 1 || matches!(prev, P::Open | P::Unary)) { out.push(' ') }
+            out.push_str(s);
+            prev = if opens { P::Open } else if t == T::Or { P::Op } else { P::Name };
+            continue;
+        }
         let now = match t {
             T::LParen | T::LBracket => P::Open,
             T::Dot | T::PathSep => P::Unary,
@@ -2510,28 +2681,59 @@ fn stringify(src: &[u8]) -> String {
         };
         let tight = matches!(prev, P::Open | P::Unary)
             || matches!(t, T::RParen | T::RBracket | T::Comma | T::Semi | T::Dot | T::Colon | T::PathSep)
-            || t == T::LParen && prev == P::Name
-            || t == T::LBracket && matches!(prev, P::Name | P::Value)
-            || macro_bang
+            || matches!(t, T::LParen | T::LBracket) && matches!(prev, P::Name | P::Value)
             || t == T::RBrace && out.ends_with('{');
         if !tight { out.push(' ') }
         out.push_str(s);
-        prev = if macro_bang { P::Name } else { now };
+        prev = now;
     }
     out
 }
 
-impl Parser<'_> {
-    /// Consume one nonterminal, leaving its following token for the matcher.
-    pub(super) fn fragment(&mut self, kind: &str) -> Option<u32> {
-        self.lx.next();
-        match kind {
-            "ty" | "path" => { self.whole_ty(true)?; }
-            "pat" => { self.pattern(true); }
-            "stmt" => { self.plain_stmt(); }
-            "expr" => { self.expr(0); }
-            _ => return None,
-        }
-        (!self.fatal && self.diags.is_empty()).then_some(self.lx.start)
+/// Where the fragment ends that begins at `start`: where the next token begins. Calls in the text are
+/// groups. An error, perhaps with its message, if this is none or none that is known here. Without a `kind` it is an item.
+pub(crate) fn fragment(text: &str, start: u32, kind: Option<marks::Group>, choice: bool) -> Result<u32, Option<String>> {
+    use marks::Group;
+    let mut p = Parser::new("", None);
+    p.lx = Lexer::new(text, false);
+    p.lx.pos = start as usize;
+    p.lx.next();
+    p.made.checking = true;
+    match kind {
+        None => p.an_item(),
+        Some(Group::Type) => { p.a_type(true); }
+        Some(Group::Path) => { p.a_path(); }
+        Some(Group::Pattern) => { p.pattern(choice); }
+        Some(Group::Block) => { p.block(false); }
+        Some(Group::Statement) => p.one_statement(),
+        _ => { let e = p.expr(0); p.only_conditions(e, false); }
     }
+    // What a name means, or whether there is a loop around it, does not matter yet.
+    let later = |d: &Diag| matches!(d.code, "unknown-name" | "unknown-type" | "unknown-path" | "unknown-lifetime" | "missing-lifetime" | "duplicate-name" | "ambiguous-type" | "wrong-count"
+        | "wrong-argument-count" | "type-mismatch" | "unknown-label" | "jump-needs-label" | "continue-block" | "invalid-assignment" | "reserved-name");
+    if let Some(d) = p.diags.iter().find(|d| !later(d)) { return Err(Some(d.message.clone())) }
+    // To rustc, these would still belong to it, or begin with a `<` that does. Then this must not look like a rule that does not fit.
+    let tok = p.lx.tok;
+    let mut before = &text.as_bytes()[..p.lx.prev_end as usize];
+    while let Some((c, rest)) = before.split_last() && (marks::is_mark(*c) || *c == b' ') { before = rest }
+    let value = matches!(kind, Some(Group::Expr | Group::Literal)) || kind == Some(Group::Statement) && !matches!(before.last(), Some(b'}' | b';'));
+    // A `{` belongs to a name before it, but not to a number or a field.
+    let from = before.len() - before.iter().rev().take_while(|c| lex::is_ident(**c)).count();
+    let field = before[..from].trim_ascii_end();
+    let named = match before.get(from) { Some(c) => !c.is_ascii_digit() && (!field.ends_with(b".") || field.ends_with(b"..")), None => before.last() == Some(&b'>') };
+    // The parser of types leaves `+` to others.
+    let more = matches!(tok, T::LArrow | T::Le | T::ShlEq) || value && (matches!(tok, T::Dot | T::DotDot | T::Question | T::LParen | T::LBracket | T::As | T::Eq | T::AndAnd | T::OrOr | T::PathSep) || (T::Plus..=T::ShrEq).contains(&tok) || tok == T::LBrace && named) || kind == Some(Group::Type) && p.lx.tok == T::Plus || kind == Some(Group::Pattern) && (p.lx.tok == T::DotDot || matches!(crate::parse::text(&p.lx), b"..=" | b"..."));
+    if p.fatal || p.lx.tok == T::Bad || more { return Err(None) }
+    // The `;` after a `let` is not of the fragment.
+    if kind == Some(Group::Statement) && p.lx.prev_end > start + 1 && text.as_bytes()[p.lx.prev_end as usize - 1] == b';' { return Ok(p.lx.prev_end - 1) }
+    Ok(p.lx.start)
+}
+/// Is this, between the brackets of `cfg!(..)`, only `debug_assertions`? A comma may follow, and comments may stand around.
+fn is_debug_assertions(src: &[u8]) -> bool {
+    let mut lx = Lexer::new(std::str::from_utf8(src).unwrap_or(""), false);
+    lx.next();
+    if lx.tok != T::Ident || &src[lx.start as usize..lx.end as usize] != b"debug_assertions" { return false }
+    lx.next();
+    if lx.tok == T::Comma { lx.next() }
+    lx.tok == T::Eof
 }

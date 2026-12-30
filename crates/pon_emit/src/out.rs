@@ -112,13 +112,13 @@ impl Out {
             self.code.pop();
             self.relocs.push(Reloc { at: self.here(), kind: RelocKind::Branch26, target: Target::Runtime(Runtime::Unwind) });
             self.push(B);
-            unwind = Platform::host().unwind_sites(&self.code, pop);
+            unwind = Platform::MacArm64.unwind_sites(&self.code, pop);
             for &(pc, pad) in &self.pads {
                 let k = unwind.binary_search_by_key(&(pc * 4), |e| e.0).expect("cleanup at a non-call");
                 unwind[k].1 = pad * 4;
             }
         }
-        CompiledFn { callers: self.callers.clone(), unwind, code: Code::Arm64(self.code.clone()), relocs: self.relocs.clone(), strs: std::mem::take(&mut self.strs), tables: f.tables.clone() }
+        CompiledFn { callers: self.callers.clone(), unwind, frames: vec![], code: Code::Arm64(self.code.clone()), relocs: self.relocs.clone(), strs: std::mem::take(&mut self.strs), tables: f.tables.clone() }
     }
 
     fn emit(&mut self, f: &Func, cfg: &Cfg, is: &Isel, ra: &Ra, frame: Option<u32>) -> bool {
@@ -361,7 +361,7 @@ impl Out {
         let x = &cfg.blocks[b as usize];
         if mi.enc == 0 {
             let start = self.labels[b as usize];
-            for (pc, _) in Platform::host().unwind_sites(&self.code[start as usize..], 0) {
+            for (pc, _) in Platform::MacArm64.unwind_sites(&self.code[start as usize..], 0) {
                 self.pads.push((start + pc / 4, b));
                 self.reloads[b as usize] = self.last_call;
             }
@@ -378,7 +378,8 @@ impl Out {
         let mut early = None;
         if !ra.simple {
             for k in [hot, 1 - hot] {
-                if has[k] && early.is_none() && self.can_hoist(cfg, is, ra, mi, i, b, k) {
+                // On the way out of a loop they are not worth a jump saved.
+                if has[k] && early.is_none() && freq(k) * 4.0 >= freq(hot) && self.can_hoist(cfg, is, ra, mi, i, b, k) {
                     self.edge(ra, b, k);
                     has[k] = false;
                     early = Some(k);

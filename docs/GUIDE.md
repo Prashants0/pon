@@ -22,6 +22,7 @@ appear after a fix. A program is one file.
   `#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]`.
 - Tests: `#[test]`, `#[should_panic]`, `#[should_panic(expected = "part of the message")]`, `#[ignore]`, and `#[cfg(test)]` before any item.
   Ordinary code cannot use what is only for tests. One difference, on purpose: `run` and `build` also report errors inside such code, which rustc leaves out there.
+  For `test`, as for `rustc --test`, ordinary code sees traits and `impl` blocks with `#[cfg(test)]` too; if that would change what it means, `test` reports an error.
 - `#[repr(u8)]` and other integers for the numbers of an enum, `#[repr(C)]`, `align`, `transparent`; not `packed`. `#[allow(..)]`, `#[must_use]`, `#[doc(hidden)]`,
   `#[inline]`, `#[cold]`, `#[deprecated]` and the like are read, and change nothing.
 - Generics with bounds and `where`, `const N: usize`, `impl Trait` for parameters and results, associated types, operators
@@ -34,21 +35,28 @@ appear after a fix. A program is one file.
 - Closures, `Fn`, `FnMut`, `FnOnce`, `Box<dyn Fn(i32) -> i32>`, function pointers.
 - All integer types (`i8..i128`, `u8..u128`, `isize`, `usize`), `f32`, `f64`, `bool`, `char`, `String`, `&str`, arrays, slices, tuples, `Vec`, `Option`, `Result`, `Box`,
   references anywhere, also in fields (`struct P<'a> { text: &'a str }`).
-- `HashMap`, `HashSet`, `BTreeMap`, `BTreeSet`, `BinaryHeap` with `Reverse`, `VecDeque`: with `entry`, `range`, `retain` and the other usual methods.
+- `HashMap`, `HashSet`, `BTreeMap`, `BTreeSet`, `BinaryHeap` with `Reverse`, `VecDeque`, `LinkedList`: with `entry`, `range`, `retain` and the other usual methods.
 - Iterators with their usual methods: `map filter enumerate zip chain rev skip take windows chunks fold sum min_by_key collect ..`,
   `collect` into every collection, into `String` and into `Result<Vec<_>, _>`.
 - `match` with guards, nested patterns, ranges, `|`, `@`, slice patterns; `if let` with `&&`, `while let`, `let .. else`, `matches!`.
 - Labels: `'outer: loop`, `break 'outer value`, `continue 'outer`, `'found: { .. break 'found x; .. }`.
 - `impl Drop`, for own types: values go away where and in the order they do in Rust, also those that the library keeps. A `HashMap` drops its entries in an order of its own.
 - Errors: `?` with `From`, `Box<dyn std::error::Error>`, `map_err`, `ok_or`; `main` returning `ExitCode`, `Result<(), E>` or `Result<ExitCode, E>`, and `std::process::exit`.
-- Arithmetic that surely overflows, divides by zero or reads past the end is an error only where Rust needs a constant (constants, lengths of arrays,
-  patterns). Elsewhere rustc has a lint for it; Pon has no lints, and the program panics when it gets there.
+- Arithmetic that surely overflows, divides by zero or reads past the end is an error, as with the lints of rustc that are errors by default
+  (`arithmetic_overflow`, `unconditional_panic`): with constants, and with variables that surely hold a known number there. `#[allow(..)]` on a function
+  turns it off. Known fields of structs and tuples in variables are not followed; there the program panics when it gets to that place.
 - `println!`, `print!`, `eprintln!`, `format!`, `write!`, `panic!`, `assert!`, `assert_eq!`, `unreachable!`, `todo!` with `{name}`, `{:>8.2}`,
   `{:>width$}`, `{:?}`, `{:#?}`, `{:08b}`, `{:e}`, `{:E}` (`LowerExp`/`UpperExp` as trait bounds or own impls are not supported).
 - Implement `std::io::{Read, Write, BufRead}` or use them through generic parameters and trait objects.
   Use `stdin`, `stdout`, `Cursor`, `BufWriter`, `BufReader` and `io::Result` with `?`.
 - Open files with `File` or `OpenOptions`. Use `std::fs` to read, write, copy, rename, inspect and remove files and directories.
   Paths use `Path`, `PathBuf`, `OsStr` and `OsString`.
+- On macOS and Linux, use `std::thread::spawn` for owned data and `std::thread::scope` for borrowed data.
+  A scope waits for its children before it returns. Use `join` to wait for thread-local destructors as well.
+  The library includes `Arc`, locks, condition variables, barriers, one-time initialization and bounded or unbounded channels.
+  Use `thread_local!` with simple `static` declarations at module level. The generated keys support method calls.
+- Catch a panic with `std::panic::catch_unwind` and resume it with `resume_unwind`. For an explicit assertion,
+  pass `AssertUnwindSafe(|| ...)` directly to `catch_unwind`. Threads and panic catching on Windows are unsupported.
 - Measure elapsed time with `Instant`, read the clock with `SystemTime`, or pass a `Duration` to `std::thread::sleep`.
 - Pass arguments with `pon run FILE.pon -- ARG ..`. Use `std::env` for arguments, variables and the working directory.
   Use `args_os` to preserve non-UTF-8 arguments. During `pon run`, `current_exe()` identifies the Pon runner.
@@ -61,7 +69,9 @@ appear after a fix. A program is one file.
 ### Macros
 
 `file!`, `line!`, `column!`, `concat!`, `stringify!`, `dbg!`, `vec!`, `matches!` and those for printing, asserting and
-stopping are there. Macros of your own (`macro_rules!`) are not, so far.
+stopping are there. Macros of your own work as in Rust: all kinds of fragments, repetitions, macros in macros, names that do not
+mix with those of the caller, `#[macro_use]`, `#[macro_export]`, `$crate` and `use name;`. Not there: `#[macro_use]` from other files, rules
+for attributes, procedural macros. What Pon cannot do surely right gives the error `unsupported` at the call.
 
 ## Not there yet, and what to write instead
 
@@ -80,10 +90,10 @@ or that a `use` is missing.
 | `use m::*` where `m` has a private type with `#[derive(..)]` and gets another of that name from a `*` | a `use` that writes out the names |
 | `use Option::Some as S`: the names `Some`, `None`, `Ok` and `Err` in a `use` | the names themselves; they are known everywhere |
 | `x as Name` where `Name` is another name of a reference, a `fn` pointer or a `Box`, and `x as T` where `T` is no number, `bool`, `char` or pointer but the type that `x` has, as a tuple | the type itself after `as`, or `let y: Name = x;` |
-| `macro_rules!` | a function, a generic function or a trait; or the code itself |
-| `static mut`, `unsafe trait`, an `unsafe fn` in a trait or as a value, threads | functions; `&mut` for what changes; a closure with an `unsafe` block |
-| `size_of` of an enum with fields, or of a type with an `impl Drop`; `transmute`; raw pointers to slices | the size as a number; `to_bits` or a cast of a pointer; an address and a length |
-| `std::time`, `std::fs` and other files, own `impl Read` or `Write` | input through `stdin()` and arguments, output through `print!` |
+| a `struct`, `enum`, `trait` or `impl` that a macro puts into a function, used more than once | the item outside of the function |
+| `#[derive]` macros and attributes of your own | the code itself, or a `macro_rules!` |
+| `static mut`, `unsafe trait`, an `unsafe fn` in a trait or as a value | functions, `&mut` for what changes, a closure with an `unsafe` block |
+| `size_of` of an enum with fields, or of a type with an `impl Drop`, `transmute`, raw pointers to slices | the size as a number, `to_bits` or a cast of a pointer, an address and a length |
 | `Cow` | `String`, `Vec<T>` |
 | `ne`, `lt`, `max` or `nth`, `count` in an `impl` of `PartialEq`, `PartialOrd`, `Ord`, `Iterator` | only `eq`, `partial_cmp`, `cmp`, `next` and `size_hint` |
 | a function whose parameters need more than 8 registers (a `&str`, slice, `i128` or `u128` needs 2) | a struct for some of them |

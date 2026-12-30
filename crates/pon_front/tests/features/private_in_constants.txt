@@ -1,0 +1,24 @@
+ok | mod v { pub struct I { a: i32 } impl I { const N: I = I { a: 1 }; pub fn g() -> i32 { I::N.a } } } fn main() { println!("{}", v::I::g()); }
+ok | mod v { pub struct I { a: i32 } impl I { pub const N: I = I { a: 1 }; pub fn g(&self) -> i32 { self.a } } } fn main() { println!("{}", v::I::N.g()); }
+ok | mod v { pub struct I { a: i32 } const N: I = I { a: 1 }; pub fn g() -> i32 { N.a } } fn main() { println!("{}", v::g()); }
+ok | mod v { pub struct I { a: i32 } pub static N: I = I { a: 1 }; pub fn g() -> i32 { N.a } } fn main() { println!("{}", v::g()); }
+ok | mod v { pub struct I { a: i32 } pub trait T { const N: I; } impl T for I { const N: I = I { a: 1 }; } pub fn g() -> i32 { I::N.a } } fn main() { println!("{}", v::g()); }
+ok | mod v { pub struct I { a: i32 } impl I { const N: i32 = I { a: 1 }.a; pub fn g() -> i32 { I::N } } } fn main() { println!("{}", v::I::g()); }
+ok | mod v { pub struct I { a: i32 } impl I { const N: [I; 2] = [I { a: 1 }, I { a: 2 }]; pub fn g() -> i32 { I::N[1].a } } } fn main() { println!("{}", v::I::g()); }
+private | mod v { pub struct I { pub b: i32, a: i32 } } fn main() { const N: v::I = v::I { a: 1, b: 2 }; println!("{}", N.b); }
+ok | mod v { pub struct I { a: i32 } mod w { impl super::I { pub const N: super::I = super::I { a: 1 }; } } pub fn g() -> i32 { I::N.a } } fn main() { println!("{}", v::g()); }
+ok | mod v { pub struct I<const K: usize> { a: i32 } impl<const K: usize> I<K> { const N: I<K> = I { a: 1 }; pub fn g() -> i32 { Self::N.a } } } fn main() { println!("{}", v::I::<3>::g()); }
+ok | mod v { fn h() -> i32 { 3 } pub struct I { a: i32 } impl I { const N: i32 = k(); pub fn g() -> i32 { I::N + h() } } const fn k() -> i32 { 4 } } fn main() { println!("{}", v::I::g()); }
+private | mod v { pub struct I { a: i32 } } fn main() { const N: v::I = v::I { a: 1 }; let _ = N; }
+private | mod v { pub struct I { a: i32 } impl I { pub const N: I = I { a: 1 }; } } fn main() { println!("{}", v::I::N.a); }
+private | mod v { pub struct I { a: i32 } pub const N: I = I { a: 1 }; } const K: i32 = v::N.a; fn main() { println!("{}", K); }
+private | mod v { pub struct I { a: i32, pub b: i32 } pub const N: I = I { a: 1, b: 2 }; } fn main() { let v::I { a, b } = v::N; println!("{}{}", a, b); }
+ok | mod v { pub struct I { a: i32, pub b: i32 } pub const N: I = I { a: 1, b: 2 }; } fn main() { let v::I { b, .. } = v::N; println!("{}", b); }
+private | mod v { pub struct I { a: i32, pub b: i32 } pub const N: I = I { a: 1, b: 2 }; } fn main() { let x = v::I { b: 3, ..v::N }; println!("{}", x.b); }
+ok | mod v { pub struct I(i32); pub const N: I = I(3); pub fn g() -> i32 { N.0 } } fn main() { println!("{}", v::g()); }
+private | mod v { pub struct I(i32); pub const N: I = I(3); } fn main() { println!("{}", v::N.0); }
+ok | fn main() { println!("{}", v::N.b); } mod v { pub struct I { a: i32, pub b: i32 } pub const N: I = I { a: 1, b: 2 }; pub fn g() -> i32 { N.a } }
+ok | mod v { pub struct I { a: usize } pub const N: I = I { a: 2 }; pub fn g() -> [u8; N.a] { [1; N.a] } } fn main() { println!("{:?}", v::g()); }
+private | mod v { pub struct I { a: usize } pub const N: I = I { a: 2 }; } fn main() { let k = [0u8; v::N.a]; println!("{:?}", k); }
+private | mod v { mod w { pub struct I { a: i32 } } pub const N: w::I = w::I { a: 1 }; } fn main() { }
+unknown-field | fn main() { let s = String::new(); println!("{}", s.vec.len()); }

@@ -1,5 +1,6 @@
 //! A streaming lexer over bytes. It never allocates except to record line starts.
 use crate::list::List;
+use crate::marks;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Debug)]
 #[repr(u8)]
@@ -38,6 +39,12 @@ pub enum T {
     PlusEq, MinusEq, StarEq, SlashEq, PercentEq, AndEq, OrEq, CaretEq, ShlEq, ShrEq,
     /// `crate` or `super`, with which a path begins. It stands here to keep the numbers of the others small.
     Up,
+    // Only in what a macro made, see `marks`.
+    /// Where a group begins that no brackets show: a fragment or what a call became.
+    Open,
+    Close,
+    /// Where a macro was defined in a function.
+    Defined,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -62,6 +69,10 @@ pub struct Lexer<'a> {
     track: bool,
     /// May a type leave a part open, as in `Vec<_>`?
     pub open: bool,
+    /// Was this written by the compiler itself, so that there may be names of blocks in it? See `modules::BLOCK`.
+    pub made: bool,
+    /// Marks mean something here, because the text is what macros made. In a file as it was written they are errors.
+    pub marked: bool,
 }
 
 const fn ident_table() -> [bool; 256] {
@@ -174,7 +185,7 @@ impl<'a> Lexer<'a> {
         Lexer {
             src: src.as_bytes(), pos: 0, tok: T::Eof, start: 0, end: 0, hash: 0, prev_end: 0,
             bad: Bad { code: "syntax", msg: "" }, nl: 0,
-            lines: if track_lines { List::with_room(16) } else { List::default() }, track: track_lines, open: false,
+            lines: if track_lines { List::with_room(16) } else { List::default() }, track: track_lines, open: false, made: false, marked: true,
         }
     }
 
@@ -285,6 +296,10 @@ impl<'a> Lexer<'a> {
     #[cold]
     fn non_ascii(&mut self, start: usize, mut p: usize) {
         while p < self.src.len() && (self.src[p] >= 0x80 || is_ident(self.src[p])) { p += 1 }
+        if self.made {
+            self.hash = hash(&self.src[start..p]);
+            return self.put(T::Ident, start, p);
+        }
         self.fail(start, p, "unsupported", "non-ASCII characters are only supported in strings and comments; use ASCII letters and digits for names");
     }
 
@@ -464,9 +479,33 @@ impl<'a> Lexer<'a> {
                 _ => (T::Dot, 1),
             },
             0x80.. => return self.non_ascii(p, p),
-            _ => return self.fail(p, p + 1, "syntax", "unexpected character"),
+            _ => return self.other(p),
         };
         self.put(t, p, p + n);
+    }
+
+    /// The mark at `p`, or what follows it if that is about the next token. Nothing else can stand there.
+    #[cold]
+    #[inline(never)]
+    fn other(&mut self, p: usize) {
+        if !self.marked || !(marks::CONTEXT..=marks::FILE).contains(&self.src[p]) { return self.fail(p, p + 1, "syntax", "unexpected character") }
+        let digits = |from: usize| from + self.src[from..].iter().take_while(|c| marks::is_digit(**c)).count();
+        match self.src[p] {
+            marks::OPEN => self.put(T::Open, p, digits(p + 1)),
+            marks::CLOSE => self.put(T::Close, p, p + 1),
+            marks::DEFINED => {
+                let n = self.src[p..].iter().take_while(|c| marks::is_mark(**c)).count();
+                self.put(T::Defined, p, p + n);
+            }
+            // `end` is still that of the token before.
+            _ => { self.pos = digits(p + 1); self.next() }
+        }
+    }
+    /// The text after the current token, from its next token on. What closes a group looks like a bracket that closes.
+    #[inline]
+    pub fn ahead(&self) -> &'a [u8] {
+        let rest = self.src[self.pos..].trim_ascii_start();
+        if rest.first().is_some_and(|c| *c < b' ') { marks::skip(rest) } else { rest }
     }
 }
 

@@ -5,7 +5,7 @@ use crate::isel::{
     Arg, CLOBBERS, Call, Con, Copy as MiCopy, FLOAT, Isel, K, Mi, Place, Print, STORES, Span,
     TIED, T_BOUNDS, Trap, Vreg,
 };
-use crate::x64::{INT_ARG_REGS, PARAM_STACK, PacketAddr, XOp};
+use crate::x64::{INT_ARG_REGS, MemAt, PARAM_STACK, PacketAddr, XOp};
 use crate::NONE;
 use pon_codegen::{FORMAT_FIXED, format_const, format_mode, format_spec, format_text};
 use pon_ir::*;
@@ -14,6 +14,9 @@ use std::io::Write;
 
 const MAX_PRINT_ARGS: usize = 8;
 const MAX_INLINE_COPY: u32 = 256;
+/// A load goes into the instruction that uses it from this many nodes away at most: the registers
+/// of the address live until there.
+const MAX_FOLD: u32 = 8;
 
 const T_ADD: u32 = 0;
 const T_SUB: u32 = 1;
@@ -402,6 +405,8 @@ pub fn run(is: &mut Isel, f: &Func, cfg: &Cfg) {
     let mut lea_plan: Vec<Option<LeaPlan>> = vec![None; n];
     let mut pkt_plan: Vec<Option<PktPlan>> = vec![None; n];
     let mut absorbed_addr = vec![0u32; n];
+    // The last add of a run of widening sums -> the first `Packet::Sum`.
+    let mut sums_plan: Vec<Option<Value>> = vec![None; n];
 
     // 2a. Branch fusion.
     for &b in &cfg.rpo {
@@ -609,6 +614,25 @@ pub fn run(is: &mut Isel, f: &Func, cfg: &Cfg) {
         }
     }
 
+    for &b in &cfg.rpo {
+        if (b as usize) >= f.blocks.len() {
+            continue;
+        }
+        let nodes = &f.blocks[b as usize].nodes;
+        for at in 0..nodes.len() {
+            if let Some(run) = sums_at(f, nodes, at, &raw_uses) {
+                sums_plan[nodes[at].0 as usize] = Some(run[0]);
+                fused_dead[run[0].0 as usize] = true;
+                for three in run[1..run.len() - 1].chunks(3) {
+                    // The address stays if something else needs it.
+                    for v in &three[1..] {
+                        fused_dead[v.0 as usize] = true;
+                    }
+                }
+            }
+        }
+    }
+
     // 2c. Non-folded `base + (idx << k)` / `slot + (idx << k)` -> 3-address `LeaIdx` / `LeaSlotIdx`.
     for &b in &cfg.rpo {
         if (b as usize) >= f.blocks.len() {
@@ -668,7 +692,7 @@ pub fn run(is: &mut Isel, f: &Func, cfg: &Cfg) {
                     need_vreg[cb.0 as usize] = true;
                 }
                 None => {
-                    if let Term::Branch { cond, .. } = f.blocks[b as usize].term {
+                    if let Term::Branch { cond, .. } = f.blocks[b as usize].term && !matches!(f.node(cond).op, Op::CallC { f: CFn::Landing, .. }) {
                         uses[cond.0 as usize] += 1;
                         need_vreg[cond.0 as usize] = true;
                     }
@@ -692,6 +716,10 @@ pub fn run(is: &mut Isel, f: &Func, cfg: &Cfg) {
                     fused_dead[v.0 as usize] = true;
                     continue;
                 }
+                if let Some(first) = sums_plan[v.0 as usize] {
+                    mark_live_and_regs(f, first, None, None, None, pkt_plan[first.0 as usize], &mut uses, &mut need_vreg);
+                    continue;
+                }
                 mark_live_and_regs(
                     f,
                     v,
@@ -705,6 +733,10 @@ pub fn run(is: &mut Isel, f: &Func, cfg: &Cfg) {
             }
         }
     }
+
+    let low = low_bits(f, cfg, &uses, &fused_dead);
+    let dirty = garbage(f, cfg, &low);
+    let folded = fold_loads(f, cfg, &uses, &def_block, &fused_dead, &mut branch_plan, &lea_plan);
 
     // Create vregs for all used block parameters up front so edge_moves can reference forward blocks.
     for &b in &cfg.rpo {
@@ -749,10 +781,289 @@ pub fn run(is: &mut Isel, f: &Func, cfg: &Cfg) {
         addr_plan: &addr_plan,
         lea_plan: &lea_plan,
         pkt_plan: &pkt_plan,
+        folded: &folded,
+        sums_plan: &sums_plan,
+        dirty: &dirty,
     };
     for &b in &cfg.order {
         s.emit_block(cfg, b);
     }
+}
+
+/// The run of widening sums that ends at `nodes[at]`: a sum of 16 bytes, then seven times an address,
+/// a sum of 16 bytes there, and the add. (The ARM64 backend looks for the same run.)
+fn sums_at<'a>(f: &Func, nodes: &'a [Value], at: usize, raw_uses: &[u32]) -> Option<&'a [Value]> {
+    const N: usize = 8;
+    if !matches!(f.node(nodes[at]).op, Op::Bin { op: BinOp::Add, .. }) || f.ty(nodes[at]).bits() != 64 {
+        return None;
+    }
+    let run = &nodes[at.checked_sub(3 * (N - 1))?..=at];
+    let packet = |v: Value| match f.node(v).op {
+        Op::Packet { kind: pon_ssa::Packet::Sum, lane: Ty::U32, a, .. }
+            if raw_uses[v.0 as usize] == 1 && f.ty(v).bits() == 64 => Some(a),
+        _ => None,
+    };
+    let base = packet(run[0])?;
+    for k in 1..N {
+        let (prev, addr, part, sum) = (run[3 * k - 3], run[3 * k - 2], run[3 * k - 1], run[3 * k]);
+        let Op::Bin { op: BinOp::Add, a, b, trap: false, .. } = f.node(sum).op else { return None };
+        if a != prev || b != part || raw_uses[prev.0 as usize] != 1 || packet(part)? != addr {
+            return None;
+        }
+        let Op::Bin { op: BinOp::Add, a, b, trap: false, .. } = f.node(addr).op else { return None };
+        if a != base || f.node(b).op != Op::Const(16 * k as u64) {
+            return None;
+        }
+    }
+    Some(run)
+}
+
+/// Values of 8 and 16 bits whose users all look at these bits only: nothing has to extend them.
+fn low_bits(f: &Func, cfg: &Cfg, uses: &[u32], fused_dead: &[bool]) -> Vec<bool> {
+    let mut low: Vec<bool> = f.nodes.iter().map(|n| !n.ty.is_float() && n.ty.size() < 4).collect();
+    // A comparison of bytes looks at bytes, others at 32 bits or more.
+    let bytes = |v: Value| f.ty(v).size() == 1;
+    for &b in cfg.rpo.iter().rev() {
+        for k in 0..cfg.succs(b).len() {
+            for &v in cfg.args(f, b, k) {
+                low[v.0 as usize] = false;
+            }
+        }
+        if cfg.blocks[b as usize].end == End::Ret {
+            let v = returned(f, cfg, b);
+            if v != NONE {
+                low[v as usize] = false;
+            }
+        }
+        if (b as usize) >= f.blocks.len() {
+            continue;
+        }
+        // The condition of a branch is tested as a byte.
+        for &v in f.blocks[b as usize].nodes.iter().rev() {
+            let i = v.0 as usize;
+            let ty = f.ty(v);
+            let narrow = !ty.is_float() && ty.size() < 4;
+            // A dead node may be part of a branch or `Select`, which does the same as the node would.
+            let gone = fused_dead[i] && uses[i] == 0;
+            match f.node(v).op {
+                Op::Bin { op: BinOp::And, .. } if gone && ty == Ty::Bool => {}
+                // Part of a test with a mask, which looks at 32 bits.
+                Op::Bin { op: BinOp::And, a, b, .. } if gone && narrow => {
+                    low[a.0 as usize] = false;
+                    low[b.0 as usize] = false;
+                }
+                Op::Cmp { a, b, .. } if !f.ty(a).is_float() => {
+                    if !bytes(a) {
+                        low[a.0 as usize] = false;
+                        low[b.0 as usize] = false;
+                    }
+                }
+                // The operation has the size of its type, or gives garbage above it as well.
+                Op::Bin { op: BinOp::Add | BinOp::Sub, .. } if narrow => {}
+                Op::Bin { op: BinOp::And | BinOp::Or | BinOp::Xor, a, b, .. } if narrow => {
+                    low[a.0 as usize] &= low[i];
+                    low[b.0 as usize] &= low[i];
+                }
+                Op::Bin { op: BinOp::Mul, a, b, trap: false, .. } if narrow => {
+                    low[a.0 as usize] &= low[i];
+                    low[b.0 as usize] &= low[i];
+                }
+                Op::Bin { op: BinOp::Shl | BinOp::Shr, b, trap, .. }
+                    if narrow && matches!(shift_const(f, ty, b, trap), Some(1..)) => {
+                    low[b.0 as usize] = false;
+                }
+                Op::Cast(a) if !ty.is_float() && f.ty(a).size() < 4 && f.ty(a) != ty => {}
+                Op::Select { a, b, .. } if narrow => {
+                    low[a.0 as usize] &= low[i];
+                    low[b.0 as usize] &= low[i];
+                }
+                Op::Select { a, b, .. } => {
+                    low[a.0 as usize] = false;
+                    low[b.0 as usize] = false;
+                }
+                Op::Store { addr, .. } => low[addr.0 as usize] = false,
+                _ => f.node(v).op.operands(&f.pool, |u| low[u.0 as usize] = false),
+            }
+        }
+    }
+    low
+}
+
+/// Which of the values in `low` have garbage above their bits.
+fn garbage(f: &Func, cfg: &Cfg, low: &[bool]) -> Vec<bool> {
+    let mut dirty = vec![false; f.nodes.len()];
+    for &b in &cfg.rpo {
+        if (b as usize) >= f.blocks.len() {
+            continue;
+        }
+        for &v in &f.blocks[b as usize].nodes {
+            let i = v.0 as usize;
+            if !low[i] {
+                continue;
+            }
+            dirty[i] = match f.node(v).op {
+                Op::Bin { op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Shl, trap, .. } => !trap,
+                Op::Bin { op: BinOp::And | BinOp::Or | BinOp::Xor, a, b, .. } | Op::Select { a, b, .. } => {
+                    dirty[a.0 as usize] || dirty[b.0 as usize]
+                }
+                Op::Cmp { a, .. } => !f.ty(a).is_float(),
+                Op::Cast(a) => {
+                    let from = f.ty(a);
+                    !from.is_float() && const_of(f, a).is_none() && from.size() >= f.ty(v).size()
+                }
+                _ => false,
+            };
+        }
+    }
+    dirty
+}
+
+/// Whether the bits 32 to 63 of the register of `v` (not 64 bits wide) are surely zero. Values of type
+/// I32 and those that come from other functions make no promise.
+fn upper_is_zero(f: &Func, v: Value) -> bool {
+    match f.node(v).op {
+        Op::Load { .. } | Op::Cmp { .. } => true,
+        Op::Bin { op: BinOp::Add | BinOp::Sub | BinOp::And | BinOp::Or | BinOp::Xor, .. } => true,
+        Op::Cast(a) => f.ty(v) != Ty::I32 && !f.ty(a).is_float(),
+        _ => false,
+    }
+}
+
+/// Whether the cast of `a` to `to` leaves the register as it is.
+fn same_register(f: &Func, v: Value, a: Value, dirty: &[bool]) -> bool {
+    let (from, to) = (f.ty(a), f.ty(v));
+    if from.is_float() || to.is_float() || const_of(f, a).is_some() {
+        return false;
+    }
+    if dirty[v.0 as usize] {
+        return true;
+    }
+    if dirty[a.0 as usize] {
+        return false;
+    }
+    match (from.bits(), to.bits()) {
+        (64, 64) => true,
+        (64, 32) => to == Ty::I32,
+        (n, 32 | 64) if n <= 32 => {
+            to == Ty::I32 || ((to == Ty::U32 || !from.is_signed()) && upper_is_zero(f, a))
+        }
+        _ => false,
+    }
+}
+
+/// Finds the loads that can be the memory operand of their only user. Nothing between the two may
+/// write to memory.
+fn fold_loads(
+    f: &Func,
+    cfg: &Cfg,
+    uses: &[u32],
+    def_block: &[u32],
+    fused_dead: &[bool],
+    branch_plan: &mut [Option<BranchPlan>],
+    lea_plan: &[Option<LeaPlan>],
+) -> Vec<bool> {
+    let mut folded = vec![false; f.nodes.len()];
+    let mut pos = vec![0u32; f.nodes.len()];
+    for &b in &cfg.rpo {
+        if (b as usize) >= f.blocks.len() {
+            continue;
+        }
+        let nodes = &f.blocks[b as usize].nodes;
+        // The first node after the last one that may write.
+        let mut from = 0;
+        let can = |v: Value, at: u32, from: u32, pos: &[u32]| {
+            let i = v.0 as usize;
+            matches!(f.node(v).op, Op::Load { .. })
+                && uses[i] == 1
+                && !fused_dead[i]
+                && def_block[i] == b
+                && pos[i] >= from
+                && at - pos[i] <= MAX_FOLD
+        };
+        for (at, &v) in nodes.iter().enumerate() {
+            let at = at as u32;
+            pos[v.0 as usize] = at;
+            let node = f.node(v);
+            match node.op {
+                Op::Bin { op, a, b: rb, trap, .. } => {
+                    if fused_dead[v.0 as usize] || lea_plan[v.0 as usize].is_some() {
+                        continue;
+                    }
+                    let ty = node.ty;
+                    let comm = match op {
+                        BinOp::Add => true,
+                        // Without the forms that need rax and rdx.
+                        BinOp::Mul => {
+                            if !ty.is_float()
+                                && ((trap && !ty.is_signed())
+                                    || mul_imm32(f, ty, rb, trap).is_some()
+                                    || mul_imm32(f, ty, a, trap).is_some())
+                            {
+                                continue;
+                            }
+                            true
+                        }
+                        BinOp::And | BinOp::Or | BinOp::Xor => true,
+                        BinOp::Sub => false,
+                        BinOp::Div if ty.is_float() => false,
+                        _ => continue,
+                    };
+                    if !ty.is_float()
+                        && (ty.bits() < 32
+                            || int_bin_imm32(f, op, ty, rb, trap).is_some()
+                            || (comm && int_bin_imm32(f, op, ty, a, trap).is_some()))
+                    {
+                        continue;
+                    }
+                    if can(rb, at, from, &pos) {
+                        folded[rb.0 as usize] = true;
+                    } else if comm && can(a, at, from, &pos) {
+                        folded[a.0 as usize] = true;
+                    }
+                }
+                Op::Param | Op::Const(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_)
+                | Op::FnAddr(_) | Op::Load { .. } | Op::Cmp { .. } | Op::Cast(_) | Op::Not(_)
+                | Op::Neg { .. } | Op::Select { .. } | Op::Bounds { .. } | Op::MulHi { .. }
+                | Op::DivUnchecked { .. } | Op::RemUnchecked { .. } | Op::Rotate { .. }
+                | Op::Bit { .. } => {}
+                _ => from = at + 1,
+            }
+        }
+        let at = nodes.len() as u32;
+        match &mut branch_plan[b as usize] {
+            Some(BranchPlan::Cmp { a, b: rb, op, .. }) => {
+                if can(*rb, at, from, &pos) {
+                    folded[rb.0 as usize] = true;
+                } else if can(*a, at, from, &pos) {
+                    folded[a.0 as usize] = true;
+                    (*a, *rb) = (*rb, *a);
+                    *op = flip_cmp(*op);
+                }
+            }
+            Some(BranchPlan::CmpImm { a, ty, imm, .. }) => {
+                if can(*a, at, from, &pos) && (ty.bits() != 16 || i8::try_from(*imm).is_ok()) {
+                    folded[a.0 as usize] = true;
+                }
+            }
+            Some(BranchPlan::FpCmp { a, b: rb, op, .. }) => {
+                if matches!(op, CmpOp::Lt | CmpOp::Le) {
+                    // Only `b > a` and `b >= a` are false for NaN with one test.
+                    if can(*a, at, from, &pos) {
+                        folded[a.0 as usize] = true;
+                        (*a, *rb) = (*rb, *a);
+                        *op = flip_cmp(*op);
+                    }
+                } else if can(*rb, at, from, &pos) {
+                    folded[rb.0 as usize] = true;
+                } else if matches!(op, CmpOp::Eq | CmpOp::Ne) && can(*a, at, from, &pos) {
+                    folded[a.0 as usize] = true;
+                    (*a, *rb) = (*rb, *a);
+                }
+            }
+            _ => {}
+        }
+    }
+    folded
 }
 
 fn mark_live_and_regs(
@@ -1002,6 +1313,11 @@ struct XSel<'a> {
     addr_plan: &'a [Option<AddrPlan>],
     lea_plan: &'a [Option<LeaPlan>],
     pkt_plan: &'a [Option<PktPlan>],
+    /// Loads that the only user does itself.
+    folded: &'a [bool],
+    sums_plan: &'a [Option<Value>],
+    /// Values of 8 and 16 bits with garbage above them in their register.
+    dirty: &'a [bool],
 }
 
 impl<'a> XSel<'a> {
@@ -1035,6 +1351,30 @@ impl<'a> XSel<'a> {
         if clobber != 0 {
             self.is.clobbers.push((inst_idx, clobber));
         }
+    }
+
+    /// The memory operand that takes the place of the load `v`, and its two registers.
+    fn mem_at(&mut self, v: Value) -> (MemAt, u32, u32) {
+        match self.addr_plan[v.0 as usize].unwrap() {
+            AddrPlan::Slot { slot, disp } => {
+                self.is.slot_used[slot as usize] = true;
+                (MemAt { slot, scale: 0, off: disp }, NONE, NONE)
+            }
+            AddrPlan::SlotIdx { slot, idx, scale, disp } => {
+                self.is.slot_used[slot as usize] = true;
+                (MemAt { slot, scale, off: disp }, NONE, self.vreg(idx))
+            }
+            AddrPlan::Base { base, disp } => (MemAt { slot: NONE, scale: 0, off: disp }, self.vreg(base), NONE),
+            AddrPlan::BaseIdx { base, idx, scale, disp } => {
+                (MemAt { slot: NONE, scale, off: disp }, self.vreg(base), self.vreg(idx))
+            }
+        }
+    }
+
+    fn push_branch(&mut self, op: XOp, a: u32, b: u32, c: u32) {
+        let enc = self.is.x64_ops.len() as u32;
+        self.is.x64_ops.push(op);
+        self.is.code.push(Mi { k: K::Branch, fl: 0, enc, d: NONE, a, b, c, n: 0 });
     }
 
     fn push_trap(&mut self, kind: u32, loc: Loc) -> u32 {
@@ -1104,6 +1444,20 @@ impl<'a> XSel<'a> {
                 self.is.code.push(Mi { k: K::Jump, d: NONE, a: NONE, b: NONE, c: NONE, ..Mi::default() });
             }
             End::Branch => match self.branch_plan[b as usize] {
+                Some(BranchPlan::Cmp { a, b: cb, op, ty }) if self.folded[cb.0 as usize] => {
+                    let ra = self.vreg(a);
+                    let (at, mb, mc) = self.mem_at(cb);
+                    self.push_branch(XOp::BranchCmpMem { op, ty, at }, ra, mb, mc);
+                }
+                Some(BranchPlan::CmpImm { a, op, ty, imm }) if self.folded[a.0 as usize] => {
+                    let (at, mb, mc) = self.mem_at(a);
+                    self.push_branch(XOp::BranchCmpMemImm { op, ty, imm, at }, NONE, mb, mc);
+                }
+                Some(BranchPlan::FpCmp { a, b: cb, op, single }) if self.folded[cb.0 as usize] => {
+                    let ra = self.vreg(a);
+                    let (at, mb, mc) = self.mem_at(cb);
+                    self.push_branch(XOp::BranchFpCmpMem { op, single, at }, ra, mb, mc);
+                }
                 Some(BranchPlan::Cmp { a, b: cb, op, ty }) => {
                     let ra = self.vreg(a);
                     let rb = self.vreg(cb);
@@ -1139,7 +1493,9 @@ impl<'a> XSel<'a> {
                 }
                 None => {
                     let Term::Branch { cond, .. } = self.f.blocks[b as usize].term else { unreachable!() };
-                    let cv = self.vreg(cond);
+                    // The normal edge is unconditional. The exceptional one
+                    // remains in the CFG so its values stay live at the call.
+                    let cv = if matches!(self.f.node(cond).op, Op::CallC { f: CFn::Landing, .. }) { NONE } else { self.vreg(cond) };
                     self.is.code.push(Mi { k: K::Branch, fl: 0, enc: NONE, d: NONE, a: cv, b: NONE, c: NONE, n: 0 });
                 }
             },
@@ -1230,10 +1586,34 @@ impl<'a> XSel<'a> {
         i
     }
 
+    fn emit_sums(&mut self, v: Value, first: Value) {
+        self.is.expressions = true;
+        let Op::Packet { a, .. } = self.f.node(first).op else { unreachable!() };
+        let (at, a, c) = match self.pkt_plan[first.0 as usize] {
+            Some(PktPlan::PktSlotIdx { slot, idx, scale, disp }) => {
+                self.is.slot_used[slot as usize] = true;
+                (PacketAddr::PktSlotIdx { slot, scale, disp }, self.vreg(idx), NONE)
+            }
+            Some(PktPlan::PktBaseIdx { base, idx, scale, disp }) => {
+                (PacketAddr::PktBaseIdx { scale, disp }, self.vreg(base), self.vreg(idx))
+            }
+            None => (PacketAddr::Plain, self.vreg(a), NONE),
+            _ => unreachable!(),
+        };
+        let d = self.vreg(v);
+        let enc = self.is.x64_ops.len() as u32;
+        self.is.x64_ops.push(XOp::Sums(at));
+        self.is.code.push(Mi { k: K::Packet, fl: 0, enc, d, a, b: NONE, c, n: first.0 });
+    }
+
     fn emit_node(&mut self, v: Value) {
         let node = *self.f.node(v);
         let ty = node.ty;
-        if self.uses[v.0 as usize] == 0 && !node.op.has_effect(ty) {
+        if self.folded[v.0 as usize] || (self.uses[v.0 as usize] == 0 && !node.op.has_effect(ty)) {
+            return;
+        }
+        if let Some(first) = self.sums_plan[v.0 as usize] {
+            self.emit_sums(v, first);
             return;
         }
         match self.lea_plan[v.0 as usize] {
@@ -1264,8 +1644,28 @@ impl<'a> XSel<'a> {
                     self.is.code.push(Mi { k: K::Const, fl: 0, enc: 0, d, a: NONE, b: NONE, c: NONE, n: 0 });
                 }
             }
+            Op::Bin { op, a, b, trap, loc } if self.folded[a.0 as usize] || self.folded[b.0 as usize] => {
+                let d = if self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };
+                let (a, load) = if self.folded[b.0 as usize] { (a, b) } else { (b, a) };
+                let ra = self.vreg(a);
+                let (at, mb, mc) = self.mem_at(load);
+                let xop = if ty.is_float() {
+                    XOp::FpBinMem { op, single: ty == Ty::F32, at }
+                } else {
+                    let kind = match op {
+                        BinOp::Sub => T_SUB,
+                        BinOp::Mul => T_MUL,
+                        _ => T_ADD,
+                    };
+                    let trap = trap.then(|| self.push_trap(kind, loc));
+                    XOp::BinMem { op, ty, at, trap }
+                };
+                self.push_xop(xop, d, ra, mb, mc, TIED, 0);
+            }
             Op::Bin { op, a, b, trap, loc } => {
                 let d = if self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };
+                // With garbage above the result, 32 bits are as good, and need nothing after them.
+                let whole = if self.dirty[v.0 as usize] && ty != Ty::Bool { Ty::I32 } else { ty };
                 if ty.is_float() {
                     let single = ty == Ty::F32;
                     if op == BinOp::Rem {
@@ -1308,25 +1708,25 @@ impl<'a> XSel<'a> {
                         let trap_idx = if trap { Some(self.push_trap(T_ADD, loc)) } else { None };
                         if let Some(imm) = int_bin_imm32(self.f, op, ty, b, trap) {
                             let ra = self.vreg(a);
-                            self.push_xop(XOp::IntBinImm { op, ty, imm, trap: trap_idx }, d, ra, NONE, NONE, TIED, 0);
+                            self.push_xop(XOp::IntBinImm { op, ty: whole, imm, trap: trap_idx }, d, ra, NONE, NONE, TIED, 0);
                         } else if let Some(imm) = int_bin_imm32(self.f, op, ty, a, trap) {
                             let rb = self.vreg(b);
-                            self.push_xop(XOp::IntBinImm { op, ty, imm, trap: trap_idx }, d, rb, NONE, NONE, TIED, 0);
+                            self.push_xop(XOp::IntBinImm { op, ty: whole, imm, trap: trap_idx }, d, rb, NONE, NONE, TIED, 0);
                         } else {
                             let (a, b) = self.order_comm(a, b);
                             let ra = self.vreg(a);
                             let rb = self.vreg(b);
-                            self.push_xop(XOp::IntBin { op, ty, trap: trap_idx }, d, ra, rb, NONE, TIED, 0);
+                            self.push_xop(XOp::IntBin { op, ty: whole, trap: trap_idx }, d, ra, rb, NONE, TIED, 0);
                         }
                     }
                     BinOp::Sub => {
                         let ra = self.vreg(a);
                         let trap_idx = if trap { Some(self.push_trap(T_SUB, loc)) } else { None };
                         if let Some(imm) = int_bin_imm32(self.f, op, ty, b, trap) {
-                            self.push_xop(XOp::IntBinImm { op, ty, imm, trap: trap_idx }, d, ra, NONE, NONE, TIED, 0);
+                            self.push_xop(XOp::IntBinImm { op, ty: whole, imm, trap: trap_idx }, d, ra, NONE, NONE, TIED, 0);
                         } else {
                             let rb = self.vreg(b);
-                            self.push_xop(XOp::IntBin { op, ty, trap: trap_idx }, d, ra, rb, NONE, TIED, 0);
+                            self.push_xop(XOp::IntBin { op, ty: whole, trap: trap_idx }, d, ra, rb, NONE, TIED, 0);
                         }
                     }
                     BinOp::Mul => {
@@ -1341,9 +1741,9 @@ impl<'a> XSel<'a> {
                             let (a, b) = self.order_comm(a, b);
                             let ra = self.vreg(a);
                             let rb = self.vreg(b);
-                            let needs_rax_rdx = ty.bits() < 32 || (trap && !ty.is_signed());
+                            let needs_rax_rdx = whole.bits() < 32 || (trap && !ty.is_signed());
                             let (fl, clobber) = if needs_rax_rdx { (CLOBBERS, CLOBBER_RAX_RDX) } else { (TIED, 0) };
-                            self.push_xop(XOp::Mul { ty, trap: trap_idx }, d, ra, rb, NONE, fl, clobber);
+                            self.push_xop(XOp::Mul { ty: whole, trap: trap_idx }, d, ra, rb, NONE, fl, clobber);
                         }
                     }
                     BinOp::Div | BinOp::Rem => {
@@ -1365,7 +1765,7 @@ impl<'a> XSel<'a> {
                     BinOp::Shl | BinOp::Shr => {
                         let ra = self.vreg(a);
                         if let Some(count) = shift_const(self.f, ty, b, trap) {
-                            self.push_xop(XOp::ShiftImm { op, ty, count }, d, ra, NONE, NONE, TIED, 0);
+                            self.push_xop(XOp::ShiftImm { op, ty: whole, count }, d, ra, NONE, NONE, TIED, 0);
                         } else {
                             let rb = self.vreg(b);
                             let trap_idx = if trap {
@@ -1417,6 +1817,9 @@ impl<'a> XSel<'a> {
                     let rb = self.vreg(b);
                     self.push_xop(XOp::IntCmp { op, ty: cmp_ty }, d, ra, rb, NONE, 0, 0);
                 }
+                if !cmp_ty.is_float() {
+                    self.is.code.last_mut().unwrap().n = self.dirty[v.0 as usize] as u32;
+                }
             }
             Op::Not(a) => {
                 let d = self.vreg(v);
@@ -1429,11 +1832,17 @@ impl<'a> XSel<'a> {
                 let trap_idx = if trap && !ty.is_float() { Some(self.push_trap(T_NEG, loc)) } else { None };
                 self.push_xop(XOp::Neg { ty, trap: trap_idx }, d, ra, NONE, NONE, TIED, 0);
             }
+            // The same register, unless a block that stands before this one has asked for its own.
+            Op::Cast(a) if self.is.vreg_of[v.0 as usize] == NONE && same_register(self.f, v, a, self.dirty) => {
+                self.is.vreg_of[v.0 as usize] = self.vreg(a);
+            }
             Op::Cast(a) => {
                 let d = self.vreg(v);
                 let ra = self.vreg(a);
                 let from = self.f.ty(a);
                 self.push_xop(XOp::Cast { from, to: ty }, d, ra, NONE, NONE, 0, 0);
+                // The operand has to be extended first.
+                self.is.code.last_mut().unwrap().n = self.dirty[a.0 as usize] as u32;
             }
             Op::Select { cond, a, b } => {
                 let d = self.vreg(v);
@@ -1526,14 +1935,18 @@ impl<'a> XSel<'a> {
                 let list: Vec<Arg> = self.f.args(args).iter().map(|&u| self.arg(u)).collect();
                 self.push_call(d, None, &list, 0);
             }
+            Op::CallC { f: CFn::Landing, .. } => {}
             Op::CallC { f: cfn, args } => {
                 let d = if ty != Ty::Unit && self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };
                 let list: Vec<Arg> = self.f.args(args).iter().map(|&u| self.arg(u)).collect();
                 let target = match cfn {
+                    CFn::Malloc | CFn::Realloc | CFn::Free if pon_ir::threads() => Target::Import(Import::C(cfn)),
                     CFn::Malloc => Target::Runtime(Runtime::Malloc),
                     CFn::Realloc => Target::Runtime(Runtime::Realloc),
                     CFn::Free => Target::Runtime(Runtime::Free),
                     CFn::Abort => Target::Runtime(Runtime::Abort),
+                    CFn::Attempt => Target::Runtime(Runtime::Attempt),
+                    CFn::Block => Target::Runtime(Runtime::Block),
                     c => Target::Import(Import::C(c)),
                 };
                 self.push_call(d, Some(target), &list, 0);

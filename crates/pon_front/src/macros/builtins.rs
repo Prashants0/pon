@@ -1,14 +1,6 @@
-//! Source-sensitive built-ins use caller spans before printing the expansion.
+//! The macros of the library that say something about the source, and how source is shown.
 use super::*;
-pub(super) const NAMES: &[&str] = &[
-    "macro_rules",
-    "line",
-    "column",
-    "file",
-    "stringify",
-    "concat",
-    "dbg",
-];
+pub(super) const NAMES: &[&str] = &["macro_rules", "thread_local", "line", "column", "file", "stringify", "concat", "dbg", "format_args"];
 
 /// Would this text, as a format string, use a variable by its name: `{x}`, `{:w$}`?
 pub(super) fn takes_names(text: &str) -> bool {
@@ -17,183 +9,307 @@ pub(super) fn takes_names(text: &str) -> bool {
         p.contains('$') || p.trim_start().starts_with(|c: char| c == '_' || c.is_alphabetic())
     })
 }
-
 /// Can the argument after these be the format string? Not after one that
 /// has places to fill, except as in `assert_eq!("{", b, HERE)`.
 pub(super) fn may_be_format(before: &[Tree]) -> bool {
-    if before.last().is_some_and(|t| t.s != ",") {
-        return false;
-    }
-    let args: Vec<_> = before.split(|t| t.s == ",").collect();
-    let at = args
-        .iter()
-        .position(|a| matches!(a, [t] if t.s.ends_with(['"', '#']) && t.s.contains('{')));
+    if before.last().is_some_and(|t| t.kind != T::Comma) { return false }
+    let args: Vec<_> = before.split(|t| t.kind == T::Comma).collect();
+    let at = args.iter().position(|a| matches!(a, [t] if t.kind == T::Str && t.text.contains('{')));
     at.is_none() || (at, args.len()) == (Some(0), 3)
 }
 
+/// All of a format string as text, if that is known: each argument has its name and its own text, and must be used.
+fn only_text(format: &str, args: &[(Option<Rc<str>>, Option<String>)]) -> Option<String> {
+    let (mut out, mut rest, mut next, mut used) = (String::new(), format, 0, vec![false; args.len()]);
+    while let Some(i) = rest.find(['{', '}']) {
+        out += &rest[..i];
+        let twice = rest[i..].starts_with("{{") || rest[i..].starts_with("}}");
+        if twice { out.push_str(&rest[i..i + 1]); rest = &rest[i + 2..]; continue }
+        let end = i + rest[i..].strip_prefix('{')?.find('}')? + 1;
+        let name = rest[i + 1..end].trim();
+        let name = name.strip_suffix(':').unwrap_or(name).trim();
+        let k = if name.is_empty() { next += 1; next - 1 } else if let Ok(k) = name.parse() { k } else { args.iter().position(|a| a.0.as_deref() == Some(name))? };
+        out += args.get(k)?.1.as_ref()?;
+        used[k] = true;
+        rest = &rest[end + 1..];
+    }
+    out += rest;
+    used.iter().all(|u| *u).then_some(out)
+}
+
 impl Expander<'_> {
-    pub(super) fn builtin(
-        &mut self,
-        name: &str,
-        group: &Tree,
-        depth: usize,
-        nest: usize,
-    ) -> Res<Vec<Tree>> {
-        if name == "dbg" {
-            return self.debug_values(&group.children);
-        }
-        if !matches!(name, "stringify" | "concat") && !group.children.is_empty() {
-            return Err("expected no arguments".into());
-        }
-        let before = &self.src[..self.site as usize];
-        let text = match name {
-            "line" => format!("{}u32", before.matches('\n').count() + 1),
-            "column" => format!(
-                "{}u32",
-                before.rsplit('\n').next().unwrap().chars().count() + 1
-            ),
-            "concat" => {
-                let args = self
-                    .walk(&group.children, depth + 1, nest + 1)
-                    .map_err(|d| d.message)?;
-                format!("{:?}", concat(&args)?)
-            }
-            "stringify" => format!("{:?}", stringify(&group.children)?),
-            "file" => format!("{:?}", self.file),
-            _ => unreachable!(),
+    pub(super) fn builtin(&mut self, name: &str, args: &[Tree], site: &Tree) -> Res<Vec<Tree>> {
+        if name == "thread_local" { return local_keys(args, site, self.file) }
+        if name == "dbg" { return self.debug_values(args, site) }
+        if name == "format_args" { return self.format_args(args, site) }
+        if !matches!(name, "stringify" | "concat") && !args.is_empty() { return Err("expected no arguments".into()) }
+        let (line, column) = self.place(site);
+        let (kind, text) = match name {
+            "line" => (T::Int, format!("{line}u32")),
+            "column" => (T::Int, format!("{column}u32")),
+            "file" => (T::Str, format!("{:?}", self.file)),
+            "stringify" => (T::Str, format!("{:?}", stringify(args)?)),
+            _ => (T::Str, format!("{:?}", self.concat(args)?)),
         };
-        let mut result = trees(&mut Lexer::new(&text, false), 0, "", 0).map_err(|d| d.message)?;
-        for t in &mut result {
-            t.start = self.site;
-            t.end = self.site
+        Ok(vec![Tree { kids: Rc::from([]), ..Tree { kind, text: text.into(), frag: None, ..site.clone() } }])
+    }
+    /// Line and column of a call, both from 1.
+    fn place(&self, site: &Tree) -> (usize, usize) {
+        let before = &self.src[..site.at as usize];
+        (before.matches('\n').count() + 1, before.rsplit('\n').next().unwrap_or("").chars().count() + 1)
+    }
+
+    /// The literals between commas as one text. Calls among them are expanded first.
+    fn concat(&mut self, ts: &[Tree]) -> Res<String> {
+        // One of them may lead back to here.
+        if self.deep > 128 { return Err("unsupported: macros in macros are nested too deeply".into()) }
+        self.deep += 1;
+        let text = self.literals(ts);
+        self.deep -= 1;
+        text
+    }
+    fn literals(&mut self, ts: &[Tree]) -> Res<String> {
+        let mut out = String::new();
+        let mut args: Vec<&[Tree]> = ts.split(|t| t.kind == T::Comma).collect();
+        if args.last().is_some_and(|a| a.is_empty()) { args.pop(); }
+        for a in args {
+            match a {
+                [t] if t.kind == T::Open => out += &self.concat(&t.kids)?,
+                [t] => out += &literal(t)?,
+                [minus, t] if minus.kind == T::Minus && matches!(t.kind, T::Int | T::Float) => { out.push('-'); out += &literal(t)? }
+                _ if let Some((n, _)) = call_at(a, 0) && n == a.len() && self.is_ours(a, 0, n) => {
+                    let site = self.site(a, 0, n);
+                    let known = self.within;
+                    let before = self.expansions.len() as u32;
+                    let body = self.expand(a, 0, n, &site)?;
+                    if self.expansions.len() as u32 > before { self.within = before }
+                    let text = self.concat(&body);
+                    self.within = known;
+                    if body.is_empty() || body.iter().any(|t| t.kind == T::Comma) { return Err("expected a literal".into()) }
+                    out += &text?;
+                }
+                _ => return Err("expected a literal".into()),
+            }
         }
-        Ok(result)
+        Ok(out)
+    }
+
+    /// `dbg!`: each value is computed once, shown by reference, and given back. No name of it can hide one in the value.
+    fn debug_values(&mut self, ts: &[Tree], site: &Tree) -> Res<Vec<Tree>> {
+        let (line, column) = self.place(site);
+        let place = format!("[{}:{line}:{column}]", self.file);
+        let args = Arguments::new(ts);
+        let (mut code, mut values, mut i) = (String::new(), vec![], 0);
+        while i < args.len() {
+            let end = args.fragment(Kind::Expr, i)?;
+            let value = Tree { frag: Some(Kind::Expr), kids: args.between(i, end)?, ..site.clone() };
+            let shown = stringify(std::slice::from_ref(&value))?;
+            values.push(value);
+            if !code.is_empty() { code.push(',') }
+            code += &format!(r#"match (__operand) {{ __value => {{ eprintln!("{{}} {{}} = {{:#?}}", {place:?}, {shown:?}, __value); __value }} }}"#);
+            i = end;
+            if i < args.len() { if !args.is_comma(i) { return Err("expected a comma".into()) } i += 1 }
+        }
+        let code = if values.is_empty() { format!(r#"eprintln!("{{}}", {place:?})"#) } else { format!("({code})") };
+        self.filled(&code, values, site)
+    }
+    /// This code, with the values in turn where `__operand` stands.
+    fn filled(&mut self, code: &str, values: Vec<Tree>, site: &Tree) -> Res<Vec<Tree>> {
+        let made = trees(&mut written(code), 0, "", 0, true).map_err(|d| d.message)?;
+        let number = self.expansion(u32::MAX);
+        let context = self.mark(number);
+        fn fill(ts: &[Tree], values: &mut dyn Iterator<Item = Tree>, site: &Tree, context: u32) -> Rc<[Tree]> {
+            ts.iter().map(|t| {
+                if &*t.text == "__operand" { return values.next().unwrap_or_else(|| t.clone()) }
+                Tree { kids: fill(&t.kids, values, site, context), at: site.at, end: site.end, call: site.call, context, ..t.clone() }
+            }).collect()
+        }
+        Ok(fill(&made, &mut values.into_iter(), site, context).to_vec())
+    }
+
+    /// `format_args!`: the values are borrowed at once, and a closure writes them when that is asked for. What is
+    /// only text is one, as for rustc, which takes texts and integers that stand there as part of it.
+    fn format_args(&mut self, ts: &[Tree], site: &Tree) -> Res<Vec<Tree>> {
+        let args = Arguments::new(ts);
+        if args.len() == 0 { return Err("requires at least a format string argument".into()) }
+        // The name before each, if it has one, and the value.
+        let (mut list, mut i): (Vec<(Option<Tree>, Rc<[Tree]>)>, usize) = (vec![], 0);
+        while i < args.len() {
+            let named = if list.is_empty() { None } else { args.between(i, args.len())?.get(..2).filter(|t| t[0].kind == T::Ident && t[1].kind == T::Eq).map(|t| t[0].clone()) };
+            if named.is_some() { i += 2 }
+            let end = args.fragment(Kind::Expr, i)?;
+            list.push((named, args.between(i, end)?));
+            i = end;
+            if i < args.len() { if !args.is_comma(i) { return Err("expected a comma".into()) } i += 1 }
+        }
+        fn alone(ts: &[Tree]) -> Option<&Tree> { match ts { [t] if t.kind == T::Open => alone(&t.kids), [t] => Some(t), _ => None } }
+        let format = list.remove(0).1;
+        let format = match alone(&format) {
+            Some(t) if t.kind == T::Str && !t.text.starts_with('b') => format[0].clone(),
+            _ if matches!(call_at(&format, 0), Some((n, _)) if n == format.len()) => {
+                let text = self.concat(&format)?;
+                Tree { kids: Rc::from([]), ..Tree { kind: T::Str, text: format!("{text:?}").into(), frag: None, ..site.clone() } }
+            }
+            _ => return Err("the first argument must be a string literal".into()),
+        };
+        let shown: Vec<_> = list.iter().map(|(name, v)| (name.as_ref().map(|n| n.text.clone()), alone(v).filter(|t| matches!(t.kind, T::Str | T::Int)).and_then(|t| literal(t).ok()))).collect();
+        if let Some(text) = alone(std::slice::from_ref(&format)).and_then(|t| literal(t).ok()).and_then(|t| only_text(&t, &shown)) {
+            return self.filled(&format!("__formed_text({text:?})"), vec![], site);
+        }
+        let (mut values, mut borrows, mut uses, mut count) = (vec![], String::new(), String::new(), 0);
+        let mut inside = vec![];
+        for ((name, value), (_, text)) in list.into_iter().zip(shown) {
+            let value = Tree { frag: Some(Kind::Expr), kids: value, ..Tree { kind: T::Open, text: "".into(), ..site.clone() } };
+            uses.push(',');
+            if let Some(n) = name { inside.push(n); uses += "__operand = "; }
+            if text.is_some() { uses += "__operand"; inside.push(value); continue }
+            borrows += "&(__operand), ";
+            uses += &format!("*__values.{count}");
+            values.push(value);
+            count += 1;
+        }
+        values.push(format);
+        values.extend(inside);
+        self.filled(&format!("__formed(&({borrows}), &|__values, __to| write!(__to, __operand{uses}))"), values, site)
     }
 }
 
-// Rust's token printer preserves adjacent source tokens. Where tokens
-// were separated, suppress spaces for field access, calls and separators.
-// Interpolated nonterminals have invisible delimiters: their contents
-// retain source spacing, but the boundary uses the normal spacing rules.
-fn stringify(ts: &[Tree]) -> Res<String> {
-    fn word(t: &Tree) -> bool {
-        t.opaque.is_some()
-            || !close(&t.s).is_empty()
-            || ident(t)
-            || matches!(
-                t.kind,
-                T::Lifetime | T::Int | T::Float | T::Str | T::Char | T::Underscore
-            )
-    }
-    fn tight(a: &Tree, b: &Tree) -> bool {
-        if a.opaque.is_none() && b.opaque.is_none() && a.end == b.start {
-            return true;
-        }
-        if word(a) && matches!(&*b.s, "," | ";" | ".") {
-            return true;
-        }
-        if a.s == "." && word(b) || a.s == "#" && b.s == "[" || a.s == "$" && ident(b) {
-            return true;
-        }
-        a.opaque.is_none()
-            && matches!(a.kind, T::Ident | T::SelfType | T::Fn | T::Pub)
-            && (b.s == "(" || b.s == "!" && a.kind == T::Ident)
-    }
-    fn append(ts: &[Tree], out: &mut String) -> Res<()> {
-        for (i, t) in ts.iter().enumerate() {
-            if i > 0 && !tight(&ts[i - 1], t) {
-                out.push(' ')
-            }
-            if matches!(t.kind, T::OuterDoc | T::InnerDoc) || t.s.contains('\n') {
-                return Err("unsupported: multiline stringify input".into());
-            }
-            if t.opaque.is_some()
-                && (t.s.is_empty()
-                    || t.s == "(" && matches!(t.opaque.as_deref(), Some("expr" | "literal")))
-            {
-                append(&t.children, out)?;
-                continue;
-            }
-            if t.s.starts_with("__pon_macro_") {
-                return Err("unsupported: stringify of a renamed local".into());
-            }
-            out.push_str(&t.s);
-            let padded = t.s == "{" && t.children.first().is_some_and(|x| x.start != t.start + 1);
-            if padded {
-                out.push(' ')
-            }
-            append(&t.children, out)?;
-            if padded {
-                out.push(' ')
-            }
-            out.push_str(close(&t.s));
-        }
-        Ok(())
-    }
+/// Tokens as rustc shows them: as they were written where that is known, else by a few rules for pairs.
+/// A fragment is one thing beside others, and inside as it was written.
+pub(super) fn stringify(ts: &[Tree]) -> Res<String> {
     let mut out = String::new();
     append(ts, &mut out)?;
-    if out.len() > 74 {
-        return Err("unsupported: stringify input may need line wrapping".into());
-    }
+    // It would be broken into lines, by rules of its own.
+    if out.len() > 74 { return Err("unsupported: too long to be shown as text".into()) }
     Ok(out)
 }
+fn tight(a: &Tree, b: &Tree) -> bool {
+    if a.joint && a.kind != T::Open { return true }
+    let punct = |t: &Tree| t.kind != T::Open && close(&t.text).is_empty() && !word(t) && !matches!(t.kind, T::Lifetime | T::Int | T::Float | T::Str | T::Char | T::Underscore);
+    // rustc does not see a word in what a `$x:ident` was.
+    let name = matches!(a.kind, T::Ident | T::Fn | T::SelfType | T::Pub) && a.from != From::Name;
+    match &*b.text {
+        "," | ";" | "." if !punct(a) => true,
+        "(" => name || &*a.text == ".",
+        "[" if a.kind == T::Hash => true,
+        "!" if b.kind == T::Not => name && a.kind == T::Ident,
+        _ => &*a.text == "." && !punct(b) || &*a.text == "$" && word(b),
+    }
+}
+fn append(ts: &[Tree], out: &mut String) -> Res<()> {
+    for (i, t) in ts.iter().enumerate() {
+        if i > 0 && !tight(&ts[i - 1], t) { out.push(' ') }
+        if t.from == From::Doc { return Err("unsupported: a doc comment shown as text".into()) }
+        if t.text.contains('\n') { return Err("unsupported: more than one line shown as text".into()) }
+        if t.from == From::Dollar { out.push('$') }
+        out.push_str(&t.text);
+        let padded = t.kind == T::LBrace && t.wide;
+        if padded { out.push(' ') }
+        append(&t.kids, out)?;
+        if padded { out.push(' ') }
+        out.push_str(close(&t.text));
+    }
+    Ok(())
+}
 
-fn concat(tokens: &[Tree]) -> Res<String> {
-    let mut text = String::new();
+// How tightly an expression holds together, as rustc prints it.
+const LOOSE: u8 = 0;
+const UNARY: u8 = 13;
+const POSTFIX: u8 = 14;
+fn operator(t: &Tree) -> Option<u8> {
+    Some(match t.kind {
+        T::As => 12, T::Star | T::Slash | T::Percent => 11, T::Plus | T::Minus => 10, T::Shl | T::Shr => 9, T::And => 8, T::Caret => 7, T::Or => 6,
+        T::EqEq | T::Ne | T::Lt | T::Le | T::Gt | T::Ge => 5, T::AndAnd => 4, T::OrOr => 3, _ => return None,
+    })
+}
+/// How tightly the whole of it does, or None if that is not known here.
+fn strength(ts: &[Tree]) -> Option<u8> {
+    if let [t] = ts && t.kind == T::Open { return strength(&t.kids) }
+    let first = ts.first()?;
+    if matches!(first.kind, T::Or | T::OrOr | T::If | T::Match | T::While | T::For | T::Loop | T::LBrace | T::Return | T::Break | T::Continue | T::OtherKw | T::Lifetime | T::Lt) { return None }
+    let (mut least, mut value) = (POSTFIX, false);
+    for (i, t) in ts.iter().enumerate() {
+        if matches!(t.kind, T::DotDot | T::Eq | T::Lt | T::Shl) || (T::PlusEq..=T::ShrEq).contains(&t.kind) || matches!(&*t.text, "..=" | "...") { return None }
+        if value && let Some(p) = operator(t) { least = least.min(p); value = false; continue }
+        if !value && matches!(t.kind, T::Minus | T::Not | T::Star | T::And | T::AndAnd | T::Mut) { least = least.min(UNARY); continue }
+        // After `as` stands a type, where `<` and `&` are none of these.
+        if i > 0 && ts[i - 1].kind == T::As && t.kind != T::Ident { return None }
+        value = true;
+    }
+    Some(least)
+}
+
+/// The condition of an `assert!`, whose message shows it as it was before any call in it was expanded.
+/// A fragment gets parentheses where it needs them.
+pub(super) fn condition(ts: &[Tree]) -> Res<String> {
+    // Each call is one name until then, and no name that is there already.
+    fn has(ts: &[Tree], name: &str) -> bool { ts.iter().any(|t| t.text.contains(name) || has(&t.kids, name)) }
+    let mut mark = "__call".to_string();
+    while has(ts, &mark) { mark.push('_') }
+    let mut calls = vec![];
+    let mut out = String::new();
+    source(ts, &mut out, &mark, &mut calls)?;
+    let mut shown = crate::parse::stringify(out.as_bytes());
+    for (i, c) in calls.iter().enumerate().rev() { shown = shown.replace(&format!("{mark}{i}_"), c) }
+    if shown.len() > 74 { return Err("unsupported: the condition is too long to be shown; give `assert!` a message of its own".into()) }
+    Ok(shown)
+}
+fn source(ts: &[Tree], out: &mut String, mark: &str, calls: &mut Vec<String>) -> Res<()> {
     let mut i = 0;
-    while i < tokens.len() {
-        let neg = token(tokens, i) == "-";
-        i += neg as usize;
-        let t = tokens.get(i).ok_or("expected a literal")?;
-        if neg {
-            if !matches!(t.kind, T::Float | T::Int) {
-                return Err("expected a number after minus".into());
-            }
-            text.push('-');
+    while i < ts.len() {
+        let t = &ts[i];
+        if t.from == From::Dollar { return Err("unsupported: `$crate` in the condition of `assert!`; give it a message of its own".into()) }
+        if let Some((n, _)) = call_at(ts, i) {
+            let g = &ts[i + n - 1];
+            let path: String = ts[i..i + n - 1].iter().map(|t| &*t.text).collect();
+            let inside = stringify(&g.kids)?;
+            calls.push(if g.kind == T::LBrace { format!("{path} {{ {inside} }}") } else { format!("{path}{}{inside}{}", g.text, close(&g.text)) });
+            marks::token(out, &format!("{mark}{}_", calls.len() - 1));
+            i += n;
+            continue;
         }
-        if t.s.is_empty() || t.s == "(" && matches!(t.opaque.as_deref(), Some("expr" | "literal")) {
-            if !matches!(t.opaque.as_deref(), Some("expr" | "literal"))
-                || t.children.len() > 2
-                || t.children.len() == 2 && token(&t.children, 0) != "-"
-            {
-                return Err("expected a literal".into());
-            }
-            text.push_str(&concat(&t.children)?);
-        } else {
-            text.push_str(&literal(t)?);
+        if t.kind == T::Open {
+            let unknown = || "unsupported: this fragment in the condition of `assert!`; give it a message of its own".to_string();
+            let before = i.checked_sub(1).map(|i| &ts[i]);
+            let unary = before.is_some_and(|b| matches!(b.kind, T::Minus | T::Not | T::Star | T::And | T::AndAnd | T::Mut)) && (i == 1 || operator(&ts[i - 2]).is_some() || matches!(ts[i - 2].kind, T::Not | T::Comma | T::Eq));
+            let left = if unary { UNARY } else { before.map_or(LOOSE, |b| operator(b).map_or(LOOSE, |p| p + 1)) };
+            let right = ts.get(i + 1).map_or(LOOSE, |n| match n.kind {
+                T::Dot | T::Question | T::LParen | T::LBracket => POSTFIX,
+                T::EqEq | T::Ne | T::Lt | T::Le | T::Gt | T::Ge => 6,
+                _ => operator(n).unwrap_or(LOOSE),
+            });
+            let needs = left.max(right);
+            let expr = matches!(t.frag, Some(Kind::Expr | Kind::OldExpr | Kind::Literal));
+            let paren = expr && needs > LOOSE && strength(&t.kids).ok_or_else(unknown)? < needs;
+            if paren { marks::token(out, "(") }
+            source(&t.kids, out, mark, calls)?;
+            if paren { marks::token(out, ")") }
+            i += 1;
+            continue;
         }
-        i += 1;
-        if i < tokens.len() && token(tokens, i) != "," {
-            return Err("expected a comma between literals".into());
-        }
+        if t.text.contains('\n') { return Err("unsupported: more than one line in the condition of `assert!`; give it a message of its own".into()) }
+        marks::token(out, &t.text);
+        source(&t.kids, out, mark, calls)?;
+        if !close(&t.text).is_empty() { marks::token(out, close(&t.text)) }
         i += 1;
     }
-    Ok(text)
+    Ok(())
+}
+
+/// A text that goes over lines, written in one.
+pub(super) fn one_line(kind: T, text: &str) -> Res<String> {
+    let t = Tree::new(kind, text, 0);
+    let value = literal(&t).map_err(|m| m.trim_start_matches("unsupported: ").to_string())?;
+    Ok(if kind == T::Char { format!("{:?}", value.chars().next().unwrap_or(' ')) } else { format!("{value:?}") })
 }
 
 pub(super) fn literal(t: &Tree) -> Res<String> {
-    let s = t.s.as_str();
+    let s = &*t.text;
     match t.kind {
-        T::True | T::False => Ok(t.s.clone()),
+        T::True | T::False => Ok(t.text.to_string()),
         T::Int => {
             let (value, suffix) = crate::lex::parse_int(s.as_bytes()).map_err(|(_, m)| m)?;
-            if !matches!(
-                suffix,
-                b"" | b"u8"
-                    | b"u16"
-                    | b"u32"
-                    | b"u64"
-                    | b"u128"
-                    | b"usize"
-                    | b"i8"
-                    | b"i16"
-                    | b"i32"
-                    | b"i64"
-                    | b"i128"
-                    | b"isize"
-                    | b"f32"
-                    | b"f64"
-            ) {
+            if !matches!(suffix, b"" | b"u8" | b"u16" | b"u32" | b"u64" | b"u128" | b"usize" | b"i8" | b"i16" | b"i32" | b"i64" | b"i128" | b"isize" | b"f32" | b"f64") {
                 return Err("invalid numeric suffix".into());
             }
             Ok(value.to_string())
@@ -207,7 +323,7 @@ pub(super) fn literal(t: &Tree) -> Res<String> {
                 .replace('_', ""))
         }
         T::Str | T::Char if s.starts_with('b') => {
-            Err("unsupported: byte literals in concatenation or multiline expansion".into())
+            Err("unsupported: byte literals in `concat!`, or with more than one line".into())
         }
         T::Str if s.starts_with('r') => {
             let n = s.find('"').ok_or("expected raw string")? + 1;
@@ -238,66 +354,79 @@ pub(super) fn literal(t: &Tree) -> Res<String> {
     }
 }
 
-impl Expander<'_> {
-    /// Match each operand once, print by reference, then return the original
-    /// value. The temporary must not shadow a local inside the operand.
-    fn debug_values(&mut self, mut args: &[Tree]) -> Res<Vec<Tree>> {
-        let before = &self.src[..self.site as usize];
-        let line = before.matches('\n').count() + 1;
-        let col = before.rsplit('\n').next().unwrap().chars().count() + 1;
-        let place = format!("[{}:{line}:{col}]", self.file);
-        let mut code = String::new();
-        let mut operands = vec![];
-        while !args.is_empty() {
-            let n = fragment("expr", args).ok_or("expected an expression")?;
-            let value = &args[..n];
-            let shown = stringify(value)?;
-            operands.push(value);
-            if !code.is_empty() {
-                code.push(',')
+/// Until a static can hold a function pointer, generate a zero-sized key
+/// whose methods construct the real LocalKey with the initializer at use.
+fn local_keys(args: &[Tree], site: &Tree, file: &str) -> Res<Vec<Tree>> {
+    use std::fmt::Write;
+    let mut text = String::new();
+    let args = if args.last().is_some_and(|t| t.kind == T::Semi) { &args[..args.len()-1] } else { args };
+    if args.is_empty() { return Err("expected a thread-local static".into()) }
+    for part in args.split(|t| &*t.text == ";") {
+        let (attrs, i) = attributes(part, 0);
+        let mut cfg = String::new();
+        let mut skip = false;
+        for a in attrs {
+            if a.is_idle() { continue }
+            if a.name != "cfg" { return Err("unsupported: thread-local attribute".into()) }
+            if a.ts.len() == 2 && a.ts[1].kids.len() == 2 && a.ts[1].kids[1].kind == T::LParen && a.ts[1].kids[1].kids.is_empty() {
+                if &*a.ts[1].kids[0].text == "any" { skip = true; continue }
+                if &*a.ts[1].kids[0].text == "all" { continue }
             }
-            code += &format!(
-                r#"match (__operand) {{ __value => {{ eprintln!("{{}} {{}} = {{:#?}}", {place:?}, {shown:?}, __value); __value }} }}"#
-            );
-            args = &args[n..];
-            if !args.is_empty() {
-                if args[0].s != "," {
-                    return Err("expected a comma".into());
+            write!(cfg, "#[{}] ", stringify(a.ts)?).unwrap();
+        }
+        if skip { continue }
+        let mut p = &part[i..];
+        let vis = if p.first().is_some_and(|t| t.kind == T::Pub) {
+            let n = if p.get(1).is_some_and(|t| t.kind == T::LParen) { 2 } else { 1 };
+            let v = stringify(&p[..n])? + " ";
+            p = &p[n..];
+            v
+        } else { String::new() };
+        let Some(eq) = p.iter().position(|t| &*t.text == "=") else { return Err("expected a thread-local initializer".into()) };
+        if eq < 4 || &*p[0].text != "static" || &*p[2].text != ":" || p[1].kind != T::Ident {
+            return Err("unsupported: expected static NAME: Type = value;".into())
+        }
+        let name = &p[1].text;
+        let ty = stringify(&p[3..eq])?;
+        let (init, eager) = match &p[eq + 1..] {
+            [c, g] if &*c.text == "const" && &*g.text == "{" => (format!("{{ {} }}", stringify(&g.kids)?), true),
+            expr => (stringify(expr)?, false),
+        };
+        let id = format!("{file}/{}/{name}", site.at).bytes().fold(14695981039346656037u64, |h, b| (h ^ b as u64).wrapping_mul(1099511628211));
+        let proxy = format!("Pon__pon_tls_proxy{id}");
+        let constant = if eager { "const " } else { "" };
+        writeln!(text, "
+            {cfg}{vis}struct {proxy};
+            {cfg}{vis}static {name}: {proxy} = {proxy};
+            {cfg}{constant}fn __pon_tls_init{id}() -> {ty} {{ return {init} }}
+            {cfg}impl {proxy} {{
+                pub fn __pon_tls_key{id}(&self) -> std::thread::LocalKey<{ty}> {{ std::thread::LocalKey::__pon_local_key({id}usize, __pon_tls_init{id}) }}
+                pub fn with<F: FnOnce(&{ty}) -> R, R>(&self, f: F) -> R {{ self.__pon_tls_key{id}().with(f) }}
+                pub fn try_with<F: FnOnce(&{ty}) -> R, R>(&self, f: F) -> Result<R, std::thread::AccessError> {{ self.__pon_tls_key{id}().try_with(f) }}").unwrap();
+        if let Some((base, rest)) = ty.split_once('<') && let Some(value) = rest.trim().strip_suffix('>') {
+            let cell = base.trim().rsplit("::").next().unwrap().trim();
+            if matches!(cell, "Cell" | "RefCell") {
+                let prefix = if cell == "RefCell" { "__ref_" } else { "" };
+                // A const key already holds its initial value when set first runs.
+                let set = if eager { "replace" } else { "set" };
+                writeln!(text, "
+                    pub fn set(&self, v: {value}) {{ self.__pon_tls_key{id}().{prefix}{set}(v); }}
+                    pub fn replace(&self, v: {value}) -> {value} {{ self.__pon_tls_key{id}().{prefix}replace(v) }}").unwrap();
+                if cell == "RefCell" {
+                    writeln!(text, "
+                        pub fn with_borrow<F: FnOnce(&{value}) -> R, R>(&self, f: F) -> R {{ self.__pon_tls_key{id}().with_borrow(f) }}
+                        pub fn with_borrow_mut<F: FnOnce(&mut {value}) -> R, R>(&self, f: F) -> R {{ self.__pon_tls_key{id}().with_borrow_mut(f) }}").unwrap();
                 }
-                args = &args[1..];
             }
         }
-        if operands.is_empty() {
-            code = format!(r#"eprintln!("{{}}", {place:?})"#)
-        } else {
-            code = format!("({code})")
-        }
-        let mut result = trees(&mut Lexer::new(&code, false), 0, "", 0).map_err(|d| d.message)?;
-        self.fresh += 1;
-        self.definitions.push(self.site);
-        fn fill(
-            ts: &mut [Tree],
-            args: &mut impl Iterator<Item = Vec<Tree>>,
-            site: u32,
-            context: usize,
-        ) {
-            for t in ts {
-                t.start = site;
-                t.end = site;
-                t.context = context;
-                if t.s == "(" && token(&t.children, 0) == "__operand" {
-                    t.children = args.next().unwrap_or_default()
-                } else {
-                    fill(&mut t.children, args, site, context)
-                }
-            }
-        }
-        fill(
-            &mut result,
-            &mut operands.into_iter().map(|s| s.to_vec()),
-            self.site,
-            self.fresh,
-        );
-        Ok(result)
+        text.push_str("}\n");
     }
+    let made = trees(&mut written(&text), 0, "", 0, true).map_err(|d| d.message)?;
+    fn mark(tokens: &[Tree], site: &Tree) -> Rc<[Tree]> {
+        tokens.iter().map(|t| Tree {
+            kids: mark(&t.kids, site), at: site.at, end: site.end, call: site.call,
+            context: site.context, ..t.clone()
+        }).collect()
+    }
+    Ok(mark(&made, site).to_vec())
 }

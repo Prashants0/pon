@@ -1,11 +1,11 @@
 //! The routines of `pon_ir::Runtime`, written with the encoders of `enc`.
 //! Their registers are documented in lib.rs.
 use crate::enc::*;
-use crate::{FORMAT_DEBUG, FORMAT_F32, FORMAT_F64, FORMAT_FIXED, FORMAT_I32, FORMAT_UNSIGNED, TRAP_MESSAGES};
+use crate::{FORMAT_DEBUG, FORMAT_F32, FORMAT_F64, FORMAT_FIXED, FORMAT_I32, FORMAT_UNSIGNED, TRAP_MESSAGES, END_OF_REPORT};
 use pon_ir::*;
 use std::sync::Arc;
 
-/// With `report`, a panic also writes its message, and a line feed, to that descriptor.
+/// With `report`, a panic also writes its message, and `END_OF_REPORT`, to that descriptor.
 pub fn all_for(platform: Platform, report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
     let linux = platform.os() == Os::Linux;
     let mut all = vec![
@@ -321,8 +321,10 @@ fn attempt() -> CompiledFn {
 }
 
 /// Before a message, if there can be threads: `thread 'name' (number) `. Others wait with theirs until this one is done.
-fn begin_message(a: &mut Asm) {
+fn begin_message(a: &mut Asm, linux: bool) {
     if !threads() { return }
+    // Linux passes dprintf varargs in registers, Darwin on the stack.
+    if linux { a.put(&[sub_imm(true, SP, SP, 48), stp(2, 3, SP, 0), stp(4, 5, SP, 16), str_x(6, SP, 4)]) }
     a.import(Import::C(CFn::Stderr));
     a.put(&[ldr_x(0, 0, 0)]);
     a.import(Import::C(CFn::Flock));
@@ -334,10 +336,17 @@ fn begin_message(a: &mut Asm) {
     a.text(5, "main");
     a.put(&[shifted(SUBS, true, ZR, 0, 4, LSL, 0), csel(true, 3, 5, 3, EQ)]);
     a.land(named);
-    a.put(&[str_x(3, SP, 0), movz(true, 0, 0, 0), add_imm(true, 1, SP, 8)]);
-    a.import(Import::C(CFn::ThreadNumber));
+    if linux {
+        a.put(&[str_x(3, SP, 0), movz(true, 0, 178, 0)]); // SYS_gettid
+        a.import(Import::C(CFn::Syscall));
+        a.put(&[mov(3, 0), ldr_x(2, SP, 0)]);
+    } else {
+        a.put(&[str_x(3, SP, 0), movz(true, 0, 0, 0), add_imm(true, 1, SP, 8)]);
+        a.import(Import::C(CFn::ThreadNumber));
+    }
     print(a, 2, "\nthread '%s' (%llu) ");
     a.put(&[add_imm(true, SP, SP, 32)]);
+    if linux { a.put(&[ldp(2, 3, SP, 0), ldp(4, 5, SP, 16), ldr_x(6, SP, 4), add_imm(true, SP, SP, 48)]) }
 }
 fn end_message(a: &mut Asm) {
     if !threads() { return }
@@ -424,6 +433,7 @@ fn panic_loc_linux(a: &mut Asm) {
     a.text(2, "library/pon");
     a.land(done);
     a.put(&[mov_w(3, 1)]);
+    if threads() { a.put(&[str_x(4, SP, 2)]) }
 }
 
 fn panic(linux: bool, report: Option<u32>) -> CompiledFn {
@@ -438,11 +448,14 @@ fn panic(linux: bool, report: Option<u32>) -> CompiledFn {
             a.put(&[subs_imm(true, ZR, 0, n as u32), csel(true, 5, 6, 5, EQ)]);
         }
         a.put(&[mov(19, 5)]);
+        begin_message(&mut a, linux);
         print(&mut a, 2, "panicked at %s:%u:%u:\n%s\n");
+        end_message(&mut a);
         if let Some(fd) = report {
             a.put(&[mov(2, 19)]);
-            print(&mut a, fd, "%s\n");
+            print(&mut a, fd, &format!("%s{END_OF_REPORT}"));
         }
+        record(&mut a, 0);
         propagate(&mut a);
         return a.0;
     }
@@ -455,14 +468,14 @@ fn panic(linux: bool, report: Option<u32>) -> CompiledFn {
     }
     // Never returns, so x19 needs no saving, here and below.
     a.put(&[str_x(4, SP, 3), mov(19, 4)]);
-    begin_message(&mut a);
+    begin_message(&mut a, linux);
     print(&mut a, 2, "panicked at %s:%u:%u:\n%s\n");
     end_message(&mut a);
-    record(&mut a, 0);
     if let Some(fd) = report {
         a.put(&[str_x(19, SP, 0)]);
-        print(&mut a, fd, "%s\n");
+        print(&mut a, fd, &format!("%s{END_OF_REPORT}"));
     }
+    record(&mut a, 0);
     propagate(&mut a);
     a.0
 }
@@ -474,24 +487,27 @@ fn panic_bounds(linux: bool, report: Option<u32>) -> CompiledFn {
         // x0=index, w1=line, w2=col, x3=&fn_line, x4=len -> dprintf(2, fmt, file, line, col, len, index)
         a.put(&[mov(6, 0), mov(5, 4), mov(19, 4), mov(20, 0)]);
         panic_loc_linux(&mut a);
+        begin_message(&mut a, linux);
         print(&mut a, 2, "panicked at %s:%u:%u:\nindex out of bounds: the len is %llu but the index is %llu\n");
+        end_message(&mut a);
         if let Some(fd) = report {
             a.put(&[mov(2, 19), mov(3, 20)]);
-            print(&mut a, fd, "index out of bounds: the len is %llu but the index is %llu\n");
+            print(&mut a, fd, &format!("index out of bounds: the len is %llu but the index is %llu{END_OF_REPORT}"));
         }
+        record(&mut a, 2);
         propagate(&mut a);
         return a.0;
     }
     panic_frame(&mut a);
     a.put(&[str_x(4, SP, 3), str_x(0, SP, 4), mov(19, 4), mov(20, 0)]);
-    begin_message(&mut a);
+    begin_message(&mut a, linux);
     print(&mut a, 2, "panicked at %s:%u:%u:\nindex out of bounds: the len is %llu but the index is %llu\n");
     end_message(&mut a);
-    record(&mut a, 2);
     if let Some(fd) = report {
         a.put(&[str_x(19, SP, 0), str_x(20, SP, 1)]);
-        print(&mut a, fd, "index out of bounds: the len is %llu but the index is %llu\n");
+        print(&mut a, fd, &format!("index out of bounds: the len is %llu but the index is %llu{END_OF_REPORT}"));
     }
+    record(&mut a, 2);
     propagate(&mut a);
     a.0
 }
@@ -504,9 +520,10 @@ fn panic_bytes(linux: bool, report: Option<u32>) -> CompiledFn {
     // Without a length it is no message, but a panic that somebody caught and goes on with: see `record`.
     let again = threads().then(|| { a.put(&[adds_imm(true, ZR, 20, 1)]); a.skip(b_cond(EQ)) });
     if threads() { a.put(&[str_x(20, SP, 3), logic_imm(AND, true, 20, 20, bitmask(!pon_ir::LASTS, true).unwrap())]) }
-    begin_message(&mut a);
+    begin_message(&mut a, linux);
     print(&mut a, 2, "panicked at %s:%u:%u:\n");
-    for fd in [Some(2), report].into_iter().flatten() { write_line(&mut a, fd) }
+    write_line(&mut a, 2, "\n");
+    if let Some(fd) = report { write_line(&mut a, fd, END_OF_REPORT) }
     end_message(&mut a);
     record(&mut a, 1);
     propagate(&mut a);
@@ -517,8 +534,8 @@ fn panic_bytes(linux: bool, report: Option<u32>) -> CompiledFn {
     }
     a.0
 }
-/// Write the x20 bytes at x19 and a line feed.
-fn write_line(a: &mut Asm, fd: u32) {
+/// Write the x20 bytes at x19, and `end`.
+fn write_line(a: &mut Asm, fd: u32, end: &str) {
     const AT: u32 = 21;
     const LEN: u32 = 22;
     a.put(&[mov(AT, 19), mov(LEN, 20)]);
@@ -539,8 +556,8 @@ fn write_line(a: &mut Asm, fd: u32) {
     a.back(B, again);
     a.land(done);
     a.land(failed);
-    a.text(1, "\n");
-    a.put(&[movz(false, 0, fd, 0), movz(true, 2, 1, 0)]);
+    a.text(1, end);
+    a.put(&[movz(false, 0, fd, 0), movz(true, 2, end.len() as u32, 0)]);
     a.import(Import::C(CFn::Write));
 }
 
@@ -574,7 +591,7 @@ fn print_error(linux: bool) -> CompiledFn {
     a.put(&[sub_imm(true, SP, SP, 1040), str_x(0, SP, 1), add_imm(true, 1, SP, 16),
         str_x(1, SP, 0), str_x(ZR, SP, 2), movz(true, 2, 1024, 0)]);
     a.import(Import::C(CFn::StrerrorR));
-    begin_message(&mut a);
+    begin_message(&mut a, linux);
     if linux { a.put(&[ldr_x(2, SP, 0), ldr_w(3, SP, 2)]) }
     print(&mut a, 2, "failed printing to stdout: %s (os error %d)\n");
     end_message(&mut a);

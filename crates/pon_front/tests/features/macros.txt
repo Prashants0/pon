@@ -30,11 +30,11 @@ ok | macro_rules! optional { ($v:expr $(,$w:expr)?)=>{$v $(+$w)?} } fn main(){pr
 ok | macro_rules! table { ($($n:ident=$v:literal;)*)=>{struct Codes; impl Codes { $(fn $n()->i32{$v})* }} } table!{a=1;b=3;} fn main(){println!("{}",Codes::a()+Codes::b());}
 ok | macro_rules! st { ($s:stmt; $e:expr)=>{{ $s; $e }} } fn main(){println!("{}",st!(let x=4; x+1));}
 ok | macro_rules! run { ($x:expr)=>{for i in 0..2 { println!("{}", $x+i); }} } fn main(){let i=5;run!(i);}
-macro | macro_rules! end {()=>{1;}} fn main(){let x=end!();}
+syntax | macro_rules! end {()=>{1;}} fn main(){let x=end!();}
 unknown-variable | macro_rules! m {()=>{Some(x)}} fn main(){if let m!()=Some(5){println!("{}",x)}}
 unknown-variable | macro_rules! m {()=>{x}} fn main(){let f=|x:i32| m!();println!("{}",f(3))}
 unknown-variable | macro_rules! m {()=>{x}} fn main(){match Some(2){Some(x)=>println!("{}",m!()),None=>{}}}
 unsupported | macro_rules! m {($x:expr)=>{1};($($x:tt)*)=>{2}} fn main(){println!("{}",m!(1+));}
-macro | macro_rules! m {()=>{1,2}} fn main(){println!("{:?}",(m!(),3));}
+syntax | macro_rules! m {()=>{1,2}} fn main(){println!("{:?}",(m!(),3));}
 ok | macro_rules! m {($x:expr)=>{println!($x)}} fn main(){m!("hi");}
 ok | macro_rules! num_table { ($name:ident : $t:ty = [$($v:expr),+ $(,)?]) => { const $name: &[$t] = &[$($v),+]; }; } num_table!(FS: f32 = [1.5f32, -0.25, f32::INFINITY]); num_table!(US: u128 = [1u128 << 100, 340282366920938463463374607431768211455u128]); num_table!(IS: i128 = [-(1i128 << 99), i128::MIN, i128::MAX]); fn main() { println!("{:?} {:?} {:?} {} {}", FS, US, IS, US[0] + 7, IS[0] - 1); }

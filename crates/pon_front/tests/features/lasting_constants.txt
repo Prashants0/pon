@@ -163,7 +163,7 @@ ok | use std::cell::Cell; #[derive(Default)] struct Q { a: Option<Cell<i32>>, b:
 ok | use std::cell::Cell; const C: &Option<Cell<i32>> = &None; const D: Option<Cell<i32>> = { let _x = C; None }; fn f() -> &'static Option<Cell<i32>> { &D } fn main() { println!("{}", f().is_none()); }
 ok | use std::cell::Cell; mod m { use std::cell::Cell; pub const N: Option<Cell<i32>> = None; pub const C: Option<Cell<i32>> = N; pub const D: Option<Cell<i32>> = g(); const fn g() -> Option<Cell<i32>> { None } } fn f() -> &'static Option<Cell<i32>> { &m::C } fn main() { println!("{}", f().is_none()); }
 returns-local-reference | use std::cell::Cell; mod m { use std::cell::Cell; pub const N: Option<Cell<i32>> = None; pub const C: Option<Cell<i32>> = N; pub const D: Option<Cell<i32>> = g(); const fn g() -> Option<Cell<i32>> { None } } fn f() -> &'static Option<Cell<i32>> { &m::D } fn main() { println!("{}", f().is_none()); }
-rust unsupported | use std::rc::Rc; const C: Option<Rc<i32>> = None; fn f() -> &'static Option<Rc<i32>> { &C } fn main() { println!("{}", f().is_none()); }
+ok | use std::rc::Rc; const C: Option<Rc<i32>> = None; fn f() -> &'static Option<Rc<i32>> { &C } fn main() { println!("{}", f().is_none()); }
 ok | use std::cell::Cell; const fn n() -> Vec<Cell<i32>> { Vec::new() } fn f() -> &'static [Cell<i32>] { &[] } fn main() { println!("{}", f().len()); }
 ok | use std::cell::Cell; const C: Option<Cell<i32>> = None; fn main() { let r: &'static (Option<Cell<i32>>, i32) = &(C, 1); println!("{}", r.1); }
 borrowed-too-short | use std::cell::Cell; const fn g() -> Option<Cell<i32>> { None } const C: Option<Cell<i32>> = g(); fn main() { let r: &'static (Option<Cell<i32>>, i32) = &(C, 1); println!("{}", r.1); }

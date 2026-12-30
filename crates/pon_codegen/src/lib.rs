@@ -218,8 +218,7 @@ pub fn compile_fn(f: &IrFn) -> CompiledFn {
 pub fn compile_fn_for(f: &IrFn, platform: Platform) -> CompiledFn {
     match platform {
         Platform::MacArm64 | Platform::LinuxArm64 => r#gen::compile(f, platform),
-        Platform::LinuxX64 | Platform::MacX64 => x64::r#gen::compile(f, platform),
-        other => unimplemented!("pon_codegen does not support target {} yet", other.triple()),
+        Platform::LinuxX64 | Platform::MacX64 | Platform::WinX64 => x64::r#gen::compile(f, platform),
     }
 }
 
@@ -228,7 +227,10 @@ pub fn compile_fn_for(f: &IrFn, platform: Platform) -> CompiledFn {
 pub fn runtime() -> Vec<(Runtime, CompiledFn)> {
     runtime_with(Platform::host(), None)
 }
-/// The same for tests: a panic also writes its message, and a line feed, to the descriptor `fd`. So
+/// What a panic writes after its message in a report. Others can come before the one that ends a test: some that it
+/// catches, and those of other threads.
+pub const END_OF_REPORT: &str = "\n\x1e\x1d\n";
+/// The same for tests: a panic also writes its message, and `END_OF_REPORT`, to the descriptor `fd`. So
 /// it differs from anything that a program can print and from any code that it can exit with.
 pub fn runtime_reporting(fd: u32) -> Vec<(Runtime, CompiledFn)> {
     runtime_with(Platform::host(), Some(fd))
@@ -246,11 +248,16 @@ fn runtime_with(platform: Platform, report: Option<u32>) -> Vec<(Runtime, Compil
             all.extend(heap::all_for(platform));
             all
         }
-        Platform::LinuxX64 | Platform::MacX64 => {
+        Platform::LinuxX64 | Platform::MacX64 | Platform::WinX64 => {
             let mut all = x64::runtime::all_for(platform, report);
             all.extend(x64::heap::all_for(platform));
             all
         }
-        other => unimplemented!("pon_codegen runtime does not support target {} yet", other.triple()),
     }
+}
+
+/// The functions that stand between a program and those of the system, for systems that lack some or call them
+/// in another way than Pon does. The linker calls the others directly.
+pub fn shims_for(platform: Platform) -> Vec<(Import, CompiledFn)> {
+    if platform == Platform::WinX64 { x64::win::shims() } else { vec![] }
 }

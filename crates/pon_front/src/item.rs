@@ -1,6 +1,8 @@
 //! The parts of items that are not code: attributes, signatures, fields and
 //! variants, constants and written types. `scan` and `lower_fn` share them.
+use crate::certain::{PANICS, TOO_LARGE};
 use crate::lex::{self, Lexer, T};
+use crate::marks;
 use crate::modules::{Modules, SEP};
 use crate::types::{BOOL, Tv, is_int_ty, limit};
 use crate::written::{ANON, FIRST, Of, Scope, generics, ty, where_clauses};
@@ -49,7 +51,7 @@ pub struct Header<'a> {
 
 /// What the attributes before an item say.
 #[derive(Default, Clone, Copy)]
-pub struct Attrs { pub test: bool, pub inline: bool, pub derive: Option<(u32, u32)>, pub clone_at: Option<(u32, u32)>, pub traits: u16, pub open: Open, pub testing: bool, pub repr: Repr,
+pub struct Attrs { pub test: bool, pub inline: bool, pub derive: Option<(u32, u32)>, pub clone_at: Option<(u32, u32)>, pub traits: u16, /** `Clone` is derived after `Copy`, or together with it. */ pub copied: bool, pub open: Open, pub testing: bool, pub repr: Repr,
     /// It begins with `unsafe`.
     pub danger: bool,
     /// `#[ignore]`: a test that runs only when asked for.
@@ -57,12 +59,14 @@ pub struct Attrs { pub test: bool, pub inline: bool, pub derive: Option<(u32, u3
     /// `#[should_panic]`, and the text that the message must have in it, or an empty place.
     pub panics: Option<(u32, u32)>,
     pub deprecated: bool,
+    /// Which errors of `certain` may stay: see `Item::allows`.
+    pub allows: u8,
     /// The place of `#[non_exhaustive]`.
     pub unfinished: Option<(u32, u32)>,
 }
 impl Attrs {
     /// Do they say nothing but what matters to warnings, tools and readers?
-    pub fn harmless(&self) -> bool { !self.test && !self.inline && !self.testing && !self.ignored && self.derive.is_none() && self.repr.at.is_none() && self.panics.is_none() && self.unfinished.is_none() }
+    pub fn harmless(&self) -> bool { !self.test && !self.inline && !self.testing && !self.ignored && self.derive.is_none() && self.repr.at.is_none() && self.panics.is_none() && self.unfinished.is_none() && self.allows == 0 }
 }
 /// What `#[repr(..)]` says of a type. Only the type of the numbers of an enum changes what a program does.
 #[derive(Default, Clone, Copy)]
@@ -88,6 +92,10 @@ pub fn unexpected(lx: &Lexer, wanted: &str) -> Diag {
     match lx.tok {
         T::Bad => diag(lx.bad.code, s, e, lx.bad.msg.into()),
         T::Eof => diag("syntax", s, e, format!("expected {wanted}, found the end of the text")),
+        T::Open | T::Close | T::Defined => {
+            let what = match lx.tok { T::Open => "something that a macro got or gives as a whole", T::Close => "the end of what a macro puts here", _ => "a macro" };
+            diag("syntax", s, e, format!("expected {wanted}, found {what}"))
+        }
         T::OuterDoc | T::InnerDoc => {
             let d = "a doc comment is not allowed here; use a plain comment".into();
             let fix = lx.src[s as usize..].starts_with(b"//").then(|| Fix {
@@ -170,6 +178,7 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
         lx.next();
         ok = lx.tok == T::LParen;
         if ok { lx.next() }
+        let before = attrs.traits;
         while ok && lx.tok != T::RParen {
             let bit = Known::NAMES[..Known::Display as usize].iter().position(|n| n.as_bytes() == text(lx)).map_or(0, |i| 1 << i);
             if bit == 0 {
@@ -179,13 +188,17 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
                 diags.push(diag("duplicate-name", lx.start, lx.end, format!("`{}` is derived twice", shown(text(lx)))));
             } else if bit == Known::Clone.bit() {
                 let line_start = lx.src[..lx.start as usize].iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-                let col = crate::columns::count(&lx.src[line_start..lx.start as usize]) + 1;
+                let before = &lx.src[line_start..lx.start as usize];
+                // Of what macros made, `Map` counts the characters.
+                let col = if lx.marked { String::from_utf8_lossy(before).chars().count() as u32 } else { crate::columns::count(before) } + 1;
                 attrs.clone_at = Some((lx.nl, col));
             }
             attrs.traits |= bit;
             if ok { lx.next() }
             if lx.tok == T::Comma { lx.next() } else if lx.tok != T::RParen { ok = false }
         }
+        // rustc only knows of the `Copy` in this attribute and those before it.
+        attrs.copied |= attrs.traits & !before & Known::Clone.bit() != 0 && attrs.traits & Known::Copy.bit() != 0;
         if ok { lx.next() }
     }
     if ok && lx.tok == T::RBracket {
@@ -332,9 +345,9 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
                 return diags.push(diag("unsupported", lx.start, lx.end, "a type for `self` is not supported; write `self`, `&self` or `&mut self`".into()));
             }
         } else {
-            let next = lx.src[lx.pos..].trim_ascii_start();
+            let next = lx.ahead();
             let word = matches!(lx.tok, T::Ident | T::Underscore) && next.starts_with(b":") && !next.starts_with(b"::");
-            if by_ref || !word && (matches!(lx.tok, T::LParen | T::LBracket | T::Ident | T::SelfType) || lx.tok == T::OtherKw && text(lx) == b"ref") {
+            if by_ref || !word && (matches!(lx.tok, T::LParen | T::LBracket | T::Ident | T::SelfType | T::Open) || lx.tok == T::OtherKw && text(lx) == b"ref") {
                 // The function takes it apart at its start.
                 p.apart = true;
                 let mut depth = 0;
@@ -362,7 +375,8 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
             diags.push(diag("unsupported", p.name.0, p.name.1, "functions with more than 8 parameters are not supported; group some parameters in a struct or tuple".into()));
         }
         let name = |p: &Param| &lx.src[p.name.0 as usize..p.name.1 as usize];
-        if !p.wild && !p.apart && h.params.iter().any(|q| !q.wild && !q.apart && q.hash == p.hash && name(q) == name(&p)) {
+        let context = |p: &Param| marks::context_of(lx.src, p.name.0);
+        if !p.wild && !p.apart && h.params.iter().any(|q| !q.wild && !q.apart && q.hash == p.hash && name(q) == name(&p) && context(q) == context(&p)) {
             diags.push(diag("duplicate-name", p.name.0, p.name.1, format!("parameter `{}` is declared twice", shown(name(&p)))));
         }
         if h.params.len() < 8 { h.params.push(p) }
@@ -384,7 +398,8 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
     h.scope.hidden = 0;
     if diags.len() == before { missing_lifetime(diags, h) }
     if !where_clauses(lx, diags, &mut h.scope) { return }
-    if lx.tok != T::LBrace && !(h.may_end && lx.tok == T::Semi) && diags.len() == before {
+    let fragment = lx.tok == T::Open && crate::marks::group(text(lx)) == crate::marks::Group::Block;
+    if lx.tok != T::LBrace && !fragment && !(h.may_end && lx.tok == T::Semi) && diags.len() == before {
         diags.push(unexpected(lx, "`{`"));
     }
 }
@@ -451,13 +466,14 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
         T::LBrace => Form::Named,
         _ => { diags.push(unexpected(lx, "`{`")); return None }
     };
-    let mut sig = StructSig { fields: vec![], variants: None, form, derives: if attrs.traits == 0 && attrs.derive.is_some() { crate::NOTHING_DERIVED } else { attrs.traits }, numbers: attrs.repr.number.unwrap_or(Prim::Isize), laid: attrs.repr.hints | if attrs.repr.number.is_some() { 16 } else { 0 }, generics: None, clone_at: (0, 0) };
+    let mut sig = StructSig { fields: vec![], variants: None, form, derives: if attrs.traits == 0 && attrs.derive.is_some() { crate::NOTHING_DERIVED } else { attrs.traits | if attrs.copied { crate::CLONE_COPIES } else { 0 } }, numbers: attrs.repr.number.unwrap_or(Prim::Isize), laid: attrs.repr.hints | if attrs.repr.number.is_some() { 16 } else { 0 }, generics: None, clone_at: (0, 0) };
     if let (Some((s, e)), Err(m)) = (attrs.repr.at, attrs.repr.fits(choice)) { diags.push(diag("bad-attribute", s, e, m.into())) }
     if !choice {
         if form != Form::Plain { sig.fields = fields(lx, diags, &mut scope, if form == Form::Tuple { T::RParen } else { T::RBrace }, at)? }
         if form == Form::Tuple && !where_clauses(lx, diags, &mut scope) { return None }
         if form != Form::Named { if lx.tok != T::Semi { diags.push(unexpected(lx, "`;`")); return None } lx.next() }
-        if !scope.gen_.is_empty() { sig.generics = Some(Arc::new(scope.gen_)) }
+        if scope.gen_.types.len() > scope.gen_.numbers.len() { sig.derives &= !crate::CLONE_COPIES }
+    if !scope.gen_.is_empty() { sig.generics = Some(Arc::new(scope.gen_)) }
         return Some(sig);
     }
     lx.next();
@@ -495,7 +511,7 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
             }
             if lx.prev_end <= from { diags.push(unexpected(lx, "a number")); return None }
             at[place].ty = (from, lx.prev_end);
-            let expr = &lx.src[from as usize..lx.prev_end as usize];
+            let expr = marks::bare(&lx.src[from as usize..lx.prev_end as usize]);
             number = Some(simple_const(sig.numbers as Tv, expr).map_or_else(|| ConstValue::Text(shown(expr).into()), ConstValue::Bits));
         }
         variants.push(VariantSig { name: name.into(), form, fields, number, usual });
@@ -513,6 +529,7 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
     if variants.is_empty() { diags.push(diag("unsupported", name.0, name.1, "an enum without variants is not supported, since it can have no value; there is no direct replacement".into())) }
     lx.next();
     sig.variants = Some(variants);
+    if scope.gen_.types.len() > scope.gen_.numbers.len() { sig.derives &= !crate::CLONE_COPIES }
     if !scope.gen_.is_empty() { sig.generics = Some(Arc::new(scope.gen_)) }
     Some(sig)
 }
@@ -549,6 +566,12 @@ fn given(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Option<(u32, u32)> {
     lx.next();
     Some(at)
 }
+/// Is this, with its closing bracket, an attribute that `harmless` passes over?
+pub fn is_harmless(attribute: &str) -> bool {
+    let (mut lx, mut diags) = (Lexer::new(attribute, false), vec![]);
+    lx.next();
+    harmless(&mut lx, &mut diags, &mut Attrs::default()) && diags.is_empty()
+}
 /// Pass over the name and what follows of an attribute that is about warnings, of which there are none, or for tools and
 /// readers, up to the closing bracket. False if it is another one, or not written as Rust wants it.
 #[cold]
@@ -565,6 +588,7 @@ fn harmless(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bool {
             while lx.tok != T::RParen {
                 let first = text_word(lx);
                 if first.is_empty() { return false }
+                attrs.allows |= match first { b"arithmetic_overflow" => TOO_LARGE, b"unconditional_panic" => PANICS, _ => 0 };
                 lx.next();
                 if first == b"reason" && lx.tok == T::Eq {
                     if given(lx, diags).is_none() { return false }
@@ -846,7 +870,7 @@ pub fn const_decl(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, at: 
     lx.next();
     at.expr = const_value(lx, diags)?;
     let ty = ty?;
-    let expr = &lx.src[at.expr.0 as usize..at.expr.1 as usize];
+    let expr = marks::bare(&lx.src[at.expr.0 as usize..at.expr.1 as usize]);
     let known = match ty { Type::Prim(p) => simple_const(p as Tv, expr), _ => None };
     Some(ConstSig { ty, value: known.map_or_else(|| ConstValue::Text(shown(expr).into()), ConstValue::Bits), place })
 }

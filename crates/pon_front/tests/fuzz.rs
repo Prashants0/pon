@@ -431,7 +431,7 @@ fn random_programs_agree_with_rustc() {
                 (Ok(_), Some(e)) => { bad += 1; hunt.accepted(e, src) }
                 // Valid Rust, but outside the language or pointless.
                 (Err(d), None) if matches!(d[0].code, "unsupported" | "no-value" | "assign-while-borrowed") => odd += 1,
-                (Err(d), None) => { bad += 1; hunt.note(&format!("refused {}", d[0].code), src) }
+                (Err(d), None) => bad += hunt.refused(d[0].code, src, &dir) as usize,
             }
         }
         shared.retain(|(_, (_, end))| *end != End::GaveUp);
@@ -515,8 +515,7 @@ fn accepted_edits_agree_with_rustc() {
         for ((s, d), error) in semantic.iter().zip(hunt_errors(&group, &dir)) {
             if let Some(e) = error { hunt.record(&e, d[0].code) }
             else if hunt_accepts(s, &dir, 0).is_ok() {
-                false_errors += 1;
-                hunt.note(&format!("refused {}", d[0].code), s);
+                false_errors += hunt.refused(d[0].code, s, &dir) as usize;
             }
         }
         std::thread::scope(|t| {
@@ -531,7 +530,7 @@ fn accepted_edits_agree_with_rustc() {
                 for (i, error) in part.join().unwrap() {
                     let (src, ds) = syntax[i];
                     if let Some(e) = error { hunt.record(&e, ds[0].code) }
-                    else { false_errors += 1; hunt.note(&format!("refused {}", ds[0].code), src) }
+                    else { false_errors += hunt.refused(ds[0].code, src, &dir) as usize }
                 }
             }
         });

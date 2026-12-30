@@ -32,7 +32,7 @@ ambiguous-method | trait A { fn f() -> i32; } trait B { fn f() -> i32; } struct 
 ambiguous-method | trait A { fn f() -> i32; } trait B { fn f() -> i32; } fn g<T: A + B>() -> i32 { T::f() } fn main() { }
 ok | trait A { fn f() -> i32; } trait B { fn f() -> i32; } fn g<T: A>() -> i32 { T::f() } fn main() { }
 ambiguous-method | trait A { fn f() -> i32; } trait B { fn f() -> i32; } impl A for i32 { fn f() -> i32 { 1 } } impl B for i32 { fn f() -> i32 { 1 } } fn main() { i32::f(); }
-unsupported | trait A { fn f() -> i32; } trait B { fn f() -> i32; } impl<T> A for Vec<T> { fn f() -> i32 { 1 } } impl<T> B for Vec<T> { fn f() -> i32 { 1 } } fn main() { Vec::<i32>::f(); }
+ambiguous-method | trait A { fn f() -> i32; } trait B { fn f() -> i32; } impl<T> A for Vec<T> { fn f() -> i32 { 1 } } impl<T> B for Vec<T> { fn f() -> i32 { 1 } } fn main() { Vec::<i32>::f(); }
 ok | trait A { fn f() -> i32; } trait B { fn f() -> i32; } impl<T> A for Option<T> { fn f() -> i32 { 1 } } impl B for Option<i32> { fn f() -> i32 { 1 } } fn main() { Option::<u8>::f(); }
 ambiguous-method | trait A { fn cmp(&self, o: &i32) -> i32; } impl A for i32 { fn cmp(&self, o: &i32) -> i32 { 1 } } fn main() { i32::cmp(&1, &2); }
 ambiguous-method | trait A { fn default() -> i32; } impl A for i32 { fn default() -> i32 { 1 } } fn main() { i32::default(); }

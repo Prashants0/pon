@@ -178,7 +178,7 @@ wrong-lifetime | fn f<'a>(s:&str)->Vec<&'a str>{ Vec::from([s]) } fn main(){ pri
 assign-while-borrowed | fn main(){ let mut a=1; let v=Vec::from([&mut a]); a=2; println!("{}",*v[0]); }
 ok | fn main(){ let s=String::from("ab"); let mut v=Vec::<&'static str>::new(); v.push(&s); println!("{v:?}"); }
 ok | fn main(){ let s=String::from("ab"); let mut v=Vec::<&'static str>::with_capacity(2); v.push(&s); println!("{v:?}"); }
-rust unsupported | fn main(){ let s=String::from("ab"); let mut v=<Vec<&'static str>>::default(); v.push(&s); println!("{v:?}"); }
+ok | fn main(){ let s=String::from("ab"); let mut v=<Vec<&'static str>>::default(); v.push(&s); println!("{v:?}"); }
 ok | fn main(){ let v; { let s=String::from("ab"); v=String::from(s.as_str()); } println!("{v:?}"); }
 borrowed-too-short | use std::cell::Cell; fn main(){ let s=String::from("ab"); let mut v=Vec::<Cell<&'static str>>::new(); v.push(Cell::new(&s)); println!("{}",v[0].get()); }
 borrowed-too-short | use std::cell::Cell; fn main(){ let s=String::from("ab"); let mut v=Vec::<Cell<&'static str>>::with_capacity(1); v.push(Cell::new(&s)); println!("{}",v[0].get()); }

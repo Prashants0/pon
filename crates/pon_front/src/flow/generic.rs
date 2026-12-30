@@ -94,12 +94,14 @@ impl<'s> Flow<'_, '_, 's> {
     }
     /// What must last as long as a type does, of its regions: all but what a closure or function takes and gives.
     pub(super) fn kept_in(&mut self, t: Tv, run: &[u32]) -> Vec<u32> {
-        // Where the type is not known, all of it counts.
-        if self.slots(t) != run.len() { return run.to_vec() }
         let mut out = vec![];
-        let outer = std::mem::replace(&mut self.only_kept, true);
-        self.each_slot(t, &mut 0, Way::Along, &mut |_, i, _| out.extend(run.get(i)));
-        self.only_kept = outer;
+        // Where the type is not known, all of it counts.
+        if self.slots(t) != run.len() { out = run.to_vec() } else {
+            let outer = std::mem::replace(&mut self.only_kept, true);
+            self.each_slot(t, &mut 0, Way::Along, &mut |_, i, _| out.extend(run.get(i)));
+            self.only_kept = outer;
+        }
+        out.retain(|r| !self.l.is_quiet(*r));
         out
     }
     /// What the traits in the header say of how long something lasts, as `trait A: 'static` and `type B: 'static` do.
@@ -202,8 +204,8 @@ impl<'s> Flow<'_, '_, 's> {
             if s.marked() { return true }
             seen.push(t);
             let name = if is_std(s.sym) { self.tt.sigs.name(s.sym) } else { "" };
-            // In Rust this one has nothing.
-            if name == "Empty" { return false }
+            // In Rust the one has nothing, and the other only counts that it goes away.
+            if matches!(name, "Empty" | "Weak") { return false }
             // Some of the library have only an address of what is theirs: then the type arguments say what that is.
             self.looks(s) || self.tt.fields_of(s).iter().any(|f| self.uses_late(f.ty, seen))
                 || !name.is_empty() && s.lives == 0 && s.args.iter().any(|a| self.uses_late(*a, seen))
@@ -274,7 +276,7 @@ impl<'s> Flow<'_, '_, 's> {
         } else if let Some(d) = self.tt.get(t) {
             if !d.kind.is_compound() {
                 let inner = &run[self.tt.is_ref(t) as usize..];
-                if inner.len() < run.len() { for r in inner { self.l.flow(*r, run[0], at) } }
+                if inner.len() < run.len() { for r in inner.iter().filter(|r| !self.l.is_quiet(**r)).copied().collect::<Vec<_>>() { self.l.flow(r, run[0], at) } }
                 return self.well_formed(d.elem, inner, at);
             }
             self.tt.parts_of(d).to_vec()
@@ -320,7 +322,11 @@ impl<'s> Flow<'_, '_, 's> {
             ERR
         })
     }
-    pub(super) fn new_run(&mut self, t: Tv) -> Vec<u32> { (0..self.slots(t)).map(|_| self.l.region(NONE)).collect() }
+    pub(super) fn new_run(&mut self, t: Tv) -> Vec<u32> {
+        let run: Vec<u32> = (0..self.slots(t)).map(|_| self.l.region(NONE)).collect();
+        if self.tt.hides { self.hush(t, &run) }
+        run
+    }
 
     /// The bound `b` holds, where names mean what `n` says.
     pub(super) fn bound(&mut self, b: &Bound, n: Names, depth: u32) {
@@ -628,7 +634,7 @@ impl<'s> Flow<'_, '_, 's> {
 
     /// If an `impl` is the reason for a trait: which, and what its lifetimes and types stand for.
     #[allow(clippy::type_complexity)]
-    fn proven(&mut self, is: &Trait, runs: &[Vec<u32>], at: (u32, u32), depth: u32) -> Option<(SymId, Vec<Tv>, Vec<u32>, Vec<Vec<u32>>)> {
+    pub(super) fn proven(&mut self, is: &Trait, runs: &[Vec<u32>], at: (u32, u32), depth: u32) -> Option<(SymId, Vec<Tv>, Vec<u32>, Vec<Vec<u32>>)> {
         let (sym, env) = match self.tt.ask(is, 0) {
             Answer::Yes(Reason::Impl(sym, env)) => (sym, env),
             Answer::Yes(Reason::Given) => { self.by_bound(is, runs, at); return None }
@@ -855,6 +861,27 @@ impl<'s> Flow<'_, '_, 's> {
             let Some((this, true)) = self.tt.inside(n.of, n.env.clone(), |tt| Some((tt.resolve(&b.ty, "", At::Fn).ok()?, tt.look(&b.of.name).is_some_and(|f| instance::calls(f.0).is_some())))) else { continue };
             if self.tt.same(this, t) { return Some(self.written_call(&b.of, n.names((0, 0)))) }
         } }
+        // Or a trait of the program asks for it.
+        for (list, n) in self.relied_on() { for b in list {
+            if self.tt.look_trait(&b.of.name, is_std(n.of)).is_none_or(is_std) { continue }
+            let found = self.tt.inside(n.of, n.env.clone(), |tt| { let this = tt.resolve_unsized(&b.ty).ok()?; tt.trait_ref(this, &b.of).ok() });
+            let Some((is, _)) = found.filter(|f| self.tt.same(f.0.args[0], t)) else { continue };
+            let runs = self.runs_of(run.to_vec(), Some(&b.of), &is, n.names((0, 0)));
+            if let Some(s) = self.asked_call(&is, runs, 0) { return Some(s) }
+        } }
+        None
+    }
+    /// The `Fn(A) -> B` that a trait asks for.
+    fn asked_call(&mut self, is: &Trait, mut runs: Vec<Vec<u32>>, depth: u32) -> Option<Signature> {
+        let sig = self.tt.trait_sig(is.of).filter(|_| depth < MAX_DEPTH)?;
+        let named = runs.split_off(is.args.len()).concat();
+        let n = Names { of: is.of, env: &is.args, named: &named, types: &runs, calls: false, own: false, anon: Anon::New, sound: false, at: (0, 0), hidden: None };
+        for s in &sig.supers {
+            if self.tt.look_trait(&s.name, is_std(is.of)).is_some_and(|f| instance::calls(f).is_some()) { return Some(self.written_call(s, n)) }
+            let Ok((up, _)) = self.tt.inside(is.of, is.args.clone(), |tt| tt.trait_ref(is.args[0], s)) else { continue };
+            let next = self.runs_of(runs[0].clone(), Some(s), &up, n);
+            if let Some(s) = self.asked_call(&up, next, depth + 1) { return Some(s) }
+        }
         None
     }
     /// The same for `Fn(A) -> B`, where names mean what `n` says.
@@ -987,8 +1014,16 @@ impl<'s> Flow<'_, '_, 's> {
                 self.become_param(val, ty, by, to, at);
             }
         }
-        for (a, b) in self.implied(s.types.0) { let [a, b] = [a, b].map(|i| params[i]); self.l.flow(a, b, at) }
-        self.pooled(&ret)
+        for (a, b) in self.implied(s.types.0) { let [a, b] = [a, b].map(|i| params[i]); if !self.l.is_quiet(a) { self.l.flow(a, b, at) } }
+        let (t, given) = (self.tt.vars.settle(s.types.1), self.pooled(&ret));
+        if ret.len() < 2 && !self.tt.is_opaque(t) || given.n as usize != self.slots(t) { return given }
+        // Its type demands something of what the lifetimes became for this value, if they can become shorter.
+        let new = self.fresh(t, NONE);
+        self.defines(new);
+        self.relate(given, new, t, false, at);
+        let run = self.regions_of(new).to_vec();
+        self.well_formed(t, &run, at);
+        new
     }
     /// The first of these regions in a type lasts at least as long as the second, because a reference
     /// leads to it.

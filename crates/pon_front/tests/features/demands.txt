@@ -37,7 +37,7 @@ borrowed-too-short | type K = &'static str; struct S; impl S { fn f(&self, x: K)
 borrowed-too-short | mod m { pub type K = &'static str; pub fn f(x: K) {} } fn main() { let s = String::from("a"); m::f(&s); }
 borrowed-too-short | type K = Option<&'static str>; fn f(x: K) {} fn main() { let s = String::from("a"); f(Some(&s)); }
 borrowed-too-short | type K = &'static str; struct S { k: K } fn main() { let s = String::from("a"); let x = S { k: &s }; }
-unsupported | type K = &'static str; static M: std::sync::Mutex<Vec<K>> = std::sync::Mutex::new(vec![]); fn main() { let s = String::from("a"); M.lock().unwrap().push(&s); }
+not-constant | type K = &'static str; static M: std::sync::Mutex<Vec<K>> = std::sync::Mutex::new(vec![]); fn main() { let s = String::from("a"); M.lock().unwrap().push(&s); }
 borrowed-too-short | type K = &'static [i32]; fn f(x: K) {} fn main() { let s = vec![1]; f(&s); }
 ok | type K = &'static [i32]; fn f(x: K) {} fn main() { f(&[1, 2]); println!("ok"); }
 borrowed-too-short | fn f<'a>(_a: &'a str) where &'a str: 'static {} fn main() { let s = String::from("hi"); f(&s); }

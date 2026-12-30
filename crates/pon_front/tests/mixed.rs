@@ -38,7 +38,7 @@ fn pipelines() {
                     runs.push((src.clone(), a));
                 },
                 (Ok(_), Some(e)) => hunt.accepted(&e, src),
-                (Err(d), None) => hunt.note(&format!("refused {}", d[0].code), src),
+                (Err(d), None) => _ = hunt.refused(d[0].code, src, &dir),
                 _ => {}
             }
         }

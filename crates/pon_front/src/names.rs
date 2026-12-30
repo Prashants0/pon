@@ -13,49 +13,69 @@ const MODULES: &[(&str, &str)] = &[
     ("std::clone", "Clone"),
     ("std::cmp", "Ordering Reverse PartialEq Eq PartialOrd Ord max min max_by min_by max_by_key min_by_key"),
     ("std::default", "Default"),
-    ("std::f64::consts", "PI! TAU! E! SQRT_2! LN_2! LN_10! LOG2_E! LOG2_10! LOG10_E! LOG10_2! FRAC_PI_2! FRAC_PI_3! FRAC_PI_4! FRAC_PI_6! FRAC_PI_8! FRAC_1_PI! FRAC_2_PI! FRAC_1_SQRT_2! FRAC_2_SQRT_PI!"),
-    ("std::f32::consts", "PI! TAU! E! SQRT_2! LN_2! LN_10! LOG2_E! LOG2_10! LOG10_E! LOG10_2! FRAC_PI_2! FRAC_PI_3! FRAC_PI_4! FRAC_PI_6! FRAC_PI_8! FRAC_1_PI! FRAC_2_PI! FRAC_1_SQRT_2! FRAC_2_SQRT_PI!"),
-    ("std::char", "ToUppercase ToLowercase EscapeDebug=CharEscapeDebug EscapeDefault=CharEscapeDefault EscapeUnicode=CharEscapeUnicode CharTryFromError TryFromCharError ParseCharError"),
-    ("std::array", "IntoIter=ArrayIter from_fn=from_fn_array TryFromSliceError"),
-    ("std::borrow", "Borrow Cow ToOwned"),
-    ("std::collections", "BTreeMap BTreeSet HashMap HashSet BinaryHeap VecDeque"),
+    ("std::f64::consts", "PI! TAU! E! SQRT_2! LN_2! LN_10! LOG2_E! LOG2_10! LOG10_E! LOG10_2! FRAC_PI_2! FRAC_PI_3! FRAC_PI_4! FRAC_PI_6! FRAC_PI_8! FRAC_1_PI! FRAC_2_PI! FRAC_1_SQRT_2! FRAC_2_SQRT_PI! GOLDEN_RATIO! EULER_GAMMA!"),
+    ("std::f32::consts", "PI! TAU! E! SQRT_2! LN_2! LN_10! LOG2_E! LOG2_10! LOG10_E! LOG10_2! FRAC_PI_2! FRAC_PI_3! FRAC_PI_4! FRAC_PI_6! FRAC_PI_8! FRAC_1_PI! FRAC_2_PI! FRAC_1_SQRT_2! FRAC_2_SQRT_PI! GOLDEN_RATIO! EULER_GAMMA!"),
+    ("std::i8", "MIN! MAX!"),
+    ("std::i16", "MIN! MAX!"),
+    ("std::i32", "MIN! MAX!"),
+    ("std::i64", "MIN! MAX!"),
+    ("std::i128", "MIN! MAX!"),
+    ("std::isize", "MIN! MAX!"),
+    ("std::u8", "MIN! MAX!"),
+    ("std::u16", "MIN! MAX!"),
+    ("std::u32", "MIN! MAX!"),
+    ("std::u64", "MIN! MAX!"),
+    ("std::u128", "MIN! MAX!"),
+    ("std::usize", "MIN! MAX!"),
+    ("std::f32", "MIN! MAX! EPSILON! INFINITY! NEG_INFINITY! NAN! MIN_POSITIVE!"),
+    ("std::f64", "MIN! MAX! EPSILON! INFINITY! NEG_INFINITY! NAN! MIN_POSITIVE!"),
+    ("std::char", "ToUppercase ToLowercase EscapeDebug=CharEscapeDebug EscapeDefault=CharEscapeDefault EscapeUnicode=CharEscapeUnicode CharTryFromError TryFromCharError ParseCharError from_u32=char_from_u32 from_digit=char_from_digit MAX! REPLACEMENT_CHARACTER! decode_utf16 DecodeUtf16 DecodeUtf16Error"),
+    ("std::ascii", "escape_default=escape_byte EscapeDefault=EscapeByte"),
+    ("std::array", "IntoIter=ArrayIter from_fn=from_fn_array TryFromSliceError from_ref=array_from_ref from_mut=array_from_mut repeat=array_repeat"),
+    ("std::borrow", "Borrow BorrowMut Cow ToOwned"),
+    ("std::collections", "BTreeMap BTreeSet HashMap HashSet BinaryHeap VecDeque LinkedList TryReserveError"),
     ("std::boxed", "Box"),
     ("std::collections::vec_deque", "VecDeque Iter=DequeIter IterMut=DequeIterMut IntoIter=DequeIntoIter Drain=DequeDrain"),
-    ("std::collections::binary_heap", "BinaryHeap PeekMut"),
-    ("std::collections::btree_map", "BTreeMap Entry=BTreeEntry VacantEntry=BTreeVacant OccupiedEntry=BTreeOccupied Iter=BTreeIter IterMut=BTreeIterMut IntoIter=BTreeIntoIter Keys=BTreeKeys Values=BTreeValues ValuesMut=BTreeValuesMut IntoKeys=BTreeIntoKeys IntoValues=BTreeIntoValues Range=BTreeRange RangeMut=BTreeRangeMut"),
-    ("std::collections::btree_set", "BTreeSet Iter=BTreeSetIter IntoIter=BTreeSetIntoIter Range=BTreeSetRange Union=BTreeUnion Intersection=BTreeIntersection Difference=BTreeDifference SymmetricDifference=BTreeSymmetricDifference"),
-    ("std::collections::hash_map", "HashMap DefaultHasher Entry=HashEntry VacantEntry=HashVacant OccupiedEntry=HashOccupied Iter=HashIter IterMut=HashIterMut IntoIter=HashIntoIter Keys=HashKeys Values=HashValues ValuesMut=HashValuesMut IntoKeys=HashIntoKeys IntoValues=HashIntoValues Drain=HashDrain"),
-    ("std::collections::hash_set", "HashSet Iter=HashSetIter IntoIter=HashSetIntoIter Drain=HashSetDrain Union=HashUnion Intersection=HashIntersection Difference=HashDifference SymmetricDifference=HashSymmetricDifference"),
-    ("std::convert", "AsRef From Into TryFrom TryInto Infallible identity"),
-    ("std::env", "args Args args_os ArgsOs var VarError vars Vars vars_os VarsOs var_os current_dir set_current_dir current_exe temp_dir"),
+    ("std::collections::linked_list", "LinkedList Iter=LinkedIter IterMut=LinkedIterMut IntoIter=LinkedIntoIter"),
+    ("std::collections::binary_heap", "BinaryHeap PeekMut Iter=HeapIter IntoIter=HeapIntoIter Drain=HeapDrain"),
+    ("std::collections::btree_map", "BTreeMap Entry=BTreeEntry VacantEntry=BTreeVacant OccupiedEntry=BTreeOccupied Iter=BTreeIter IterMut=BTreeIterMut IntoIter=BTreeIntoIter Keys=BTreeKeys Values=BTreeValues ValuesMut=BTreeValuesMut IntoKeys=BTreeIntoKeys IntoValues=BTreeIntoValues Range=BTreeRange RangeMut=BTreeRangeMut ExtractIf=BTreeExtractIf"),
+    ("std::collections::btree_set", "BTreeSet Iter=BTreeSetIter IntoIter=BTreeSetIntoIter Range=BTreeSetRange ExtractIf=BTreeSetExtractIf Union=BTreeUnion Intersection=BTreeIntersection Difference=BTreeDifference SymmetricDifference=BTreeSymmetricDifference"),
+    ("std::collections::hash_map", "HashMap DefaultHasher Entry=HashEntry VacantEntry=HashVacant OccupiedEntry=HashOccupied Iter=HashIter IterMut=HashIterMut IntoIter=HashIntoIter Keys=HashKeys Values=HashValues ValuesMut=HashValuesMut IntoKeys=HashIntoKeys IntoValues=HashIntoValues Drain=HashDrain ExtractIf=HashExtractIf"),
+    ("std::collections::hash_set", "HashSet Iter=HashSetIter IntoIter=HashSetIntoIter Drain=HashSetDrain ExtractIf=HashSetExtractIf"),
+    ("std::convert", "AsMut AsRef From Into TryFrom TryInto Infallible identity"),
+    ("std::env", "args Args args_os ArgsOs var VarError vars Vars vars_os VarsOs var_os current_dir set_current_dir current_exe temp_dir split_paths SplitPaths join_paths JoinPathsError"),
+    ("std::env::consts", "OS=ENV_OS ARCH=ENV_ARCH FAMILY=ENV_FAMILY EXE_SUFFIX=ENV_EXE_SUFFIX EXE_EXTENSION=ENV_EXE_EXTENSION DLL_PREFIX=ENV_DLL_PREFIX DLL_SUFFIX=ENV_DLL_SUFFIX DLL_EXTENSION=ENV_DLL_EXTENSION"),
     ("std::error", "Error"),
-    ("std::fmt", "Debug Display Write=FmtWrite Formatter Arguments Result=FmtResult Error=FmtError Alignment DebugStruct DebugTuple DebugList DebugSet DebugMap"),
-    ("std::fs", "File OpenOptions Metadata FileType ReadDir DirEntry read=fs_read read_to_string=fs_string write=fs_write create_dir create_dir_all remove_file remove_dir remove_dir_all rename copy=fs_copy metadata symlink_metadata read_dir"),
-    ("std::path", "Path PathBuf Display=PathDisplay Component PrefixComponent Components Ancestors Iter=PathIter StripPrefixError"),
+    ("std::fmt", "Debug Display LowerHex UpperHex Octal Binary LowerExp UpperExp Write=FmtWrite Formatter Arguments write=fmt_write format=fmt_format from_fn=fmt_from_fn FromFn=FmtFromFn Result=FmtResult Error=FmtError Alignment DebugStruct DebugTuple DebugList DebugSet DebugMap"),
+    ("std::fs", "File OpenOptions Metadata FileType ReadDir DirEntry Permissions DirBuilder read=fs_read read_to_string=fs_string write=fs_write create_dir create_dir_all remove_file remove_dir remove_dir_all rename copy=fs_copy metadata symlink_metadata read_dir exists canonicalize read_link hard_link set_permissions"),
+    ("std::path", "Path PathBuf Display=PathDisplay Component PrefixComponent Prefix=PathPrefix Components Ancestors Iter=PathIter StripPrefixError MAIN_SEPARATOR MAIN_SEPARATOR_STR is_separator absolute"),
     ("std::ffi", "OsStr OsString"),
     ("std::time", "Instant Duration SystemTime SystemTimeError TryFromFloatSecsError UNIX_EPOCH"),
-    ("std::thread", "sleep spawn JoinHandle Thread ThreadId park yield_now panicking current=current_thread Result=ThreadResult"),
+    ("std::panic", "catch_unwind resume_unwind panic_any AssertUnwindSafe UnwindSafe RefUnwindSafe"),
+    ("std::thread", "sleep spawn LocalKey AccessError scope Scope ScopedJoinHandle Builder park_timeout available_parallelism JoinHandle Thread ThreadId park yield_now panicking current=current_thread Result=ThreadResult"),
     ("std::hash", "Hash Hasher DefaultHasher"),
-    ("std::io", "stdin stdout stderr Stderr StderrLock empty=io_empty Empty=IoEmpty repeat=io_repeat Repeat=IoRepeat copy=io_copy sink=io_sink Sink Bytes=IoBytes Split=IoSplit Take=IoTake Chain=IoChain Stdin Stdout StdinLock StdoutLock Lines=IoLines Read BufRead Write=IoWrite BufWriter BufReader Cursor Seek SeekFrom IntoInnerError ErrorKind Error=IoError Result=IoResult read_to_string"),
-    ("std::iter", "Iterator IntoIterator DoubleEndedIterator ExactSizeIterator Extend FromIterator Sum Product Map Filter FilterMap Inspect Enumerate Zip Chain Rev Take Skip StepBy TakeWhile SkipWhile MapWhile Scan FlatMap Flatten Peekable Fuse Cycle Copied Cloned Once Empty Repeat RepeatWith RepeatN OnceWith FromFn Successors repeat_n once_with once empty repeat repeat_with from_fn successors zip"),
+    ("std::io", "stdin stdout stderr Stderr StderrLock empty=io_empty Empty=IoEmpty repeat=io_repeat Repeat=IoRepeat copy=io_copy sink=io_sink Sink Bytes=IoBytes Split=IoSplit Take=IoTake Chain=IoChain Stdin Stdout StdinLock StdoutLock Lines=IoLines Read BufRead Write=IoWrite BufWriter BufReader LineWriter Cursor Seek SeekFrom IntoInnerError ErrorKind Error=IoError Result=IoResult IsTerminal read_to_string"),
+    ("std::io::prelude", "BufRead Read Seek Write=IoWrite"),
+    ("std::iter", "Iterator IntoIterator DoubleEndedIterator ExactSizeIterator Extend FromIterator Sum Product Map Filter FilterMap Inspect Enumerate Zip Chain Rev Take Skip StepBy TakeWhile SkipWhile MapWhile Scan FlatMap Flatten Peekable Fuse Cycle Copied Cloned Once Empty Repeat RepeatWith RepeatN OnceWith FromFn Successors repeat_n once_with once empty repeat repeat_with from_fn successors zip chain FusedIterator"),
     ("std::marker", "Copy Sized Send Sync PhantomData"),
-    ("std::mem", "drop swap=mem_swap replace=mem_replace take=mem_take forget size_of size_of_val align_of align_of_val zeroed=mem_zeroed ManuallyDrop MaybeUninit"),
-    ("std::num", "TryFromIntError ParseIntError ParseFloatError"),
-    ("std::option", "Option!"),
-    ("std::ops", "Add Sub Mul Div Rem BitAnd BitOr BitXor Shl Shr Neg Not AddAssign SubAssign MulAssign DivAssign RemAssign BitAndAssign BitOrAssign BitXorAssign ShlAssign ShrAssign Fn FnMut FnOnce Range RangeInclusive RangeFrom RangeTo RangeToInclusive RangeFull RangeBounds Bound Index IndexMut Deref DerefMut Drop"),
+    ("std::hint", "black_box spin_loop cold_path select_unpredictable"),
+    ("std::mem", "drop swap=mem_swap replace=mem_replace take=mem_take forget needs_drop discriminant Discriminant size_of size_of_val align_of align_of_val zeroed=mem_zeroed ManuallyDrop MaybeUninit"),
+    ("std::net", "IpAddr Ipv4Addr Ipv6Addr SocketAddr SocketAddrV4 SocketAddrV6 ToSocketAddrs TcpStream TcpListener UdpSocket Shutdown AddrParseError Incoming"),
+    ("std::num", "TryFromIntError ParseIntError ParseFloatError IntErrorKind Wrapping Saturating NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroI128 NonZeroIsize NonZero FpCategory"),
+    ("std::option", "Option! Iter=OptionIter IterMut=OptionIterMut IntoIter=OptionIntoIter"),
+    ("std::ops", "Add Sub Mul Div Rem BitAnd BitOr BitXor Shl Shr Neg Not AddAssign SubAssign MulAssign DivAssign RemAssign BitAndAssign BitOrAssign BitXorAssign ShlAssign ShrAssign Fn FnMut FnOnce Range RangeInclusive RangeFrom RangeTo RangeToInclusive RangeFull RangeBounds Bound ControlFlow Index IndexMut Deref DerefMut Drop"),
     ("std::process", "exit! abort! ExitCode ExitStatus Command Stdio Output Child ChildStdin ChildStdout ChildStderr id=process_id"),
     ("std::ptr", "eq=ptr_eq null null_mut NonNull read=ptr_read write=ptr_write copy=ptr_copy copy_nonoverlapping=ptr_copy_apart swap=ptr_swap replace=ptr_replace drop_in_place read_unaligned write_unaligned read_volatile write_volatile write_bytes addr_eq from_ref=ptr_from_ref from_mut=ptr_from_mut dangling dangling_mut"),
     ("std::any", "Any TypeId"),
-    ("std::sync", "Arc Weak=ArcWeak Mutex MutexGuard PoisonError TryLockError LockResult TryLockResult"),
-    ("std::sync::mpsc", "channel Sender Receiver SendError RecvError TryRecvError RecvTimeoutError Iter=ChannelIter TryIter=ChannelTryIter IntoIter=ChannelIntoIter"),
+    ("std::sync", "Arc Weak=ArcWeak Mutex MutexGuard Condvar WaitTimeoutResult RwLock RwLockReadGuard RwLockWriteGuard Barrier BarrierWaitResult Once=SyncOnce OnceState OnceLock LazyLock PoisonError TryLockError LockResult TryLockResult"),
+    ("std::sync::mpsc", "channel sync_channel Sender SyncSender Receiver TrySendError SendError RecvError TryRecvError RecvTimeoutError Iter=ChannelIter TryIter=ChannelTryIter IntoIter=ChannelIntoIter"),
     ("std::rc", "Rc Weak"),
-    ("std::cell", "Cell RefCell UnsafeCell Ref RefMut BorrowError BorrowMutError"),
-    ("std::result", "Result!"),
-    ("std::slice", "from_raw_parts from_raw_parts_mut from_ref=slice_from_ref from_mut=slice_from_mut Iter IterMut Windows Chunks ChunksMut ChunksExact ChunksExactMut RChunks RChunksMut RChunksExact RChunksExactMut ChunkBy Split=SliceSplit SplitMut=SliceSplitMut SplitInclusive=SliceSplitInclusive SplitInclusiveMut=SliceSplitInclusiveMut RSplit=SliceRSplit RSplitMut=SliceRSplitMut SplitN=SliceSplitN SplitNMut=SliceSplitNMut RSplitN=SliceRSplitN RSplitNMut=SliceRSplitNMut EscapeAscii"),
-    ("std::str", "FromStr from_utf8 from_utf8_unchecked Utf8Error ParseBoolError Chars CharIndices Bytes Lines Split SplitN SplitWhitespace SplitAsciiWhitespace RSplitTerminator MatchIndices Matches RMatchIndices RMatches EscapeDebug=StrEscapeDebug EscapeDefault=StrEscapeDefault EscapeUnicode=StrEscapeUnicode"),
-    ("std::string", "String! FromUtf8Error ToString Drain=DrainText"),
+    ("std::cell", "Cell RefCell UnsafeCell Ref RefMut BorrowError BorrowMutError OnceCell LazyCell"),
+    ("std::result", "Result! Iter=ResultIter IterMut=ResultIterMut IntoIter=ResultIntoIter"),
+    ("std::slice", "GetDisjointMutError from_raw_parts from_raw_parts_mut from_ref=slice_from_ref from_mut=slice_from_mut Iter IterMut Windows Chunks ChunksMut ChunksExact ChunksExactMut RChunks RChunksMut RChunksExact RChunksExactMut ChunkBy Split=SliceSplit SplitMut=SliceSplitMut SplitInclusive=SliceSplitInclusive SplitInclusiveMut=SliceSplitInclusiveMut RSplit=SliceRSplit RSplitMut=SliceRSplitMut SplitN=SliceSplitN SplitNMut=SliceSplitNMut RSplitN=SliceRSplitN RSplitNMut=SliceRSplitNMut EscapeAscii ArrayWindows ChunkByMut"),
+    ("std::str", "FromStr from_utf8 from_utf8_mut from_utf8_unchecked Utf8Error ParseBoolError Chars CharIndices Bytes Lines Split SplitN SplitWhitespace SplitAsciiWhitespace SplitTerminator SplitInclusive RSplit RSplitN RSplitTerminator MatchIndices Matches RMatchIndices RMatches EscapeDebug=StrEscapeDebug EscapeDefault=StrEscapeDefault EscapeUnicode=StrEscapeUnicode EncodeUtf16"),
+    ("std::string", "String! FromUtf8Error ToString Drain=DrainText FromUtf16Error ParseError=Infallible"),
     ("std::vec", "Vec! IntoIter Drain Splice ExtractIf"),
-    ("std::hint", "black_box spin_loop"),
     ("std::sync::atomic", "Ordering=AtomicOrdering AtomicPtr AtomicBool AtomicU8 AtomicU16 AtomicU32 AtomicU64 AtomicUsize AtomicI8 AtomicI16 AtomicI32 AtomicI64 AtomicIsize fence compiler_fence"),
 ];
 /// The types whose names mean themselves everywhere, with their modules.
@@ -79,7 +99,7 @@ macro_rules! prelude {
         pub fn is_prelude(name: &str) -> bool { matches!(name, $($name)|*) }
     };
 }
-prelude!("size_of", "size_of_val", "align_of", "align_of_val", "Box", "Clone", "Copy", "Sized", "Send", "Sync", "PartialEq", "Eq", "PartialOrd", "Ord", "Default", "Fn", "FnMut", "FnOnce", "ToString", "ToOwned", "Iterator", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator", "Extend", "FromIterator", "From", "Into", "AsRef", "TryFrom", "TryInto", "Drop", "drop");
+prelude!("size_of", "size_of_val", "align_of", "align_of_val", "Box", "Clone", "Copy", "Sized", "Send", "Sync", "PartialEq", "Eq", "PartialOrd", "Ord", "Default", "Fn", "FnMut", "FnOnce", "ToString", "ToOwned", "Iterator", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator", "Extend", "FromIterator", "From", "Into", "AsMut", "AsRef", "TryFrom", "TryInto", "Drop", "drop");
 
 fn all() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> { MODULES.iter().flat_map(of_module) }
 /// How many names the library has.
@@ -147,6 +167,7 @@ pub fn find(path: &str) -> Option<&'static str> {
         let (m, from) = PLACES[INDEX[at] as usize - 1];
         let (of, names) = MODULES[m as usize];
         if of == module && let Some(rest) = names[from as usize..].strip_prefix(name) {
+            if of == "std::net" { crate::instance::load_net(); }
             match rest.as_bytes().first() {
                 None | Some(b' ') => return Some(&names[from as usize..][..name.len()]),
                 Some(b'!') => return Some(""),
@@ -169,6 +190,7 @@ pub fn shown(name: &str) -> Cow<'_, str> {
 pub fn whole(name: &str) -> Cow<'_, str> { all().find(|(_, _, flat)| *flat == name).map_or(name.into(), |(m, n, _)| format!("{m}::{n}").into()) }
 /// The names that everything in a path of the library means.
 pub fn inside(path: &str) -> Vec<&'static str> {
+    if path == "std::net" { crate::instance::load_net(); }
     if let Some(Sig::Struct(s)) = find(path).and_then(crate::instance::std_item).map(|f| f.1) { return s.variants.iter().flatten().map(|v| &*v.name).collect() }
     MODULES.iter().filter(|m| m.0 == path).flat_map(of_module).map(|(_, n, _)| n).collect()
 }
@@ -293,7 +315,7 @@ fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Impor
         // `{self, Name}` means the module itself.
         let itself = word == "self" && !path.is_empty();
         if path.is_empty() && matches!(&*word, "crate" | "self" | "super") && lx.tok != T::PathSep { diags.push(unexpected(lx, "`::`")); return None }
-        if matches!(&*word, "crate" | "super") && !(path.is_empty() || word == "super" && path.ends_with("super")) { diags.push(diag("syntax", at.0, at.1, format!("`{word}` can only stand at the beginning of a path"))); return None }
+        if matches!(&*word, "crate" | "super") && !(path.is_empty() || word == "super" && (path.ends_with("super") || path == "self")) { diags.push(diag("syntax", at.0, at.1, format!("`{word}` can only stand at the beginning of a path"))); return None }
         // In a block, it matters whether a path begins in the module around that.
         if !itself {
             if !path.is_empty() { path += "::" }
@@ -366,6 +388,7 @@ mod tests {
     }
     #[test]
     fn everything_named_is_there() {
+        crate::instance::load_net();
         for (m, n, flat) in super::all() { assert!(flat.is_empty() || crate::instance::std_item(flat).is_some(), "{m}::{n}") }
         // Nothing is both a module and a name, and what no one has is not found.
         for (m, n, flat) in super::all() {

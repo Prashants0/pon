@@ -7,7 +7,7 @@ use std::mem::{size_of, zeroed};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::path::PathBuf;
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 #[repr(C)]
@@ -74,6 +74,7 @@ unsafe extern "C" {
     fn c_kill(pid: c_int, sig: c_int) -> c_int;
     #[link_name = "alarm"]
     fn c_alarm(secs: c_uint) -> c_uint;
+    fn setitimer(which: c_int, new: *const [i64; 4], old: *mut c_void) -> c_int;
     #[link_name = "fchdir"]
     fn c_fchdir(fd: c_int) -> c_int;
     fn getrlimit(what: c_int, r: *mut RLimit) -> c_int;
@@ -128,6 +129,11 @@ fn check(r: c_int) -> io::Result<c_int> {
 pub fn euid() -> u32 { unsafe { geteuid() } }
 pub fn kill(pid: i32) { if pid > 0 { unsafe { c_kill(pid, SIGKILL); } } }
 pub fn alarm(secs: u32) { unsafe { c_alarm(secs); } }
+/// See `sys.rs`.
+pub fn alarm_micros(n: u64) {
+    // SAFETY: two times of seconds and microseconds, which are read: how often again, and when.
+    unsafe { setitimer(0, &[0, 0, (n / 1_000_000) as i64, (n % 1_000_000) as i64], null_mut()); }
+}
 pub fn fchdir(fd: RawFd) -> io::Result<()> { check(unsafe { c_fchdir(fd) }).map(drop) }
 pub fn new_session() { unsafe { setsid(); } }
 /// Called while the client is single-threaded, before any files are created.
@@ -151,13 +157,23 @@ unsafe fn own(fd: RawFd) -> OwnedFd {
     unsafe { OwnedFd::from_raw_fd(fd) }
 }
 
-pub fn limit_children(secs: u32) {
+pub fn limit_children(micros: u64) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| unsafe { pthread_atfork(null(), null(), Some(in_child)); });
-    CHILD_ALARM.store(secs, Relaxed);
+    CHILD_ALARM.store(micros, Relaxed);
 }
-static CHILD_ALARM: AtomicU32 = AtomicU32::new(0);
-extern "C" fn in_child() { alarm(CHILD_ALARM.load(Relaxed)); }
+static CHILD_ALARM: AtomicU64 = AtomicU64::new(0);
+extern "C" fn in_child() { alarm_micros(CHILD_ALARM.load(Relaxed)); }
+
+/// Wait until `pid` has ended, and leave it to be waited for.
+pub fn wait_for_end(pid: i32) -> bool {
+    let mut info = [0u64; 16];
+    loop {
+        // SAFETY: `info` has room for the 128 bytes or less of a siginfo_t.
+        if unsafe { waitid(P_PID, pid as c_uint, info.as_mut_ptr().cast(), WEXITED | WNOWAIT) } == 0 { return true }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted { return false }
+    }
+}
 
 pub fn read_fd(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
     let n = unsafe { read(fd, buf.as_mut_ptr().cast(), buf.len()) };
@@ -391,6 +407,8 @@ impl Queue {
         true
     }
 
+    /// Before `fd` is closed. The system does this by itself.
+    pub fn forget(&self, _: RawFd) {}
     pub fn watch_exit(&self, pid: i32) -> bool {
         let pfd = unsafe { syscall(SYS_PIDFD_OPEN, pid as c_int, 0 as c_uint) } as c_int;
         if pfd >= 0 {

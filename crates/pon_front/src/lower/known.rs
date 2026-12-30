@@ -13,11 +13,21 @@ impl Lower<'_, '_, '_> {
             || self.tt.is_ref(t) && self.sigs.has_ref_impl(k, self.tt.tests) && self.tt.written(&self.c.vars, t, k)
     }
 
+    /// The trait by which the program itself writes a `t` in this way.
+    pub(super) fn own_way(&self, t: Tv, spec: &crate::parse::Spec) -> Option<&'static str> {
+        if spec.radix != 0 { return (!is_int_ty(t) && !is_float_ty(t)).then(|| crate::check::radix_trait(spec.radix)) }
+        let k = if spec.debug { Known::Debug } else { Known::Display };
+        self.has_own(t, k).then_some(Known::NAMES[k as usize])
+    }
+
     /// Call the function of a known trait that the program gives for `t`, with these addresses. Gives
     /// where the result is, which outlasts this block. `more`: one more argument.
     pub(super) fn ask_trait(&mut self, k: Known, name: &str, t: Tv, args: &[Place], more: Option<Local>) -> (Place, Tv) {
-        let count = if matches!(k, Known::PartialEq | Known::PartialOrd) { 2 } else { 1 };
-        let Some(callee) = self.function_of(Known::NAMES[k as usize], name, &[t, t][..count]) else { return (Place::Zero, UNIT) };
+        self.ask_named(Known::NAMES[k as usize], name, t, args, more)
+    }
+    pub(super) fn ask_named(&mut self, of: &str, name: &str, t: Tv, args: &[Place], more: Option<Local>) -> (Place, Tv) {
+        let count = if matches!(of, "PartialEq" | "PartialOrd") { 2 } else { 1 };
+        let Some(callee) = self.function_of(of, name, &[t, t][..count]) else { return (Place::Zero, UNIT) };
         let Some((_, ret, _)) = self.header(callee) else { return (Place::Zero, UNIT) };
         let mut list = vec![];
         let several = self.layout(ret).scalars > 1;
@@ -31,7 +41,7 @@ impl Lower<'_, '_, '_> {
         }
         if let Some(f) = more { list.push(self.emit(Inst::Get(f))) }
         let ty = if several || ret == UNIT || self.layout(ret).scalars == 0 { Ty::Unit } else { self.one_scalar(ret) };
-        let caller = if !self.sigs.check_only && k == Known::Clone && self.tracks_call(callee) { self.clone_pos.unwrap_or_default() } else { Pos::default() };
+        let caller = if !self.sigs.check_only && of == "Clone" && self.tracks_call(callee) { self.clone_pos.unwrap_or_default() } else { Pos::default() };
         let v = if caller == Pos::default() {
             self.run(callee, list, ty)
         } else {
@@ -393,7 +403,7 @@ impl Lower<'_, '_, '_> {
         let parts = if self.tt.as_struct(t).is_some() || self.tt.kind(t) == Some(Kind::Tuple) { self.shape(t).parts.len() as u32 } else { 0 };
         if parts > 0 || self.tt.as_struct(t).is_some_and(|s| s.marked()) {
             let shape = self.shape(t);
-            self.set_mark(p, &shape, 1);
+            self.set_mark(p, &shape);
             for i in 0..parts { let (p, t) = self.field(p, t, i); self.default_value(p, t) }
             return;
         }
@@ -568,6 +578,39 @@ impl Lower<'_, '_, '_> {
                 let place = self.stable(Place::Val(at, 0), CF);
                 self.expr_into(a, place, t);
                 self.finish(NO_VALUE, unit(to))
+            }
+            special::RESUME => {
+                let addr = self.expr(arg(self, 0), To::Value);
+                let len = self.constant(Ty::Usize, u64::MAX);
+                self.emit(Inst::PanicBytes { addr, len, pos: Pos::LIBRARY });
+                self.end(Term::Unreachable);
+                NO_VALUE
+            }
+            special::FORGET => {
+                let a = arg(self, 0);
+                let t = self.c.ty(a);
+                let p = self.new_place(t, false);
+                self.expr_into(a, p, t);
+                self.finish(NO_VALUE, unit(to))
+            }
+            special::DISCRIM => {
+                let a = arg(self, 0);
+                let rt = self.c.ty(a);
+                let t = self.tt.get(rt).map_or(rt, |d| self.c.vars.settle(d.elem));
+                let v = if let Some(s) = self.tt.as_struct(t) && s.variants.is_some() {
+                    let p = self.place(a, true);
+                    let tag = self.shape(t).tag;
+                    let raw = self.load(p, tag);
+                    self.variant_number(raw, t, Ty::I64)
+                } else if matches!(self.tt.kind(t), Some(Kind::Option | Kind::Result)) {
+                    let p = self.place(a, true);
+                    let tag = self.shape(t).tag;
+                    let raw = self.load(p, tag);
+                    self.emit(Inst::Cast { from: tag, to: Ty::I64, a: raw })
+                } else {
+                    self.constant(Ty::I64, 0)
+                };
+                self.finish(v, to)
             }
             _ => {
                 let t = self.c.ty(id);

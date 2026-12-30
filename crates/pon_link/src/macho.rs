@@ -7,9 +7,9 @@
 //!               one more segment would cost every start 240,000 instructions
 //! __LINKEDIT    chained fixups, symbols, indirect symbols, names, code signature
 //! ```
-use crate::layout::{Layout, PAGE, STUB_SIZE};
+use crate::layout::{DARWIN, Layout, STUB_SIZE};
 use crate::sha256;
-use pon_ir::{Program, Runtime};
+use pon_ir::{Arch, Platform, Program, Runtime};
 
 const VM_BASE: u64 = 0x1_0000_0000;
 /// Page size of the code signature; what Apple's linker uses.
@@ -51,25 +51,26 @@ impl Out {
     }
 }
 
-/// A complete ad-hoc signed arm64 macOS executable. The same program always
+/// A complete ad-hoc signed macOS executable. The same program always
 /// gives the same bytes.
 ///
 /// Write the result to a new file and rename it into place. The kernel
 /// remembers a signature per file, so overwriting an executable in place can
 /// make macOS kill every later run of it, even with valid contents.
 pub fn macho(p: &Program) -> Result<Vec<u8>, String> {
-    macho_inner(p, None)
+    macho_for(p, None, DARWIN)
 }
 
 /// Like `macho`, but the symbols of the functions have these names, for profilers and
 /// debuggers, instead of `_pon_fn_{p.funcs[i].sym.0}`.
 pub fn macho_with_names(p: &Program, names: &[String]) -> Result<Vec<u8>, String> {
     assert_eq!(names.len(), p.funcs.len());
-    macho_inner(p, Some(names))
+    macho_for(p, Some(names), DARWIN)
 }
 
-fn macho_inner(p: &Program, fn_names: Option<&[String]>) -> Result<Vec<u8>, String> {
-    let l = Layout::new(p, TEXT_START)?;
+pub(crate) fn macho_for(p: &Program, fn_names: Option<&[String]>, platform: Platform) -> Result<Vec<u8>, String> {
+    let l = Layout::new_for(p, TEXT_START, platform)?;
+    let page = platform.page_size();
     let linkedit = l.total;
     let links = l.links();
     let imports = l.imports.len();
@@ -90,14 +91,14 @@ fn macho_inner(p: &Program, fn_names: Option<&[String]>) -> Result<Vec<u8>, Stri
     for i in 0..imports {
         // DYLD_CHAINED_PTR_64_OFFSET bind: import number, distance to the next in 4-byte units.
         let at = (l.got + i * 8) as u32;
-        let next = if i + 1 < imports { 2 } else { next_link(at, links.first()) };
+        let next = if i + 1 < imports { 2 } else { next_link(page, at, links.first()) };
         let entry = 1u64 << 63 | next << 51 | i as u64;
         file[l.got + i * 8..][..8].copy_from_slice(&entry.to_le_bytes());
     }
     for (i, &at) in links.iter().enumerate() {
         // The same for an address in the program, whose offset is there already.
         let word = &mut file[at as usize..][..8];
-        let entry = u64::from_le_bytes((&*word).try_into().unwrap()) | next_link(at, links.get(i + 1)) << 51;
+        let entry = u64::from_le_bytes((&*word).try_into().unwrap()) | next_link(page, at, links.get(i + 1)) << 51;
         word.copy_from_slice(&entry.to_le_bytes());
     }
     let (header, uuid_at) = write_header(&l, &at, sign_at, sign_size);
@@ -106,7 +107,7 @@ fn macho_inner(p: &Program, fn_names: Option<&[String]>) -> Result<Vec<u8>, Stri
     // The UUID is a hash of the page hashes, taken while the UUID itself is
     // zero. Then only the first page has to be hashed again.
     let (content, signature) = file.split_at_mut(sign_at);
-    let hashes_at = write_signature(signature, &identifier, sign_at, l.end.next_multiple_of(PAGE));
+    let hashes_at = write_signature(signature, &identifier, sign_at, l.end.next_multiple_of(page));
     let hashes = &mut signature[hashes_at..][..sign_at.div_ceil(SIGN_PAGE) * 32];
     sha256::hash_pages(content, SIGN_PAGE, hashes);
     let mut uuid = sha256::digest(hashes);
@@ -119,8 +120,8 @@ fn macho_inner(p: &Program, fn_names: Option<&[String]>) -> Result<Vec<u8>, Stri
 
 /// How far the next address to be filled in is from the one at `at`, in 4 bytes, or 0 if it is
 /// on another page.
-fn next_link(at: u32, next: Option<&u32>) -> u64 {
-    next.filter(|n| **n as usize / PAGE == at as usize / PAGE).map_or(0, |n| (n - at) as u64 / 4)
+fn next_link(page: usize, at: u32, next: Option<&u32>) -> u64 {
+    next.filter(|n| **n as usize / page == at as usize / page).map_or(0, |n| (n - at) as u64 / 4)
 }
 
 /// File offsets of the parts of __LINKEDIT.
@@ -140,20 +141,21 @@ fn write_linkedit(out: &mut Out, l: &Layout, p: &Program, fn_names: Option<&[Str
     let imports = l.imports.len();
     let name_offsets = l.imports.iter().map(|i| {
         let at = names.len() as u32;
-        names.extend_from_slice(i.symbol().as_bytes());
+        names.extend_from_slice(i.symbol_for(l.platform).as_bytes());
         names.push(0);
         1 | at << 9 // library 1, strong
     }).collect::<Vec<u32>>();
     // On each page of __DATA_CONST, where the first address is that dyld fills in.
-    let mut starts = vec![0xffffu16; (l.total - l.got) / PAGE];
-    for &at in links.iter().rev() { starts[(at as usize - l.got) / PAGE] = (at as usize % PAGE) as u16 }
+    let page = l.platform.page_size();
+    let mut starts = vec![0xffffu16; (l.total - l.got) / page];
+    for &at in links.iter().rev() { starts[(at as usize - l.got) / page] = (at as usize % page) as u16 }
     starts[0] = 0;
     let segment_size = (22 + 2 * starts.len() as u32).next_multiple_of(4);
     let imports_at = 32 + 24 + segment_size;
     out.u32s(&[0, 32, imports_at, imports_at + 4 * imports as u32, imports as u32, 1, 0, 0]);
     out.u32s(&[4, 0, 0, 24, 0, 0]); // 4 segments; only number 2 has fixups
     out.u32s(&[segment_size]);
-    out.u16s(&[PAGE as u16, 6]); // DYLD_CHAINED_PTR_64_OFFSET
+    out.u16s(&[page as u16, 6]); // DYLD_CHAINED_PTR_64_OFFSET
     out.u64s(&[l.got as u64]);
     out.u32s(&[0]);
     out.u16s(&[starts.len() as u16]);
@@ -201,7 +203,7 @@ fn write_linkedit(out: &mut Out, l: &Layout, p: &Program, fn_names: Option<&[Str
     for i in &l.imports {
         out.u32s(&[names.len() as u32, 0x0100_0001]); // undefined, external, library 1
         out.u64s(&[0]);
-        names.extend_from_slice(i.symbol().as_bytes());
+        names.extend_from_slice(i.symbol_for(l.platform).as_bytes());
         names.push(0);
     }
     let indirect = base + out.0.len();
@@ -234,12 +236,17 @@ fn push_decimal(out: &mut Vec<u8>, mut n: u32) {
 /// The Mach header and load commands, and the offset of the UUID, which is left zero.
 fn write_header(l: &Layout, at: &Linkedit, sign_at: usize, sign_size: usize) -> (Vec<u8>, usize) {
     let mut o = Out(Vec::with_capacity(HEADER_SIZE));
-    let text_size = l.end.next_multiple_of(PAGE);
+    let page = l.platform.page_size();
+    let text_size = l.end.next_multiple_of(page);
     let linkedit = at.fixups;
     let linkedit_size = sign_at + sign_size - linkedit;
     let load_size = (HEADER_SIZE - 32) as u32;
-    // arm64 executable; NOUNDEFS | DYLDLINK | TWOLEVEL | PIE.
-    o.u32s(&[0xfeed_facf, 0x0100_000c, 0, 2, LOAD_COMMANDS.len() as u32, load_size, 0x0020_0085, 0]);
+    let (cpu, subtype) = match l.platform.arch() {
+        Arch::Arm64 => (0x0100_000c, 0),
+        Arch::X64 => (0x0100_0007, 3),
+    };
+    // MH_EXECUTE with NOUNDEFS | DYLDLINK | TWOLEVEL | PIE.
+    o.u32s(&[0xfeed_facf, cpu, subtype, 2, LOAD_COMMANDS.len() as u32, load_size, 0x0020_0085, 0]);
 
     let segment = |o: &mut Out, name: &str, vm: u64, vmsize: usize, file: usize, size: usize, prot: u32, sections: u32, flags: u32| {
         o.u32s(&[0x19, 72 + 80 * sections]);
@@ -258,15 +265,16 @@ fn write_header(l: &Layout, at: &Linkedit, sign_at: usize, sign_size: usize) -> 
     segment(&mut o, "__PAGEZERO", 0, VM_BASE as usize, 0, 0, 0, 0, 0);
     segment(&mut o, "__TEXT", VM_BASE, text_size, 0, text_size, 5, 3, 0);
     section(&mut o, "__text", "__TEXT", l.base, l.stubs, 2, 0x8000_0400, 0, 0);
-    section(&mut o, "__stubs", "__TEXT", l.stubs, stubs_end, 2, 0x8000_0408, 0, STUB_SIZE as u32);
-    section(&mut o, "__const", "__TEXT", stubs_end, l.end, 2, 0, 0, 0);
+    let align = if l.platform.arch() == Arch::X64 { 0 } else { 2 };
+    section(&mut o, "__stubs", "__TEXT", l.stubs, stubs_end, align, 0x8000_0408, 0, STUB_SIZE as u32);
+    section(&mut o, "__const", "__TEXT", stubs_end, l.end, align, 0, 0, 0);
     // 0x10: dyld makes the segment read-only once it has filled it in.
     let (data, flags) = if l.heap == 0 && l.writable == l.total { ("__DATA_CONST", 0x10) } else { ("__DATA", 0) };
     segment(&mut o, data, VM_BASE + l.got as u64, l.total - l.got + l.heap, l.got, l.total - l.got, 3, 2, flags);
     section(&mut o, "__got", data, l.got, l.tables(), 3, 6, imports as u32, 0);
     section(&mut o, "__const", data, l.tables(), l.total, 3, 0, 0, 0);
     segment(
-        &mut o, "__LINKEDIT", VM_BASE + (linkedit + l.heap) as u64, linkedit_size.next_multiple_of(PAGE),
+        &mut o, "__LINKEDIT", VM_BASE + (linkedit + l.heap) as u64, linkedit_size.next_multiple_of(page),
         linkedit, linkedit_size, 1, 0, 0,
     );
     o.u32s(&[0x8000_0034, 16, at.fixups as u32, at.fixups_size as u32]); // LC_DYLD_CHAINED_FIXUPS

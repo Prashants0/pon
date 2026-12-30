@@ -217,7 +217,7 @@ fn shifts() {
             check(&format!("fn f(a: {ty}, s: u32) -> {ty} {{ a {op} s }}"));
             check(&format!("fn f(a: {ty}, s: i64) -> {ty} {{ a {op} (s & {}) }}", w - 1));
             check(&format!("fn f(a: {ty}, s: i64) -> {ty} {{ a {op} (s & {}) }}", 2 * w - 1));
-            check(&format!("fn f(a: {ty}, s: u64) -> {ty} {{ let k = {w}; if s == 1 {{ a {op} k }} else {{ a {op} (k - 1) }} }}"));
+            check(&format!("#[allow(arithmetic_overflow)] fn f(a: {ty}, s: u64) -> {ty} {{ let k = {w}; if s == 1 {{ a {op} k }} else {{ a {op} (k - 1) }} }}"));
             for (x, y) in [(3, 3), (5, 3), (3, 5), (w - 1, 1), (w - 2, w - 2)] {
                 for op2 in ["<<", ">>"] { check(&format!("fn f(a: {ty}) -> {ty} {{ a {op} {x} {op2} {y} }}")) }
             }

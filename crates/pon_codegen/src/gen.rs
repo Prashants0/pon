@@ -1350,7 +1350,7 @@ impl Gen {
             Term::Branch { cond, then, els } if matches!(f.insts[cond.0 as usize], Inst::CallC { f: CFn::Landing, .. }) => {
                 let pad = self.blocks[then.0 as usize].fwd;
                 let (start, first_stub) = self.begin;
-                for (pc, _) in Platform::host().unwind_sites(&self.code[start as usize..], 0) {
+                for (pc, _) in Platform::MacArm64.unwind_sites(&self.code[start as usize..], 0) {
                     self.pads.push((start + pc / 4, pad));
                 }
                 for k in first_stub..self.stubs.len() { self.trap_pads.push((k, pad)) }
@@ -3235,7 +3235,7 @@ impl Gen {
             self.relocs.push(Reloc { at: self.here(), kind: RelocKind::Branch26, target: Target::Runtime(Runtime::Unwind) });
             self.push(B);
             let shift = head.len() as u32;
-            unwind = Platform::host().unwind_sites(&self.code, pop);
+            unwind = Platform::MacArm64.unwind_sites(&self.code, pop);
             for &(pc, pad) in &self.pads {
                 let k = unwind.binary_search_by_key(&(pc * 4), |e| e.0).expect("cleanup at a non-call");
                 unwind[k].1 = self.blocks[pad as usize].label * 4;
@@ -3251,7 +3251,7 @@ impl Gen {
         let shift = head.len() as u32;
         self.head = head;
         Some(CompiledFn {
-            callers: self.callers.iter().map(|c| Caller { at: c.at + 4 * shift, ..*c }).collect(), unwind,
+            callers: self.callers.iter().map(|c| Caller { at: c.at + 4 * shift, ..*c }).collect(), unwind, frames: vec![],
             code: Code::Arm64(code),
             relocs: self.relocs.iter().map(|r| Reloc { at: r.at + shift, ..*r }).collect(),
             strs: std::mem::take(&mut self.strs),

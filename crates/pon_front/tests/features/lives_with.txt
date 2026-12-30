@@ -5,7 +5,7 @@ borrowed-too-short | trait K<'a> { const X: &'a str; } struct A<'a>(&'a str); im
 borrowed-too-short | use std::cell::Cell; struct A<T>(T); impl<T> A<T> { const N: Option<Cell<T>> = None; } fn main() { let mut v = A::<&'static str>::N; { let s = String::from("a"); v = Some(Cell::new(&s)); } println!("{}", v.is_some()); }
 borrowed-too-short | use std::cell::Cell; struct A<T>(T); impl<T> A<T> { const N: Option<Cell<T>> = None; } fn main() { let s = String::from("a"); let mut v = A::<&'static str>::N; println!("{}", v.is_some()); v = Some(Cell::new(&s)); println!("{}", v.unwrap().get()); }
 ok | use std::cell::Cell; struct A<T>(T); impl<T> A<T> { const N: Option<Cell<T>> = None; } fn main() { let s = String::from("a"); let mut v = A::<&str>::N; println!("{}", v.is_some()); v = Some(Cell::new(&s)); println!("{}", v.unwrap().get()); }
-unsupported | struct A<T>(T); impl<T> A<T> { const N: Vec<T> = Vec::new(); } fn main() { let mut v = A::<&str>::N; { let s = String::from("a"); v.push(&s); } println!("{v:?}"); }
+borrowed-too-short | struct A<T>(T); impl<T> A<T> { const N: Vec<T> = Vec::new(); } fn main() { let mut v = A::<&str>::N; { let s = String::from("a"); v.push(&s); } println!("{v:?}"); }
 ok | trait Z { const E: Self; } impl<'a> Z for &'a str { const E: &'a str = ""; } fn g<T: Z>(t: T) -> T { T::E } fn main() { let s = String::from("a"); let r = g(s.as_str()); println!("{r:?}"); }
 borrowed-too-short | trait Z { const E: Self; } impl<'a> Z for &'a str { const E: &'a str = ""; } fn g<T: Z>(t: T) -> T { T::E } fn main() { let r; { let s = String::from("a"); r = g(s.as_str()); } println!("{r:?}"); }
 borrowed-too-short | struct D<'a>(&'a str); impl Drop for D<'_> { fn drop(&mut self) { println!("{}", self.0) } } fn main() { let d; let s = String::from("a"); d = D(&s); }
@@ -41,3 +41,6 @@ wrong-count | #[derive(Clone)] struct N<const N: usize>; fn main() {}
 wrong-count | #[derive(Clone, Copy)] struct N<T, const N: usize>(T); fn main() {}
 wrong-count | #[derive(Default)] struct N<const N: usize>(i32); fn main() {}
 unknown-type | trait A { type Out; fn out(&self) -> Self::Out; } trait S<X>: Ord<Out = X> {} struct H<'a>(&'a str); impl<'a> A for H<'a> { type Out = &'a str; fn out(&self) -> &'a str { self.0 } } impl<'a> S<&'a str> for H<'a> {} fn r<X, T: S<X>>(t: &T) -> X { t.out() } fn main() { let s = String::from("safe"); println!("{}", r(&H(&s))); }
+ok | fn f<'a>(v: &mut Vec<&'a str>, i: impl Iterator<Item = &'a str>) { v.extend(i); } fn main() { let s = String::from("a"); let mut v: Vec<&str> = vec![]; v.push(&s); f(&mut v, std::iter::once(&*s)); println!("{v:?}"); }
+ok | fn g(a: &str) -> impl Iterator<Item = &str> { a.split(' ') } fn main() { let s = String::from("a b"); let mut v = vec![]; v.push(g(&s)); println!("{}", v.remove(0).count()); }
+ok | fn g(a: &str) -> impl Iterator<Item = &str> { a.split(' ') } fn main() { let s = String::from("a b"); let t = vec![g("x"), g(&s)]; for i in t { println!("{}", i.count()); } }

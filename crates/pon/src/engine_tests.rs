@@ -26,7 +26,7 @@ impl Stages for &Fake {
         SymId(i as u32)
     }
     fn set(&self, s: &mut FakeSigs, sym: SymId, sig: Option<Sig>) { s.sigs[sym.0 as usize] = sig; }
-    fn scan(&self, src: &str) -> Result<Vec<Item>, Vec<Diag>> {
+    fn scan(&self, src: &str, _made: bool) -> Result<Vec<Item>, Vec<Diag>> {
         self.scans.fetch_add(1, Relaxed);
         let (mut items, mut at, mut test_at) = (vec![], 0u32, None);
         for (n, line) in src.split('\n').enumerate() {
@@ -39,7 +39,7 @@ impl Stages for &Fake {
                 let sig = FnSig { params: vec![Type::default(); w.next().unwrap().parse().unwrap()], ..FnSig::default() };
                 items.push(Item {
                     name, sig: Sig::Fn(sig), start: test_at.unwrap_or(at), end,
-                    line: n as u32 + 1, col: 0, is_test: test_at.is_some(), expects: Default::default(), testing: test_at.is_some(), within: None,
+                    line: n as u32 + 1, col: 0, is_test: test_at.is_some(), expects: Default::default(), testing: test_at.is_some(), within: None, allows: 0,
                 });
                 test_at = None;
             }
@@ -243,12 +243,13 @@ fn calling_a_test_is_an_error() {
     assert!(e.main().is_none() && e.missing_main().is_some());
 }
 
+fn given() -> Given { Given { time: std::time::Duration::from_secs(10), limits: vec![] } }
 fn cached(e: &mut Engine<&Fake>) -> String {
-    e.tests().iter().filter(|t| t.cached).map(|t| t.name.clone()).collect::<Vec<_>>().join(" ")
+    e.tests(&given()).iter().filter(|t| t.cached).map(|t| t.name.clone()).collect::<Vec<_>>().join(" ")
 }
 fn pass_all(e: &mut Engine<&Fake>) {
     let g = e.generation();
-    for t in e.tests() { e.record_pass(t.sym, g); }
+    for t in e.tests(&given()) { e.record_pass(&t, g, &given()); }
 }
 
 #[test]
@@ -278,16 +279,36 @@ fn passes_are_kept_until_something_reachable_changes() {
 fn a_late_pass_from_old_code_does_not_count() {
     let src = |x: &str| format!("fn x 0 ={x}\n#[test]\nfn t 0 = x");
     engine!(f, e, &src(""));
-    let (old, t) = (e.generation(), e.tests()[0].sym);
+    let (old, t) = (e.generation(), e.tests(&given()).remove(0));
     step(&mut e, &f, &src(" "));
-    e.record_pass(t, old);
+    e.record_pass(&t, old, &given());
     assert_eq!(cached(&mut e), "");
-    e.record_pass(t, e.generation());
+    e.record_pass(&t, e.generation(), &given());
     assert_eq!(cached(&mut e), "t");
     // Removed and added again: a new function, so no pass is remembered.
     step(&mut e, &f, "fn x 0 =");
     step(&mut e, &f, &src(" "));
     assert_eq!(cached(&mut e), "");
+}
+
+/// The time that it may take, the limits of the system and its attributes decide too (xy30, xy31).
+#[test]
+fn a_pass_counts_only_for_what_was_asked() {
+    let src = |of: &str| format!("#[test]\n#[should_panic(expected = \"{of}\")]\nfn t() {{ panic!(\"red\"); }}\n");
+    let mut e = Engine::new(Real::HOST);
+    e.update(&src("red"));
+    assert_eq!(e.diags(), []);
+    let with = |ms, limits: &[u8]| Given { time: std::time::Duration::from_millis(ms), limits: limits.to_vec() };
+    let (old, t) = (e.generation(), e.tests(&with(500, &[1])).remove(0));
+    e.record_pass(&t, old, &with(500, &[1]));
+    let known = |e: &mut Engine<Real>, ms, limits: &[u8]| e.tests(&with(ms, limits))[0].cached;
+    assert_eq!([known(&mut e, 500, &[1]), known(&mut e, 900, &[1]), known(&mut e, 499, &[1]), known(&mut e, 500, &[2])], [true, true, false, false]);
+    // It ends only after the text was changed.
+    e.update(&src("bad"));
+    e.record_pass(&t, old, &with(500, &[1]));
+    assert!(!known(&mut e, 500, &[1]));
+    e.update(&src("red"));
+    assert!(known(&mut e, 500, &[1]));
 }
 
 #[test]
@@ -297,7 +318,7 @@ fn snapshot_has_only_what_main_reaches() {
     let main = e.main().unwrap();
     let lines = |sym| s.program(sym, "f", &[]).funcs.iter().map(|f| f.line).collect::<Vec<_>>();
     assert_eq!(lines(main), [2, 3, 4]);
-    assert_eq!(lines(e.tests()[0].sym), [2, 3, 6]);
+    assert_eq!(lines(e.tests(&given())[0].sym), [2, 3, 6]);
 }
 
 #[test]
@@ -372,7 +393,7 @@ impl Stages for &Front {
     fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId { Real::HOST.intern(sigs, name) }
     fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>) { Real::HOST.set(sigs, sym, sig) }
     fn set_order(&self, sigs: &mut Self::Sigs, sym: SymId, order: u32) { Real::HOST.set_order(sigs, sym, order) }
-    fn scan(&self, src: &str) -> Result<Vec<Item>, Vec<Diag>> { Real::HOST.scan(src) }
+    fn scan(&self, src: &str, made: bool) -> Result<Vec<Item>, Vec<Diag>> { Real::HOST.scan(src, made) }
     fn lower(&self, text: &str, item: &Item, sigs: &Self::Sigs) -> Result<Lowered, Vec<Diag>> {
         self.redone.lock().unwrap().push(item.name.clone());
         let mut low = Real::HOST.lower(text, item, sigs)?;
@@ -694,7 +715,7 @@ fn built(e: &mut Engine<Real>, release: bool) -> Result<Vec<u8>, Vec<Diag>> {
     if !d.is_empty() { return Err(d) }
     let Some(main) = e.main() else { return Ok(vec![]) };
     if release { e.optimize(main); } else { e.ensure_debug_code() }
-    Ok(e.with_program(main, release, "x.pon", &pon_codegen::runtime(), |p, nums| pon_link::link(p, Some(&e.labels(nums)), pon_ir::Platform::host())).unwrap())
+    Ok(e.with_program(main, release, "x.pon", &pon_codegen::runtime(), |p, nums| pon_link::link(p, Some(&e.labels(nums)), pon_ir::Platform::host(), &pon_codegen::shims_for(pon_ir::Platform::host()))).unwrap())
 }
 /// How many functions of the library were made again for this text, whose program must be that of a build from nothing.
 fn closure_step(e: &mut Engine<Real>, src: &str) -> usize {
@@ -1049,9 +1070,52 @@ fn main() {{
     e.update(&tests);
     assert_eq!(e.diags(), []);
     let at = e.generation();
-    for t in e.tests() { e.record_pass(t.sym, at); }
+    for t in e.tests(&given()) { e.record_pass(&t, at, &given()); }
     e.update(&tests.replace(others[0].0, others[0].1));
-    assert_eq!(e.tests().iter().map(|t| t.cached).collect::<Vec<_>>(), [false, true]);
+    assert_eq!(e.tests(&given()).iter().map(|t| t.cached).collect::<Vec<_>>(), [false, true]);
+}
+
+/// A file or a variable can have changed since a test passed, and nothing in the source says so (xl10).
+#[test]
+fn passes_count_only_without_anything_outside() {
+    let outside = [
+        "std::fs::read_to_string(\"x\").is_err()", "std::path::Path::new(\"x\").exists()", "std::fs::read_dir(\".\").is_ok()", "std::fs::write(\"x\", \"\").is_ok()",
+        "std::env::var(\"X\").is_ok()", "std::env::vars().count() > 0", "std::env::args().count() > 0", "std::env::current_dir().is_ok()",
+        "std::time::Instant::now().elapsed().as_secs() < 9", "std::time::SystemTime::now() > std::time::UNIX_EPOCH", "std::io::stdin().read_line(&mut String::new()).is_ok()",
+        "std::process::Command::new(\"x\").status().is_err()", "std::process::id() > 0", "std::net::TcpStream::connect(\"127.0.0.1:1\").is_err()",
+        "[1].iter().map(|_| deep()).all(|x| x)", "{ let f: Box<dyn Fn() -> bool> = Box::new(deep); f() }", "{ let l: &dyn Look = &1; l.look() }",
+    ];
+    let mut src = String::from("use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write;
+fn deep() -> bool { std::env::var(\"X\").is_ok() }
+trait Look { fn look(&self) -> bool; }
+impl Look for i32 { fn look(&self) -> bool { std::fs::metadata(\"x\").is_ok() } }
+#[test]
+fn pure() -> Result<(), Box<dyn std::error::Error>> {
+    println!(\"{:?}\", 1.5);
+    eprintln!(\"{:>5}\", \"é\");
+    let mut m: HashMap<String, Vec<i32>> = HashMap::new();
+    m.entry(\"a\".to_string()).or_default().push(\"12\".parse()?);
+    let (sorted, set): (BTreeMap<_, _>, HashSet<_>) = (m.iter().collect(), m.keys().cloned().collect());
+    let mut s = String::new();
+    write!(s, \"{sorted:?} {set:?} {:.2}\", \"2.5\".parse::<f64>()?.sqrt().sin())?;
+    let add: Box<dyn Fn(usize) -> usize> = Box::new(move |x| x + m.len());
+    let mut v: Vec<_> = s.chars().rev().collect();
+    v.sort();
+    assert_eq!(add(v.len()), s.chars().count() + 1, \"{v:?}\");
+    Ok(())
+}
+#[test]
+#[should_panic(expected = \"no\")]
+fn panics() { let v: Vec<i32> = vec![]; let r: Result<i32, String> = Err(format!(\"no {v:?}\")); r.unwrap(); }
+");
+    for (i, o) in outside.iter().enumerate() { src += &format!("#[test]\nfn t{i}() {{ assert!({o}); }}\n"); }
+    let mut e = Engine::new(Real::HOST);
+    e.update(&src);
+    assert_eq!(e.diags(), []);
+    let at = e.generation();
+    for t in e.tests(&given()) { e.record_pass(&t, at, &given()); }
+    assert_eq!(e.tests(&given()).into_iter().filter(|t| t.cached).map(|t| t.name).collect::<Vec<_>>(), ["pure", "panics"]);
 }
 
 /// `use .. as` can make an `impl` one for another type or trait, without a change to its text (o02).
@@ -1469,4 +1533,14 @@ fn main() {
         ("type Big = u64;", "type Big = u128;"),
         ("type Flt = f64;\ntype Big = u64;", "type Flt = f32;\ntype Big = u128;"),
     ]);
+}
+
+/// How many constants wait for each other does not depend on their order, nor on which of them are known already.
+#[test]
+fn long_chains_of_constants_can_be_edited() {
+    let each = |i: usize| format!("const A{i}: i32 = A{} + 1;\nimpl T for S{i} {{ const N: i32 = S{}::N + 1; }}\nstruct S{i};\n", i - 1, i - 1);
+    let first = "trait T { const N: i32; }\nconst A0: i32 = 1;\nstruct S0;\nimpl T for S0 { const N: i32 = 0; }\nfn main() { println!(\"{} {}\", A99, S99::N); }\n";
+    let edits = [("A98 + 1", "A98 + 2"), ("N: i32 = 0", "N: i32 = 3")];
+    there_and_back(&format!("{first}{}", (1..100).map(each).collect::<String>()), &edits);
+    there_and_back(&format!("{}{first}", (1..100).rev().map(each).collect::<String>()), &edits);
 }

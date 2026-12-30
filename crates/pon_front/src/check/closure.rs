@@ -3,11 +3,14 @@ use super::*;
 use crate::instance::{self, Calls};
 use crate::traits::Trait;
 use crate::Type;
+use crate::types::Names;
 
 /// A closure in the function being checked.
 #[derive(Clone, Debug)]
 pub struct Inner {
     pub node: u32,
+    /// Its number in the plan, which counts those that a copy does not look at.
+    pub planned: u32,
     pub ty: Tv,
     /// The declarations of its parameters, and those in its body from there on.
     pub decls: (u32, u32),
@@ -51,13 +54,28 @@ impl Checker<'_, '_, '_> {
         if !is_var(t) { return None }
         let same = |c: &Self, a: Tv| c.res(a) == t;
         let all = self.tt.wants.iter().filter(|w| instance::calls(w.is.of).is_some() && same(self, w.is.args[0]));
-        let w = all.clone().next()?.clone();
+        let Some(w) = all.clone().next().cloned() else {
+            // A trait of the program may ask for it.
+            let given: Vec<Trait> = self.tt.wants.iter().filter(|w| !instance::is_std(w.is.of) && same(self, w.is.args[0])).map(|w| w.is.clone()).collect();
+            return given.into_iter().find_map(|is| self.asked_call(is, 0));
+        };
         // Of several bounds rustc knows only those next to the closure, so what asks for less decides.
         let least = all.filter_map(|w| instance::calls(w.is.of)).max()?;
         let params = self.res(w.is.args[1]);
         if is_var(params) { return None }
         let ret = w.assoc.first().map(|a| a.1);
         Some((self.tt.parts(params, Kind::Tuple).to_vec(), ret, w.by.map(|b| (least, b))))
+    }
+
+    fn asked_call(&mut self, by: Trait, depth: u32) -> Option<(Vec<Tv>, Option<Tv>, Option<(Calls, Origin)>)> {
+        if depth > 8 { return None }
+        for (i, (is, assoc)) in self.tt.asked_for_by(&by).into_iter().enumerate() {
+            let Some(calls) = instance::calls(is.of) else { if let Some(found) = self.asked_call(is, depth + 1) { return Some(found) } continue };
+            let params = self.res(is.args[1]);
+            if is_var(params) { return None }
+            return Some((self.tt.parts(params, Kind::Tuple).to_vec(), assoc.first().map(|a| a.1), Some((calls, std::rc::Rc::new((by.of, i, by.args))))));
+        }
+        None
     }
 
     pub(super) fn closure(&mut self, id: u32, n: Node, exp: Exp) -> Tv {
@@ -88,13 +106,14 @@ impl Checker<'_, '_, '_> {
         }
         let tuple = self.tt.compound(Kind::Tuple, &params);
         let number = self.c.inner.len() as u32;
-        let known = if self.tt.copying.is_some() { self.tt.known(&Type::Closure(own_closure(number).0)) } else { ERR };
+        let planned = number + self.c.passed;
+        let known = if self.tt.copying.is_some() { self.tt.known(&Type::Closure(own_closure(planned).0)) } else { ERR };
         if let Some((p, r)) = self.tt.called_as(known) { self.unify(p, tuple); self.unify(r, ret); }
         let t = if known != ERR { known } else {
-            self.tt.closures.push(Lambda { params: tuple, ret, kind: None, needed: Calls::Once, wanted: wanted.and_then(|w| w.2), fixed: true, binds: vec![], points });
-            self.tt.closure(own_closure(number), &[])
+            self.tt.closures.push(Lambda { params: tuple, ret, kind: None, needed: Calls::Once, wanted: wanted.and_then(|w| w.2), fixed: true, binds: vec![], points, names: None });
+            self.tt.closure(own_closure(planned), &[])
         };
-        self.c.inner.push(Inner { node: id, ty: t, decls: (first, 0), count: count as u32, moves: n.op != 0, body: n.b, named: false, params: n.a + 3, keeps: vec![], flows: vec![] });
+        self.c.inner.push(Inner { node: id, planned, ty: t, decls: (first, 0), count: count as u32, moves: n.op != 0, body: n.b, named: false, params: n.a + 3, keeps: vec![], flows: vec![] });
         // Its body is a function of its own.
         let outer = (std::mem::replace(&mut self.ret, ret), std::mem::take(&mut self.loops), std::mem::replace(&mut self.owning, false), self.heavy, self.diverges);
         let r = self.expr(n.b, Exp::Has(ret));
@@ -137,9 +156,18 @@ impl Checker<'_, '_, '_> {
         let node = Node { kind: K::Closure, op: 0, a: words, b: call, c: NONE, flags: 0, ..n };
         self.p.nodes[id as usize] = node;
         let outer = std::mem::replace(&mut self.exact, (first, call));
+        let calls = self.c.calls.len();
         let t = self.closure(id, node, exp);
         let number = self.node(id).c;
         self.c.inner[number as usize].named = true;
+        let names = match self.c.calls[calls..].iter().find(|c| c.node == call) {
+            Some(c) => Some((Names::Function(c.sym), c.env.clone())),
+            None if self.node(call).kind == K::Call => Some((Names::Function(SymId(self.node(call).a)), vec![])),
+            None if self.node(call).kind == K::Method => Some((Names::Method(self.node(call).op), vec![])),
+            None if name[1] == IN_TYPES => None,
+            None => { let (q, short) = self.real(name); Some((Names::Path([&q[..], b"::", &short[..]].concat().into()), vec![])) }
+        };
+        if let Some(l) = self.tt.as_struct(t).and_then(|s| s.closure) { self.tt.closures[l as usize].names = names }
         self.exact = outer;
         // `!` does not turn into another type here.
         if let Some((_, ret)) = self.tt.called_as(t) && self.c.tys[call as usize] == NEVER && self.res(ret) != NEVER && !self.unify(ret, NEVER) { self.mismatch(call, NEVER, ret, false) }
@@ -162,6 +190,16 @@ impl Checker<'_, '_, '_> {
         self.select();
         let at = self.span(n.a);
         let mut t = self.single(n.a);
+        // AssertUnwindSafe implements FnOnce by taking its public field.
+        if let Some(s) = self.tt.as_struct(t)
+            && instance::is_std(s.sym) && self.sigs.name(s.sym) == "AssertUnwindSafe"
+            && !self.is_reference(self.res(self.c.tys[n.a as usize]))
+        {
+            t = self.res(s.args[0]);
+            self.wrap(n.a, K::Field, t);
+            self.p.nodes[n.a as usize].b = 0;
+            self.c.needs_flow = true;
+        }
         // What is called once is moved, and with it the `Box`.
         while let Some(to) = self.tt.boxed(t).filter(|to| self.tt.object_calls(*to) != Some(Calls::Once)).or_else(|| self.shared_target(t)) {
             if self.is_reference(self.res(self.c.tys[n.a as usize])) { self.star(n.a) }

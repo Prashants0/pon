@@ -349,7 +349,7 @@ codec_struct!(FnSig { params, ret, has_self, danger, generics, body, fixed });
 codec_struct!(Keep { root, steps, how, at, node, decl });
 codec_struct!(Kept { params, ret, keeps, kind, fixed });
 codec_struct!(Planned { key, sym, env, stars, borrow });
-codec_struct!(Plan { calls, closures, decls, again });
+codec_struct!(Plan { calls, closures, decls, ifs, lasting, again });
 codec_struct!(Pos { line, col });
 codec_struct!(Slot { size, align });
 codec_struct!(Promise { param, size, unique, out });
@@ -479,6 +479,9 @@ impl<T> Cells<T> {
     fn new(len: usize) -> Self {
         Self((0..len.div_ceil(32)).map(|_| OnceLock::new()).collect())
     }
+    /// What is there, if it was made before.
+    #[inline]
+    fn made(&self, i: usize) -> Option<&T> { self.0.get(i / 32)?.get()?[i % 32].get() }
 }
 impl<T> std::ops::Index<usize> for Cells<T> {
     type Output = OnceLock<T>;
@@ -533,7 +536,13 @@ impl PreLib {
         })
     }
     #[inline] pub(crate) fn sym_count(&self) -> usize { self.syms.len() }
-    #[inline] pub(crate) fn name_at(&self, i: usize) -> &'static str { let s = self.syms.get(i).unwrap(); &self.text[s.name_start as usize..s.name_end as usize] }
+    #[inline] pub(crate) fn name_at(&self, i: usize) -> &'static str {
+        // Only the first two fields of a `PreSym`: this is asked for most often of all.
+        let at = i * PreSym::SIZE;
+        let two = u64::from_le_bytes(self.syms.bytes[at..at + 8].try_into().unwrap());
+        &self.text[two as u32 as usize..(two >> 32) as usize]
+    }
+    #[inline] fn hash_at(&self, i: usize) -> u32 { let at = i * PreSym::SIZE + 8; u32::from_le_bytes(self.syms.bytes[at..at + 4].try_into().unwrap()) }
     #[inline]
     pub(crate) fn find(&self, name: &[u8], hash: u32) -> Option<usize> {
         let mask = self.slots.len().checked_sub(1)?;
@@ -542,8 +551,7 @@ impl PreLib {
             let slot = self.slots.get(h)?;
             if slot == 0 { return None; }
             let i = slot as usize - 1;
-            let sym = self.syms.get(i)?;
-            if sym.hash == hash && self.text[sym.name_start as usize..sym.name_end as usize].as_bytes() == name { return Some(i); }
+            if self.hash_at(i) == hash && self.name_at(i).as_bytes() == name { return Some(i); }
             h = (h + 1) & mask;
         }
     }
@@ -552,11 +560,13 @@ impl PreLib {
     }
     #[inline]
     pub(crate) fn sig(&self, i: usize) -> Option<&Sig> {
+        if let Some(s) = self.sigs.made(i) { return Some(s) }
         let s = self.syms.get(i).filter(|s| s.sig_len != 0)?;
         Some(self.sigs[i].get_or_init(|| Box::new(self.decode_at(self.sig_blob, s.sig_off, s.sig_len).expect("valid std sig"))))
     }
     #[inline]
     pub(crate) fn plan(&self, i: usize) -> Option<Arc<Plan>> {
+        if let Some(p) = self.plans.made(i) { return Some(p.clone()) }
         let s = self.syms.get(i).filter(|s| s.plan_len != 0)?;
         Some(self.plans[i].get_or_init(|| Arc::new(self.decode_at(self.plan_blob, s.plan_off, s.plan_len).expect("valid std plan"))).clone())
     }
@@ -899,7 +909,7 @@ mod tests {
         roundtrip(&Plan {
             calls: vec![Planned { key: 7, sym: SymId(STD | 3), env: vec![Type::Param(0)], stars: 2, borrow: Some(Kind::RefMut) }],
             closures: vec![Kept { params: vec![Type::Prim(Prim::I32)], ret: Type::Prim(Prim::Bool), keeps: vec![Keep { root: 1, steps: vec![0, 2], how: Hold::Mut, at: (10, 20), node: 5, decl: 2 }], kind: Calls::Changing, fixed: false }],
-            decls: vec![Type::Prim(Prim::Usize)], again: true,
+            decls: vec![Type::Prim(Prim::Usize)], ifs: vec![(3, [1, 0, 2, 1])], lasting: vec![(3, 9, true)], again: true,
         });
 
         let (pos, v) = (Pos { line: 12, col: 34 }, Value(0));

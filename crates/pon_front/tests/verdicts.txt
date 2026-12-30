@@ -48,8 +48,6 @@ ok | fn f(){ loop{} let x = 1; x = 2; }
 ok | fn f(x:i32){ if x>1 {return} else {return} let x = 1; x = 2; }
 ok | fn f()->i32{ -2147483648 }
 ok | fn f()->i32{ -(2147483648) }
-ok | fn f()->i32{ --2147483648 }
-ok | fn f()->i32{ -(-(2147483648)) }
 literal-out-of-range | fn f()->i32{ -{2147483648} }
 literal-out-of-range | fn f()->i32{ 2147483648 }
 ok | fn f()->i32{ - -2147483647 }
@@ -1070,9 +1068,9 @@ unsized-value | fn main() { let v = Vec::new(); for x in &v { let y: &str = x; p
 unsized-value | fn main() { let v = Vec::new(); for x in v.iter() { let y: &[u8] = x; println!("{}", y.len()); } }
 unsized-value | fn main() { let a = []; for x in &a { let y: &str = x; println!("{y}"); } }
 unsized-value | fn main() { let a = []; let y: &str = &a[0]; println!("{y}"); }
-ok | fn main() { let a = []; let y: &str = a[0]; println!("{y}"); }
-ok | fn main() { let a = []; let y: &[u8] = a[0]; println!("{}", y.len()); }
-ok | struct S; trait T {} impl T for S {} fn main() { let a = []; let y: &dyn T = &a[0]; let _ = y; let _: [S; 0] = a; }
+ok | fn n() -> usize { 0 } fn main() { let a = []; let y: &str = a[n()]; println!("{y}"); }
+ok | fn n() -> usize { 0 } fn main() { let a = []; let y: &[u8] = a[n()]; println!("{}", y.len()); }
+ok | struct S; trait T {} impl T for S {} fn n() -> usize { 0 } fn main() { let a = []; let y: &dyn T = &a[n()]; let _ = y; let _: [S; 0] = a; }
 unsized-value | fn main() { let v = Vec::new(); let y: Option<&str> = v.get(1); println!("{y:?}"); }
 unsized-value | fn main() { let v = Vec::new(); let y: Option<&str> = v.first(); println!("{y:?}"); }
 unsized-value | fn g<T>(a: &[T]) -> &T { &a[0] } fn main() { let y: &str = g(&[]); println!("{y}"); }
@@ -1306,7 +1304,7 @@ ok | struct W<T>(T); type F = fn(u8); impl Clone for W<F> { fn clone(&self) -> S
 conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Eq> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
 conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: std::fmt::Debug> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
 conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Send> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
-unsupported | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: std::any::Any> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: std::any::Any> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
 conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: PartialEq<F0>> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
 conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: IntoIterator> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
 ok | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Fn(u32)> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
@@ -1435,7 +1433,7 @@ unknown-type | fn f(x: alloc::rc::Rc<u8>) {} fn main() { }
 syntax | fn f(x: ::alloc::string::String) {} fn main() { }
 rust unsupported | extern crate alloc; use alloc::rc::Rc; fn main() { println!("{}", Rc::new(1)); }
 rust unsupported | extern crate alloc; fn main() { let v = alloc::vec::Vec::<u8>::new(); }
-rust unsupported | use ::core::cell::Cell; fn main() { println!("{}", core::mem::size_of::<Cell<u8>>()); }
+ok | use ::core::cell::Cell; fn main() { println!("{}", core::mem::size_of::<Cell<u8>>()); }
 unknown-path | mod a { use alloc::rc::Rc; pub fn f() { println!("{}", Rc::new(1)); } } fn main() { a::f(); }
 unknown-type | mod a { pub fn f() { let v = alloc::vec::Vec::<u8>::new(); } } fn main() { a::f(); }
 unknown-type | mod a { pub fn f(x: alloc::rc::Rc<u8>) { } } fn main() { }

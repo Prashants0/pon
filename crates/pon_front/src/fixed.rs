@@ -96,7 +96,7 @@ impl Look<'_, '_, '_> {
         let name = self.tt.sigs.name(sym);
         let number = |t: &str| matches!(t, "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize");
         // Of the functions of the integers, `clamp` belongs to a trait (`Ord`).
-        if is_std(sym) && (STD.contains(&name) || name.split_once("::").is_some_and(|(t, f)| number(t) && f != "clamp")) { return None }
+        if is_std(sym) && (STD.contains(&name) || name.split_once("::").is_some_and(|(t, f)| number(t) && !matches!(f, "clamp" | "escape_ascii"))) { return None }
         if self.tt.sigs.function(sym).is_some_and(|f| f.fixed.is_some()) { return None }
         if name == "range" { return Some(Reason::NotHere("a range".into(), Some("use a `while` loop with an index instead"))) }
         if is_std(sym) && is_later(name) { return Some(Reason::NotHere(format!("calling `{}`", crate::names::shown(name)).into(), None)) }
@@ -180,7 +180,8 @@ fn is_later(name: &str) -> bool {
             | "forget" | "size_of_val" | "align_of_val" | "mem_zeroed" | "spin_loop")
 }
 /// Functions of the library that are `const`, besides those of the integers.
-const STD: [&str; 85] = [
+const STD: &[&str] = &[
+    "ZeroablePrimitive::is_zero",
     "f64::clamp", "f64::copysign", "f64::fract", "f64::from_be_bytes", "f64::from_bits", "f64::from_le_bytes", "f64::from_ne_bytes",
     "f64::is_finite", "f64::is_infinite", "f64::is_nan", "f64::is_normal", "f64::is_subnormal",
     "f64::is_sign_negative", "f64::is_sign_positive", "f64::midpoint", "f64::mul_add", "f64::recip", "f64::round_ties_even", "f64::signum",
@@ -194,4 +195,20 @@ const STD: [&str; 85] = [
     "[]::split_last_mut", "str::eq_ignore_ascii_case", "str::is_char_boundary", "str::split_at", "Ordering::reverse", "Ordering::then", "Ordering::is_eq",
     "Ordering::is_ne", "Ordering::is_lt", "Ordering::is_le", "Ordering::is_gt", "Ordering::is_ge", "Cell::new", "Cell::get", "RefCell::new", "identity", "from_utf8", "mem_replace", "mem_swap",
     "Cell::replace", "Cell::into_inner", "Option::flatten", "Option::transpose",
+    "Cell::get_mut", "Duration::abs_diff", "Duration::as_micros", "Duration::as_millis", "Duration::as_nanos", "Duration::as_secs",
+    "Duration::as_secs_f32", "Duration::as_secs_f64", "Duration::checked_add", "Duration::checked_div", "Duration::checked_mul",
+    "Duration::checked_sub", "Duration::is_zero", "Duration::saturating_add", "Duration::saturating_mul", "Duration::saturating_sub",
+    "Duration::subsec_micros", "Duration::subsec_millis", "Duration::subsec_nanos", "NonZero::abs", "NonZero::checked_abs", "NonZero::checked_add",
+    "NonZero::checked_mul", "NonZero::checked_neg", "NonZero::checked_next_power_of_two", "NonZero::checked_pow", "NonZero::count_ones",
+    "NonZero::ilog10", "NonZero::ilog2", "NonZero::is_negative", "NonZero::is_positive", "NonZero::is_power_of_two", "NonZero::isqrt",
+    "NonZero::leading_zeros", "NonZero::midpoint", "NonZero::saturating_abs", "NonZero::saturating_add", "NonZero::saturating_mul",
+    "NonZero::saturating_neg", "NonZero::saturating_pow", "NonZero::trailing_zeros", "NonZero::unsigned_abs", "NonZero::wrapping_abs",
+    "NonZero::wrapping_neg", "Option::as_mut_slice", "Option::as_slice", "RefCell::into_inner", "Result::copied", "[;]::as_mut_slice",
+    "[;]::each_mut", "[;]::each_ref", "[]::as_array", "[]::as_chunks", "[]::as_chunks_mut", "[]::as_flattened", "[]::as_flattened_mut",
+    "[]::as_rchunks", "[]::as_rchunks_mut", "[]::eq_ignore_ascii_case", "[]::first_chunk", "[]::first_chunk_mut", "[]::is_ascii", "[]::last_chunk",
+    "[]::last_chunk_mut", "[]::split_at_checked", "[]::split_at_mut_checked", "[]::split_first_chunk", "[]::split_first_chunk_mut",
+    "[]::split_last_chunk", "[]::split_last_chunk_mut", "[]::trim_ascii", "[]::trim_ascii_end", "[]::trim_ascii_start", "array_from_mut",
+    "array_from_ref", "Result::flatten", "[]::as_mut_array", "char::encode_utf16", "char::make_ascii_lowercase", "char::make_ascii_uppercase", "char::is_control", "char::len_utf16", "char_from_digit", "char_from_u32", "cold_path", "discriminant", "empty",
+    "f32::classify", "f32::next_down", "f32::next_up", "f64::classify", "f64::next_down", "f64::next_up", "mem_forget", "slice_from_mut",
+    "slice_from_ref", "str::is_ascii", "str::split_at_checked", "str::trim_ascii", "str::trim_ascii_end", "str::trim_ascii_start",
 ];
