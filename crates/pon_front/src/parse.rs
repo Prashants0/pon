@@ -303,6 +303,9 @@ pub const NO_TY: u8 = 0xFF;
 pub const ERR_TY: u8 = 0xFE;
 /// The written type is in `Parser::types`.
 pub const BIG_TY: u8 = 0xFD;
+/// For a Bool: true in debug builds, for what only those check; and the same as a value of the program.
+pub const ONLY_DEBUG: u8 = 1;
+pub const IS_DEBUG: u8 = 2;
 /// For a Call.
 pub const TYPED: u8 = 0xFC;
 pub const CMP: u8 = 10;
@@ -1910,6 +1913,9 @@ impl<'a> Parser<'a> {
 
     fn macro_call(&mut self, start: u32, name_end: u32) -> u32 {
         let name = self.src(start, name_end);
+        self.macro_of(start, name, name_end)
+    }
+    fn macro_of(&mut self, start: u32, name: &[u8], name_end: u32) -> u32 {
         let mac = match name {
             b"println" => Macro::Print(print::STDOUT, true),
             b"print" => Macro::Print(print::STDOUT, false),
@@ -1917,6 +1923,7 @@ impl<'a> Parser<'a> {
             b"eprint" => Macro::Print(print::STDERR, false),
             b"format" => Macro::Print(print::STRING, false),
             b"write" => Macro::Print(print::ARGS, false),
+            b"debug_assert" | b"debug_assert_eq" | b"debug_assert_ne" => return self.only_debug(start, name_end),
             b"writeln" => Macro::Print(print::ARGS, true),
             b"panic" => Macro::Panic("explicit panic", ""),
             b"unreachable" => Macro::Panic("internal error: entered unreachable code", "internal error: entered unreachable code: "),
@@ -1930,15 +1937,16 @@ impl<'a> Parser<'a> {
             _ => {
                 let bang = self.lx.end;
                 self.lx.next();
+                let inside = self.lx.end;
                 skip_group(&mut self.lx);
+                if name == b"cfg" && self.src(inside, self.lx.prev_end.max(inside + 1) - 1).trim_ascii() == b"debug_assertions" {
+                    return self.mk(K::Bool, IS_DEBUG, start, self.lx.prev_end, [1, 0, 0], Up { flags: 0, depth: 0 });
+                }
                 let m = match name {
-                    b"debug_assert" => "macro `debug_assert!` is not supported; there is no debug-only check (`assert!` also runs in `--release`)".into(),
-                    b"debug_assert_eq" => "macro `debug_assert_eq!` is not supported; there is no debug-only check (`assert_eq!` also runs in `--release`)".into(),
-                    b"debug_assert_ne" => "macro `debug_assert_ne!` is not supported; there is no debug-only check (`assert_ne!` also runs in `--release`)".into(),
                     b"format_args" => "macro `format_args!` is not supported; use `format!`, `write!` or `writeln!` instead".into(),
                     b"include_str" => "macro `include_str!` is not supported; use a string literal or `std::fs::read_to_string` instead".into(),
                     b"include_bytes" => "macro `include_bytes!` is not supported; use a byte string literal `b\"..\"` or `std::fs::read` instead".into(),
-                    b"cfg" => "macro `cfg!` is not supported; only `#[cfg(test)]` on items is supported, so there is no expression replacement".into(),
+                    b"cfg" => "macro `cfg!` is only supported as `cfg!(debug_assertions)`; for the rest there is `#[cfg(test)]` on items".into(),
                     b"env" | b"option_env" => format!("macro `{}!` is not supported; read environment variables at run time with `std::env::var` instead", String::from_utf8_lossy(name)),
                     b"thread_local" => "macro `thread_local!` is not supported; Pon is single-threaded, so pass `&mut` or use a local variable instead".into(),
                     b"compile_error" => "macro `compile_error!` is not supported; there is no replacement".into(),
@@ -1989,6 +1997,22 @@ impl<'a> Parser<'a> {
                 self.mk(K::AssertCmp, op, start, self.lx.prev_end, [a, b, id], up)
             }
         }
+    }
+
+    /// `debug_assert!(..)` is `if cfg!(debug_assertions) { assert!(..) }`.
+    fn only_debug(&mut self, start: u32, name_end: u32) -> u32 {
+        let cond = self.mk(K::Bool, ONLY_DEBUG, start, name_end, [1, 0, 0], Up { flags: 0, depth: 0 });
+        let mac = match self.src(start, name_end) { b"debug_assert" => b"assert".as_slice(), b"debug_assert_eq" => b"assert_eq", _ => b"assert_ne" };
+        let id = self.macro_of(start, mac, name_end);
+        if self.fatal || self.nodes[id as usize].kind == K::Err { return id }
+        let end = self.lx.prev_end;
+        self.nodes[id as usize].flags |= SEMI;
+        let a = self.extra.len() as u32;
+        self.extra.push(id);
+        let up = self.up(CF, &[id]);
+        let then = self.mk(K::Block, 0, start, end, [a, 1, NONE], up);
+        let up = self.up(CF, &[then]);
+        self.mk(K::If, 0, start, end, [cond, then, NONE], up)
     }
 
     /// The first `N` arguments of an assertion, up to the comma or parenthesis after them.

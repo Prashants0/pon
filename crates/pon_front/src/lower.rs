@@ -838,6 +838,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 let ty = self.scalar(id);
                 self.constant(ty, n.a as u64 | (n.b as u64) << 32)
             }
+            K::Bool if n.op != 0 => self.emit(Inst::Checked),
             K::Bool => self.constant(Ty::Bool, n.a as u64),
             K::Char => self.constant(Ty::U32, n.a as u64),
             K::Float | K::Const | K::Number => {
@@ -2209,7 +2210,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 self.condition(n.b, yes, no, base);
             }
             K::Not => self.condition(n.a, no, yes, base),
-            K::Bool => if n.a != 0 { self.jump(yes) } else { self.leave(base, no) },
+            K::Bool if n.op == 0 => if n.a != 0 { self.jump(yes) } else { self.leave(base, no) },
             K::Is => self.fits(n, yes, no, base),
             K::Match => self.choose_between(n, Goal::Fork(yes, no, base)),
             _ => {
@@ -2423,13 +2424,14 @@ fn tracks(name: &str) -> bool {
         "u8::clamp" | "u16::clamp" | "u32::clamp" | "u64::clamp" | "u128::clamp" | "usize::clamp" | "char::clamp" |
         "[]::windows" | "[]::chunks" | "[]::chunks_mut" | "[]::chunks_exact" | "[]::chunks_exact_mut" |
         "[]::rchunks" | "[]::rchunks_mut" | "[]::rchunks_exact" | "[]::rchunks_exact_mut" |
-        "[]::split_at" | "[]::split_at_mut" | "[]::copy_within" | "[]::swap" | "[]::swap_with_slice" |
+        "[]::split_at" | "[]::split_at_mut" | "[]::copy_within" | "[]::swap" | "[]::swap_with_slice" | "[]::clone_from_slice" |
         "Vec::split_off" | "Vec::insert" | "Vec::remove" | "String::insert" |
         "String::remove" | "String::truncate" | "String::split_off" | "String::replace_range" |
-        "String::drain" => true,
+        "String::drain" | "String::extend_from_within" => true,
         _ => matches!(name.rsplit("::").next(), Some("index" | "index_mut" | "ends" | "cut"))
             || name.starts_with("<RefCell<")
                 && (name.ends_with(" as Clone>::clone") || name.ends_with(" as Clone>::clone_from"))
+            || name.split_once("::").is_some_and(|(of, name)| (name.starts_with("strict_") || matches!(name, "wrapping_div_euclid" | "wrapping_rem_euclid")) && of.starts_with(['i', 'u']))
             || name.starts_with("<Duration as Div<")
             || name.starts_with("<Duration as DivAssign<")
             || (name.starts_with("<Instant as ") || name.starts_with("<SystemTime as "))

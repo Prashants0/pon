@@ -48,9 +48,6 @@ fn lacking_help(path: &str) -> Option<&'static str> {
         p if p == "std::collections::LinkedList" || p.starts_with("std::collections::linked_list") => {
             "use `std::collections::VecDeque` or `Vec` instead"
         }
-        "std::char::from_u32" => "call `char::from_u32(..)` instead",
-        "std::char::from_digit" => "call `char::from_digit(..)` instead",
-        "std::slice::from_ref" => "borrowing a single value as a slice is not supported and has no direct replacement",
         "std::fmt::LowerHex" | "std::fmt::UpperHex" | "std::fmt::LowerExp" | "std::fmt::UpperExp" | "std::fmt::Octal" | "std::fmt::Binary" | "std::fmt::Pointer" => {
             "use a concrete type instead (Pon formats numbers and pointers with `{:x}`/`{:e}`/`{:p}` directly)"
         }
@@ -80,10 +77,6 @@ pub fn method_help(owner: &str, name: &str) -> Option<&'static str> {
             }
         }
         "try_reserve" | "try_reserve_exact" => "fallible reservation is not supported (`.reserve(..)` panics instead of returning `Result`)",
-        "as_mut_slice" if owner.starts_with('[') || owner.starts_with("Vec<") => "use `&mut x[..]` instead",
-        "as_mut_slice" if owner.starts_with("Option<") => "use `match` on the `Option` instead",
-        "as_slice" if owner.starts_with("Option<") => "use `match` on the `Option` instead",
-        "as_slice" if owner.starts_with('[') => "use `&x[..]` instead",
         "as_ptr" | "as_mut_ptr" | "as_ptr_range" | "as_mut_ptr_range" | "into_raw" | "from_raw" => {
             "raw pointers are not supported; use references or indices instead"
         }

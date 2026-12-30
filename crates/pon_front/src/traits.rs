@@ -694,6 +694,9 @@ impl<'s> Types<'s> {
                 return match self.ask(&Trait { of: is.of, args: vec![a.elem, b.elem] }, depth + 1) { Answer::Yes(_) => Answer::Yes(Reason::Built), a => a };
             }
         }
+        // Lists of numbers, some of which may be open.
+        if several && let (Some(a), Some(b)) = (self.get(this), self.get(self.find(is.args[1]))) && a.kind == b.kind && matches!(a.kind, Kind::Vec | Kind::Array | Kind::Slice) && !self.same(this, is.args[1])
+            && ![this, is.args[1]].iter().any(|t| self.any(&self.vars, *t, &|t| self.is_unknown(t))) && self.fits_type(this, is.args[1]) { self.unify(this, is.args[1]); }
         if several && self.is_unknown(self.find(is.args[1])) { return Answer::Wait }
         if let Some(k) = known && (is.args.len() == 1 || self.same(this, is.args[1])) {
             if self.is_open(this) { return Answer::Wait }

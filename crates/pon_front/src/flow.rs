@@ -64,6 +64,7 @@ struct Place {
     /// from the root, none of them through a reference.
     within: Option<(Tv, u32)>,
 }
+const MORE: &str = "a closure before this keeps a whole variable here, of which Rust may keep only what the closure uses";
 impl Place {
     fn new(root: u32, steps: Vec<u32>) -> Place {
         Place { root, steps, called: None, exclusive: false, frozen: false, shared: false, via: vec![], whole: NO, val: NO, ty: ERR, within: None }
@@ -1812,6 +1813,7 @@ impl Flow<'_, '_, '_> {
         // The last one before the use, or in a loop the last of all.
         let moves = || self.moves.iter().rev().filter(|m| m.0 == decl);
         self.diags.push(match moves().find(|m| m.1.1 <= at.0).or(moves().next()) {
+            Some(&(_, m, _)) if self.c.coarse.contains(&m) => diag("unsupported", at.0, at.1, format!("{MORE}; leave `{name}` out of it, or put the part that it uses into a variable before it")),
             Some(&(_, m, _)) if self.tt.is_ref(self.tt.vars.settle(d.ty)) => {
                 let msg = format!("`{name}` was moved before this, because a `&mut` cannot be copied; pass on `&mut *{name}` there");
                 diag_fix("use-after-move", at.0, at.1, msg, Some(insert(m.0, "&mut *", "borrow what it refers to again")))

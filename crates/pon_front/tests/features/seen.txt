@@ -83,7 +83,7 @@ ok | type X = Box<std::path::Path>; pub fn f(x: X) -> std::path::PathBuf { x.int
 ok | trait Q { fn into_vec(self) -> u8; } impl Q for Box<[u8]> { fn into_vec(self) -> u8 { 7 } } pub fn f(x: Box<[u8]>) -> Vec<u8> { x.into_vec() }
 ok | trait Q { fn into_vec(self) -> u8; } impl Q for Box<[u8]> { fn into_vec(self) -> u8 { 7 } } pub fn f(x: Box<[u8]>) -> u8 { <Box<[u8]>>::into_vec(x) }
 unsupported | type X = String; trait Q { fn as_mut(&mut self) -> u8 { 42 } } impl Q for String {} fn main() { let mut x = X::new(); let _ = X::as_mut(&mut x); }
-unsupported | type X = String; trait Q { fn as_mut(&mut self) -> u8 { 42 } } impl Q for String {} fn main() { let mut x = X::new(); let f = X::as_mut; f(&mut x); }
+unknown-constant | type X = String; trait Q { fn as_mut(&mut self) -> u8 { 42 } } impl Q for String {} fn main() { let mut x = X::new(); let f = X::as_mut; f(&mut x); }
 type-mismatch | fn main() { let mut x = Some(1u8); let _: std::iter::Once<&mut u8> = (&mut x).into_iter(); }
 type-mismatch | fn main() { let x = Some(1u8); let _: std::iter::Once<&u8> = x.iter(); }
 type-mismatch | fn main() { let x: Result<u8, u8> = Ok(1); let _: std::iter::Once<u8> = x.into_iter(); }
@@ -148,7 +148,7 @@ ok | use std::collections::*; fn main() { let e; let mut m: HashSet<u8> = HashSe
 borrowed-too-short | use std::collections::*; fn main() { let e; let mut m: BinaryHeap<u8> = BinaryHeap::new(); e = m.drain(); }
 ok | use std::collections::*; fn main() { let e; let m: BinaryHeap<u8> = BinaryHeap::new(); e = m.iter(); }
 ok | use std::collections::*; fn main() { let s; let mut h = BinaryHeap::new(); s = String::from("a"); h.push(&s[..]); let i = h.into_iter(); }
-ok | use std::net::*; fn main() { let a: Vec<SocketAddr> = "127.0.0.1:80".to_socket_addrs().unwrap().collect(); println!("{a:?}"); }
+ok | use std::net::*; pub fn f() { let a: Vec<SocketAddr> = "127.0.0.1:80".to_socket_addrs().unwrap().collect(); println!("{a:?}"); }
 borrow-conflict | use std::net::*; fn main() { let l = TcpListener::bind("127.0.0.1:0").unwrap(); let i = l.incoming(); drop(l); i.count(); }
 ok | use std::net::*; fn f() { let i; let l = TcpListener::bind("127.0.0.1:0").unwrap(); i = l.incoming(); } fn main() {}
 ok | use std::net::*; trait Q { fn port(&self) -> u8 { 1 } } impl Q for SocketAddr {} pub fn f(a: SocketAddr) -> u16 { a.port() }

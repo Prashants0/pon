@@ -162,6 +162,8 @@ pub struct Checked {
     pub says: Vec<(u32, u32, u32)>,
     /// Some reference is kept, so `flow` has to find out how long each one lasts.
     pub keeps: bool,
+    /// Where closures keep more of a variable than in Rust.
+    pub coarse: Vec<(u32, u32)>,
     /// Some pattern takes an array apart.
     pub splits: bool,
     /// Values of type `&mut dyn ..` that stay what they are, as nothing said which type is wanted.
@@ -282,7 +284,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             sigs: tt.sigs, p, tt, ret, is_const: false,
             c: Checked {
                 tys: List::filled(ERR, n), parsed: n as u32, vars: Vars::default(), decls: List::with_room(16), pats, callees: Distinct::default(),
-                heads: Vec::new(), passes_mut: false, turned: NONE, needs_flow: false, changed: Vec::new(), keeps: false, splits: false, named: Vec::new(), calls: Vec::new(), inner: Vec::new(), asserts: Vec::new(), says: Vec::new(), stay: Vec::new(),
+                heads: Vec::new(), passes_mut: false, turned: NONE, needs_flow: false, changed: Vec::new(), keeps: false, coarse: Vec::new(), splits: false, named: Vec::new(), calls: Vec::new(), inner: Vec::new(), asserts: Vec::new(), says: Vec::new(), stay: Vec::new(),
             },
             outer,
             scope: List::with_room(16),
@@ -707,7 +709,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 self.report("unknown-type", at, "cannot tell for which types this is called; write them, as in `f::<i32>()`".into(), None);
                 break;
             }
-            if self.plan.is_none() { self.check_discriminant(i) }
+            if self.plan.is_none() { self.check_called(i) }
         }
         if self.p.diags.is_empty() && self.tt.mut_str_maybe { self.check_mut_str() }
         if self.p.diags.is_empty() { self.cover() }
@@ -771,7 +773,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     #[inline(never)]
     fn check_mut_str(&mut self) {
         let mut_str = |c: &Self, t: Tv| {
-            if is_var(t) && ((t - VAR) as usize) >= c.tt.vars.0.len() { return false }
+            // The types of all functions stand here, also with variables of others in them.
+            if !is_var(t) { return t == STR }
+            if ((t - VAR) as usize) >= c.tt.vars.0.len() { return false }
             c.res(t) == STR
         };
         if !self.tt.defs.iter().any(|d| d.kind == Kind::RefMut && mut_str(self, d.elem)) { return }
@@ -1509,7 +1513,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             return self.report("unknown-function", at, format!("`{owner}` has no function `{shown}` itself, only what it leads to; {to}"), None);
         }
         if self.in_rust(t, &shown) {
-            let m = if owner.starts_with("Option<") && matches!(&*shown, "None" | "Some")
+            let m = if matches!(&*shown, "new" | "with_capacity" | "from") && self.tt.kind(t) == Some(Kind::Vec) {
+                format!("`{shown}` through another name of a type with a lifetime in it is not supported; use `Vec::{shown}` and give the type on a `let` binding")
+            } else if owner.starts_with("Option<") && matches!(&*shown, "None" | "Some")
                 || owner.starts_with("Result<") && matches!(&*shown, "Ok" | "Err")
             {
                 let call = if shown == "None" { "" } else { "(..)" };
@@ -3099,10 +3105,17 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     /// `Vec::new()`, `String::from(..)`, `std::process::exit(..)` and, for the
     /// library, operations on memory. None if it is none of these.
     fn special_call(&mut self, id: u32, n: Node, [qs, qe, s, e, _]: [u32; NAME]) -> Option<Tv> {
+        // Another name for `Vec` or `String`.
+        let other = self.other_name([qs, qe, s, e, 0]);
         // In `Vec::<i32>::new()` the type is written.
         let written = if qe == IN_TYPES { Some(&self.p.types[qs as usize].0) } else { None };
         let (q, name) = self.real([qs, qe, s, e, 0]);
-        let (q, name) = (match written { None => &*q, Some(crate::Type::Vec(_)) => b"Vec", Some(crate::Type::String) => b"String", _ => return None }, &*name);
+        let (mut q, name) = (match written { None => &*q, Some(crate::Type::Vec(_)) => b"Vec", Some(crate::Type::String) => b"String", _ if other.is_some() => b"", _ => return None }, &*name);
+        if let Some(t) = other {
+            // Lifetimes that it says must be kept.
+            if self.tt.holds(&self.tt.vars, t) { return None }
+            q = if t == STRING { b"String" } else { b"Vec" };
+        }
         let first = if n.c > 0 { self.p.extra[n.b as usize] } else { NONE };
         if self.tt.frame.std && q == b"lib" {
             let (sym, f) = library::named(name)?;
@@ -3150,6 +3163,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             // The library has more of them.
             (b"Vec" | b"String", b"clone_from") => return None,
             (b"Vec" | b"String", _) if crate::instance::std_item(&format!("{}::{}", String::from_utf8_lossy(q), String::from_utf8_lossy(name))).is_some() => return None,
+            (b"Vec" | b"String", _) if self.traits_with(name, false, s).iter().any(|t| !crate::is_std(t.0)) => return None,
             (b"Vec" | b"String", _) => {
                 let known = crate::rust_names::method(&String::from_utf8_lossy(q), &String::from_utf8_lossy(name));
                 let near = if known { None } else { suggest(name, [&b"new"[..], b"with_capacity", b"from"].into_iter()) };
@@ -3210,6 +3224,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             }
         };
         if qe == IN_TYPES && q == b"Vec" && let Some(t) = self.qualified([qs, qe, s, e, 0]) && !self.unify(result, t) { self.mismatch(id, result, t, false) }
+        if let Some(t) = other && q == b"Vec" && !self.unify(result, t) { self.mismatch(id, result, t, false) }
         if qe == IN_TYPES && self.says(qs) { self.say(id, vec![(says::WHOLE, qs)]) }
         let node = &mut self.p.nodes[id as usize];
         (node.kind, node.op, node.a) = (kind, op, first);
