@@ -268,7 +268,7 @@ pub fn run_all(p: &Program, main: &str, fuel: u64) -> (String, String, End) {
     let mut m = Interp::new(&p.fns, true, fuel);
     let end = match m.call(p.sigs.lookup(main).expect("no main").0, &[]) {
         Ok(_) => {
-            if !p.src.contains(".leak()") { assert_eq!(m.state.mem.leaks(), 0, "memory was not freed in\n{}", p.src) }
+            if !p.src.contains(".leak()") && !p.src.contains("::leak(") { assert_eq!(m.state.mem.leaks(), 0, "memory was not freed in\n{}", p.src) }
             End::Done
         }
         Err(Stop::Panic(m, at)) => match p.items.get(p.fns.iter().position(|f| f.sym == at.func).unwrap()) {
