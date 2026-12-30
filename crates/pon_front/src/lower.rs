@@ -2133,6 +2133,18 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 _ => {}
             }
         }
+        // These library functions have the unit ABI but no normal return.
+        // Do not try to store a unit result into a value-producing arm.
+        if ret == UNIT && let Some(sym) = callee {
+            let of = match self.sigs.made_from(sym).as_deref() {
+                Some(Made::Copy { of, .. }) => *of,
+                _ => sym,
+            };
+            if is_std(of) && matches!(self.sigs.name(of), "panic_any" | "resume_unwind") {
+                self.end(Term::Unreachable);
+                return NO_VALUE;
+            }
+        }
         if is_single(ret) { return self.finish(if ty == Ty::Unit { NO_VALUE } else { v }, to) }
         if to == To::Nowhere {
             if self.tt.owns(&self.c.vars, ret) {

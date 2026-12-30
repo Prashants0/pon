@@ -3033,7 +3033,8 @@ impl Types<'_> {
                     "Arc" | "Rc" | "ArcWeak" | "Weak" if need >= UNWIND => { pending.push((s.args[0], REF_UNWIND)); continue }
                     "Cell" | "RefCell" | "UnsafeCell" | "OnceCell" | "LazyCell" if need == UNWIND => { pending.extend(s.args.iter().map(|t| (*t, need))); continue }
                     "OnceLock" | "LazyLock" if need >= UNWIND => { pending.extend(s.args.iter().map(|t| (*t, need))); pending.push((s.args[0], REF_UNWIND)); continue }
-                    "JoinHandle" | "ScopedJoinHandle" | "Scope" | "Sender" | "Receiver" | "SyncSender" if need >= UNWIND => return No,
+                    "Sender" | "Receiver" | "SyncSender" if need >= UNWIND => continue,
+                    "JoinHandle" | "ScopedJoinHandle" | "Scope" if need >= UNWIND => return No,
                     "Empty" | "AtomicPtr" | "JoinHandle" | "Scope" | "ScopedJoinHandle" | "Thread" | "LocalKey" => continue,
                     // More than one thread gets to what is in these.
                     "Arc" | "ArcWeak" => { pending.extend([(s.args[0], SEND), (s.args[0], SYNC)]); continue }

@@ -564,7 +564,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         // Only the generated thread_local! proxy can construct a key or
         // select its specialized RefCell methods.
         if self.sigs.name(sym).starts_with("LocalKey::__")
-            && self.tt.frame.of.is_some_and(|of| self.sigs.name(of).starts_with("Pon__pon_tls_proxy"))
+            && self.tt.frame.of.is_some_and(|of| self.sigs.name(of).contains("Pon__pon_tls_proxy"))
         { return Seen::All }
         let Some(i) = text.find("fn ") else { return Seen::All };
         if text[..i].contains("pub(") { Seen::ByTrait } else if text[..i].contains("pub ") { Seen::All } else { Seen::No }
@@ -778,6 +778,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: c.sym, env: c.env.clone(), stars: 0, borrow: None });
         if crate::lower::guarded_std_int(self.sigs, c.sym).is_some() { self.heavy = true; }
         self.say(id, c.says.clone());
+        if is_std(c.sym) && matches!(self.sigs.name(c.sym), "panic_any" | "resume_unwind") {
+            return NEVER
+        }
         ret
     }
     /// Like invalid_atomic_ordering, check a written variant. A variable,
@@ -1075,7 +1078,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         // key exists. Only instantiate LocalKey::get/take at the actual call.
         if matches!(short, b"get" | b"take")
             && let Some(proxy) = self.tt.as_struct(self.behind(t))
-            && let Some(key_id) = self.sigs.name(proxy.sym).rsplit("::").next()?.strip_prefix("Pon__pon_tls_proxy")
+            && let Some(key_id) = self.sigs.name(proxy.sym).split_once("Pon__pon_tls_proxy").map(|p| p.1)
         {
             let helper = format!("__pon_tls_key{key_id}");
             let key = self.probe(t, helper.as_bytes(), at)?;

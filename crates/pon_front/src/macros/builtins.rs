@@ -329,7 +329,7 @@ fn local_keys(args: &[Tree], site: &Tree, file: &str) -> Res<Vec<Tree>> {
             {cfg}{vis}static {name}: {proxy} = {proxy};
             {cfg}fn __pon_tls_init{id}() -> {ty} {{ return {init} }}
             {cfg}impl {proxy} {{
-                fn __pon_tls_key{id}(&self) -> std::thread::LocalKey<{ty}> {{ std::thread::LocalKey::__pon_local_key({id}usize, __pon_tls_init{id}) }}
+                pub fn __pon_tls_key{id}(&self) -> std::thread::LocalKey<{ty}> {{ std::thread::LocalKey::__pon_local_key({id}usize, __pon_tls_init{id}) }}
                 pub fn with<F: FnOnce(&{ty}) -> R, R>(&self, f: F) -> R {{ self.__pon_tls_key{id}().with(f) }}
                 pub fn try_with<F: FnOnce(&{ty}) -> R, R>(&self, f: F) -> Result<R, std::thread::AccessError> {{ self.__pon_tls_key{id}().try_with(f) }}").unwrap();
         if let Some((base, rest)) = ty.split_once('<') && let Some(value) = rest.trim().strip_suffix('>') {

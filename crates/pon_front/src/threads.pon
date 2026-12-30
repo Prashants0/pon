@@ -1056,7 +1056,7 @@ impl Builder {
         }
     }
 }
-pub fn scope<'env, F, T>(f: F) -> T where F: FnOnce(&Scope<'_, 'env>) -> T {
+pub fn scope<'env, F, T>(f: F) -> T where F: for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> T {
     let scope = Scope { state: Arc::new(ScopeState { active: AtomicU32::new(0), failed: AtomicBool::new(false) }), marker: PhantomData };
     let result = attempt(|| f(&scope));
     let at = address(&scope.state.active);

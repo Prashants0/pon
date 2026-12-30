@@ -24,6 +24,8 @@ pub(super) struct Within {
     slots: Vec<u32>, bound: Vec<u32>,
     /// The first of these lasts at least as long as the second, because a parameter is a reference to it.
     implied: Vec<(u32, u32)>,
+    /// In thread::scope the lifetime of the callback is bounded by 'env.
+    scope_limit: Option<(u32, u32)>,
     /// What flows between the regions from outside: see `Inner::flows`.
     flows: Vec<(u32, u32, (u32, u32))>,
     /// The nodes in it that name a variable, and the variables that it has to do with, in order.
@@ -41,7 +43,7 @@ impl Within {
         let mut decls: Vec<u32> = named.filter(|d| !(i.decls.0..i.decls.1).contains(d)).chain(i.keeps.iter().map(|k| k.decl)).chain(i.decls.0..i.decls.1).collect();
         decls.sort_unstable();
         decls.dedup();
-        Within { number, record, nodes: nodes.to_vec(), decls, room: std::mem::take(room), env: NONE, own: (NONE, 0), slots: vec![], bound: vec![], implied: vec![], flows: vec![], stuck: None } }
+        Within { number, record, nodes: nodes.to_vec(), decls, room: std::mem::take(room), env: NONE, own: (NONE, 0), slots: vec![], bound: vec![], implied: vec![], scope_limit: None, flows: vec![], stuck: None } }
 }
 
 /// Find out what each closure of a function keeps, or take that from the plan. Then check their bodies.
@@ -409,7 +411,16 @@ impl Flow<'_, '_, '_> {
         }
         let implied: Vec<(u32, u32)> = self.implied(params).into_iter().map(|(a, b)| (slots[kept + a], slots[kept + b])).collect();
         for &(a, b) in &implied { self.l.flow(a, b, (0, 0)) }
-        if let Some(w) = &mut self.within { w.implied = implied }
+        if let Some(w) = &mut self.within {
+            w.implied = implied;
+            if let [arg] = types.as_slice() && let Some(d) = self.tt.get(self.tt.vars.settle(*arg))
+                && d.kind == T::Ref && let Some(s) = self.tt.as_struct(self.tt.vars.settle(d.elem))
+                && crate::is_std(s.sym) && self.tt.sigs.name(s.sym) == "Scope"
+                && taken == 3 && slots[kept] == slots[kept + 1] && w.bound.contains(&slots[kept])
+            {
+                w.scope_limit = Some((slots[kept], slots[kept + 2]));
+            }
+        }
         self.l.allow();
         // Its variables.
         let (held, decls) = self.within.as_mut().map(|w| (std::mem::take(&mut w.room.1), w.decls.clone())).unwrap_or_default();
@@ -502,7 +513,11 @@ impl Flow<'_, '_, '_> {
                 else if w.bound.contains(&from) { ("wrong-lifetime", format!("this is borrowed from {}, which lasts only for one call of the closure, and must not leave it", self.param_name(self.l.param_with(from)))) }
                 else {
                     // For a lifetime that can be any, only `'static` is enough.
-                    let to = if w.bound.contains(&to) || to == w.env { ALWAYS } else { to };
+                    // The caller of scope may only pick 'scope within 'env.
+                    // The capture must live through that environment, while
+                    // loans inside the callback still span its entire body.
+                    let to = if let Some((scope, env)) = w.scope_limit && to == scope { env }
+                        else if w.bound.contains(&to) || to == w.env { ALWAYS } else { to };
                     if let (Some(a), Some(b)) = (number(from), number(to)) { w.flows.push((a, b, at)); continue }
                     ("unsupported", "the lifetimes in this closure are too involved".into())
                 };

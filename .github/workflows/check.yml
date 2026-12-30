@@ -46,6 +46,55 @@ jobs:
             timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
             diff -u /tmp/expected /tmp/actual || failed=1
           done
+          echo ==== chanun
+          cat >/tmp/t.rs <<'RS'
+          use std::panic::catch_unwind;
+          use std::sync::mpsc::channel;
+          fn main() {
+              let (tx,rx)=channel();
+              let n=catch_unwind(|| {tx.send(17).unwrap();rx.recv().unwrap()});
+              println!("{:?}",n);
+          }
+          RS
+          if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi
+          for mode in "" --release; do
+            timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
+            diff -u /tmp/expected /tmp/actual || failed=1
+          done
+          echo ==== tlsmod
+          cat >/tmp/t.rs <<'RS'
+          mod m {
+              use std::cell::Cell;
+              thread_local! { pub static SLOT: Cell<i32> = const { Cell::new(42) }; }
+          }
+          fn main(){println!("{}",m::SLOT.get());}
+          RS
+          if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi
+          for mode in "" --release; do
+            timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
+            diff -u /tmp/expected /tmp/actual || failed=1
+          done
+          echo ==== never
+          cat >/tmp/t.rs <<'RS'
+          use std::panic::{panic_any,resume_unwind,catch_unwind};
+          fn get(flag:bool)->usize {if flag { panic_any(42) } else { 4 }}
+          fn main(){let e=catch_unwind(|| get(true)).unwrap_err(); let x=catch_unwind(|| ->usize { let r=catch_unwind(||get(true)); match r {Ok(x)=>x,Err(e)=>resume_unwind(e)} }); println!("{:?} {:?}",e.downcast_ref::<i32>(),x.unwrap_err().downcast_ref::<i32>());}
+          RS
+          if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi
+          for mode in "" --release; do
+            timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
+            diff -u /tmp/expected /tmp/actual || failed=1
+          done
+          echo ==== scnested
+          cat >/tmp/t.rs <<'RS'
+          use std::thread;
+          fn main(){let mut a=0;thread::scope(|s|{s.spawn(||{s.spawn(||{a+=1;});});});println!("{}",a);}
+          RS
+          if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi
+          for mode in "" --release; do
+            timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
+            diff -u /tmp/expected /tmp/actual || failed=1
+          done
           echo ==== xzgood
           cat >/tmp/t.rs <<'RS'
           use std::thread;
@@ -450,6 +499,10 @@ jobs:
           test('sync','use std::sync::{Arc, Condvar, Mutex, Barrier, Once, OnceLock, LazyLock, RwLock};\nuse std::thread;\nuse std::time::Duration;\nfn main() {\n    let pair = Arc::new((Mutex::new(false), Condvar::new()));\n    let child = pair.clone();\n    let b = Arc::new(Barrier::new(2));\n    let c = b.clone();\n    let h = thread::Builder::new().name("worker".to_string()).stack_size(262144).spawn(move || {\n        assert_eq!(thread::current().name(), Some("worker"));\n        let (lock, cv) = &*child;\n        *lock.lock().unwrap() = true;\n        cv.notify_one();\n        c.wait().is_leader()\n    }).unwrap();\n    let (lock, cv) = &*pair;\n    let g = cv.wait_while(lock.lock().unwrap(), |v| !*v).unwrap();\n    let (g, timed) = cv.wait_timeout(g, Duration::from_millis(1)).unwrap();\n    assert!(timed.timed_out());\n    drop(g);\n    assert_ne!(b.wait().is_leader(), h.join().unwrap());\n    let l = RwLock::new(4);\n    println!("{:?}", l);\n    let r = l.read().unwrap();\n    println!("{} {:?}", *r, l.try_write());\n    drop(r);\n    *l.write().unwrap() += 1;\n    let o = Once::new();\n    o.call_once(|| println!("once"));\n    o.call_once(|| panic!("again"));\n    let cell = OnceLock::new();\n    println!("{:?}", cell.get_or_init(|| 16));\n    let lazy = LazyLock::new(|| 31);\n    println!("{:?} {} {}", lazy, *lazy, *l.read().unwrap());\n    thread::park_timeout(Duration::from_millis(1));\n    assert!(thread::available_parallelism().unwrap().get() > 0);\n}\n')
           test('xz04','// xz04 (middle to high, never ends): RwLock::write waits for ever while readers overlap.\n// rustc 1.100.1: 5, at once (macOS, Linux). Pon 2ea2a9dc4 and b0f9f772e: no end, debug and --release, macOS and Linux.\n// Place: threads.pon RwLock::acquire: a reader enters whenever no writer has it, also when a writer waits; `word` never gets to 0.\n//   Rust\'s lock lets new readers wait as soon as a writer waits. A service with busy readers never gets its update.\n// Repair: a bit or second word "a writer waits": readers (not try_read of a free lock) then sleep; the last reader wakes the writer.\n\nuse std::sync::{Arc, RwLock, atomic::{AtomicBool, Ordering}};\nuse std::thread;\nuse std::time::Duration;\nfn main() {\n    let l = Arc::new((RwLock::new(0u32), AtomicBool::new(false)));\n    let readers: Vec<_> = (0..6).map(|_| { let l = l.clone(); thread::spawn(move || while !l.1.load(Ordering::SeqCst) {\n        let g = l.0.read().unwrap(); thread::sleep(Duration::from_millis(1)); assert!(*g < 6);\n    }) }).collect();\n    thread::sleep(Duration::from_millis(20));\n    for _ in 0..5 { *l.0.write().unwrap() += 1; }\n    l.1.store(true, Ordering::SeqCst);\n    for r in readers { r.join().unwrap(); }\n    println!("{}", *l.0.read().unwrap());\n}\n')
           test('scope','use std::thread;\nfn main(){\n    let data = vec![1,2,3];\n    let mut out = 0;\n    thread::scope(|s| {\n        let h = s.spawn(|| data[1]);\n        s.spawn(|| {out = 9;});\n        println!("{}", h.join().unwrap());\n    });\n    println!("{}", out);\n}\n')
+          test('chanun','use std::panic::catch_unwind;\nuse std::sync::mpsc::channel;\nfn main() {\n    let (tx,rx)=channel();\n    let n=catch_unwind(|| {tx.send(17).unwrap();rx.recv().unwrap()});\n    println!("{:?}",n);\n}\n')
+          test('tlsmod','mod m {\n    use std::cell::Cell;\n    thread_local! { pub static SLOT: Cell<i32> = const { Cell::new(42) }; }\n}\nfn main(){println!("{}",m::SLOT.get());}\n')
+          test('never','use std::panic::{panic_any,resume_unwind,catch_unwind};\nfn get(flag:bool)->usize {if flag { panic_any(42) } else { 4 }}\nfn main(){let e=catch_unwind(|| get(true)).unwrap_err(); let x=catch_unwind(|| ->usize { let r=catch_unwind(||get(true)); match r {Ok(x)=>x,Err(e)=>resume_unwind(e)} }); println!("{:?} {:?}",e.downcast_ref::<i32>(),x.unwrap_err().downcast_ref::<i32>());}\n')
+          test('scnested','use std::thread;\nfn main(){let mut a=0;thread::scope(|s|{s.spawn(||{s.spawn(||{a+=1;});});});println!("{}",a);}\n')
           test('xzgood','use std::thread;\nfn work<\'s,\'a:\'s>(s:&\'s thread::Scope<\'s,\'_>,v:&\'a Vec<i32>){s.spawn(move ||v.len());}\nfn main(){\n    let data=vec![1,2,3];\n    let mut n=4;\n    thread::scope(|s|{\n        work(s,&data);\n        for _ in 0..2 {s.spawn(||data.len());}\n        s.spawn(||n+=1);\n    });\n    println!("{}",n);\n}\n')
           test('scfail','use std::thread;\nuse std::panic::catch_unwind;\nfn main(){\n    let fail=catch_unwind(||thread::scope(|s| {s.spawn(||panic!("child"));})).unwrap_err();\n    println!("{:?}",fail.downcast_ref::<&str>());\n    let fail=catch_unwind(||thread::scope(|s| {s.spawn(|| 22); panic!("parent");})).unwrap_err();\n    println!("{:?}",fail.downcast_ref::<&str>());\n}\n')
           test('probe','use std::sync::mpsc;\nuse std::{thread, sync::*};\nfn main(){\nprintln!("{:?} {:?} {:?}",thread::Builder::new(), Barrier::new(1).wait(),Once::new());\nlet l=Arc::new(RwLock::new(0)); let c=l.clone();let _=thread::spawn(move|| {let _x=c.write().unwrap(); panic!()}).join();println!("{:?}",l.try_write());\nlet m=Mutex::new(0);let _g=m.lock().unwrap();println!("{:?} {:?}",m,m.try_lock());\nlet (t,_)=mpsc::sync_channel::<i32>(0);println!("{:?} {:?}",t,t.try_send(2));\n}\n')
