@@ -36,6 +36,7 @@ fn known(f: &Func, b: &Block, args: &[Value], v: Value) -> Option<u64> {
         Op::Cmp { op, a, b } => Some(interp::cmp(op, f.ty(a), of(a)?, of(b)?) as u64),
         Op::Not(a) => Some(interp::mask(f.ty(v), !of(a)?)),
         Op::Cast(a) => Some(interp::cast(f.ty(a), f.ty(v), of(a)?)),
+        Op::Bits(a) => of(a),
         _ => None,
     }
 }
@@ -174,6 +175,7 @@ impl Way<'_> {
             Op::Cmp { op, a, b } => Some(interp::cmp(op, self.f.ty(a), self.known(a)?, self.known(b)?) as u64),
             Op::Not(a) => Some(interp::mask(self.f.ty(v), !self.known(a)?)),
             Op::Cast(a) => Some(interp::cast(self.f.ty(a), self.f.ty(v), self.known(a)?)),
+            Op::Bits(a) => self.known(a),
             _ => None,
         }
     }

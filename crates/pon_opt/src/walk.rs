@@ -931,6 +931,7 @@ impl Walk<'_> {
             Op::Not(a) => key(30, a.0, 0),
             Op::Neg { a, .. } => key(31, a.0, 0),
             Op::Cast(a) => key(32, a.0, 0),
+            Op::Bits(a) => key(46, a.0, 0),
             Op::Select { cond, a, b } => key(33, a.0, b.0) ^ (cond.0 as u64) << 14,
             Op::MulHi { a, b } => key(34, a.0, b.0),
             Op::Float { op, a } => key(35, a.0, op as u32),
@@ -1017,6 +1018,13 @@ impl Walk<'_> {
                 }
             }
             Op::Cast(a) => match self.cast(own, a, ty) { Ok(v) => return v, Err(op) => op },
+            Op::Bits(a) => match self.op(a) {
+                Op::Const(c) => return self.constant(ty, c, None),
+                Op::Bits(x) => return self.recast(own, x, ty),
+                // Whether the number has a sign makes no difference.
+                Op::Cast(x) if ty.is_float() && self.ty(x).is_int() && self.ty(x).size() == ty.size() => Op::Bits(x),
+                _ => Op::Bits(a),
+            },
             Op::Select { cond, a, b } => match self.select(own, cond, a, b, ty) { Ok(v) => return v, Err(op) => op },
             Op::Float { op, a } => {
                 let whole = |w: &Self, v: Value| match w.op(v) {
@@ -1067,7 +1075,7 @@ impl Walk<'_> {
             op => op,
         };
         let reusable = match op {
-            Op::Bin { .. } | Op::Cmp { .. } | Op::Not(_) | Op::Neg { .. } | Op::Cast(_) | Op::Select { .. } | Op::MulHi { .. } | Op::DivUnchecked { .. }
+            Op::Bin { .. } | Op::Cmp { .. } | Op::Not(_) | Op::Neg { .. } | Op::Cast(_) | Op::Bits(_) | Op::Select { .. } | Op::MulHi { .. } | Op::DivUnchecked { .. }
             | Op::RemUnchecked { .. } | Op::Float { .. } | Op::Fma { .. } | Op::Bit { .. } | Op::Rotate { .. } | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) => true,
             Op::CallC { f, .. } => f.is_pure(),
             _ => false,
@@ -1133,7 +1141,7 @@ impl Walk<'_> {
             match source {
                 Source::Value(v) if mem::same(&w, &p) && self.ty(v) == ty => return Ok(self.arg(v)),
                 // A bool in an enum may also be the byte that says which variant it is.
-                Source::Value(v) if !exact && mem::same(&w, &p) => match self.bool_as_byte(v, ty) { Some(v) => return Ok(v), None => break },
+                Source::Value(v) if !exact && mem::same(&w, &p) => match self.other_type(v, ty) { Some(v) => return Ok(v), None => break },
                 Source::Copy { from, .. } if w.base == p.base && w.index == p.index && w.index != Index::Other => {
                     let at = p.off.wrapping_sub(w.off);
                     if at < 0 || at + p.size as i64 > w.size as i64 { break }
@@ -1147,13 +1155,14 @@ impl Walk<'_> {
         Err((addr, off))
     }
 
-    /// The bool `v` as a byte, or the other way round if it certainly is one.
-    fn bool_as_byte(&mut self, v: Value, ty: Ty) -> Option<Value> {
+    /// The bool `v` as a byte, or the other way round if it certainly is one; a decimal as the number with its bits, or back.
+    fn other_type(&mut self, v: Value, ty: Ty) -> Option<Value> {
         match (self.ty(v), ty, self.op(v)) {
             (Ty::Bool, Ty::U8, Op::Const(c)) => Some(self.int(ty, c as i128)),
             (Ty::Bool, Ty::U8, _) => Some(self.make(None, Op::Cast(v), ty)),
             (Ty::U8, Ty::Bool, Op::Const(c)) if c < 2 => Some(self.int(ty, c as i128)),
             (Ty::U8, Ty::Bool, Op::Cast(x)) if self.ty(x) == Ty::Bool => Some(x),
+            (from, _, _) if from.is_float() != ty.is_float() && from.size() == ty.size() => Some(self.make(None, Op::Bits(v), ty)),
             _ => None,
         }
     }
@@ -1190,6 +1199,8 @@ impl Walk<'_> {
     fn store(&mut self, v: Value, addr: Value, off: i32, a: Value) {
         // Writing what is there already.
         if self.mem.is_some() && self.known_at(addr, off, self.ty(a), true) == Ok(a) { return }
+        // The same bytes from the register they are in, unless an address or a length would no longer be written as one.
+        let a = match self.op(a) { Op::Bits(x) if self.f.mixes || self.ty(a) != Ty::Usize && self.ty(x) != Ty::Usize => x, _ => a };
         let (addr, off) = self.flat(addr, off, self.ty(a).size());
         self.keep(v, Op::Store { addr, off, a });
         self.wrote(addr, off as i64, self.ty(a).size() as u64, Some(self.ty(a)), Source::Value(a));
