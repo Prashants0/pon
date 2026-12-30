@@ -10,6 +10,8 @@ const FILES: &[(&str, &str)] = &[
     ("always_fails_shortcuts", include_str!("features/always_fails_shortcuts.txt")),
     ("own_first", include_str!("features/own_first.txt")),
     ("hashers", include_str!("features/hashers.txt")),
+    ("any", include_str!("features/any.txt")),
+    ("library2", include_str!("features/library2.txt")),
     // Not in the folder: `changed.rs` makes its programs from what is there, and with these it comes to an old fault of macros,
     // which the work on macros repairs.
     ("watched", include_str!("watched.txt")),

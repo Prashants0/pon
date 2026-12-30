@@ -1243,11 +1243,15 @@ fn std_impls() -> &'static Impls {
 }
 impl Sigs {
     fn own_impls(&self, tests: bool) -> &Impls { if tests { self.known_impls.get_or_init(|| list_impls(self, false, None, true)) } else { self.known_impls_without.get_or_init(|| list_impls(self, false, None, false)) } }
-    pub(crate) fn permits_closed_copy(&self, queries: &[(SymId, Heads)], methods: &[Box<str>]) -> bool {
+    pub(crate) fn can_use_closed_copies(&self) -> bool {
         if net_cache().get().is_some() { return false }
         if !self.has_impls() { return true }
         let own = self.own_impls(true);
-        if own.foreign_receiver || own.for_some || own.ref_written != 0 { return false }
+        !own.foreign_receiver && !own.for_some && own.ref_written == 0
+    }
+    pub(crate) fn permits_closed_copy(&self, queries: &[(SymId, Heads)], methods: &[Box<str>]) -> bool {
+        if !self.has_impls() { return true }
+        let own = self.own_impls(true);
         if methods.iter().any(|name| own.methods.contains_key(name)) { return false }
         !queries.iter().any(|(of, heads)| {
             own.heads.get(of).is_some_and(|list| list.iter().any(|(_, h)| compatible(*h, *heads)))
