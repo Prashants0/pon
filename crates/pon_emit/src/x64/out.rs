@@ -225,24 +225,6 @@ impl X64Out {
                 inner[x.lp as usize] = false;
             }
         }
-        // What a loop over groups of elements leaves for the plain one takes a few turns only.
-        let mut groups = vec![false; cfg.loops.len()];
-        for &b in &cfg.order {
-            let (x, s) = (&cfg.blocks[b as usize], is.spans[b as usize]);
-            if x.lp != NONE && is.code[s.start as usize..s.end as usize].iter().any(|m| m.k == K::Packet) {
-                groups[x.lp as usize] = true;
-            }
-        }
-        for &b in &cfg.order {
-            let x = &cfg.blocks[b as usize];
-            let grouped = |q: u32| { let l = cfg.blocks[q as usize].lp; l != NONE && l != x.lp && groups[l as usize] };
-            if x.lp != NONE && !groups[x.lp as usize] && cfg.loops[x.lp as usize].header == b
-                && cfg.preds(b).iter().any(|&q| grouped(q) || cfg.blocks[q as usize].lp != x.lp && cfg.preds(q).iter().any(|&q| grouped(q)))
-                && std::env::var_os("PON_T").is_some()
-            {
-                inner[x.lp as usize] = false;
-            }
-        }
         for (n, &b) in cfg.order.iter().enumerate() {
             let x = &cfg.blocks[b as usize];
             if x.cold && !flushed {
@@ -272,7 +254,7 @@ impl X64Out {
                 .filter(|&c| flushed || !cfg.blocks[c as usize].cold)
                 .unwrap_or(NONE);
             if x.lp != NONE && !x.cold && std::mem::take(&mut inner[x.lp as usize]) {
-                let n = std::env::var("PON_A").ok().and_then(|v| v.parse().ok()).unwrap_or(32); if n > 0 { align(&mut self.code, n); }
+                align(&mut self.code, 32);
             }
             self.labels[b as usize] = self.here();
             if let Some((p, k)) = sunk {

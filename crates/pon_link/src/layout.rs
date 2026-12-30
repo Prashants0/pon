@@ -582,7 +582,7 @@ impl<'a> Layout<'a> {
 fn place(f: &CompiledFn) -> usize {
     match &f.code {
         Code::Arm64(words) => words.len() * 4,
-        Code::X64(bytes) => bytes.len().next_multiple_of({ static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new(); *N.get_or_init(|| std::env::var("PON_F").ok().and_then(|v| v.parse().ok()).unwrap_or(32)) }),
+        Code::X64(bytes) => bytes.len().next_multiple_of(32),
     }
 }
 
