@@ -51,7 +51,7 @@ ok | const K: i32 = 1; mod m { pub const J: i32 = 2; } fn main() { { use m::J as
 ok | mod m { pub fn f() -> i32 { 1 } } mod n { pub fn f() -> i32 { 2 } } fn main() { { use n::f; println!("{}", f()); } use m::f; println!("{}", f()); }
 ok | mod m { pub fn f() -> i32 { 1 } } mod n { pub fn f() -> i32 { 2 } } fn main() { use n::f; use m::*; println!("{}", f()); }
 ok | mod m { pub fn f() -> i32 { 1 } } mod n { pub fn f() -> i32 { 2 } } fn main() { use m::*; use n::f; println!("{}", f()); }
-unknown-function | mod m { pub fn f() -> i32 { 1 } } mod n { pub fn f() -> i32 { 2 } } fn main() { use n::*; use m::*; println!("{}", f()); }
+ambiguous | mod m { pub fn f() -> i32 { 1 } } mod n { pub fn f() -> i32 { 2 } } fn main() { use n::*; use m::*; println!("{}", f()); }
 ok | mod m { pub fn f() -> i32 { 1 } } mod n { pub fn f() -> i32 { 2 } } fn main() { use n::*; use m::*; println!("x"); }
 reserved-name | mod m { pub const X: i32 = 2; } fn main() { use m::X as x; let x = 3; }
 ok | mod m { pub const X: i32 = 2; } fn main() { use m::X as x; match 2 { x => println!("a"), _ => println!("b") } match 3 { x => println!("a"), _ => println!("b") } }
@@ -78,9 +78,9 @@ ok | mod m { pub fn f() -> i32 { 1 } } struct S { f: i32 } impl S { fn t(&self, 
 ok | fn main() { const fn f() -> i32 { 4 } println!("{}", f()); println!("b"); }
 ok | fn main() { const N: i32 = { 3 }; println!("{}", N); }
 ok | mod m { pub struct S(pub i32); } use m::S as s; fn main() { println!("{}", s(4).0); }
-unknown-variable | mod m { pub const X: i32 = 1; } mod n { pub const X: i32 = 2; } fn main() { use n::*; use m::*; println!("{X}"); }
+ambiguous | mod m { pub const X: i32 = 1; } mod n { pub const X: i32 = 2; } fn main() { use n::*; use m::*; println!("{X}"); }
 ok | mod m { pub const X: i32 = 1; } mod n { pub use crate::m::X; } fn main() { use n::*; use m::*; println!("{X}"); }
-unknown-variable | mod m { pub struct X; } mod n { pub struct X; } fn main() { use n::*; use m::*; let a = X; }
+ambiguous | mod m { pub struct X; } mod n { pub struct X; } fn main() { use n::*; use m::*; let a = X; }
 ambiguous | mod m { pub struct X; } mod n { pub struct X; } fn main() { use n::*; use m::*; let a: X; }
 rust unsupported | mod m { pub struct X(pub i32); } mod n { pub struct X(pub u8); } fn main() { use n::X; use m::*; let a: X = X(3); println!("{}", a.0 as i32 + std::mem::size_of_val(&a.0) as i32); }
 ok | mod m { pub struct X(pub i32); } mod n { pub struct X(pub u8); } fn main() { use m::*; use n::X; let a: X = X(3u8); println!("{}", a.0); }

@@ -90,7 +90,7 @@ impl Lower<'_, '_, '_> {
             let at = self.new_place(elem, false);
             self.expr_into(n.a, at, elem);
             self.own(at, elem);
-            Item::Big(Gift { at, t: elem, forget: false, flight: false })
+            Item::Big(Gift { at, t: elem, forget: false, flight: false, moved_id: NONE })
         };
         let count = self.expr(n.b, To::Value);
         let size = self.constant(Ty::Usize, e.size);
@@ -125,11 +125,13 @@ impl Lower<'_, '_, '_> {
             l.end(Term::Branch { cond, then: more, els: last });
             l.place_label(more);
             if full {
-                // The old value goes away when the new one is there.
-                let new = l.new_place(elem, false);
-                l.clone_value(at, new, elem);
-                l.drop_value(to, elem);
-                l.copy(new, to, elem);
+                if l.tt.custom(&l.c.vars, elem, Known::Clone) { l.ask_trait(Known::Clone, "clone_from", elem, &[to, at], None); } else {
+                    // The old value goes away when the new one is there.
+                    let new = l.new_place(elem, false);
+                    l.clone_value(at, new, elem);
+                    l.drop_value(to, elem);
+                    l.copy(new, to, elem);
+                }
             } else { l.clone_value(at, to, elem) }
             l.jump(done);
             l.place_label(last);
@@ -190,7 +192,7 @@ impl Lower<'_, '_, '_> {
         let p = if jumps { self.new_place(STRING, false) } else { self.target(to, STRING) };
         let p = self.stable(p, CF);
         self.expr_into(left, p, STRING);
-        if jumps { self.own_part(p, STRING) }
+        if jumps { if id == self.tail { self.own(p, STRING) } else { self.own_part(p, STRING) } }
         while self.spine.len() > base {
             let Some(m) = self.spine.pop() else { break };
             self.append_expr(p, self.p.nodes[m as usize].b);
@@ -320,7 +322,7 @@ impl Lower<'_, '_, '_> {
         let from = if n.b == NONE { Held::Num(0) } else { self.number(n.b, if n.c == NONE { 0 } else { self.flags(n.c) }) };
         let len = self.held(v.len);
         let to = if n.c == NONE { len } else { self.number(n.c, 0) };
-        let (closed, pos) = (n.op == range::CLOSED, self.pos(self.p.bracket(n)));
+        let (closed, pos) = (n.op == range::CLOSED, self.pos(self.p.name_place(self.p.bracket(n), n.end)));
         let flag = |l: &mut Self, b: bool| { let v = l.constant(Ty::Bool, b as u64); l.keep_as(v, Ty::Bool) };
         if self.is_text(t) {
             let [at, count] = self.both(v);
@@ -382,8 +384,9 @@ impl Lower<'_, '_, '_> {
         let args: [u32; 2] = std::array::from_fn(|i| if (i as u32) < n.c { self.p.extra[n.b as usize + i] } else { NONE });
         let flags = args.map(|a| if a == NONE { 0 } else { self.flags(a) });
         // A panic is reported where the name of the method stands.
-        let at = self.p.extra[n.b as usize - NAME + 2];
+        let at = self.name_site(n);
         match n.op {
+            method::AS_STR | method::AS_SLICE if to == To::Nowhere => { self.view(n.a); NO_VALUE }
             _ if self.tt.is_compound(t) && n.op != method::CLONE => return self.holder_method(id, n, to),
             _ if Self::gives_holder(n.op) => return self.search(id, n, to),
             method::CHECKED_ADD..=method::MAX => return self.int_method(id, n, to),
@@ -494,7 +497,7 @@ impl Lower<'_, '_, '_> {
                     let at = self.new_place(elem, false);
                     self.expr_into(args[1], at, elem);
                     self.own(at, elem);
-                    Item::Big(Gift { at, t: elem, forget: false, flight: false })
+                    Item::Big(Gift { at, t: elem, forget: false, flight: false, moved_id: NONE })
                 };
                 self.truncate(p, n, elem);
                 // Now it is no longer than that.
@@ -729,7 +732,7 @@ impl Lower<'_, '_, '_> {
                     let at = self.new_place(elem, false);
                     self.expr_into(args[0], at, elem);
                     self.own(at, elem);
-                    Item::Big(Gift { at, t: elem, forget: false, flight: false })
+                    Item::Big(Gift { at, t: elem, forget: false, flight: false, moved_id: NONE })
                 };
                 if e.size == 0 && self.copies(elem) { return NO_VALUE }
                 self.put_copies(value, v.at, Held::Num(0), len, (e, elem), true);
@@ -804,7 +807,7 @@ impl Lower<'_, '_, '_> {
             return Item::Scalar(if elem == UNIT { Held::Now(v) } else { self.keep_as(v, machine(elem)) });
         }
         let p = self.place(id, false);
-        Item::Big(Gift { at: self.stable(p, CF), t: elem, forget: false, flight: false })
+        Item::Big(Gift { at: self.stable(p, CF), t: elem, forget: false, flight: false, moved_id: NONE })
     }
     /// Exchange two values of the same type, which may be at the same place.
     fn swap(&mut self, a: Place, b: Place, t: Tv) {
@@ -916,7 +919,7 @@ impl Lower<'_, '_, '_> {
             let len = l.p.strs[s as usize].len() as u64;
             [l.emit(Inst::StrAddr(s)), l.constant(Ty::Usize, len)]
         };
-        let v = match RAW[n.op as usize].what {
+        let v = match RAW[n.a as usize].what {
             Do::Load(ty) => { let addr = self.take(held[0]); self.emit(Inst::Load { ty, addr, off: 0 }) }
             Do::Store(ty) => {
                 let (addr, a) = (self.take(held[0]), self.take(held[1]));
@@ -1052,6 +1055,7 @@ impl Lower<'_, '_, '_> {
         let zero = self.constant(Ty::Usize, 0);
         self.emit(Inst::Set(i, zero));
         let (head, body, next, exit) = (self.label(), self.label(), self.label(), self.label());
+        if self.cuts.is_some() { self.loop_header_cuts(n.c, None) }
         self.jump(head);
         self.depth += 1;
         self.place_label(head);
@@ -1099,6 +1103,7 @@ impl Lower<'_, '_, '_> {
             None => Place::Zero,
         };
         let (head, body, on, exit) = (self.label(), self.label(), self.label(), self.label());
+        if self.cuts.is_some() { self.loop_header_cuts(n.c, None) }
         self.jump(head);
         self.depth += 1;
         self.place_label(head);
@@ -1115,13 +1120,14 @@ impl Lower<'_, '_, '_> {
         self.step(next);
         let (base, floor) = self.scope();
         self.loops.push(LoopTo { exit, next: on, to: To::Nowhere, base });
-        if !by_copy { self.own(var, elem) }
+        if !by_copy { if let Some(d) = decl { self.own_decl(d, var, elem) } else { self.own(var, elem) } }
         self.expr(n.c, To::Nowhere);
         self.unwind(base);
         self.floor = floor;
         self.loops.pop();
         self.jump(on);
         self.place_label(on);
+        if self.cuts.is_some() && !self.dead { self.carry(exit) }
         self.jump(head);
         self.depth -= 1;
         self.place_label(exit);
@@ -1138,8 +1144,7 @@ impl Lower<'_, '_, '_> {
         let step = if h.step == NONE { None } else {
             let s = self.number(h.step, 0);
             let cond = self.compare_words(CmpOp::Ne, s, Held::Num(0));
-            let [_, _, at, ..] = std::array::from_fn::<u32, 5, _>(|i| self.p.extra[self.step_name(n, h) + i]);
-            let pos = self.pos(at);
+            let pos = self.pos(self.step_site(n, h));
             self.check_text(cond, "assertion failed: step != 0", pos);
             Some(s)
         };
@@ -1149,6 +1154,7 @@ impl Lower<'_, '_, '_> {
         let closed = r.op == range::CLOSED;
         let (x, y) = (self.take(a), self.take(b));
         let cond = self.emit(Inst::Cmp { op: if closed { CmpOp::Le } else { CmpOp::Lt }, ty, a: x, b: y });
+        if self.cuts.is_some() { self.loop_header_cuts(n.c, None) }
         self.end(Term::Branch { cond, then: start, els: exit });
         self.place_label(start);
         // Both ends as numbers that are in it.
@@ -1193,13 +1199,13 @@ impl Lower<'_, '_, '_> {
         self.depth -= 1;
         self.place_label(exit);
     }
-    /// Where the name of the `step_by` in the head of a loop is in `extra`.
-    pub(super) fn step_name(&self, n: Node, h: Head) -> usize {
+    /// The place of the `step_by` in the head of a loop.
+    pub(super) fn step_site(&self, n: Node, h: Head) -> u32 {
         let mut id = n.b;
         loop {
             let n = self.p.nodes[id as usize];
             if n.kind != K::Method { return 0 }
-            if n.c == 1 && self.p.extra[n.b as usize] == h.step { return n.b as usize - NAME }
+            if n.c == 1 && self.p.extra[n.b as usize] == h.step { return self.name_site(n) }
             id = n.a;
         }
     }
@@ -1223,6 +1229,7 @@ impl Lower<'_, '_, '_> {
         let count = (h.enumerate && first.is_some()).then(|| self.new_local(Ty::Usize));
         if let Some(c) = count { self.emit(Inst::Set(c, zero)); }
         let (head, body, next, exit) = (self.label(), self.label(), self.label(), self.label());
+        if self.cuts.is_some() { self.loop_header_cuts(n.c, None) }
         self.jump(head);
         self.depth += 1;
         self.place_label(head);

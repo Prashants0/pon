@@ -1,0 +1,1 @@
+fn main() { let f = <[u8]>::array_windows::<1>; println!("{:?}", f(&[1]).count()); let c: Vec<_> = [[1u8, 2], [3, 4]].iter().map(|x| x.as_slice()).map(<[u8]>::as_chunks::<2>).collect(); println!("{c:?}"); }

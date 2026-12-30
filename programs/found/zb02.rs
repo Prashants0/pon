@@ -1,24 +1,4 @@
-// Kind: wrong result (wrong drop order in both debug and --release)
-// Severity: high (affects fn, closure, block, if-branch, and match-arm tail expressions)
-// rustc --edition 2024 (debug and -O): drops tail-expression temporary `d3` before unfinished arg `d6`:
-//   fn:
-//   d3
-//   d6
-//   d2
-//   d4
-//   block:
-//   d3
-//   d6
-//   d2
-//   closure:
-//   d3
-//   d6
-//   d2
-//   d4
-// pon55 (debug and --release): drops `d6` before `d3` in all three.
-// Source: crates/pon_front/src/lower.rs (`Lower::block` before tail `b.c`) and
-// crates/pon_front/src/lower/own.rs (`own_temporary` moves temporaries before `flight` values even
-// inside a block tail expression, whereas edition 2024 drops them in reverse evaluation order).
+// zb02: drop order of tail expressions with early exits (edition 2024).
 struct D(i32);
 impl Drop for D {
     fn drop(&mut self) {
@@ -35,6 +15,9 @@ fn d(n: i32) -> D {
 }
 fn f3(a: D, _b: i32, _c: D) -> D {
     a
+}
+fn f4(_a: i32, _b: D, _c: i32, _d: D) -> i32 {
+    0
 }
 
 fn in_fn(x: D) -> D {
@@ -60,6 +43,14 @@ fn in_block() {
     };
 }
 
+fn nested_in_tail() -> D {
+    f3(d(1), d(2).r(), f3(d(3), d(4).r(), { return d(9) }))
+}
+
+fn cond_in_tail() {
+    if f4(d(1).r(), d(2), d(3).r(), { return }) == 0 {}
+}
+
 fn main() {
     println!("fn:");
     let _ = in_fn(d(6));
@@ -76,4 +67,8 @@ fn main() {
         })
     };
     let _ = cl(d(6));
+    println!("nested:");
+    let _ = nested_in_tail();
+    println!("cond:");
+    cond_in_tail();
 }

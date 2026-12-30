@@ -20,7 +20,7 @@ mutable-constant | const X: &[i32] = match 1 { 1 => &mut [1, 2], _ => &[3] }; fn
 mutable-constant | struct S; impl S { const X: &'static [i32] = &mut [1, 2]; } fn main() { println!("{:?}", S::X); }
 mutable-constant | trait T { const X: &'static [i32] = &mut [1, 2]; } struct S; impl T for S {} fn main() { println!("{:?}", S::X); }
 mutable-constant | const X: &[i32] = &mut [1, 2] as &[i32]; fn main() { println!("{X:?}"); }
-unsupported | const X: &str = &mut *"a"; fn main() { println!("{X:?}"); }
+immutable-reference | const X: &str = &mut *"a"; fn main() { println!("{X:?}"); }
 mutable-constant | const X: &[[i32; 0]] = &mut [[], []]; fn main() { println!("{X:?}"); }
 ok | const fn f() -> &'static [i32] { &mut [] } fn main() { println!("{:?}", f()); }
 returns-local-reference | const fn f() -> &'static [i32] { &mut [1] } fn main() { println!("{:?}", f()); }

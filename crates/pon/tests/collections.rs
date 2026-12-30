@@ -15,7 +15,8 @@ fn same_as_rust(name: &str) {
         done(Command::new("rustc").args(["--edition", "2024", "-Awarnings", "-O", "-o"]).arg(&to).arg(&src));
         all.push(("rustc", done(&mut Command::new(to)).stdout));
     }
-    for (how, more) in [("pon", None), ("pon --release", Some("--release"))] {
+    let modes: &[(&str, Option<&str>)] = &[("pon", None), ("pon --release", Some("--release"))];
+    for &(how, more) in modes {
         let to = dir.join(if more.is_some() { "release" } else { "debug" });
         done(Command::new(env!("CARGO_BIN_EXE_pon")).args(["build", "--no-daemon"]).args(more).arg(&src).arg("-o").arg(&to));
         all.push((how, done(&mut Command::new(to)).stdout));

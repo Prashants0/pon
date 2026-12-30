@@ -130,6 +130,11 @@ impl<T> RangeBounds<T> for RangeInclusive<T> { fn start_bound(&self) -> Bound<&T
 impl<T> RangeBounds<T> for RangeFrom<T> { fn start_bound(&self) -> Bound<&T> { Bound::Included(&self.start) } fn end_bound(&self) -> Bound<&T> { Bound::Unbounded } }
 impl<T> RangeBounds<T> for RangeTo<T> { fn start_bound(&self) -> Bound<&T> { Bound::Unbounded } fn end_bound(&self) -> Bound<&T> { Bound::Excluded(&self.end) } }
 impl<T> RangeBounds<T> for RangeToInclusive<T> { fn start_bound(&self) -> Bound<&T> { Bound::Unbounded } fn end_bound(&self) -> Bound<&T> { Bound::Included(&self.end) } }
+impl<'a, T: 'a> RangeBounds<T> for Range<&'a T> { fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) } fn end_bound(&self) -> Bound<&T> { Bound::Excluded(self.end) } }
+impl<'a, T: 'a> RangeBounds<T> for RangeInclusive<&'a T> { fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) } fn end_bound(&self) -> Bound<&T> { if self.done { Bound::Excluded(self.start) } else { Bound::Included(self.end) } } }
+impl<'a, T: 'a> RangeBounds<T> for RangeFrom<&'a T> { fn start_bound(&self) -> Bound<&T> { Bound::Included(self.start) } fn end_bound(&self) -> Bound<&T> { Bound::Unbounded } }
+impl<'a, T: 'a> RangeBounds<T> for RangeTo<&'a T> { fn start_bound(&self) -> Bound<&T> { Bound::Unbounded } fn end_bound(&self) -> Bound<&T> { Bound::Excluded(self.end) } }
+impl<'a, T: 'a> RangeBounds<T> for RangeToInclusive<&'a T> { fn start_bound(&self) -> Bound<&T> { Bound::Unbounded } fn end_bound(&self) -> Bound<&T> { Bound::Included(self.end) } }
 impl<T: ?Sized> RangeBounds<T> for RangeFull { fn start_bound(&self) -> Bound<&T> { Bound::Unbounded } fn end_bound(&self) -> Bound<&T> { Bound::Unbounded } }
 impl<T> RangeBounds<T> for (Bound<T>, Bound<T>) { fn start_bound(&self) -> Bound<&T> { self.0.as_ref() } fn end_bound(&self) -> Bound<&T> { self.1.as_ref() } }
 impl<'a, T: ?Sized + 'a> RangeBounds<T> for (Bound<&'a T>, Bound<&'a T>) {
@@ -161,6 +166,12 @@ impl<T: ?Sized> Borrow<T> for Box<T> { fn borrow(&self) -> &T { &**self } }
 impl Borrow<str> for String { fn borrow(&self) -> &str { self.as_str() } }
 impl<T> Borrow<[T]> for Vec<T> { fn borrow(&self) -> &[T] { &self[..] } }
 impl<T, const N: usize> Borrow<[T]> for [T; N] { fn borrow(&self) -> &[T] { &self[..] } }
+pub trait BorrowMut<T: ?Sized>: Borrow<T> { fn borrow_mut(&mut self) -> &mut T; }
+impl<T: ?Sized> BorrowMut<T> for T { fn borrow_mut(&mut self) -> &mut T { self } }
+impl<T: ?Sized> BorrowMut<T> for &mut T { fn borrow_mut(&mut self) -> &mut T { *self } }
+impl<T: ?Sized> BorrowMut<T> for Box<T> { fn borrow_mut(&mut self) -> &mut T { &mut **self } }
+impl<T> BorrowMut<[T]> for Vec<T> { fn borrow_mut(&mut self) -> &mut [T] { &mut self[..] } }
+impl<T, const N: usize> BorrowMut<[T]> for [T; N] { fn borrow_mut(&mut self) -> &mut [T] { &mut self[..] } }
 impl<T> Box<T> {
     pub fn leak<'a>(b: Box<T>) -> &'a mut T where T: 'a {
         let mut at = 0usize;
@@ -205,22 +216,32 @@ fn free_tree<K, V>(n: usize) {
     dropped::<V>(address(&leaf.vals), leaf.len as usize);
     free(n);
 }
+/// The same for a tree whose entries are gone already.
+fn free_nodes<K, V>(n: usize) {
+    let leaf: &Leaf<K, V> = refer(n);
+    if leaf.level > 0 { for i in 0..leaf.len as usize + 1 { free_nodes::<K, V>(kid::<K, V>(n, i)) } }
+    free(n);
+}
+/// All entries of a tree, which go away in their order, each with the key first. If one of them panics, the others still go.
+struct Rest<K, V> { root: usize, walk: Walk, of: [(K, V); 0] }
+impl<K, V> Rest<K, V> { fn go(&mut self) { while self.walk.left > 0 { let (n, i) = self.walk.on::<K, V>(); let x: (K, V) = (read(key_at::<K, V>(n, i)), read(val_at::<K, V>(n, i))); drop(x) } } }
+impl<K, V> Drop for Rest<K, V> { fn drop(&mut self) { self.go(); free_nodes::<K, V>(self.root) } }
 fn clone_tree<K: Clone, V: Clone>(n: usize) -> usize {
     let from: &Leaf<K, V> = refer(n);
     let (to, count) = (new_node::<K, V>(from.level), from.len as usize);
     let leaf: &mut Leaf<K, V> = refer(to);
     leaf.len = from.len;
     let (k, v, l, w) = (address(&from.keys), address(&from.vals), address(&leaf.keys), address(&leaf.vals));
+    // In the order of the keys, as a `clone` of the program can see: what is before an entry, the entry, what is after it.
+    let inner = from.level > 0;
+    if inner { store_usize(kids::<K, V>(to), clone_tree::<K, V>(kid::<K, V>(n, 0))) }
     for i in 0..count {
         let (key, val): (&K, &V) = (refer(k + i * step::<K>()), refer(v + i * step::<V>()));
         write(l + i * step::<K>(), key.clone());
         write(w + i * step::<V>(), val.clone());
+        if inner { store_usize(kids::<K, V>(to) + (i + 1) * 8, clone_tree::<K, V>(kid::<K, V>(n, i + 1))) }
     }
-    if from.level > 0 {
-        let kids = kids::<K, V>(to);
-        for i in 0..count + 1 { store_usize(kids + i * 8, clone_tree::<K, V>(kid::<K, V>(n, i))) }
-        adopt::<K, V>(to, 0, count + 1);
-    }
+    if inner { adopt::<K, V>(to, 0, count + 1) }
     to
 }
 /// Where a key is: the node, its place there, and whether it is there at all. If not, that is a leaf, and the
@@ -232,7 +253,7 @@ fn look_up<K: Borrow<Q>, V, Q: Ord + ?Sized>(root: usize, key: &Q) -> (usize, us
         let (mut i, count, keys) = (0, leaf.len as usize, address(&leaf.keys));
         // For larger keys comparisons can cost more than the extra branches.
         let mut end = count;
-        if step::<K>() > 8 {
+        if step::<K>() > 8 && kind_of::<K>() & 32768 == 0 {
             while i + 2 < end {
                 let mid = (i + end) / 2;
                 let k: &K = refer(keys + mid * step::<K>());
@@ -248,11 +269,15 @@ fn look_up<K: Borrow<Q>, V, Q: Ord + ?Sized>(root: usize, key: &Q) -> (usize, us
     }
 }
 /// Which entry of a full node goes up when one comes to the place `i`. `end`: this node is the first or the last of its
-/// parent, where more may come in order.
-fn middle(i: usize, first: bool, last: bool) -> usize { if i == 11 && last { 10 } else if i == 0 && first { 0 } else if i < 5 { 4 } else if i > 6 { 6 } else { 5 } }
+/// parent, where more may come in order. Not if the program compares the keys itself: it would see other nodes than in Rust.
+fn middle<K>(i: usize, first: bool, last: bool) -> usize { let ends = kind_of::<K>() & 32768 == 0; if i == 11 && last && ends { 10 } else if i == 0 && first && ends { 0 } else if i < 5 { 4 } else if i > 6 { 6 } else { 5 } }
 
 pub struct BTreeMap<K, V> { root: usize, len: usize, of: [Vec<(K, V)>; 0] }
-impl<K, V> Drop for BTreeMap<K, V> { fn drop(&mut self) { free_tree::<K, V>(self.root); } }
+impl<K, V> Drop for BTreeMap<K, V> {
+    fn drop(&mut self) {
+        if kind_of::<(K, V)>() & 16384 != 0 { let mut rest = Rest::<K, V> { root: self.root, walk: self.walk(), of: [] }; rest.go() } else { free_tree::<K, V>(self.root); }
+    }
+}
 impl<K, V> BTreeMap<K, V> {
     /// Divide a full node, whose entry `mid` goes up. Gives the new node after it.
     fn split(&mut self, n: usize, mid: usize) -> usize {
@@ -266,7 +291,7 @@ impl<K, V> BTreeMap<K, V> {
             if p.len == 11 {
                 let i = leaf.at as usize;
                 let outer = if p.up == 0 { (true, true) } else { let q: &Leaf<K, V> = refer(p.up); (p.at == 0, p.at == q.len) };
-                self.split(leaf.up, middle(i, outer.0, outer.1));
+                self.split(leaf.up, middle::<K>(i, outer.0, outer.1));
             }
         }
         let new = new_node::<K, V>(leaf.level);
@@ -308,7 +333,7 @@ impl<K, V> BTreeMap<K, V> {
         let leaf: &Leaf<K, V> = refer(n);
         if leaf.len == 11 {
             let ends = if leaf.up == 0 { (true, true) } else { let p: &Leaf<K, V> = refer(leaf.up); (leaf.at == 0, leaf.at == p.len) };
-            let mid = middle(i, ends.0, ends.1);
+            let mid = middle::<K>(i, ends.0, ends.1);
             let new = self.split(n, mid);
             if i > mid { (n, i) = (new, i - mid - 1) }
         }
@@ -330,6 +355,11 @@ impl<K, V> BTreeMap<K, V> {
     }
     /// Take an entry out.
     fn take_at(&mut self, n: usize, i: usize) -> (K, V) {
+        let mut gap = (0, 0);
+        self.take_at_gap(n, i, &mut gap)
+    }
+    // Keep a leaf edge at the removed entry so extract_if never searches by key again.
+    fn take_at_gap(&mut self, n: usize, i: usize, gap: &mut (usize, usize)) -> (K, V) {
         let leaf: &mut Leaf<K, V> = refer(n);
         let (ks, vs) = (step::<K>(), step::<V>());
         let (k, v) = (address(&leaf.keys) + i * ks, address(&leaf.vals) + i * vs);
@@ -340,7 +370,8 @@ impl<K, V> BTreeMap<K, V> {
             let count = leaf.len as usize;
             close::<K>(k, address(&leaf.keys) + count * ks);
             close::<V>(v, address(&leaf.vals) + count * vs);
-            if count < 5 { self.refill(n) }
+            *gap = (n, i);
+            if count < 5 { self.refill(n, gap) }
         } else {
             // The one before it, which is the last of a leaf, takes its place.
             let m = last_leaf::<K, V>(kid::<K, V>(n, i));
@@ -349,12 +380,17 @@ impl<K, V> BTreeMap<K, V> {
             let count = other.len as usize;
             copy::<K>(k, address(&other.keys) + count * ks);
             copy::<V>(v, address(&other.vals) + count * vs);
-            if count < 5 { self.refill(m) }
+            *gap = (m, count);
+            if count < 5 { self.refill(m, gap) }
+            // Skip the predecessor that replaced the deleted internal key.
+            let (mut node, mut at) = *gap;
+            btree_step::<K, V>(&mut node, &mut at);
+            *gap = (node, at);
         }
         all
     }
     /// A node has few entries left: let it have one of the node beside it, or make one of the two.
-    fn refill(&mut self, mut n: usize) {
+    fn refill(&mut self, mut n: usize, gap: &mut (usize, usize)) {
         let (ks, vs) = (step::<K>(), step::<V>());
         loop {
             let leaf: &mut Leaf<K, V> = refer(n);
@@ -376,6 +412,7 @@ impl<K, V> BTreeMap<K, V> {
             let (pk, pv) = (address(&p.keys) + i * ks, address(&p.vals) + i * vs);
             if x + y + 1 > 11 {
                 if n == b {
+                    if gap.0 == b { gap.1 += 1; }
                     open::<K>(rk, rk + y * ks);
                     open::<V>(rv, rv + y * vs);
                     copy::<K>(rk, pk);
@@ -424,6 +461,7 @@ impl<K, V> BTreeMap<K, V> {
             close::<usize>(ends + (i + 1) * 8, ends + count * 8);
             adopt::<K, V>(up, i + 1, count);
             p.len -= 1;
+            if gap.0 == b { *gap = (a, x + 1 + gap.1); }
             free(b);
             if count > 5 { return }
             n = up;
@@ -435,7 +473,9 @@ impl<K, V> BTreeMap<K, V> {
         let leaf: &Leaf<K, V> = refer(back);
         Walk { node: first_leaf::<K, V>(self.root), at: 0, back, end: leaf.len as usize, left: self.len }
     }
+}
 
+impl<K, V> BTreeMap<K, V> {
     pub fn new() -> BTreeMap<K, V> { BTreeMap { root: 0, len: 0, of: [] } }
     pub fn len(&self) -> usize { self.len }
     pub fn is_empty(&self) -> bool { self.len == 0 }
@@ -505,6 +545,17 @@ impl<K, V> BTreeMap<K, V> {
             (Bound::Excluded(a) | Bound::Included(a), Bound::Excluded(b) | Bound::Included(b)) if a > b => panic!("range start is greater than range end in {name}"),
             _ => {}
         }
+        // Both ends are looked for together, level by level, as in Rust, if the program compares the keys itself.
+        if kind_of::<K>() & 32768 != 0 {
+            let (mut n, mut m, mut from, mut to) = (self.root, self.root, Side::Key, Side::Key);
+            loop {
+                let i = from.spot::<K, V, Q>(n, 0, range.start_bound(), false);
+                let j = to.spot::<K, V, Q>(m, if n == m { i } else { 0 }, range.end_bound(), true);
+                let leaf: &Leaf<K, V> = refer(n);
+                if leaf.level == 0 { (walk.node, walk.at, walk.back, walk.end) = (n, i, m, j); return walk }
+                (n, m) = (kid::<K, V>(n, i), kid::<K, V>(m, j));
+            }
+        }
         match range.start_bound() { Bound::Included(a) => (walk.node, walk.at) = edge::<K, V, Q>(self.root, a, false), Bound::Excluded(a) => (walk.node, walk.at) = edge::<K, V, Q>(self.root, a, true), Bound::Unbounded => {} }
         match range.end_bound() { Bound::Included(b) => (walk.back, walk.end) = edge::<K, V, Q>(self.root, b, true), Bound::Excluded(b) => (walk.back, walk.end) = edge::<K, V, Q>(self.root, b, false), Bound::Unbounded => {} }
         walk
@@ -513,28 +564,83 @@ impl<K, V> BTreeMap<K, V> {
         let all = mem_take(self);
         for (k, mut v) in all { if f(&k, &mut v) { self.push_last(k, v) } }
     }
+    pub fn extract_if<F: FnMut(&K, &mut V) -> bool, R: RangeBounds<K>>(&mut self, range: R, pred: F) -> BTreeExtractIf<'_, K, V, R, F> where K: Ord {
+        let (node, at, done) = self.extract_start(&range);
+        BTreeExtractIf { map: self, node, at, done, range, pred }
+    }
+    fn extract_start<R: RangeBounds<K>>(&self, range: &R) -> (usize, usize, bool) where K: Ord {
+        if self.root == 0 { return (0, 0, true) }
+        let (node, at) = match range.start_bound() {
+            Bound::Included(a) => edge::<K, V, K>(self.root, a, false),
+            Bound::Excluded(a) => edge::<K, V, K>(self.root, a, true),
+            Bound::Unbounded => (first_leaf::<K, V>(self.root), 0),
+        };
+        (node, at, false)
+    }
     pub fn append(&mut self, other: &mut BTreeMap<K, V>) where K: Ord {
         if other.root == 0 { return }
         if self.root == 0 { return mem_swap(self, other) }
-        let (mut a, mut b) = (mem_take(self).into_iter(), mem_take(other).into_iter());
-        let (mut x, mut y) = (a.next(), b.next());
-        loop {
-            match (x, y) {
-                (Some(p), Some(q)) => match p.0.cmp(&q.0) {
-                    Ordering::Less => { self.push_last(p.0, p.1); x = a.next(); y = Some(q) }
-                    Ordering::Greater => { self.push_last(q.0, q.1); x = Some(p); y = b.next() }
-                    Ordering::Equal => { self.push_last(p.0, q.1); x = a.next(); y = b.next() }
+        let mut more = mem_take(other).into_iter();
+        // As in Rust: the first key of `other` is looked for, and from there on both are gone through. A key that is in both
+        // is compared with the next one too.
+        let mut y = more.next();
+        let mut before = match &y { Some(q) => { let (n, i) = edge::<K, V, K>(self.root, &q.0, false); self.count_to(n, i) } None => 0 };
+        let mut all = mem_take(self).into_iter();
+        while before > 0 { if let Some(p) = all.next() { self.push_last(p.0, p.1) } before -= 1; }
+        let (mut x, mut kept, mut first) = (all.next(), None, true);
+        while let Some(q) = y {
+            match x {
+                None => { self.push_last(q.0, q.1); x = None; y = more.next() }
+                Some(p) => match p.0.cmp(&q.0) {
+                    Ordering::Less => { self.push_last(p.0, p.1); x = all.next(); y = Some(q) }
+                    Ordering::Greater => { self.push_last(q.0, q.1); x = Some(p); y = more.next() }
+                    // The first key of `other` lives until the end.
+                    Ordering::Equal => { if first { kept = Some(q.0) } x = Some((p.0, q.1)); y = more.next() }
                 },
-                (Some(p), None) => { self.push_last(p.0, p.1); x = a.next(); y = None }
-                (None, Some(q)) => { self.push_last(q.0, q.1); x = None; y = b.next() }
-                (None, None) => return,
             }
+            first = false;
         }
+        while let Some(p) = x { self.push_last(p.0, p.1); x = all.next() }
+    }
+    /// How many entries are before a place in a leaf.
+    fn count_to(&self, n: usize, i: usize) -> usize {
+        let (mut walk, mut count) = (self.walk(), 0);
+        while walk.node != n || walk.at != i { walk.on::<K, V>(); count += 1; }
+        count
     }
     pub fn split_off<Q: Ord + ?Sized>(&mut self, key: &Q) -> BTreeMap<K, V> where K: Borrow<Q> + Ord {
-        let (all, mut more) = (mem_take(self), BTreeMap::new());
-        for (k, v) in all { if key.cmp(k.borrow()) == Ordering::Greater { self.push_last(k, v) } else { more.push_last(k, v) } }
+        let mut more = BTreeMap::new();
+        if self.root == 0 { return more }
+        // The place is looked for once, as in Rust.
+        let (mut n, mut i) = (self.root, 0);
+        loop {
+            let leaf: &Leaf<K, V> = refer(n);
+            while i < leaf.len as usize { let k: &K = refer(key_at::<K, V>(n, i)); if key.cmp(k.borrow()) != Ordering::Greater { break } i += 1; }
+            if leaf.level == 0 { break }
+            (n, i) = (kid::<K, V>(n, i), 0);
+        }
+        let mut before = self.count_to(n, i);
+        for (k, v) in mem_take(self) { if before > 0 { before -= 1; self.push_last(k, v) } else { more.push_last(k, v) } }
         more
+    }
+}
+/// How one end of a range goes on below a node: a key is still looked for, or it is the first or the last place.
+enum Side { Key, First, Last }
+impl Side {
+    fn spot<K: Borrow<Q>, V, Q: Ord + ?Sized>(&mut self, n: usize, from: usize, bound: Bound<&Q>, end: bool) -> usize {
+        let leaf: &Leaf<K, V> = refer(n);
+        let (count, mut i) = (leaf.len as usize, from);
+        let (key, beyond) = match bound { Bound::Included(a) => (a, end), Bound::Excluded(a) => (a, !end), Bound::Unbounded => return if end { count } else { 0 } };
+        match self { Side::Key => {} Side::First => return from, Side::Last => return count }
+        while i < count {
+            let k: &K = refer(key_at::<K, V>(n, i));
+            match key.cmp(k.borrow()) {
+                Ordering::Greater => i += 1,
+                Ordering::Equal => { *self = if beyond { Side::First } else { Side::Last }; return if beyond { i + 1 } else { i } }
+                Ordering::Less => break,
+            }
+        }
+        i
     }
 }
 fn key_at<K, V>(n: usize, i: usize) -> usize { let leaf: &Leaf<K, V> = refer(n); address(&leaf.keys) + i * step::<K>() }
@@ -623,6 +729,46 @@ impl<'a, K, V> Iterator for BTreeRangeMut<'a, K, V> {
 }
 impl<'a, K, V> DoubleEndedIterator for BTreeRangeMut<'a, K, V> {
     fn next_back(&mut self) -> Option<(&'a K, &'a mut V)> { if self.walk.over() { return None } let (n, i) = self.walk.back::<K, V>(); if n == 0 { return None } Some((refer(key_at::<K, V>(n, i)), refer(val_at::<K, V>(n, i)))) }
+}
+fn btree_step<K, V>(node: &mut usize, at: &mut usize) -> (usize, usize) {
+    let (mut n, mut i) = (*node, *at);
+    loop {
+        if n == 0 { return (0, 0) }
+        let leaf: &Leaf<K, V> = refer(n);
+        if i < leaf.len as usize {
+            (*node, *at) = if leaf.level == 0 { (n, i + 1) } else { (first_leaf::<K, V>(kid::<K, V>(n, i + 1)), 0) };
+            return (n, i);
+        }
+        if leaf.up == 0 { (*node, *at) = (0, 0); return (0, 0) }
+        (n, i) = (leaf.up, leaf.at as usize);
+    }
+}
+fn btree_past_end<K: Ord, R: RangeBounds<K>>(range: &R, k: &K) -> bool {
+    match range.end_bound() {
+        Bound::Included(b) => k > b,
+        Bound::Excluded(b) => k >= b,
+        Bound::Unbounded => false,
+    }
+}
+pub struct BTreeExtractIf<'a, K, V, R, F> { map: &'a mut BTreeMap<K, V>, node: usize, at: usize, done: bool, range: R, pred: F }
+impl<K: Ord, V, R: RangeBounds<K>, F: FnMut(&K, &mut V) -> bool> Iterator for BTreeExtractIf<'_, K, V, R, F> {
+    type Item = (K, V);
+    fn next(&mut self) -> Option<(K, V)> {
+        if self.done || self.map.root == 0 { return None }
+        loop {
+            let (n, i) = btree_step::<K, V>(&mut self.node, &mut self.at);
+            if n == 0 { self.done = true; return None }
+            let k: &K = refer(key_at::<K, V>(n, i));
+            if btree_past_end(&self.range, k) { self.done = true; return None }
+            if (self.pred)(k, refer(val_at::<K, V>(n, i))) {
+                let mut gap = (0, 0);
+                let (key, val) = self.map.take_at_gap(n, i, &mut gap);
+                (self.node, self.at) = gap;
+                return Some((key, val));
+            }
+        }
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) { (0, Some(self.map.len)) }
 }
 /// What was taken out already owns nothing where it stood, so all of the map can be dropped.
 pub struct BTreeIntoIter<K, V> { map: BTreeMap<K, V>, walk: Walk }
@@ -717,7 +863,12 @@ impl<T> BTreeSet<T> {
     pub fn is_empty(&self) -> bool { self.map.len == 0 }
     pub fn clear(&mut self) { self.map.clear() }
     pub fn insert(&mut self, x: T) -> bool where T: Ord { self.map.insert(x, ()).is_none() }
-    pub fn replace(&mut self, x: T) -> Option<T> where T: Ord { let old = self.take(&x); self.insert(x); old }
+    pub fn replace(&mut self, x: T) -> Option<T> where T: Ord {
+        let (n, i, found) = if self.map.root == 0 { (0, 0, false) } else { look_up::<T, (), T>(self.map.root, &x) };
+        if found { let old: &mut T = refer(key_at::<T, ()>(n, i)); return Some(mem_replace(old, x)) }
+        self.map.put(n, i, x, ());
+        None
+    }
     pub fn contains<Q: Ord + ?Sized>(&self, x: &Q) -> bool where T: Borrow<Q> { self.map.contains_key(x) }
     pub fn get<Q: Ord + ?Sized>(&self, x: &Q) -> Option<&T> where T: Borrow<Q> { let (n, i) = self.map.find(x)?; Some(refer(key_at::<T, ()>(n, i))) }
     pub fn remove<Q: Ord + ?Sized>(&mut self, x: &Q) -> bool where T: Borrow<Q> { self.map.remove(x).is_some() }
@@ -729,6 +880,10 @@ impl<T> BTreeSet<T> {
     pub fn iter(&self) -> BTreeSetIter<'_, T> { BTreeSetIter { of: self.map.iter() } }
     pub fn range<Q: Ord + ?Sized, R: RangeBounds<Q>>(&self, range: R) -> BTreeSetRange<'_, T> where T: Borrow<Q> + Ord { BTreeSetRange { of: BTreeRange { walk: self.map.part::<Q, R>(&range, "BTreeSet"), of: [] } } }
     pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) where T: Ord { self.map.retain(|x, _| f(x)) }
+    pub fn extract_if<F: FnMut(&T) -> bool, R: RangeBounds<T>>(&mut self, range: R, pred: F) -> BTreeSetExtractIf<'_, T, R, F> where T: Ord {
+        let (node, at, done) = self.map.extract_start(&range);
+        BTreeSetExtractIf { map: &mut self.map, node, at, done, range, pred }
+    }
     pub fn append(&mut self, other: &mut BTreeSet<T>) where T: Ord { self.map.append(&mut other.map) }
     pub fn split_off<Q: Ord + ?Sized>(&mut self, x: &Q) -> BTreeSet<T> where T: Borrow<Q> + Ord { BTreeSet { map: self.map.split_off(x) } }
     pub fn union<'a>(&'a self, other: &'a BTreeSet<T>) -> BTreeUnion<'a, T> where T: Ord { BTreeUnion { of: self.beside(other) } }
@@ -774,6 +929,26 @@ impl<T: Ord + Clone> BitXor<&BTreeSet<T>> for &BTreeSet<T> { type Output = BTree
 pub struct BTreeSetRange<'a, T> { of: BTreeRange<'a, T, ()> }
 impl<'a, T> Iterator for BTreeSetRange<'a, T> { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { Some(self.of.next()?.0) } }
 impl<'a, T> DoubleEndedIterator for BTreeSetRange<'a, T> { fn next_back(&mut self) -> Option<&'a T> { Some(self.of.next_back()?.0) } }
+pub struct BTreeSetExtractIf<'a, T, R, F> { map: &'a mut BTreeMap<T, ()>, node: usize, at: usize, done: bool, range: R, pred: F }
+impl<T: Ord, R: RangeBounds<T>, F: FnMut(&T) -> bool> Iterator for BTreeSetExtractIf<'_, T, R, F> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> {
+        if self.done || self.map.root == 0 { return None }
+        loop {
+            let (n, i) = btree_step::<T, ()>(&mut self.node, &mut self.at);
+            if n == 0 { self.done = true; return None }
+            let k: &T = refer(key_at::<T, ()>(n, i));
+            if btree_past_end(&self.range, k) { self.done = true; return None }
+            if (self.pred)(k) {
+                let mut gap = (0, 0);
+                let (key, _) = self.map.take_at_gap(n, i, &mut gap);
+                (self.node, self.at) = gap;
+                return Some(key);
+            }
+        }
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) { (0, Some(self.map.len)) }
+}
 impl<T> Clone for BTreeSetIter<'_, T> { fn clone(&self) -> Self { BTreeSetIter { of: self.of.clone() } } }
 impl<T> Clone for BTreeSetRange<'_, T> { fn clone(&self) -> Self { BTreeSetRange { of: self.of.clone() } } }
 impl<T> Default for BTreeSet<T> { fn default() -> BTreeSet<T> { BTreeSet::new() } }
@@ -895,6 +1070,8 @@ impl<K, V> HashMap<K, V> {
         }
     }
     fn find<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<&mut (K, V)> where K: Borrow<Q> {
+        // Rust does not ask for the hash then either, which a program can see.
+        if self.list.is_empty() { return None }
         let i = self.seek(hash_of(key), key).1;
         if i == 0 { None } else { Some(self.pair(i - 1)) }
     }
@@ -918,6 +1095,20 @@ impl<K, V> HashMap<K, V> {
     }
     pub fn get<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<&V> where K: Borrow<Q> + Eq + Hash { Some(&self.find(key)?.1) }
     pub fn get_mut<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<&mut V> where K: Borrow<Q> + Eq + Hash { Some(&mut self.find(key)?.1) }
+    pub fn get_disjoint_mut<Q: Hash + Eq + ?Sized, const N: usize>(&mut self, ks: [&Q; N]) -> [Option<&mut V>; N] where K: Borrow<Q> + Eq + Hash {
+        let mut spots = [0usize; N];
+        let mut hashes = [0u32; N];
+        for i in 0..N { hashes[i] = hash_of(ks[i]) }
+        for i in 0..N { spots[i] = self.seek(hashes[i], ks[i]).1 }
+        for i in 0..N {
+            if spots[i] != 0 {
+                for j in 0..i { if spots[j] == spots[i] { panic!("duplicate keys found") } }
+            }
+        }
+        let stride = elem_size::<(K, V)>();
+        let list = if stride == 0 { 8 } else { address(&self.list[..]) };
+        from_fn_array(|i| if spots[i] == 0 { None } else { let e: &mut (K, V) = refer(list + (spots[i] - 1) * stride); Some(&mut e.1) })
+    }
     pub fn get_key_value<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> Option<(&K, &V)> where K: Borrow<Q> + Eq + Hash { let e = self.find(key)?; Some((&e.0, &e.1)) }
     pub fn contains_key<Q: Hash + Eq + ?Sized>(&self, key: &Q) -> bool where K: Borrow<Q> + Eq + Hash { self.find(key).is_some() }
     pub fn remove<Q: Hash + Eq + ?Sized>(&mut self, key: &Q) -> Option<V> where K: Borrow<Q> + Eq + Hash { Some(self.remove_entry(key)?.1) }
@@ -938,6 +1129,7 @@ impl<K, V> HashMap<K, V> {
     pub fn into_keys(self) -> HashIntoKeys<K, V> { HashIntoKeys { of: self.into_iter() } }
     pub fn into_values(self) -> HashIntoValues<K, V> { HashIntoValues { of: self.into_iter() } }
     pub fn drain(&mut self) -> HashDrain<'_, K, V> { self.index.clear(); HashDrain { of: mem_take(&mut self.list).into_iter(), map: [] } }
+    pub fn extract_if<F: FnMut(&K, &mut V) -> bool>(&mut self, pred: F) -> HashExtractIf<'_, K, V, F> { HashExtractIf { map: self, idx: 0, pred } }
     pub fn retain<F: FnMut(&K, &mut V) -> bool>(&mut self, mut f: F) {
         let n = self.list.len();
         for (i, (k, mut v)) in mem_take(&mut self.list).into_iter().enumerate() {
@@ -955,9 +1147,26 @@ impl<K, V> HashMap<K, V> {
 @only HashValuesMut<'a, K, V>; HashIterMut<'a, K, V>; &'a mut V; v
 @only HashIntoKeys<K, V>; HashIntoIter<K, V>; K; k
 @only HashIntoValues<K, V>; HashIntoIter<K, V>; V; v
-pub struct HashDrain<'a, K, V> { of: IntoIter<(K, V)>, map: [&'a mut (K, V); 0] }
+pub struct HashDrain<'a, K, V> { of: IntoIter<(K, V)>, map: [&'a (K, V); 0] }
 impl<K, V> Iterator for HashDrain<'_, K, V> { type Item = (K, V); fn next(&mut self) -> Option<(K, V)> { self.of.next() } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
 impl<K, V> ExactSizeIterator for HashDrain<'_, K, V> {}
+pub struct HashExtractIf<'a, K, V, F> { map: &'a mut HashMap<K, V>, idx: usize, pred: F }
+impl<K, V, F: FnMut(&K, &mut V) -> bool> Iterator for HashExtractIf<'_, K, V, F> {
+    type Item = (K, V);
+    fn next(&mut self) -> Option<(K, V)> {
+        while self.idx < self.map.list.len() {
+            let i = self.idx;
+            let e = self.map.pair(i);
+            if (self.pred)(&e.0, &mut e.1) {
+                let p = self.map.index.slot(i);
+                return Some(self.map.take_at(p, i));
+            }
+            self.idx += 1;
+        }
+        None
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) { (0, Some(self.map.list.len() - self.idx)) }
+}
 impl<K, V> Clone for HashIter<'_, K, V> { fn clone(&self) -> Self { HashIter { of: self.of.clone() } } }
 impl<K, V> Clone for HashKeys<'_, K, V> { fn clone(&self) -> Self { HashKeys { of: self.of.clone() } } }
 impl<K, V> Clone for HashValues<'_, K, V> { fn clone(&self) -> Self { HashValues { of: self.of.clone() } } }
@@ -966,7 +1175,16 @@ impl<K: Debug, V> Debug for HashKeys<'_, K, V> { fn fmt(&self, f: &mut Formatter
 impl<K, V: Debug> Debug for HashValues<'_, K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.clone()).finish() } }
 
 impl<K, V> Default for HashMap<K, V> { fn default() -> HashMap<K, V> { HashMap::new() } }
-impl<K: Clone, V: Clone> Clone for HashMap<K, V> { fn clone(&self) -> HashMap<K, V> { HashMap { index: self.index.clone(), list: self.list.clone() } } }
+impl<K: Clone, V: Clone> Clone for HashMap<K, V> {
+    fn clone(&self) -> HashMap<K, V> { HashMap { index: self.index.clone(), list: self.list.clone() } }
+    fn clone_from(&mut self, source: &HashMap<K, V>) {
+        self.list.clear();
+        self.index.words.clone_from(&source.index.words);
+        self.index.mask = source.index.mask;
+        self.index.most = source.index.most;
+        self.list.clone_from(&source.list);
+    }
+}
 impl<K: Debug, V: Debug> Debug for HashMap<K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_map().entries(self.iter()).finish() } }
 impl<K: Eq + Hash, V: PartialEq> PartialEq for HashMap<K, V> { fn eq(&self, other: &HashMap<K, V>) -> bool { self.len() == other.len() && self.iter().all(|(k, v)| match other.get(k) { Some(w) => *v == *w, None => false }) } }
 impl<K: Eq + Hash, V: Eq> Eq for HashMap<K, V> {}
@@ -1038,13 +1256,20 @@ impl<T> HashSet<T> {
     pub fn reserve(&mut self, more: usize) where T: Eq + Hash { self.map.reserve(more) }
     pub fn shrink_to_fit(&mut self) where T: Eq + Hash { self.map.shrink_to_fit() }
     pub fn insert(&mut self, x: T) -> bool where T: Eq + Hash { self.map.insert(x, ()).is_none() }
-    pub fn replace(&mut self, x: T) -> Option<T> where T: Eq + Hash { let old = self.take(&x); self.insert(x); old }
+    pub fn replace(&mut self, x: T) -> Option<T> where T: Eq + Hash {
+        let h = hash_of(&x);
+        let (p, i) = self.map.seek(h, &x);
+        if i > 0 { return Some(mem_replace(&mut self.map.pair(i - 1).0, x)) }
+        self.map.add(h, p, x, ());
+        None
+    }
     pub fn contains<Q: Hash + Eq + ?Sized>(&self, x: &Q) -> bool where T: Borrow<Q> + Eq + Hash { self.map.contains_key(x) }
     pub fn get<Q: Hash + Eq + ?Sized>(&self, x: &Q) -> Option<&T> where T: Borrow<Q> + Eq + Hash { Some(&self.map.find(x)?.0) }
     pub fn remove<Q: Hash + Eq + ?Sized>(&mut self, x: &Q) -> bool where T: Borrow<Q> + Eq + Hash { self.map.remove_entry(x).is_some() }
     pub fn take<Q: Hash + Eq + ?Sized>(&mut self, x: &Q) -> Option<T> where T: Borrow<Q> + Eq + Hash { Some(self.map.remove_entry(x)?.0) }
     pub fn iter(&self) -> HashSetIter<'_, T> { HashSetIter { of: self.map.iter() } }
     pub fn drain(&mut self) -> HashSetDrain<'_, T> { HashSetDrain { of: self.map.drain() } }
+    pub fn extract_if<F: FnMut(&T) -> bool>(&mut self, pred: F) -> HashSetExtractIf<'_, T, F> { HashSetExtractIf { map: &mut self.map, idx: 0, pred } }
     pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) { self.map.retain(|x, _| f(x)) }
     pub fn difference<'a>(&'a self, other: &'a HashSet<T>) -> HashDifference<'a, T> where T: Eq + Hash { HashDifference { of: self.iter(), other } }
     pub fn intersection<'a>(&'a self, other: &'a HashSet<T>) -> HashIntersection<'a, T> where T: Eq + Hash { if self.len() <= other.len() { HashIntersection { of: self.iter(), other } } else { HashIntersection { of: other.iter(), other: self } } }
@@ -1059,6 +1284,23 @@ impl<T> HashSet<T> {
 pub struct HashSetDrain<'a, T> { of: HashDrain<'a, T, ()> }
 impl<T> Iterator for HashSetDrain<'_, T> { type Item = T; fn next(&mut self) -> Option<T> { Some(self.of.next()?.0) } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
 impl<T> ExactSizeIterator for HashSetDrain<'_, T> {}
+pub struct HashSetExtractIf<'a, T, F> { map: &'a mut HashMap<T, ()>, idx: usize, pred: F }
+impl<T, F: FnMut(&T) -> bool> Iterator for HashSetExtractIf<'_, T, F> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> {
+        while self.idx < self.map.list.len() {
+            let i = self.idx;
+            let e = self.map.pair(i);
+            if (self.pred)(&e.0) {
+                let p = self.map.index.slot(i);
+                return Some(self.map.take_at(p, i).0);
+            }
+            self.idx += 1;
+        }
+        None
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) { (0, Some(self.map.list.len() - self.idx)) }
+}
 pub struct HashDifference<'a, T> { of: HashSetIter<'a, T>, other: &'a HashSet<T> }
 pub struct HashIntersection<'a, T> { of: HashSetIter<'a, T>, other: &'a HashSet<T> }
 pub struct HashUnion<'a, T> { of: HashSetIter<'a, T>, more: HashDifference<'a, T> }
@@ -1077,7 +1319,10 @@ impl<T: Eq + Hash + Clone> BitAnd<&HashSet<T>> for &HashSet<T> { type Output = H
 impl<T: Eq + Hash + Clone> Sub<&HashSet<T>> for &HashSet<T> { type Output = HashSet<T>; fn sub(self, other: &HashSet<T>) -> HashSet<T> { self.difference(other).cloned().collect() } }
 impl<T: Eq + Hash + Clone> BitXor<&HashSet<T>> for &HashSet<T> { type Output = HashSet<T>; fn bitxor(self, other: &HashSet<T>) -> HashSet<T> { self.symmetric_difference(other).cloned().collect() } }
 impl<T> Default for HashSet<T> { fn default() -> HashSet<T> { HashSet::new() } }
-impl<T: Clone> Clone for HashSet<T> { fn clone(&self) -> HashSet<T> { HashSet { map: self.map.clone() } } }
+impl<T: Clone> Clone for HashSet<T> {
+    fn clone(&self) -> HashSet<T> { HashSet { map: self.map.clone() } }
+    fn clone_from(&mut self, source: &HashSet<T>) { self.map.clone_from(&source.map) }
+}
 impl<T: Debug> Debug for HashSet<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_set().entries(self.iter()).finish() } }
 impl<T: Eq + Hash> PartialEq for HashSet<T> { fn eq(&self, other: &HashSet<T>) -> bool { self.len() == other.len() && self.is_subset(other) } }
 impl<T: Eq + Hash> Eq for HashSet<T> {}
@@ -1161,7 +1406,7 @@ fn sink_first<T: Ord>(all: usize, end: usize) {
 }
 impl<T: Ord> BinaryHeap<T> {
     pub fn push(&mut self, x: T) { self.data.push(x); rise::<T>(address(&self.data[..]), self.data.len() - 1) }
-    pub fn peek_mut(&mut self) -> Option<PeekMut<'_, T>> { if self.data.is_empty() { None } else { Some(PeekMut { heap: self, sift: false }) } }
+    pub fn peek_mut(&mut self) -> Option<PeekMut<'_, T>> { if self.data.is_empty() { None } else { Some(PeekMut { heap: self, full: 0 }) } }
     pub fn pop(&mut self) -> Option<T> {
         let last = self.data.pop()?;
         if self.data.is_empty() { return Some(last) }
@@ -1215,26 +1460,68 @@ impl<T> BinaryHeap<T> {
         }
     }
     pub fn shrink_to_fit(&mut self) {}
-    pub fn iter(&self) -> Iter<'_, T> { self.data.iter() }
+    pub fn iter(&self) -> HeapIter<'_, T> { HeapIter { of: self.data.iter() } }
     pub fn into_vec(self) -> Vec<T> { self.data }
     pub fn as_slice(&self) -> &[T] { &self.data[..] }
-    pub fn drain(&mut self) -> Drain<'_, T> { self.data.drain(..) }
+    pub fn drain(&mut self) -> HeapDrain<'_, T> { HeapDrain { of: self.data.drain(..) } }
 }
-pub struct PeekMut<'a, T: Ord> { heap: &'a mut BinaryHeap<T>, sift: bool }
+pub struct HeapIter<'a, T> { of: Iter<'a, T> }
+impl<T> Clone for HeapIter<'_, T> { fn clone(&self) -> Self { HeapIter { of: self.of.clone() } } }
+impl<'a, T> Iterator for HeapIter<'a, T> {
+    type Item = &'a T;
+    fn next(&mut self) -> Option<&'a T> { self.of.next() }
+    fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() }
+    fn fold<B, F: FnMut(B, &'a T) -> B>(self, first: B, f: F) -> B { self.of.fold(first, f) }
+}
+impl<'a, T> DoubleEndedIterator for HeapIter<'a, T> { fn next_back(&mut self) -> Option<&'a T> { self.of.next_back() } }
+impl<T> ExactSizeIterator for HeapIter<'_, T> {}
+impl<T: Debug> Debug for HeapIter<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("Iter").field(&self.of.as_slice()).finish() } }
+#[derive(Clone)]
+pub struct HeapIntoIter<T> { of: IntoIter<T> }
+impl<T> Iterator for HeapIntoIter<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> { self.of.next() }
+    fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() }
+}
+impl<T> DoubleEndedIterator for HeapIntoIter<T> { fn next_back(&mut self) -> Option<T> { self.of.next_back() } }
+impl<T> ExactSizeIterator for HeapIntoIter<T> {}
+pub struct HeapDrain<'a, T> { of: Drain<'a, T> }
+impl<T> Iterator for HeapDrain<'_, T> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> { self.of.next() }
+    fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() }
+}
+impl<T> DoubleEndedIterator for HeapDrain<'_, T> { fn next_back(&mut self) -> Option<T> { self.of.next_back() } }
+impl<T> ExactSizeIterator for HeapDrain<'_, T> {}
+/// `full` is how many there are once the first may have changed, else 0. Until this goes away the heap then has only the first.
+pub struct PeekMut<'a, T: Ord> { heap: &'a mut BinaryHeap<T>, full: usize }
 impl<T: Ord> Drop for PeekMut<'_, T> {
-    fn drop(&mut self) { if self.sift { sink::<T>(address(&self.heap.data[..]), 0, self.heap.data.len()) } }
+    fn drop(&mut self) {
+        if self.full == 0 { return }
+        store_usize(address(&self.heap.data) + 16, self.full);
+        sink::<T>(address(&self.heap.data[..]), 0, self.full);
+    }
 }
 impl<T: Ord> Deref for PeekMut<'_, T> { type Target = T; fn deref(&self) -> &T { &self.heap.data[0] } }
-impl<T: Ord> DerefMut for PeekMut<'_, T> { fn deref_mut(&mut self) -> &mut T { self.sift = true; &mut self.heap.data[0] } }
+impl<T: Ord> DerefMut for PeekMut<'_, T> { fn deref_mut(&mut self) -> &mut T {
+    if self.full == 0 { self.full = self.heap.data.len(); store_usize(address(&self.heap.data) + 16, 1) }
+    &mut self.heap.data[0]
+} }
 impl<T: Ord + Debug> Debug for PeekMut<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("PeekMut").field(&self.heap.data[0]).finish() } }
 impl<T: Ord> PeekMut<'_, T> {
-    pub fn pop(mut this: PeekMut<'_, T>) -> T { this.sift = false; this.heap.pop().unwrap() }
+    pub fn pop(mut this: PeekMut<'_, T>) -> T {
+        if this.full > 0 { store_usize(address(&this.heap.data) + 16, this.full); this.full = 0 }
+        this.heap.pop().unwrap()
+    }
 }
 impl<T: Ord> Default for BinaryHeap<T> { fn default() -> BinaryHeap<T> { BinaryHeap::new() } }
-impl<T: Clone> Clone for BinaryHeap<T> { fn clone(&self) -> BinaryHeap<T> { BinaryHeap { data: self.data.clone() } } }
+impl<T: Clone> Clone for BinaryHeap<T> {
+    fn clone(&self) -> BinaryHeap<T> { BinaryHeap { data: self.data.clone() } }
+    fn clone_from(&mut self, source: &BinaryHeap<T>) { self.data.clone_from(&source.data) }
+}
 impl<T: Debug> Debug for BinaryHeap<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.data.iter()).finish() } }
-impl<T> IntoIterator for BinaryHeap<T> { type Item = T; type IntoIter = IntoIter<T>; fn into_iter(self) -> IntoIter<T> { self.data.into_iter() } }
-impl<'a, T> IntoIterator for &'a BinaryHeap<T> { type Item = &'a T; type IntoIter = Iter<'a, T>; fn into_iter(self) -> Iter<'a, T> { self.data.iter() } }
+impl<T> IntoIterator for BinaryHeap<T> { type Item = T; type IntoIter = HeapIntoIter<T>; fn into_iter(self) -> HeapIntoIter<T> { HeapIntoIter { of: self.data.into_iter() } } }
+impl<'a, T> IntoIterator for &'a BinaryHeap<T> { type Item = &'a T; type IntoIter = HeapIter<'a, T>; fn into_iter(self) -> HeapIter<'a, T> { self.iter() } }
 impl<T: Ord> From<Vec<T>> for BinaryHeap<T> { fn from(data: Vec<T>) -> BinaryHeap<T> { let mut heap = BinaryHeap { data }; heap.rebuild(); heap } }
 impl<T: Ord, const N: usize> From<[T; N]> for BinaryHeap<T> { fn from(all: [T; N]) -> BinaryHeap<T> { let data: Vec<T> = all.into_iter().collect(); BinaryHeap::from(data) } }
 impl<T> From<BinaryHeap<T>> for Vec<T> { fn from(heap: BinaryHeap<T>) -> Vec<T> { heap.data } }
@@ -1244,41 +1531,138 @@ impl<'a, T: Ord + Copy + 'a> Extend<&'a T> for BinaryHeap<T> { fn extend<I: Into
 
 // ------------------------------------------------------------ Queues with two ends
 
-/// Memory for `cap` elements, a power of two. `len` of them are there, from `head` on, and after the last place comes the
-/// first.
+/// Memory for `cap` elements. `len` of them are there, from `head` on, and after the last place comes the first.
 pub struct VecDeque<T> { at: usize, cap: usize, head: usize, len: usize, of: [Vec<T>; 0] }
 impl<T> Drop for VecDeque<T> { fn drop(&mut self) { self.drop_all(); free(self.at) } }
 impl<T> VecDeque<T> {
     pub fn new() -> VecDeque<T> { VecDeque { at: 0, cap: 0, head: 0, len: 0, of: [] } }
-    pub fn with_capacity(n: usize) -> VecDeque<T> { let mut d = VecDeque::new(); if n > 0 && elem_size::<T>() > 0 { d.widen(n) } d }
+    pub fn with_capacity(n: usize) -> VecDeque<T> {
+        let mut d = VecDeque::new();
+        if n > 0 && kind_of::<T>() & 8 == 0 { d.alloc_exact(n) }
+        d
+    }
     pub fn len(&self) -> usize { self.len }
     pub fn is_empty(&self) -> bool { self.len == 0 }
     pub fn reserve(&mut self, more: usize) {
         let Some(need) = self.len.checked_add(more) else { lib::overflow(); return };
-        if elem_size::<T>() > 0 && need > self.cap { self.widen(need) }
+        if kind_of::<T>() & 8 == 0 && need > self.cap { self.widen(need) }
     }
-    pub fn shrink_to_fit(&mut self) {}
-    fn drop_all(&mut self) { if elem_size::<T>() == 0 { return } let n = least(self.len, self.cap - self.head); dropped::<T>(self.at + self.head * step::<T>(), n); dropped::<T>(self.at, self.len - n) }
+    /// As in Rust, those that stand after the new end move, and the others stay where they are.
+    pub fn shrink_to_fit(&mut self) {
+        let (n, size) = (self.len, elem_size::<T>());
+        if kind_of::<T>() & 8 != 0 || n == self.cap { return }
+        let (at, head) = (self.at, self.head);
+        if n == 0 { free(at); (self.at, self.cap, self.head) = (0, 0, 0); return }
+        if head > 0 && head + n <= self.cap {
+            if head >= n { memcpy(at, at + head * size, n * size); self.head = 0 } else { memcpy(at, at + n * size, head * size) }
+        } else if head + n > self.cap {
+            let first = self.cap - head;
+            self.head = n - first;
+            memmove(at + self.head * size, at + head * size, first * size);
+        }
+        let to = realloc(at, n * size);
+        if to == 0 { lib::no_memory(); }
+        (self.at, self.cap) = (to, n);
+    }
+    fn drop_all(&mut self) {
+        if elem_size::<T>() == 0 || self.len == 0 { return }
+        let n = least(self.len, self.cap - self.head);
+        dropped::<T>(self.at + self.head * step::<T>(), n);
+        dropped::<T>(self.at, self.len - n);
+    }
     pub fn clear(&mut self) { self.drop_all(); (self.head, self.len) = (0, 0) }
+    fn alloc_exact(&mut self, n: usize) {
+        let size = elem_size::<T>();
+        if n > (isize::MAX as usize) / size { lib::overflow(); }
+        self.at = lib::fresh(n * size);
+        self.cap = n;
+    }
     /// Move to memory for at least `n`.
     fn widen(&mut self, n: usize) {
-        (self.at, self.cap) = Self::grow_buffer(self.at, self.cap, self.head, self.len, n);
-        self.head = 0;
+        (self.at, self.cap, self.head) = Self::grow_buffer(self.at, self.cap, self.head, self.len, n);
     }
     // A call on the slow path need not keep the whole deque in memory.
-    fn grow_buffer(at: usize, old: usize, head: usize, len: usize, n: usize) -> (usize, usize) {
-        let (mut cap, size) = (if old == 0 { 4 } else { old }, elem_size::<T>());
+    fn grow_buffer(at: usize, old: usize, head: usize, len: usize, n: usize) -> (usize, usize, usize) {
+        let size = elem_size::<T>();
         if n > (isize::MAX as usize) / size { lib::overflow(); }
-        while cap < n {
-            if cap > (isize::MAX as usize) / 2 / size { lib::overflow(); }
-            cap *= 2;
-        }
+        let least_cap = if size == 1 { 8 } else if size <= 1024 { 4 } else { 1 };
+        let doubled = old.saturating_mul(2);
+        let mut cap = if doubled > least_cap { doubled } else { least_cap };
+        if n > cap { cap = n }
+        if cap > (isize::MAX as usize) / size { cap = n }
         let to = lib::fresh(cap * size);
-        let first = least(len, old - head);
-        memcpy(to, at + head * size, first * size);
-        memcpy(to + first * size, at, (len - first) * size);
+        let new_head = if len == 0 {
+            head
+        } else if head + len <= old {
+            memcpy(to + head * size, at + head * size, len * size);
+            head
+        } else {
+            let first = old - head;
+            let second = len - first;
+            if first <= second {
+                let nh = cap - first;
+                memcpy(to, at, second * size);
+                memcpy(to + nh * size, at + head * size, first * size);
+                nh
+            } else if cap - old >= second {
+                memcpy(to + head * size, at + head * size, first * size);
+                memcpy(to + old * size, at, second * size);
+                head
+            } else {
+                let delta = cap - old;
+                memcpy(to + head * size, at + head * size, first * size);
+                memcpy(to + old * size, at, delta * size);
+                memcpy(to, at + delta * size, (second - delta) * size);
+                head
+            }
+        };
         free(at);
-        (to, cap)
+        (to, cap, new_head)
+    }
+    /// Move elements to offset 0 without changing `cap`.
+    fn linearize(&mut self) {
+        if elem_size::<T>() == 0 || self.head == 0 { return }
+        if self.len == 0 { self.head = 0; return }
+        let size = elem_size::<T>();
+        if self.head + self.len <= self.cap {
+            memmove(self.at, self.at + self.head * size, self.len * size);
+        } else {
+            let first = self.cap - self.head;
+            let second = self.len - first;
+            if first <= second {
+                let tmp = lib::fresh(first * size);
+                memcpy(tmp, self.at + self.head * size, first * size);
+                memmove(self.at + first * size, self.at, second * size);
+                memcpy(self.at, tmp, first * size);
+                free(tmp);
+            } else {
+                let tmp = lib::fresh(second * size);
+                memcpy(tmp, self.at, second * size);
+                memmove(self.at, self.at + self.head * size, first * size);
+                memcpy(self.at + first * size, tmp, second * size);
+                free(tmp);
+            }
+        }
+        self.head = 0;
+    }
+    /// Bring the two pieces together, where Rust does: that depends on the room between them.
+    fn join(&mut self) {
+        let size = elem_size::<T>();
+        let (at, from, first, free) = (self.at, self.at + self.head * size, self.cap - self.head, self.cap - self.len);
+        let second = self.len - first;
+        self.head = if free >= first { 0 } else if free >= second { second } else if first > second { free } else { 0 };
+        let to = at + self.head * size;
+        let tmp = lib::fresh((if first < second { first } else { second }) * size);
+        if first < second {
+            memcpy(tmp, from, first * size);
+            memmove(to + first * size, at, second * size);
+            memcpy(to, tmp, first * size);
+        } else {
+            memcpy(tmp, at, second * size);
+            memmove(to, from, first * size);
+            memcpy(to + first * size, tmp, second * size);
+        }
+        free(tmp);
     }
     /// Take all of `more`. Rust asks how many come once at the start and when there is no room.
     fn take_in<I: Iterator<Item = T>>(&mut self, mut more: I) {
@@ -1286,42 +1670,94 @@ impl<T> VecDeque<T> {
         if kind_of::<I>() & 1 != 0 { self.reserve(more.size_hint().0) }
         if kind_of::<I>() & 17 == 17 { return more.for_each(|x| self.push_back(x)) }
         while let Some(x) = more.next() {
-            if kind_of::<I>() & 1 == 0 && (ask || elem_size::<T>() > 0 && self.len == self.cap) { ask = false; self.reserve(more.size_hint().0.saturating_add(1)) }
+            if kind_of::<I>() & 1 == 0 && (ask || kind_of::<T>() & 8 == 0 && self.len == self.cap) { ask = false; self.reserve(more.size_hint().0.saturating_add(1)) }
             self.push_back(x)
         }
     }
     /// Where the element `i` is, or would be.
-    fn spot(&self, i: usize) -> usize { if elem_size::<T>() == 0 { 8 } else { self.at + (self.head + i & self.cap - 1) * step::<T>() } }
+    fn spot(&self, i: usize) -> usize {
+        if elem_size::<T>() == 0 { 8 } else {
+            let j = self.head + i;
+            self.at + (if j >= self.cap { j - self.cap } else { j }) * step::<T>()
+        }
+    }
     pub fn push_back(&mut self, x: T) {
         if elem_size::<T>() == 0 { if self.len == usize::MAX { lib::overflow() } self.len += 1; return }
         if self.len == self.cap { self.widen(self.cap + 1) }
-        write(self.spot(self.len), x);
+        let j = self.head + self.len;
+        let j = if j >= self.cap { j - self.cap } else { j };
+        write(self.at + j * step::<T>(), x);
         self.len += 1;
     }
+    pub fn push_back_mut(&mut self, x: T) -> &mut T { self.push_back(x); self.back_mut().unwrap() }
     pub fn push_front(&mut self, x: T) {
         if elem_size::<T>() == 0 { if self.len == usize::MAX { lib::overflow() } self.len += 1; return }
         if self.len == self.cap { self.widen(self.cap + 1) }
-        self.head = self.head + self.cap - 1 & self.cap - 1;
+        self.head = if self.head == 0 { self.cap - 1 } else { self.head - 1 };
         self.len += 1;
-        write(self.spot(0), x);
+        write(self.at + self.head * step::<T>(), x);
     }
+    pub fn push_front_mut(&mut self, x: T) -> &mut T { self.push_front(x); self.front_mut().unwrap() }
     pub fn pop_front(&mut self) -> Option<T> {
         if self.len == 0 { return None }
-        let x: T = read(self.spot(0));
-        if elem_size::<T>() > 0 { self.head = self.head + 1 & self.cap - 1 }
+        if elem_size::<T>() == 0 { self.len -= 1; return Some(read(8)) }
+        let x: T = read(self.at + self.head * step::<T>());
+        let h = self.head + 1;
+        self.head = if h == self.cap { 0 } else { h };
         self.len -= 1;
         Some(x)
     }
-    pub fn pop_back(&mut self) -> Option<T> { if self.len == 0 { return None } self.len -= 1; Some(read(self.spot(self.len))) }
+    pub fn pop_front_if<F: FnOnce(&mut T) -> bool>(&mut self, predicate: F) -> Option<T> {
+        let first = self.front_mut()?;
+        if predicate(first) { self.pop_front() } else { None }
+    }
+    pub fn pop_back(&mut self) -> Option<T> {
+        if self.len == 0 { return None }
+        self.len -= 1;
+        if elem_size::<T>() == 0 { return Some(read(8)) }
+        let j = self.head + self.len;
+        let j = if j >= self.cap { j - self.cap } else { j };
+        Some(read(self.at + j * step::<T>()))
+    }
+    pub fn pop_back_if<F: FnOnce(&mut T) -> bool>(&mut self, predicate: F) -> Option<T> {
+        let last = self.back_mut()?;
+        if predicate(last) { self.pop_back() } else { None }
+    }
     pub fn get(&self, i: usize) -> Option<&T> { if i < self.len { Some(refer(self.spot(i))) } else { None } }
     pub fn get_mut(&mut self, i: usize) -> Option<&mut T> { if i < self.len { Some(refer(self.spot(i))) } else { None } }
-    pub fn front(&self) -> Option<&T> { self.get(0) }
-    pub fn front_mut(&mut self) -> Option<&mut T> { self.get_mut(0) }
-    pub fn back(&self) -> Option<&T> { if self.len == 0 { None } else { self.get(self.len - 1) } }
-    pub fn back_mut(&mut self) -> Option<&mut T> { if self.len == 0 { None } else { self.get_mut(self.len - 1) } }
-    pub fn iter(&self) -> DequeIter<'_, T> { DequeIter { at: if elem_size::<T>() == 0 { 8 } else { self.at }, last: self.cap.wrapping_sub(1), head: self.head, left: self.len, of: [] } }
-    pub fn iter_mut(&mut self) -> DequeIterMut<'_, T> { DequeIterMut { at: if elem_size::<T>() == 0 { 8 } else { self.at }, last: self.cap.wrapping_sub(1), head: self.head, left: self.len, of: [] } }
-    pub fn contains(&self, x: &T) -> bool where T: PartialEq { self.iter().any(|y| y == x) }
+    pub fn front(&self) -> Option<&T> { if self.len == 0 { None } else { Some(refer(if elem_size::<T>() == 0 { 8 } else { self.at + self.head * step::<T>() })) } }
+    pub fn front_mut(&mut self) -> Option<&mut T> { if self.len == 0 { None } else { Some(refer(if elem_size::<T>() == 0 { 8 } else { self.at + self.head * step::<T>() })) } }
+    pub fn back(&self) -> Option<&T> {
+        if self.len == 0 { return None }
+        if elem_size::<T>() == 0 { return Some(refer(8)) }
+        let j = self.head + self.len - 1;
+        let j = if j >= self.cap { j - self.cap } else { j };
+        Some(refer(self.at + j * step::<T>()))
+    }
+    pub fn back_mut(&mut self) -> Option<&mut T> {
+        if self.len == 0 { return None }
+        if elem_size::<T>() == 0 { return Some(refer(8)) }
+        let j = self.head + self.len - 1;
+        let j = if j >= self.cap { j - self.cap } else { j };
+        Some(refer(self.at + j * step::<T>()))
+    }
+    pub fn iter(&self) -> DequeIter<'_, T> {
+        if self.len == 0 { return DequeIter { at: 0, end: 0, next_at: 0, next_end: 0, of: [] } }
+        let size = elem_size::<T>();
+        if size == 0 { return DequeIter { at: 0, end: self.len, next_at: 0, next_end: 0, of: [] } }
+        let first = least(self.len, self.cap - self.head);
+        let at = self.at + self.head * size;
+        DequeIter { at, end: at + first * size, next_at: self.at, next_end: self.at + (self.len - first) * size, of: [] }
+    }
+    pub fn iter_mut(&mut self) -> DequeIterMut<'_, T> {
+        if self.len == 0 { return DequeIterMut { at: 0, end: 0, next_at: 0, next_end: 0, of: [] } }
+        let size = elem_size::<T>();
+        if size == 0 { return DequeIterMut { at: 0, end: self.len, next_at: 0, next_end: 0, of: [] } }
+        let first = least(self.len, self.cap - self.head);
+        let at = self.at + self.head * size;
+        DequeIterMut { at, end: at + first * size, next_at: self.at, next_end: self.at + (self.len - first) * size, of: [] }
+    }
+    pub fn contains(&self, x: &T) -> bool where T: PartialEq { let (a, b) = self.as_slices(); a.contains(x) || b.contains(x) }
     pub fn swap(&mut self, i: usize, j: usize) {
         assert!(i < self.len());
         assert!(j < self.len());
@@ -1331,32 +1767,48 @@ impl<T> VecDeque<T> {
         assert!(i <= self.len, "index out of bounds");
         if elem_size::<T>() == 0 { if self.len == usize::MAX { lib::overflow() } self.len += 1; return }
         if self.len == self.cap { self.widen(self.cap + 1) }
-        if i * 2 < self.len {
-            self.head = self.head + self.cap - 1 & self.cap - 1;
+        if i <= self.len - i {
+            self.head = if self.head == 0 { self.cap - 1 } else { self.head - 1 };
             for k in 0..i { copy::<T>(self.spot(k), self.spot(k + 1)) }
         } else { for k in (i..self.len).rev() { copy::<T>(self.spot(k + 1), self.spot(k)) } }
         self.len += 1;
         write(self.spot(i), x);
     }
+    pub fn insert_mut(&mut self, i: usize, x: T) -> &mut T { self.insert(i, x); &mut self[i] }
     pub fn remove(&mut self, i: usize) -> Option<T> {
         if i >= self.len { return None }
         if elem_size::<T>() == 0 { self.len -= 1; return Some(read(8)) }
         let x: T = read(self.spot(i));
         self.len -= 1;
-        if i * 2 < self.len {
+        if i <= self.len - i {
             for k in (0..i).rev() { copy::<T>(self.spot(k + 1), self.spot(k)) }
-            self.head = self.head + 1 & self.cap - 1;
+            let h = self.head + 1;
+            self.head = if h == self.cap { 0 } else { h };
         } else { for k in i..self.len { copy::<T>(self.spot(k), self.spot(k + 1)) } }
         Some(x)
     }
     pub fn swap_remove_front(&mut self, i: usize) -> Option<T> { if i >= self.len { return None } self.swap(i, 0); self.pop_front() }
     pub fn swap_remove_back(&mut self, i: usize) -> Option<T> { if i >= self.len { return None } self.swap(i, self.len - 1); self.pop_back() }
     pub fn truncate(&mut self, n: usize) { for i in n..self.len { let x: T = read(self.spot(i)); drop(x) } self.len = least(self.len, n) }
-    pub fn resize(&mut self, n: usize, x: T) where T: Clone { self.truncate(n); while self.len + 1 < n { self.push_back(x.clone()) } if self.len < n { self.push_back(x) } }
-    pub fn resize_with<F: FnMut() -> T>(&mut self, n: usize, mut f: F) { self.truncate(n); while self.len < n { self.push_back(f()) } }
-    pub fn append(&mut self, other: &mut VecDeque<T>) { while let Some(x) = other.pop_front() { self.push_back(x) } }
+    pub fn resize(&mut self, n: usize, x: T) where T: Clone { self.truncate(n); if self.len < n { self.reserve(n - self.len) } while self.len + 1 < n { self.push_back(x.clone()) } if self.len < n { self.push_back(x) } }
+    pub fn resize_with<F: FnMut() -> T>(&mut self, n: usize, mut f: F) { self.truncate(n); if self.len < n { self.reserve(n - self.len) } while self.len < n { self.push_back(f()) } }
+    pub fn append(&mut self, other: &mut VecDeque<T>) {
+        if elem_size::<T>() == 0 {
+            let Some(n) = self.len.checked_add(other.len) else { lib::overflow(); return };
+            (self.len, other.len) = (n, 0);
+            return;
+        }
+        self.reserve(other.len);
+        while let Some(x) = other.pop_front() { self.push_back(x) }
+        other.head = 0
+    }
     pub fn split_off(&mut self, at: usize) -> VecDeque<T> {
         assert!(at <= self.len, "`at` out of bounds");
+        if elem_size::<T>() == 0 {
+            let rest = VecDeque { at: 0, cap: 0, head: 0, len: self.len - at, of: [] };
+            self.len = at;
+            return rest;
+        }
         let mut rest = VecDeque::with_capacity(self.len - at);
         for i in at..self.len { rest.push_back(read(self.spot(i))) }
         self.len = at;
@@ -1370,13 +1822,52 @@ impl<T> VecDeque<T> {
     }
     pub fn drain<R: RangeBounds<usize>>(&mut self, range: R) -> DequeDrain<'_, T> {
         let (from, end) = bounds_ends(range, self.len);
-        let mut rest = self.split_off(end);
-        let of = self.split_off(from);
-        self.append(&mut rest);
+        let (count, after) = (end - from, self.len - end);
+        let mut of = VecDeque::with_capacity(count);
+        if elem_size::<T>() == 0 { of.len = count } else {
+            for i in from..end { of.push_back(read(self.spot(i))) }
+            // The shorter side closes the gap.
+            if from < after {
+                for i in (0..from).rev() { copy::<T>(self.spot(i + count), self.spot(i)) }
+                self.skip(count)
+            } else { for i in 0..after { copy::<T>(self.spot(from + i), self.spot(end + i)) } }
+            if from + after == 0 { self.head = 0 }
+        }
+        self.len = from + after;
         DequeDrain { of: of.into_iter(), from: [] }
     }
-    pub fn range<R: RangeBounds<usize>>(&self, range: R) -> DequeIter<'_, T> { let (from, end) = bounds_ends(range, self.len); DequeIter { at: if elem_size::<T>() == 0 { 8 } else { self.at }, last: self.cap.wrapping_sub(1), head: self.head + from, left: end - from, of: [] } }
-    pub fn range_mut<R: RangeBounds<usize>>(&mut self, range: R) -> DequeIterMut<'_, T> { let (from, end) = bounds_ends(range, self.len); DequeIterMut { at: if elem_size::<T>() == 0 { 8 } else { self.at }, last: self.cap.wrapping_sub(1), head: self.head + from, left: end - from, of: [] } }
+    /// The first `n` are gone.
+    fn skip(&mut self, n: usize) { let h = self.head + n; self.head = if h >= self.cap { h - self.cap } else { h } }
+    /// Forget the first `n`, which need no drop.
+    fn pass_by(&mut self, n: usize) {
+        self.skip(n);
+        self.len -= n;
+        if self.len == 0 { self.head = 0 }
+    }
+    pub fn range<R: RangeBounds<usize>>(&self, range: R) -> DequeIter<'_, T> {
+        let (from, end) = bounds_ends(range, self.len);
+        let len = end - from;
+        if len == 0 { return DequeIter { at: 0, end: 0, next_at: 0, next_end: 0, of: [] } }
+        let size = elem_size::<T>();
+        if size == 0 { return DequeIter { at: 0, end: len, next_at: 0, next_end: 0, of: [] } }
+        let j = self.head + from;
+        let head = if j >= self.cap { j - self.cap } else { j };
+        let first = least(len, self.cap - head);
+        let at = self.at + head * size;
+        DequeIter { at, end: at + first * size, next_at: self.at, next_end: self.at + (len - first) * size, of: [] }
+    }
+    pub fn range_mut<R: RangeBounds<usize>>(&mut self, range: R) -> DequeIterMut<'_, T> {
+        let (from, end) = bounds_ends(range, self.len);
+        let len = end - from;
+        if len == 0 { return DequeIterMut { at: 0, end: 0, next_at: 0, next_end: 0, of: [] } }
+        let size = elem_size::<T>();
+        if size == 0 { return DequeIterMut { at: 0, end: len, next_at: 0, next_end: 0, of: [] } }
+        let j = self.head + from;
+        let head = if j >= self.cap { j - self.cap } else { j };
+        let first = least(len, self.cap - head);
+        let at = self.at + head * size;
+        DequeIterMut { at, end: at + first * size, next_at: self.at, next_end: self.at + (len - first) * size, of: [] }
+    }
     pub fn as_slices(&self) -> (&[T], &[T]) {
         if self.len == 0 { return (&[], &[]) }
         if elem_size::<T>() == 0 { return (refer(8, self.len), &[]) }
@@ -1389,49 +1880,412 @@ impl<T> VecDeque<T> {
         let first = least(self.len, self.cap - self.head);
         (refer(self.at + self.head * step::<T>(), first), if first == self.len { &mut [] } else { refer(self.at, self.len - first) })
     }
-    pub fn rotate_left(&mut self, n: usize) {
-        assert!(n <= self.len());
-        if n * 2 <= self.len { for _ in 0..n { if let Some(x) = self.pop_front() { self.push_back(x) } } } else { for _ in n..self.len { if let Some(x) = self.pop_back() { self.push_front(x) } } }
+    pub fn rotate_left(&mut self, n: usize) { assert!(n <= self.len()); let k = self.len - n; if n <= k { self.to_back(n) } else { self.to_front(k) } }
+    pub fn rotate_right(&mut self, n: usize) { assert!(n <= self.len()); let k = self.len - n; if n <= k { self.to_front(n) } else { self.to_back(k) } }
+    fn to_back(&mut self, n: usize) { for _ in 0..n { if let Some(x) = self.pop_front() { self.push_back(x) } } }
+    fn to_front(&mut self, n: usize) { for _ in 0..n { if let Some(x) = self.pop_back() { self.push_front(x) } } }
+    pub fn make_contiguous(&mut self) -> &mut [T] {
+        if elem_size::<T>() == 0 { return refer(8, self.len) }
+        if self.head + self.len > self.cap { self.join() }
+        refer(self.spot(0), self.len)
     }
-    pub fn rotate_right(&mut self, n: usize) { assert!(n <= self.len()); self.rotate_left(self.len - n) }
-    pub fn make_contiguous(&mut self) -> &mut [T] { if elem_size::<T>() == 0 { return refer(8, self.len) } if self.head + self.len > self.cap { self.widen(self.cap) } if self.cap == 0 { &mut [] } else { refer(self.spot(0), self.len) } }
     pub fn binary_search(&self, x: &T) -> Result<usize, usize> where T: Ord { self.binary_search_by(|y| y.cmp(x)) }
     pub fn binary_search_by<F: FnMut(&T) -> Ordering>(&self, f: F) -> Result<usize, usize> {
-        // Which of equal elements is found depends on where the memory ends in Rust.
-        let all: Vec<&T> = self.iter().collect();
+        let (a, b) = self.as_slices();
         let mut f = f;
-        all.binary_search_by(|x| f(*x))
+        if b.is_empty() { return a.binary_search_by(f); }
+        match f(&b[0]) {
+            Ordering::Equal => Ok(a.len()),
+            Ordering::Greater => a.binary_search_by(f),
+            Ordering::Less => match b.binary_search_by(f) {
+                Ok(i) => Ok(a.len() + i),
+                Err(i) => Err(a.len() + i),
+            },
+        }
+    }
+    pub fn binary_search_by_key<B: Ord, F: FnMut(&T) -> B>(&self, b: &B, mut f: F) -> Result<usize, usize> {
+        self.binary_search_by(|k| f(k).cmp(b))
+    }
+    pub fn partition_point<P: FnMut(&T) -> bool>(&self, mut pred: P) -> usize {
+        let (a, b) = self.as_slices();
+        if !b.is_empty() && pred(&b[0]) { a.len() + b.partition_point(pred) }
+        else { a.partition_point(pred) }
     }
 }
 fn least(a: usize, b: usize) -> usize { if a < b { a } else { b } }
-pub struct DequeIter<'a, T> { at: usize, last: usize, head: usize, left: usize, of: [&'a T; 0] }
-pub struct DequeIterMut<'a, T> { at: usize, last: usize, head: usize, left: usize, of: [&'a mut T; 0] }
-impl<T> Clone for DequeIter<'_, T> { fn clone(&self) -> Self { DequeIter { at: self.at, last: self.last, head: self.head, left: self.left, of: [] } } }
+pub struct DequeIter<'a, T> { at: usize, end: usize, next_at: usize, next_end: usize, of: [&'a T; 0] }
+pub struct DequeIterMut<'a, T> { at: usize, end: usize, next_at: usize, next_end: usize, of: [&'a mut T; 0] }
+impl<T> Clone for DequeIter<'_, T> { fn clone(&self) -> Self { DequeIter { at: self.at, end: self.end, next_at: self.next_at, next_end: self.next_end, of: [] } } }
 impl<'a, T> Iterator for DequeIter<'a, T> {
     type Item = &'a T;
-    fn next(&mut self) -> Option<&'a T> { if self.left == 0 { return None } self.left -= 1; self.head += 1; Some(refer(self.at + (self.head - 1 & self.last) * elem_size::<T>())) }
-    fn size_hint(&self) -> (usize, Option<usize>) { (self.left, Some(self.left)) }
+    fn next(&mut self) -> Option<&'a T> {
+        let size = elem_size::<T>();
+        if size == 0 {
+            if self.at == self.end { return None }
+            self.at += 1;
+            return Some(refer(8));
+        }
+        if self.at == self.end {
+            if self.next_at == self.next_end { return None }
+            self.at = self.next_at;
+            self.end = self.next_end;
+            self.next_at = 0;
+            self.next_end = 0;
+        }
+        let p = self.at;
+        self.at = p + size;
+        Some(refer(p))
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let size = elem_size::<T>();
+        let n = if size == 0 { self.end - self.at } else { ((self.end - self.at) + (self.next_end - self.next_at)) / size };
+        (n, Some(n))
+    }
+    fn nth(&mut self, mut n: usize) -> Option<&'a T> {
+        let size = elem_size::<T>();
+        if size == 0 {
+            if n >= self.end - self.at { self.at = self.end; return None }
+            self.at += n + 1;
+            return Some(refer(8));
+        }
+        let first = (self.end - self.at) / size;
+        if n < first { let p = self.at + n * size; self.at = p + size; return Some(refer(p)) }
+        n -= first;
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let second = (self.end - self.at) / size;
+        if n < second { let p = self.at + n * size; self.at = p + size; return Some(refer(p)) }
+        self.at = self.end;
+        None
+    }
+    fn fold<B, F: FnMut(B, &'a T) -> B>(self, mut acc: B, mut f: F) -> B {
+        let size = elem_size::<T>();
+        if size == 0 {
+            for _ in self.at..self.end { acc = f(acc, refer(8)) }
+            return acc;
+        }
+        let mut at = self.at;
+        while at < self.end { acc = f(acc, refer(at)); at += size }
+        let mut at = self.next_at;
+        while at < self.next_end { acc = f(acc, refer(at)); at += size }
+        acc
+    }
+    fn try_fold<B, R: Try<Output = B>, F: FnMut(B, &'a T) -> R>(&mut self, mut acc: B, mut f: F) -> R {
+        let size = elem_size::<T>();
+        if size == 0 {
+            while self.at < self.end {
+                self.at += 1;
+                match f(acc, refer(8)).split() { Ok(v) => acc = v, Err(e) => return e }
+            }
+            return R::done(acc);
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end {
+            let p = at;
+            at += size;
+            self.at = at;
+            match f(acc, refer(p)).split() { Ok(v) => acc = v, Err(e) => return e }
+        }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end {
+            let p = at;
+            at += size;
+            self.at = at;
+            match f(acc, refer(p)).split() { Ok(v) => acc = v, Err(e) => return e }
+        }
+        R::done(acc)
+    }
+    fn any<F: FnMut(&'a T) -> bool>(&mut self, mut f: F) -> bool {
+        let size = elem_size::<T>();
+        if size == 0 {
+            while self.at < self.end { self.at += 1; if f(refer(8)) { return true } }
+            return false;
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return true } }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return true } }
+        false
+    }
+    fn all<F: FnMut(&'a T) -> bool>(&mut self, mut f: F) -> bool {
+        let size = elem_size::<T>();
+        if size == 0 {
+            while self.at < self.end { self.at += 1; if !f(refer(8)) { return false } }
+            return true;
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if !f(refer(p)) { return false } }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if !f(refer(p)) { return false } }
+        true
+    }
+    fn find<P: FnMut(&&'a T) -> bool>(&mut self, mut f: P) -> Option<&'a T> {
+        let size = elem_size::<T>();
+        if size == 0 {
+            while self.at < self.end { self.at += 1; let x: &'a T = refer(8); if f(&x) { return Some(x) } }
+            return None;
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; let x: &'a T = refer(p); if f(&x) { return Some(x) } }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; let x: &'a T = refer(p); if f(&x) { return Some(x) } }
+        None
+    }
+    fn position<P: FnMut(&'a T) -> bool>(&mut self, mut f: P) -> Option<usize> {
+        let size = elem_size::<T>();
+        let mut i = 0;
+        if size == 0 {
+            while self.at < self.end { self.at += 1; if f(refer(8)) { return Some(i) } i += 1 }
+            return None;
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return Some(i) } i += 1 }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return Some(i) } i += 1 }
+        None
+    }
 }
-impl<'a, T> DoubleEndedIterator for DequeIter<'a, T> { fn next_back(&mut self) -> Option<&'a T> { if self.left == 0 { return None } self.left -= 1; Some(refer(self.at + (self.head + self.left & self.last) * elem_size::<T>())) } }
+impl<'a, T> DoubleEndedIterator for DequeIter<'a, T> {
+    fn next_back(&mut self) -> Option<&'a T> {
+        let size = elem_size::<T>();
+        if size == 0 {
+            if self.at == self.end { return None }
+            self.end -= 1;
+            return Some(refer(8));
+        }
+        if self.next_at < self.next_end { self.next_end -= size; return Some(refer(self.next_end)) }
+        if self.at == self.end { return None }
+        self.end -= size;
+        Some(refer(self.end))
+    }
+}
 impl<T> ExactSizeIterator for DequeIter<'_, T> {}
 impl<'a, T> Iterator for DequeIterMut<'a, T> {
     type Item = &'a mut T;
-    fn next(&mut self) -> Option<&'a mut T> { if self.left == 0 { return None } self.left -= 1; self.head += 1; Some(refer(self.at + (self.head - 1 & self.last) * elem_size::<T>())) }
-    fn size_hint(&self) -> (usize, Option<usize>) { (self.left, Some(self.left)) }
+    fn next(&mut self) -> Option<&'a mut T> {
+        let size = elem_size::<T>();
+        if size == 0 {
+            if self.at == self.end { return None }
+            self.at += 1;
+            return Some(refer(8));
+        }
+        if self.at == self.end {
+            if self.next_at == self.next_end { return None }
+            self.at = self.next_at;
+            self.end = self.next_end;
+            self.next_at = 0;
+            self.next_end = 0;
+        }
+        let p = self.at;
+        self.at = p + size;
+        Some(refer(p))
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let size = elem_size::<T>();
+        let n = if size == 0 { self.end - self.at } else { ((self.end - self.at) + (self.next_end - self.next_at)) / size };
+        (n, Some(n))
+    }
+    fn nth(&mut self, mut n: usize) -> Option<&'a mut T> {
+        let size = elem_size::<T>();
+        if size == 0 {
+            if n >= self.end - self.at { self.at = self.end; return None }
+            self.at += n + 1;
+            return Some(refer(8));
+        }
+        let first = (self.end - self.at) / size;
+        if n < first { let p = self.at + n * size; self.at = p + size; return Some(refer(p)) }
+        n -= first;
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let second = (self.end - self.at) / size;
+        if n < second { let p = self.at + n * size; self.at = p + size; return Some(refer(p)) }
+        self.at = self.end;
+        None
+    }
+    fn fold<B, F: FnMut(B, &'a mut T) -> B>(self, mut acc: B, mut f: F) -> B {
+        let size = elem_size::<T>();
+        if size == 0 {
+            for _ in self.at..self.end { acc = f(acc, refer(8)) }
+            return acc;
+        }
+        let mut at = self.at;
+        while at < self.end { acc = f(acc, refer(at)); at += size }
+        let mut at = self.next_at;
+        while at < self.next_end { acc = f(acc, refer(at)); at += size }
+        acc
+    }
+    fn try_fold<B, R: Try<Output = B>, F: FnMut(B, &'a mut T) -> R>(&mut self, mut acc: B, mut f: F) -> R {
+        let size = elem_size::<T>();
+        if size == 0 {
+            while self.at < self.end {
+                self.at += 1;
+                match f(acc, refer(8)).split() { Ok(v) => acc = v, Err(e) => return e }
+            }
+            return R::done(acc);
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end {
+            let p = at;
+            at += size;
+            self.at = at;
+            match f(acc, refer(p)).split() { Ok(v) => acc = v, Err(e) => return e }
+        }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end {
+            let p = at;
+            at += size;
+            self.at = at;
+            match f(acc, refer(p)).split() { Ok(v) => acc = v, Err(e) => return e }
+        }
+        R::done(acc)
+    }
+    fn any<F: FnMut(&'a mut T) -> bool>(&mut self, mut f: F) -> bool {
+        let size = elem_size::<T>();
+        if size == 0 {
+            while self.at < self.end { self.at += 1; if f(refer(8)) { return true } }
+            return false;
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return true } }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return true } }
+        false
+    }
+    fn all<F: FnMut(&'a mut T) -> bool>(&mut self, mut f: F) -> bool {
+        let size = elem_size::<T>();
+        if size == 0 {
+            while self.at < self.end { self.at += 1; if !f(refer(8)) { return false } }
+            return true;
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if !f(refer(p)) { return false } }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if !f(refer(p)) { return false } }
+        true
+    }
+    fn find<P: FnMut(&&'a mut T) -> bool>(&mut self, mut f: P) -> Option<&'a mut T> {
+        let size = elem_size::<T>();
+        if size == 0 {
+            while self.at < self.end { self.at += 1; let x: &'a mut T = refer(8); if f(&x) { return Some(x) } }
+            return None;
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; let x: &'a mut T = refer(p); if f(&x) { return Some(x) } }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; let x: &'a mut T = refer(p); if f(&x) { return Some(x) } }
+        None
+    }
+    fn position<P: FnMut(&'a mut T) -> bool>(&mut self, mut f: P) -> Option<usize> {
+        let size = elem_size::<T>();
+        let mut i = 0;
+        if size == 0 {
+            while self.at < self.end { self.at += 1; if f(refer(8)) { return Some(i) } i += 1 }
+            return None;
+        }
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return Some(i) } i += 1 }
+        self.at = self.next_at;
+        self.end = self.next_end;
+        self.next_at = 0;
+        self.next_end = 0;
+        let mut at = self.at;
+        let end = self.end;
+        while at < end { let p = at; at += size; self.at = at; if f(refer(p)) { return Some(i) } i += 1 }
+        None
+    }
 }
-impl<'a, T> DoubleEndedIterator for DequeIterMut<'a, T> { fn next_back(&mut self) -> Option<&'a mut T> { if self.left == 0 { return None } self.left -= 1; Some(refer(self.at + (self.head + self.left & self.last) * elem_size::<T>())) } }
+impl<'a, T> DoubleEndedIterator for DequeIterMut<'a, T> {
+    fn next_back(&mut self) -> Option<&'a mut T> {
+        let size = elem_size::<T>();
+        if size == 0 {
+            if self.at == self.end { return None }
+            self.end -= 1;
+            return Some(refer(8));
+        }
+        if self.next_at < self.next_end { self.next_end -= size; return Some(refer(self.next_end)) }
+        if self.at == self.end { return None }
+        self.end -= size;
+        Some(refer(self.end))
+    }
+}
 impl<T> ExactSizeIterator for DequeIterMut<'_, T> {}
 #[derive(Clone)]
 pub struct DequeIntoIter<T> { of: VecDeque<T> }
 impl<T> Iterator for DequeIntoIter<T> { type Item = T; fn next(&mut self) -> Option<T> { self.of.pop_front() } fn size_hint(&self) -> (usize, Option<usize>) { (self.of.len, Some(self.of.len)) } }
 impl<T> DoubleEndedIterator for DequeIntoIter<T> { fn next_back(&mut self) -> Option<T> { self.of.pop_back() } }
 impl<T> ExactSizeIterator for DequeIntoIter<T> {}
-pub struct DequeDrain<'a, T> { of: DequeIntoIter<T>, from: [&'a mut T; 0] }
+pub struct DequeDrain<'a, T> { of: DequeIntoIter<T>, from: [&'a T; 0] }
 impl<T> Iterator for DequeDrain<'_, T> { type Item = T; fn next(&mut self) -> Option<T> { self.of.next() } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
 impl<T> DoubleEndedIterator for DequeDrain<'_, T> { fn next_back(&mut self) -> Option<T> { self.of.next_back() } }
 impl<T> ExactSizeIterator for DequeDrain<'_, T> {}
 impl<T> Default for VecDeque<T> { fn default() -> VecDeque<T> { VecDeque::new() } }
-impl<T: Clone> Clone for VecDeque<T> { fn clone(&self) -> VecDeque<T> { self.iter().cloned().collect() } }
+impl<T: Clone> Clone for VecDeque<T> {
+    fn clone(&self) -> VecDeque<T> {
+        let mut out = VecDeque::with_capacity(self.len);
+        for x in self.iter() { out.push_back(x.clone()) }
+        out
+    }
+    fn clone_from(&mut self, source: &VecDeque<T>) { self.clear(); self.extend(source.iter().cloned()) }
+}
 impl<T: Debug> Debug for VecDeque<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.iter()).finish() } }
 impl<T: PartialEq> PartialEq for VecDeque<T> { fn eq(&self, other: &VecDeque<T>) -> bool { self.len == other.len && self.iter().zip(other.iter()).all(|(a, b)| *a == *b) } }
 impl<T: PartialEq<U>, U> PartialEq<Vec<U>> for VecDeque<T> { fn eq(&self, other: &Vec<U>) -> bool { self.len == other.len() && self.iter().zip(other.iter()).all(|(a, b)| *a == *b) } }
@@ -1442,8 +2296,24 @@ impl<T: Eq> Eq for VecDeque<T> {}
 impl<T: PartialOrd> PartialOrd for VecDeque<T> { fn partial_cmp(&self, other: &VecDeque<T>) -> Option<Ordering> { self.iter().partial_cmp(other.iter()) } }
 impl<T: Ord> Ord for VecDeque<T> { fn cmp(&self, other: &VecDeque<T>) -> Ordering { self.iter().cmp(other.iter()) } }
 impl<T: Hash> Hash for VecDeque<T> { fn hash<H: Hasher>(&self, state: &mut H) { state.write_usize(self.len); for x in self.iter() { x.hash(state) } } }
-impl<T> Index<usize> for VecDeque<T> { type Output = T; fn index(&self, i: usize) -> &T { self.get(i).expect("out of bounds access") } }
-impl<T> IndexMut<usize> for VecDeque<T> { fn index_mut(&mut self, i: usize) -> &mut T { self.get_mut(i).expect("out of bounds access") } }
+impl<T> Index<usize> for VecDeque<T> {
+    type Output = T;
+    fn index(&self, i: usize) -> &T {
+        if i >= self.len { panic!("out of bounds access") }
+        if elem_size::<T>() == 0 { return refer(8) }
+        let j = self.head + i;
+        refer(self.at + (if j >= self.cap { j - self.cap } else { j }) * step::<T>())
+    }
+}
+impl<T> IndexMut<usize> for VecDeque<T> {
+    type Output = T;
+    fn index_mut(&mut self, i: usize) -> &mut T {
+        if i >= self.len { panic!("out of bounds access") }
+        if elem_size::<T>() == 0 { return refer(8) }
+        let j = self.head + i;
+        refer(self.at + (if j >= self.cap { j - self.cap } else { j }) * step::<T>())
+    }
+}
 impl<T> IntoIterator for VecDeque<T> { type Item = T; type IntoIter = DequeIntoIter<T>; fn into_iter(self) -> DequeIntoIter<T> { DequeIntoIter { of: self } } }
 impl<'a, T> IntoIterator for &'a VecDeque<T> { type Item = &'a T; type IntoIter = DequeIter<'a, T>; fn into_iter(self) -> DequeIter<'a, T> { self.iter() } }
 impl<'a, T> IntoIterator for &'a mut VecDeque<T> { type Item = &'a mut T; type IntoIter = DequeIterMut<'a, T>; fn into_iter(self) -> DequeIterMut<'a, T> { self.iter_mut() } }
@@ -1451,21 +2321,142 @@ impl<T> FromIterator<T> for VecDeque<T> {
     fn from_iter<I: IntoIterator<Item = T>>(from: I) -> VecDeque<T> {
         // As in Rust, a Vec takes what comes if nobody knows how many, or if it comes from one.
         if kind_of::<I::IntoIter>() & 1 == 0 || kind_of::<(I::IntoIter, T)>() & 64 != 0 { return from.into_iter().collect::<Vec<T>>().into() }
-        let mut d = VecDeque::new();
-        d.take_in(from.into_iter());
+        let mut more = from.into_iter();
+        let mut d = VecDeque::with_capacity(more.size_hint().0);
+        if kind_of::<I::IntoIter>() & 16 != 0 { more.for_each(|x| d.push_back(x)); return d }
+        while let Some(x) = more.next() { d.push_back(x) }
         d
     }
 }
 impl<T> From<Vec<T>> for VecDeque<T> {
-    fn from(mut all: Vec<T>) -> VecDeque<T> {
-        let (mut d, n) = (VecDeque::with_capacity(all.len()), all.len());
-        memcpy(d.at, load_usize(address(&all)), n * elem_size::<T>());
-        store_usize(address(&mut all) + 16, 0);
-        d.len = n;
-        d
+    fn from(all: Vec<T>) -> VecDeque<T> {
+        let p = parts_of(all);
+        if elem_size::<T>() == 0 {
+            if p[1] != 0 { free(p[0]) }
+            return VecDeque { at: 0, cap: 0, head: 0, len: p[2], of: [] };
+        }
+        VecDeque { at: p[0], cap: p[1], head: 0, len: p[2], of: [] }
     }
 }
 impl<T, const N: usize> From<[T; N]> for VecDeque<T> { fn from(all: [T; N]) -> VecDeque<T> { all.into_iter().collect() } }
-impl<T> From<VecDeque<T>> for Vec<T> { fn from(all: VecDeque<T>) -> Vec<T> { all.into_iter().collect() } }
+impl<T> From<VecDeque<T>> for Vec<T> {
+    fn from(mut all: VecDeque<T>) -> Vec<T> {
+        if elem_size::<T>() == 0 {
+            let n = all.len;
+            all.len = 0;
+            let raw = [0usize, 0, n];
+            return read(address(&raw));
+        }
+        all.linearize();
+        let raw = [all.at, all.cap, all.len];
+        (all.at, all.cap, all.head, all.len) = (0, 0, 0, 0);
+        read(address(&raw))
+    }
+}
 impl<T> Extend<T> for VecDeque<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, more: I) { self.take_in(more.into_iter()) } }
 impl<'a, T: Copy + 'a> Extend<&'a T> for VecDeque<T> { fn extend<I: IntoIterator<Item = &'a T>>(&mut self, more: I) { self.take_in(more.into_iter().copied()) } }
+
+// ------------------------------------------------------------ What their iterators show with `{:?}`
+impl<K: Debug, V: Debug> Debug for BTreeIterMut<'_, K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.left()).finish() } }
+impl<K: Debug, V: Debug> Debug for BTreeRangeMut<'_, K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.left()).finish() } }
+impl<K: Debug, V: Debug> Debug for BTreeIntoIter<K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.left()).finish() } }
+impl<K, V: Debug> Debug for BTreeValuesMut<'_, K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.of.left().map(|x| x.1)).finish() } }
+impl<K: Debug, V> Debug for BTreeIntoKeys<K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.of.left().map(|x| x.0)).finish() } }
+impl<K, V: Debug> Debug for BTreeIntoValues<K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.of.left().map(|x| x.1)).finish() } }
+impl<K, V> BTreeIterMut<'_, K, V> { fn left(&self) -> BTreeIter<'_, K, V> { BTreeIter { walk: self.walk, of: [] } } }
+impl<K, V> BTreeRangeMut<'_, K, V> { fn left(&self) -> BTreeRange<'_, K, V> { BTreeRange { walk: self.walk, of: [] } } }
+impl<K, V> BTreeIntoIter<K, V> { fn left(&self) -> BTreeIter<'_, K, V> { BTreeIter { walk: self.walk, of: [] } } }
+impl<T: Debug> Debug for BTreeSetIter<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("Iter").field(&Listed(self.clone())).finish() } }
+impl<K: Debug, V: Debug> Debug for HashIterMut<'_, K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.left()).finish() } }
+impl<K: Debug, V: Debug> Debug for HashIntoIter<K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.left()).finish() } }
+impl<K: Debug, V: Debug> Debug for HashDrain<'_, K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.left()).finish() } }
+impl<K, V: Debug> Debug for HashValuesMut<'_, K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.of.left().map(|x| x.1)).finish() } }
+impl<K: Debug, V> Debug for HashIntoKeys<K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.of.left().map(|x| x.0)).finish() } }
+impl<K, V: Debug> Debug for HashIntoValues<K, V> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.of.left().map(|x| x.1)).finish() } }
+impl<K, V> HashIterMut<'_, K, V> { fn left(&self) -> HashIter<'_, K, V> { let all: &[(K, V)] = refer(self.of.base + self.of.at * step::<(K, V)>(), self.of.end - self.of.at); HashIter { of: all.iter() } } }
+impl<K, V> HashIntoIter<K, V> { fn left(&self) -> HashIter<'_, K, V> { HashIter { of: self.of.as_slice().iter() } } }
+impl<K, V> HashDrain<'_, K, V> { fn left(&self) -> HashIter<'_, K, V> { HashIter { of: self.of.as_slice().iter() } } }
+impl<T: Debug> Debug for HashSetIter<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.clone()).finish() } }
+impl<T: Debug> Debug for HashSetIntoIter<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.of.left().map(|x| x.0)).finish() } }
+impl<T: Debug> Debug for HashSetDrain<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.of.left().map(|x| x.0)).finish() } }
+impl<T: Debug + Eq + Hash> Debug for HashUnion<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.clone()).finish() } }
+impl<T: Debug + Eq + Hash> Debug for HashIntersection<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.clone()).finish() } }
+impl<T: Debug + Eq + Hash> Debug for HashDifference<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.clone()).finish() } }
+impl<T: Debug + Eq + Hash> Debug for HashSymmetricDifference<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_list().entries(self.clone()).finish() } }
+impl<T: Debug> Debug for HeapIntoIter<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("IntoIter").field(&self.of.as_slice()).finish() } }
+impl<T: Debug> Debug for HeapDrain<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Drain").field("iter", &self.of).finish() } }
+impl<T: Debug> Debug for DequeIntoIter<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("IntoIter").field(&self.of).finish() } }
+impl<T: Debug> Debug for DequeIter<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { let all = halves::<T>(self.at, self.end, self.next_at, self.next_end); f.debug_tuple("Iter").field(&all.0).field(&all.1).finish() } }
+impl<T: Debug> Debug for DequeIterMut<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { let all = halves::<T>(self.at, self.end, self.next_at, self.next_end); f.debug_tuple("IterMut").field(&all.0).field(&all.1).finish() } }
+fn halves<'a, T>(at: usize, end: usize, more: usize, last: usize) -> (&'a [T], &'a [T]) { let size = elem_size::<T>(); if size == 0 { (refer(8, end - at), &[]) } else { (refer(at, (end - at) / size), refer(more, (last - more) / size)) } }
+
+// ------------------------------------------------------------ LinkedList
+/// Nobody sees where the elements stand, so they are in a queue, which is faster.
+pub struct LinkedList<T> { all: VecDeque<T> }
+impl<T> LinkedList<T> {
+    pub fn new() -> LinkedList<T> { LinkedList { all: VecDeque::new() } }
+    pub fn len(&self) -> usize { self.all.len }
+    pub fn is_empty(&self) -> bool { self.all.len == 0 }
+    pub fn clear(&mut self) { self.all.clear() }
+    pub fn contains(&self, x: &T) -> bool where T: PartialEq { self.all.contains(x) }
+    pub fn front(&self) -> Option<&T> { self.all.front() }
+    pub fn front_mut(&mut self) -> Option<&mut T> { self.all.front_mut() }
+    pub fn back(&self) -> Option<&T> { self.all.back() }
+    pub fn back_mut(&mut self) -> Option<&mut T> { self.all.back_mut() }
+    pub fn push_front(&mut self, x: T) { self.all.push_front(x) }
+    pub fn push_front_mut(&mut self, x: T) -> &mut T { self.all.push_front_mut(x) }
+    pub fn push_back(&mut self, x: T) { self.all.push_back(x) }
+    pub fn push_back_mut(&mut self, x: T) -> &mut T { self.all.push_back_mut(x) }
+    pub fn pop_front(&mut self) -> Option<T> { self.all.pop_front() }
+    pub fn pop_back(&mut self) -> Option<T> { self.all.pop_back() }
+    pub fn append(&mut self, other: &mut LinkedList<T>) { if self.all.len == 0 { mem_swap(self, other) } else { self.all.append(&mut other.all) } }
+    pub fn split_off(&mut self, at: usize) -> LinkedList<T> {
+        assert!(at <= self.all.len, "Cannot split off at a nonexistent index");
+        if at == 0 { mem_take(self) } else { LinkedList { all: self.all.split_off(at) } }
+    }
+    pub fn iter(&self) -> LinkedIter<'_, T> { LinkedIter { of: self.all.iter() } }
+    pub fn iter_mut(&mut self) -> LinkedIterMut<'_, T> { LinkedIterMut { of: self.all.iter_mut() } }
+}
+pub struct LinkedIter<'a, T> { of: DequeIter<'a, T> }
+impl<T> Clone for LinkedIter<'_, T> { fn clone(&self) -> Self { LinkedIter { of: self.of.clone() } } }
+pub struct LinkedIterMut<'a, T> { of: DequeIterMut<'a, T> }
+#[derive(Clone)]
+pub struct LinkedIntoIter<T> { of: DequeIntoIter<T> }
+impl<'a, T> Iterator for LinkedIter<'a, T> { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { self.of.next() } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } fn fold<B, F: FnMut(B, &'a T) -> B>(self, first: B, f: F) -> B { self.of.fold(first, f) } }
+impl<'a, T> DoubleEndedIterator for LinkedIter<'a, T> { fn next_back(&mut self) -> Option<&'a T> { self.of.next_back() } }
+impl<'a, T> ExactSizeIterator for LinkedIter<'a, T> {}
+impl<'a, T> FusedIterator for LinkedIter<'a, T> {}
+impl<'a, T> Iterator for LinkedIterMut<'a, T> { type Item = &'a mut T; fn next(&mut self) -> Option<&'a mut T> { self.of.next() } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } fn fold<B, F: FnMut(B, &'a mut T) -> B>(self, first: B, f: F) -> B { self.of.fold(first, f) } }
+impl<'a, T> DoubleEndedIterator for LinkedIterMut<'a, T> { fn next_back(&mut self) -> Option<&'a mut T> { self.of.next_back() } }
+impl<'a, T> ExactSizeIterator for LinkedIterMut<'a, T> {}
+impl<'a, T> FusedIterator for LinkedIterMut<'a, T> {}
+impl<T> Iterator for LinkedIntoIter<T> { type Item = T; fn next(&mut self) -> Option<T> { self.of.next() } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } fn fold<B, F: FnMut(B, T) -> B>(self, first: B, f: F) -> B { self.of.fold(first, f) } }
+impl<T> DoubleEndedIterator for LinkedIntoIter<T> { fn next_back(&mut self) -> Option<T> { self.of.next_back() } }
+impl<T> ExactSizeIterator for LinkedIntoIter<T> {}
+impl<T> FusedIterator for LinkedIntoIter<T> {}
+impl<T: Debug> Debug for LinkedIter<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("Iter").field(&Listed(self.clone())).field(&self.of.len()).finish() } }
+impl<T: Debug> Debug for LinkedIterMut<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { let of = DequeIter { at: self.of.at, end: self.of.end, next_at: self.of.next_at, next_end: self.of.next_end, of: [] }; let left: LinkedIter<'_, T> = LinkedIter { of }; f.debug_tuple("IterMut").field(&Listed(left)).field(&self.of.len()).finish() } }
+impl<T: Debug> Debug for LinkedIntoIter<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("IntoIter").field(&self.of.of).finish() } }
+impl<T> IntoIterator for LinkedList<T> { type Item = T; type IntoIter = LinkedIntoIter<T>; fn into_iter(self) -> LinkedIntoIter<T> { LinkedIntoIter { of: self.all.into_iter() } } }
+impl<'a, T> IntoIterator for &'a LinkedList<T> { type Item = &'a T; type IntoIter = LinkedIter<'a, T>; fn into_iter(self) -> LinkedIter<'a, T> { self.iter() } }
+impl<'a, T> IntoIterator for &'a mut LinkedList<T> { type Item = &'a mut T; type IntoIter = LinkedIterMut<'a, T>; fn into_iter(self) -> LinkedIterMut<'a, T> { self.iter_mut() } }
+impl<T> Default for LinkedList<T> { fn default() -> LinkedList<T> { LinkedList::new() } }
+impl<T: Clone> Clone for LinkedList<T> {
+    fn clone(&self) -> LinkedList<T> { LinkedList { all: self.all.clone() } }
+    fn clone_from(&mut self, source: &LinkedList<T>) {
+        if self.len() > source.len() { self.split_off(source.len()); }
+        let mut more = source.iter();
+        for x in self.iter_mut() { if let Some(y) = more.next() { x.clone_from(y) } }
+        for y in more { self.push_back(y.clone()) }
+    }
+}
+impl<T: Debug> Debug for LinkedList<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Debug::fmt(&self.all, f) } }
+impl<T: PartialEq> PartialEq for LinkedList<T> { fn eq(&self, other: &LinkedList<T>) -> bool { self.all == other.all } }
+impl<T: Eq> Eq for LinkedList<T> {}
+impl<T: PartialOrd> PartialOrd for LinkedList<T> { fn partial_cmp(&self, other: &LinkedList<T>) -> Option<Ordering> { self.all.partial_cmp(&other.all) } }
+impl<T: Ord> Ord for LinkedList<T> { fn cmp(&self, other: &LinkedList<T>) -> Ordering { self.all.cmp(&other.all) } }
+impl<T: Hash> Hash for LinkedList<T> { fn hash<H: Hasher>(&self, state: &mut H) { self.all.hash(state) } }
+impl<T> FromIterator<T> for LinkedList<T> { fn from_iter<I: IntoIterator<Item = T>>(from: I) -> LinkedList<T> { let mut all = LinkedList::new(); all.extend(from); all } }
+impl<T, const N: usize> From<[T; N]> for LinkedList<T> { fn from(all: [T; N]) -> LinkedList<T> { all.into_iter().collect() } }
+impl<T> Extend<T> for LinkedList<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, more: I) { more.into_iter().for_each(|x| self.all.push_back(x)) } }
+impl<'a, T: Copy + 'a> Extend<&'a T> for LinkedList<T> { fn extend<I: IntoIterator<Item = &'a T>>(&mut self, more: I) { more.into_iter().for_each(|x| self.all.push_back(*x)) } }

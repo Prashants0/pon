@@ -1,0 +1,299 @@
+//! The files that a program consists of, besides the one that is given: what stands on the disk, read again only if it
+//! may have changed.
+//!
+//! For each file and folder that was asked for, one `stat` in each round tells whether it is as it was. An unchanged time is only
+//! believed if the last change was long before we read: a second change in the same tick of the clock of a file system would not show.
+//! Otherwise the text is read again and compared.
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::io::{self, ErrorKind, Read};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// The slowest clock of a file system still in use, that of FAT, goes in steps of 2 seconds.
+const TICK: i128 = 2_100_000_000;
+const TRIES: usize = 3;
+
+/// Why there is no text.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Problem {
+    /// Not allowed for this process. Another one of the same user may be: macOS asks for each program.
+    Denied,
+    /// Not UTF-8 from this byte on, and what stands before.
+    NotText(u32, Arc<str>),
+    Other(String),
+}
+
+/// Whoever knows what a path leads to.
+pub trait Files {
+    /// Is there anything at this path?
+    fn has(&mut self, path: &Path) -> bool;
+    /// The text of a file. As long as it stays the same, so does the `Arc`.
+    fn text(&mut self, path: &Path) -> Result<Arc<str>, Problem>;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Stamp { dev: u64, ino: u64, size: u64, modified: i128, changed: i128 }
+impl Stamp {
+    /// Windows tells the number of a file only through a handle; the time when it was made stands for it.
+    #[cfg(windows)]
+    fn of(m: &std::fs::Metadata) -> Stamp {
+        use std::os::windows::fs::MetadataExt;
+        // From 1601 on, in steps of 100 ns.
+        let modified = (m.last_write_time() as i128 - 116_444_736_000_000_000) * 100;
+        Stamp { dev: 0, ino: m.creation_time(), size: m.file_size(), modified, changed: modified }
+    }
+    #[cfg(unix)]
+    fn of(m: &std::fs::Metadata) -> Stamp {
+        use std::os::unix::fs::MetadataExt;
+        let time = |s: i64, ns: i64| s as i128 * 1_000_000_000 + ns as i128;
+        Stamp { dev: m.dev(), ino: m.ino(), size: m.size(), modified: time(m.mtime(), m.mtime_nsec()), changed: time(m.ctime(), m.ctime_nsec()) }
+    }
+    /// Would every change after the time `now` give another stamp? A time ahead of our clock says nothing.
+    fn is_old(&self, now: i128) -> bool { self.changed.max(self.modified) + TICK < now }
+}
+fn now() -> i128 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as i128) }
+
+struct Kept { stamp: Stamp, sure: bool, round: u64, text: Result<Arc<str>, Problem> }
+/// `has`: what was asked for in it.
+struct Folder { stamp: Option<Stamp>, sure: bool, round: u64, has: HashMap<OsString, bool> }
+
+#[derive(Default)]
+pub struct Disk { round: u64, files: HashMap<PathBuf, Kept>, folders: HashMap<PathBuf, Folder> }
+
+impl Disk {
+    /// From here on, look at everything again.
+    pub fn begin(&mut self) { self.round += 1 }
+    /// Forget what nobody has asked for since `begin`.
+    pub fn end(&mut self) {
+        let round = self.round;
+        self.files.retain(|_, f| f.round == round);
+        self.folders.retain(|_, f| f.round == round);
+    }
+
+    fn folder(&mut self, path: &Path) -> &mut Folder {
+        let round = self.round;
+        if !self.folders.contains_key(path) { self.folders.insert(path.into(), Folder { stamp: None, sure: false, round: round.wrapping_sub(1), has: HashMap::new() }); }
+        let f = self.folders.get_mut(path).unwrap();
+        if f.round != round {
+            f.round = round;
+            let now = now();
+            // An empty path is the current folder.
+            let stamp = std::fs::metadata(if path.as_os_str().is_empty() { Path::new(".") } else { path }).ok().filter(|m| m.is_dir()).map(|m| Stamp::of(&m));
+            if !f.sure || f.stamp != stamp { f.has.clear() }
+            (f.stamp, f.sure) = (stamp, stamp.is_some_and(|s| s.is_old(now)));
+        }
+        f
+    }
+}
+
+impl Files for Disk {
+    fn has(&mut self, path: &Path) -> bool {
+        let (Some(name), Some(parent)) = (path.file_name(), path.parent()) else { return false };
+        let folder = self.folder(parent);
+        if folder.stamp.is_none() { return false }
+        if let Some(&has) = folder.has.get(name) { return has }
+        let there = std::fs::symlink_metadata(path);
+        // Where a link leads to can change without the folder.
+        if there.as_ref().is_ok_and(|m| m.is_symlink()) { return std::fs::metadata(path).is_ok() }
+        let has = there.is_ok();
+        folder.has.insert(name.into(), has);
+        has
+    }
+
+    fn text(&mut self, path: &Path) -> Result<Arc<str>, Problem> {
+        let round = self.round;
+        if let Some(k) = self.files.get_mut(path) {
+            if k.round == round { return k.text.clone() }
+            if k.sure && std::fs::metadata(path).is_ok_and(|m| Stamp::of(&m) == k.stamp) { k.round = round; return k.text.clone() }
+        }
+        let (stamp, sure, bytes) = match read(path) {
+            Ok(r) => r,
+            // What cannot be read is tried again each time.
+            Err(e) => { self.files.remove(path); return Err(if e.kind() == ErrorKind::PermissionDenied { Problem::Denied } else { Problem::Other(e.to_string()) }) }
+        };
+        let old = self.files.remove(path).map(|k| k.text);
+        let text = match old {
+            Some(Ok(t)) if t.as_bytes() == bytes => Ok(t),
+            _ => String::from_utf8(bytes).map(Arc::from).map_err(|e| {
+                let at = e.utf8_error().valid_up_to();
+                Problem::NotText(at as u32, std::str::from_utf8(&e.as_bytes()[..at]).unwrap_or("").into())
+            }),
+        };
+        self.files.insert(path.into(), Kept { stamp, sure, round, text: text.clone() });
+        text
+    }
+}
+
+/// All of a file at one time: not half of an old and half of a new one.
+fn read(path: &Path) -> io::Result<(Stamp, bool, Vec<u8>)> {
+    for _ in 0..TRIES {
+        let mut file = std::fs::File::open(path)?;
+        let (before, now) = (file.metadata()?, now());
+        if before.is_dir() { return Err(ErrorKind::IsADirectory.into()) }
+        if !before.is_file() { return Err(io::Error::other("this is not a regular file")) }
+        if before.len() > i32::MAX as u64 { return Err(io::Error::other("files over 2 GB are not supported")) }
+        let mut bytes = Vec::with_capacity(before.len() as usize + 1);
+        file.read_to_end(&mut bytes)?;
+        let (stamp, after) = (Stamp::of(&before), Stamp::of(&file.metadata()?));
+        // Another file may stand there by now, as editors write a new one and rename it.
+        if stamp == after && std::fs::metadata(path).is_ok_and(|m| Stamp::of(&m) == stamp) { return Ok((stamp, stamp.is_old(now), bytes)) }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    Err(io::Error::other("the file changes all the time"))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    struct Folder(PathBuf);
+    impl Folder {
+        fn new(name: &str) -> Folder {
+            let dir = std::env::temp_dir().join(format!("pon_files_{}_{name}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Folder(dir)
+        }
+        fn put(&self, name: &str, text: &str) -> PathBuf {
+            let p = self.0.join(name);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, text).unwrap();
+            p
+        }
+        /// As if the last change were long ago.
+        fn age(&self, d: &mut Disk) {
+            for f in d.files.values_mut() { f.sure = true }
+            for f in d.folders.values_mut() { f.sure = true }
+        }
+    }
+    impl Drop for Folder { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+
+    #[test]
+    fn texts_stay_until_they_change() {
+        let f = Folder::new("texts");
+        let (a, b) = (f.put("a.rs", "one"), f.put("b.rs", "two"));
+        let mut d = Disk::default();
+        d.begin();
+        let first = d.text(&a).unwrap();
+        assert_eq!((&*first, &*d.text(&b).unwrap()), ("one", "two"));
+        // Within a round nothing is looked at twice.
+        fs::write(&a, "new").unwrap();
+        assert_eq!(&*d.text(&a).unwrap(), "one");
+        d.end();
+        for aged in [false, true] {
+            if aged { f.age(&mut d) }
+            for text in ["two", "2", "two", ""] {
+                fs::write(&a, text).unwrap();
+                d.begin();
+                assert_eq!(&*d.text(&a).unwrap(), text);
+                let b2 = d.text(&b).unwrap();
+                d.begin();
+                assert!(Arc::ptr_eq(&b2, &d.text(&b).unwrap()));
+                d.text(&a).unwrap();
+                d.end();
+            }
+        }
+        // The same size and another file, as after a rename.
+        f.age(&mut d);
+        fs::rename(f.put("c.rs", "owt"), &b).unwrap();
+        d.begin();
+        assert_eq!(&*d.text(&b).unwrap(), "owt");
+        d.end();
+        assert_eq!(d.files.len(), 1);
+    }
+
+    /// A change that leaves size, time and number of the file as they were is seen as long as the file is young.
+    #[test]
+    fn a_change_in_the_same_tick_is_seen() {
+        let f = Folder::new("tick");
+        let a = f.put("a.rs", "one");
+        let mut d = Disk::default();
+        d.begin();
+        d.text(&a).unwrap();
+        fs::write(&a, "two").unwrap();
+        // A file system with a slow clock.
+        let stamp = Stamp::of(&fs::metadata(&a).unwrap());
+        d.files.get_mut(&a).unwrap().stamp = stamp;
+        d.begin();
+        assert_eq!(&*d.text(&a).unwrap(), "two");
+        assert!(!stamp.is_old(stamp.changed + 2_000_000_000) && stamp.is_old(stamp.changed + 3_000_000_000));
+        assert!(!stamp.is_old(stamp.changed - 5_000_000_000));
+    }
+
+    #[test]
+    fn files_come_and_go() {
+        let f = Folder::new("come");
+        let paths = ["x.rs", "x/mod.rs", "x.pon", "y/z.rs"].map(|p| f.0.join(p));
+        let mut d = Disk::default();
+        for aged in [false, true] {
+            let mut look = |f: &Folder| { if aged { f.age(&mut d) } d.begin(); let r = paths.clone().map(|p| d.has(&p)); d.end(); r };
+            assert_eq!(look(&f), [false; 4]);
+            f.put("x.rs", "");
+            assert_eq!(look(&f), [true, false, false, false]);
+            f.put("x/mod.rs", "");
+            f.put("y/z.rs", "");
+            assert_eq!(look(&f), [true, true, false, true]);
+            fs::remove_file(&paths[0]).unwrap();
+            fs::remove_dir_all(f.0.join("y")).unwrap();
+            assert_eq!(look(&f), [false, true, false, false]);
+            // A link that leads nowhere is nothing until there is something.
+            std::os::unix::fs::symlink(f.0.join("far/t"), &paths[2]).unwrap();
+            assert_eq!(look(&f), [false, true, false, false]);
+            f.put("far/t", "");
+            assert_eq!(look(&f), [false, true, true, false]);
+            fs::remove_dir_all(f.0.join("far")).unwrap();
+            assert_eq!(look(&f), [false, true, false, false]);
+            fs::remove_file(&paths[2]).unwrap();
+            fs::remove_dir_all(f.0.join("x")).unwrap();
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_read() {
+        let f = Folder::new("bad");
+        let mut d = Disk::default();
+        d.begin();
+        assert!(matches!(d.text(&f.0), Err(Problem::Other(_))));
+        assert!(matches!(d.text(&f.0.join("no.rs")), Err(Problem::Other(_))));
+        let bad = f.0.join("bad.rs");
+        fs::write(&bad, b"ab\xFFc").unwrap();
+        for _ in 0..2 { d.begin(); assert_eq!(d.text(&bad), Err(Problem::NotText(2, "ab".into()))) }
+        fs::write(&bad, "good").unwrap();
+        d.begin();
+        assert_eq!(&*d.text(&bad).unwrap(), "good");
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&bad, fs::Permissions::from_mode(0)).unwrap();
+        d.begin();
+        assert_eq!(d.text(&bad), Err(Problem::Denied));
+    }
+
+    /// While somebody writes, each text is a whole one.
+    #[test]
+    fn beside_a_writer() {
+        let f = Folder::new("writer");
+        let a = f.put("a.rs", &"0".repeat(300_000));
+        let end = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| for n in (0..10).cycle() {
+                if end.load(std::sync::atomic::Ordering::Relaxed) { break }
+                let new = f.0.join("a.tmp");
+                fs::write(&new, n.to_string().repeat(300_000 - n * 7)).unwrap();
+                fs::rename(&new, &a).unwrap();
+            });
+            let mut d = Disk::default();
+            let mut seen = std::collections::HashSet::new();
+            for _ in 0..200 {
+                d.begin();
+                let Ok(t) = d.text(&a) else { continue };
+                let n = t.as_bytes()[0];
+                assert!(t.bytes().all(|b| b == n) && t.len() == 300_000 - (n - b'0') as usize * 7);
+                seen.insert(n);
+            }
+            end.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(seen.len() > 1);
+        });
+    }
+}

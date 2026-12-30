@@ -12,11 +12,11 @@ ok | fn main() { let v = vec![1, 2, 3]; for c in v.rchunks(2) { println!("{c:?}"
 rust unsupported | fn main() { let v = vec![1, 2, 3]; println!("{}", v.is_sorted_by_key(|x| -x)); println!("{}", v.iter().is_sorted_by(|a, b| a < b)); }
 unsupported | fn main() { let mut v = vec![1, 2, 3]; v.sort_by_cached_key(|x| -x); v.reserve(4); println!("{:?}", v.lenght()); }
 ok | fn main() { let mut v = String::from("abc"); v.replace_range(0..1, "x"); println!("{v}"); }
-rust unsupported | fn main() { let v = String::from_utf16_lossy(&[65]); println!("{v}"); }
-rust unsupported | fn main() { let v: Vec<i32> = Vec::from_iter([1, 2]); println!("{v:?} {}", i32::from_be_bytes([0, 0, 0, 1])); }
-rust unsupported | fn main() { println!("{}", 5i32.unbounded_shl(4)); println!("{}", 5.0f64.sin_cos().0); println!("{:?}", 'a'.escape_unicode()); }
+ok | fn main() { let v = String::from_utf16_lossy(&[65]); println!("{v}"); }
+ok | fn main() { let v: Vec<i32> = Vec::from_iter([1, 2]); println!("{v:?} {}", i32::from_be_bytes([0, 0, 0, 1])); }
+rust not-printable | fn main() { println!("{}", 5i32.unbounded_shl(4)); println!("{}", 5.0f64.sin_cos().0); println!("{:?}", 'a'.escape_unicode()); }
 unknown-method | fn main() { let c = 5i32.cheked_add(4); println!("{c:?}"); }
-rust unsupported | use std::collections::LinkedList; fn main() { let l: LinkedList<i32> = LinkedList::new(); println!("{}", l.len()); }
+ok | use std::collections::LinkedList; fn main() { let l: LinkedList<i32> = LinkedList::new(); println!("{}", l.len()); }
 unknown-method | use std::collections::HashMap; fn main() { let mut m: HashMap<i32, i32> = HashMap::new(); m.shrink_to_fit(); println!("{}", m.length()); }
 unknown-method | use std::collections::BTreeMap; fn main() { let mut m: BTreeMap<i32, i32> = BTreeMap::new(); m.insrt(4, 5); println!("{}", m.len()); }
 ok | fn main() { let s = std::env::args().count(); println!("{}", s > 0); }
@@ -28,9 +28,9 @@ rust unsupported | use std::sync::Mutex; static M: Mutex<i32> = Mutex::new(1); f
 unknown-path | use std::nothing::Foo; fn main() { println!("1"); }
 unknown-path | use std::collections::Foo; fn main() { println!("1"); }
 rust unsupported | fn f(x: &dyn std::any::Any) -> i32 { 1 } fn main() { println!("{}", f(&1)); }
-rust unsupported | use std::borrow::Cow; fn main() { let c: Cow<str> = Cow::Borrowed("a"); println!("{c}"); }
+ok | use std::borrow::Cow; fn main() { let c: Cow<str> = Cow::Borrowed("a"); println!("{c}"); }
 unsupported | #[derive(Debug, Clone, Copy)] struct P(i32); impl std::hash::BuildHasher for P { } fn main() { println!("1"); }
-rust unsupported | fn main() { let a = [1, 2, 3]; println!("{:?}", a.each_ref()); let b = Some(4); println!("{:?}", b.as_slice()); let c: Result<i32, i32> = Ok(1); println!("{:?}", c.iter().count()); }
+ok | fn main() { let a = [1, 2, 3]; println!("{:?}", a.each_ref()); let b = Some(4); println!("{:?}", b.as_slice()); let c: Result<i32, i32> = Ok(1); println!("{:?}", c.iter().count()); }
 unknown-method | struct I(i32); impl Iterator for I { type Item = i32; fn next(&mut self) -> Option<i32> { None } } fn main() { println!("{}", I(1).is_sorted()); println!("{}", I(1).cmp_by(I(2), |a, b| a.cmp(&b)) as i32); }
 ok | struct A; impl Drop for A { fn drop(&mut self) { println!("x"); } } fn main() { let a = A; }
 rust unsupported | use std::mem::size_of; fn main() { println!("{}", size_of::<i32>()); }

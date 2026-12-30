@@ -24,21 +24,21 @@ fn shared_room(size: usize) -> usize {
 }
 /// Move `len` elements to a place that is shared.
 fn shared_list<T>(from: usize, len: usize) -> Rc<[T]> {
-    let two = [shared_room(len * step::<T>()), len];
-    // A list of elements without a size has no memory.
-    if from != 0 { memcpy(two[0], from, len * step::<T>()) }
+    let bytes = len * elem_size::<T>();
+    let two = [shared_room(bytes), len];
+    if bytes != 0 { memcpy(two[0], from, bytes) }
     read(address(&two))
 }
 /// The counts of an `Rc` that goes away without giving up its share.
 fn counts_left<T>(this: Rc<T>) -> usize { let mut at = 0usize; write(address(&mut at), this); at - 16 }
 impl<T> Rc<T> {
     pub fn new(x: T) -> Self {
-        let at = shared_room(step::<T>());
+        let at = shared_room(elem_size::<T>());
         write(at, x);
         Rc { data: refer(at), marker: [] }
     }
     pub fn new_cyclic<F: FnOnce(&Weak<T>) -> T>(f: F) -> Rc<T> {
-        let at = shared_room(step::<T>());
+        let at = shared_room(elem_size::<T>());
         // Until there is a value, only the weak one that all owners have together.
         store_usize(at - 16, 0);
         let weak: Weak<T> = Weak { data: refer(at), marker: [] };
@@ -163,7 +163,7 @@ impl<T: ?Sized> Debug for Weak<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtR
 // with one in it (`Types::holds_cell`), and these write to it by its address.
 pub struct Cell<T> { value: T }
 impl<T> Cell<T> {
-    pub fn new(value: T) -> Self { Cell { value } }
+    pub const fn new(value: T) -> Self { Cell { value } }
     pub fn replace(&self, value: T) -> T { let at = address(self); let old: T = read(at); write(at, value); old }
     pub fn swap(&self, other: &Self) {
         let at = address(self);
@@ -175,6 +175,7 @@ impl<T> Cell<T> {
     pub fn set(&self, value: T) { drop(self.replace(value)); }
     pub fn get_mut(&mut self) -> &mut T { &mut self.value }
     pub fn into_inner(self) -> T { self.value }
+    pub fn from_mut(it: &mut T) -> &Cell<T> { refer(address(it)) }
 }
 impl<T: Copy> Cell<T> { pub fn get(&self) -> T { read(address(self)) } }
 impl<T: Default> Cell<T> { pub fn take(&self) -> T { self.replace(T::default()) } }
@@ -257,6 +258,24 @@ impl<'a, T> Ref<'a, T> {
         Ref { at, data, marker: [] }
     }
 }
+impl<'a, T> Ref<'a, T> {
+    pub fn clone(orig: &Ref<'a, T>) -> Ref<'a, T> { store_usize(orig.at, load_usize(orig.at) + 1); Ref { at: orig.at, data: orig.data, marker: [] } }
+    pub fn filter_map<U, F: FnOnce(&T) -> Option<&U>>(mut orig: Self, f: F) -> Result<Ref<'a, U>, Self> {
+        let data = match f(&*orig) { Some(x) => address(x), None => 0 };
+        if data == 0 { return Err(orig) }
+        let at = orig.at;
+        orig.at = 0;
+        Ok(Ref { at, data, marker: [] })
+    }
+    pub fn map_split<U, V, F: FnOnce(&T) -> (&U, &V)>(mut orig: Self, f: F) -> (Ref<'a, U>, Ref<'a, V>) {
+        let (a, b) = f(&*orig);
+        let (a, b) = (address(a), address(b));
+        let at = orig.at;
+        orig.at = 0;
+        store_usize(at, load_usize(at) + 1);
+        (Ref { at, data: a, marker: [] }, Ref { at, data: b, marker: [] })
+    }
+}
 impl<T> Deref for Ref<'_, T> { type Target = T; fn deref(&self) -> &T { refer(self.data) } }
 impl<'a, T> RefMut<'a, T> {
     pub fn map<U, F: FnOnce(&mut T) -> &mut U>(mut orig: Self, f: F) -> RefMut<'a, U> {
@@ -266,6 +285,15 @@ impl<'a, T> RefMut<'a, T> {
         RefMut { at, data, marker: [] }
     }
 }
+impl<'a, T> RefMut<'a, T> {
+    pub fn filter_map<U, F: FnOnce(&mut T) -> Option<&mut U>>(mut orig: Self, f: F) -> Result<RefMut<'a, U>, Self> {
+        let data = match f(&mut *orig) { Some(x) => address(x), None => 0 };
+        if data == 0 { return Err(orig) }
+        let at = orig.at;
+        orig.at = 0;
+        Ok(RefMut { at, data, marker: [] })
+    }
+}
 impl<T> Deref for RefMut<'_, T> { type Target = T; fn deref(&self) -> &T { refer(self.data) } }
 impl<T> DerefMut for RefMut<'_, T> { fn deref_mut(&mut self) -> &mut T { refer(self.data) } }
 
@@ -273,7 +301,10 @@ impl<T: Display> Display for Ref<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -
 impl<T: Display> Display for RefMut<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Display::fmt(&**self, f) } }
 impl<T: Debug> Debug for Ref<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Debug::fmt(&**self, f) } }
 impl<T: Debug> Debug for RefMut<'_, T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Debug::fmt(&**self, f) } }
-impl<T: Clone> Clone for RefCell<T> { fn clone(&self) -> Self { RefCell::new((*RefCell::borrow(self)).clone()) } }
+impl<T: Clone> Clone for RefCell<T> {
+    fn clone(&self) -> Self { RefCell::new((*RefCell::borrow(self)).clone()) }
+    fn clone_from(&mut self, source: &Self) { (*RefCell::get_mut(self)).clone_from(&*RefCell::borrow(source)) }
+}
 impl<T: Debug> Debug for RefCell<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         if load_usize(address(self)) == usize::MAX { return f.write_str("RefCell { value: <borrowed> }"); }
@@ -282,6 +313,121 @@ impl<T: Debug> Debug for RefCell<T> {
 }
 impl<T: Copy + Debug> Debug for Cell<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Cell").field("value", &self.get()).finish() }
+}
+
+struct Uninit;
+impl Debug for Uninit { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("<uninit>") } }
+
+pub struct OnceCell<T> { value: Cell<Option<T>> }
+impl<T> OnceCell<T> {
+    pub const fn new() -> Self { OnceCell { value: Cell::new(None) } }
+    pub fn get(&self) -> Option<&T> {
+        let v: &Option<T> = refer(address(&self.value));
+        v.as_ref()
+    }
+    pub fn get_mut(&mut self) -> Option<&mut T> { self.value.get_mut().as_mut() }
+    pub fn set(&self, value: T) -> Result<(), T> {
+        let v: &Option<T> = refer(address(&self.value));
+        if v.is_some() { return Err(value); }
+        let at = address(&self.value);
+        let old: Option<T> = read(at);
+        write(at, Some(value));
+        drop(old);
+        Ok(())
+    }
+    pub fn get_or_init<F: FnOnce() -> T>(&self, f: F) -> &T {
+        if let Some(v) = self.get() { return v; }
+        let val = f();
+        if self.set(val).is_err() { panic!("reentrant init"); }
+        self.get().unwrap()
+    }
+    pub fn into_inner(self) -> Option<T> { self.value.into_inner() }
+    pub fn take(&mut self) -> Option<T> { self.value.get_mut().take() }
+}
+impl<T> Default for OnceCell<T> { fn default() -> Self { OnceCell::new() } }
+impl<T> From<T> for OnceCell<T> { fn from(value: T) -> Self { OnceCell { value: Cell::new(Some(value)) } } }
+impl<T: Clone> Clone for OnceCell<T> {
+    fn clone(&self) -> Self {
+        match self.get() {
+            Some(v) => OnceCell::from(v.clone()),
+            None => OnceCell::new(),
+        }
+    }
+}
+impl<T: PartialEq> PartialEq for OnceCell<T> { fn eq(&self, other: &Self) -> bool { self.get() == other.get() } }
+impl<T: Eq> Eq for OnceCell<T> {}
+impl<T: Debug> Debug for OnceCell<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        let mut d = f.debug_tuple("OnceCell");
+        match self.get() {
+            Some(v) => { d.field(v); }
+            None => { d.field(&Uninit); }
+        }
+        d.finish()
+    }
+}
+
+enum LazyState<T, F> { Uninit(F), Init(T), Poisoned }
+pub struct LazyCell<T, F> { state: Cell<LazyState<T, F>> }
+impl<T, F: FnOnce() -> T> LazyCell<T, F> {
+    pub const fn new(f: F) -> Self { LazyCell { state: Cell::new(LazyState::Uninit(f)) } }
+}
+impl<T, F: FnOnce() -> T> LazyCell<T, F> {
+    pub fn force(this: &Self) -> &T {
+        let at = address(this);
+        let state: &LazyState<T, F> = refer(at);
+        if let LazyState::Init(v) = state { return v; }
+        let old: LazyState<T, F> = read(at);
+        let poisoned: LazyState<T, F> = LazyState::Poisoned;
+        write(at, poisoned);
+        let f = match old {
+            LazyState::Uninit(f) => f,
+            LazyState::Init(_) => unreachable!(),
+            LazyState::Poisoned => panic!("LazyCell instance has previously been poisoned"),
+        };
+        let val = f();
+        let poison: LazyState<T, F> = read(at);
+        let init: LazyState<T, F> = LazyState::Init(val);
+        write(at, init);
+        drop(poison);
+        let state: &LazyState<T, F> = refer(at);
+        match state {
+            LazyState::Init(v) => v,
+            _ => unreachable!(),
+        }
+    }
+    pub fn force_mut(this: &mut Self) -> &mut T {
+        let _ = LazyCell::force(this);
+        let state: &mut LazyState<T, F> = refer(address(this));
+        match state {
+            LazyState::Init(v) => v,
+            _ => unreachable!(),
+        }
+    }
+}
+impl<T, F: FnOnce() -> T> Deref for LazyCell<T, F> {
+    type Target = T;
+    fn deref(&self) -> &T { LazyCell::force(self) }
+}
+impl<T, F: FnOnce() -> T> DerefMut for LazyCell<T, F> {
+    fn deref_mut(&mut self) -> &mut T { LazyCell::force_mut(self) }
+}
+impl<T: Default> Default for LazyCell<T, fn() -> T> {
+    fn default() -> Self {
+        let f: fn() -> T = T::default;
+        LazyCell::new(f)
+    }
+}
+impl<T: Debug, F> Debug for LazyCell<T, F> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        let state: &LazyState<T, F> = refer(address(self));
+        let mut d = f.debug_tuple("LazyCell");
+        match state {
+            LazyState::Init(v) => { d.field(v); }
+            _ => { d.field(&Uninit); }
+        }
+        d.finish()
+    }
 }
 
 

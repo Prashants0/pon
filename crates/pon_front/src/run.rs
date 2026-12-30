@@ -20,6 +20,8 @@ pub enum Stop {
     Overflow(String),
     /// Something that is not possible while compiling, or not here.
     Cannot(String),
+    /// A function that is made for other types has this error only for these: its code, and what it says.
+    Made(&'static str, String),
     /// A declaration that this needs is wrong, which is reported there.
     Blocked,
     /// It depends on itself.
@@ -31,6 +33,7 @@ impl Stop {
             Stop::Panic(m) => Trouble::Report("constant-overflow", format!("there is no value for this constant, because finding it panics: {m}"), None),
             Stop::Overflow(m) => Trouble::Report("unsupported", format!("finding this value panics in a function that it calls: {m}; if it should lose the upper bits there, as it does with `rustc -O`, say so in the function, as in `a.wrapping_add(b)`"), None),
             Stop::Cannot(m) => Trouble::Report("unsupported", format!("this value cannot be found while compiling: {m}"), None),
+            Stop::Made(code, m) => Trouble::Report(code, m, None),
             Stop::Blocked => Trouble::Blocked,
             Stop::Cycle => Trouble::Report("recursive-constant", "the value of this constant depends on itself".into(), None),
         }
@@ -69,16 +72,28 @@ pub struct Machine<'s> {
     frames: Vec<u8>,
     fixed: Vec<u8>,
     turns: u32,
+    /// Is this as in a debug build, and did it matter?
+    checks: bool, asked: std::cell::Cell<bool>,
     /// What the value depends on.
     pub uses: Vec<SymId>,
 }
 
 impl<'s> Machine<'s> {
-    pub fn new(sigs: &'s Sigs) -> Self { Machine { sigs, code: HashMap::new(), placed: HashMap::new(), frames: vec![], fixed: vec![], turns: 0, uses: vec![] } }
+    pub fn new(sigs: &'s Sigs) -> Self { Machine { sigs, code: HashMap::new(), placed: HashMap::new(), frames: vec![], fixed: vec![], turns: 0, checks: true, asked: false.into(), uses: vec![] } }
 
     /// The value, of type `t`, that the function `of` without parameters gives.
     pub fn value_of(&mut self, of: SymId, tt: &Types, t: Tv) -> Run<Arc<Tree>> { let f = self.function(of)?; self.value(f, tt, t) }
     pub fn value(&mut self, f: Rc<IrFn>, tt: &Types, t: Tv) -> Run<Arc<Tree>> {
+        self.asked.set(false);
+        let v = self.once(f.clone(), tt, t)?;
+        if !self.asked.get() { return Ok(v) }
+        (self.checks, self.turns) = (false, 0);
+        let other = self.once(f, tt, t);
+        self.checks = true;
+        if other.as_ref() != Ok(&v) { return cannot("its value is not the same in `--release`") }
+        Ok(v)
+    }
+    fn once(&mut self, f: Rc<IrFn>, tt: &Types, t: Tv) -> Run<Arc<Tree>> {
         let vars = Vars::default();
         let layout = tt.layout(&vars, t);
         let to = self.room(layout.size, 16)?;
@@ -95,7 +110,13 @@ impl<'s> Machine<'s> {
 
     fn function(&mut self, sym: SymId) -> Run<Rc<IrFn>> {
         if let Some(f) = self.code.get(&sym) { return Ok(f.clone()) }
-        let low = if is_provided(sym, self.sigs) { provide(sym, self.sigs) } else {
+        let low = if is_provided(sym, self.sigs) {
+            // Nothing of what was done here before, which may have been another program with the same numbers.
+            crate::instance::why_unmade(sym);
+            let low = provide(sym, self.sigs);
+            if low.is_none() && let Some((code, m)) = crate::instance::why_unmade(sym) { return Err(Stop::Made(code, m)) }
+            low
+        } else {
             match self.sigs.signature(sym) {
                 Some(Sig::Fn(f)) if let Some(fixed) = &f.fixed => crate::of_text(sym, &fixed.text, self.sigs),
                 _ => return cannot("a function that is no `const fn` is called"),
@@ -114,6 +135,7 @@ impl<'s> Machine<'s> {
     fn room(&mut self, size: u64, align: u64) -> Run<u64> {
         let at = (self.frames.len() as u64).next_multiple_of(align.max(1));
         if at + size > MAX_MEMORY as u64 { return cannot("it needs too much memory") }
+        if size >= 1 << 10 { self.work(size)? }
         self.frames.resize((at + size) as usize, 0);
         Ok(FRAMES + at)
     }
@@ -138,6 +160,7 @@ impl<'s> Machine<'s> {
     }
     fn write(&mut self, at: u64, bytes: &[u8]) -> Run<()> {
         if bytes.is_empty() { return Ok(()) }
+        if bytes.len() >= 1 << 10 { self.work(bytes.len() as u64)? }
         // Text and tables are never written.
         match self.frames.get_mut((at.wrapping_sub(FRAMES)) as usize..).and_then(|m| m.get_mut(..bytes.len())) {
             Some(m) => { m.copy_from_slice(bytes); Ok(()) }
@@ -292,6 +315,13 @@ impl<'s> Machine<'s> {
         Ok(())
     }
 
+    /// To fill and copy so many bytes takes time too.
+    fn work(&mut self, bytes: u64) -> Run<()> {
+        self.turns = self.turns.saturating_add((bytes >> 10) as u32);
+        if self.turns > MAX_TURNS { return cannot("it takes too long") }
+        Ok(())
+    }
+
     /// An instruction that neither calls nor sets a local.
     fn step(&mut self, f: &IrFn, now: &Frame, inst: &Inst) -> Run<u64> {
         let v = |v: &Value| now.values[v.0 as usize];
@@ -299,7 +329,7 @@ impl<'s> Machine<'s> {
         let float = |a: &Value| f64::from_bits(v(a));
         Ok(match inst {
             Inst::Const { bits, .. } => *bits,
-            Inst::Checked => 1,
+            Inst::Checked => { self.asked.set(true); self.checks as u64 }
             Inst::Get(l) => now.locals[l.0 as usize],
             Inst::Bin { op, ty, a, b, trap, .. } => binary(*op, *ty, v(a), v(b), *trap)?,
             Inst::Cmp { op, ty, a, b } => compare(*op, *ty, v(a), v(b)) as u64,

@@ -95,7 +95,7 @@ impl Lower<'_, '_, '_> {
         if is_ref && later & ASG != 0 { let q = self.new_place(t, false); self.copy(p, q, t); p = q }
         let moved = there && !is_ref;
         let flight = !moved && later & JUMP != 0;
-        if flight { self.own_part(p, t) }
+        if flight { if id == self.tail { self.own(p, t) } else { self.own_part(p, t) } }
         let message = METHODS[n.op as usize].args.first() == Some(&method::Arg::Text);
         let (mut with, mut text, mut given) = (Place::Zero, None, UNIT);
         if message {
@@ -197,7 +197,7 @@ impl Lower<'_, '_, '_> {
     }
     /// Panic because there is no such value. `part`: the number of what is there instead.
     fn disappoint(&mut self, n: Node, (p, t, part): (Place, Tv, u32), arg: u32, text: Option<View>) {
-        let pos = self.pos(self.p.extra[n.b as usize - NAME + 2]);
+        let pos = self.pos(self.name_site(n));
         let what = match n.op {
             method::UNWRAP if self.tt.kind(t) == Some(Kind::Option) => Some("called `Option::unwrap()` on a `None` value"),
             method::UNWRAP => Some("called `Result::unwrap()` on an `Err` value: "),
@@ -617,7 +617,7 @@ impl Lower<'_, '_, '_> {
         if is_128_ty(t) { return self.int_method128(id, n, to) }
         let ty = machine(t);
         let arg = if n.c > 0 { self.p.extra[n.b as usize] } else { NONE };
-        let pos = self.pos(self.p.extra[n.b as usize - NAME + 2]);
+        let pos = self.pos(self.name_site(n));
         let power = matches!(n.op, method::POW | method::WRAPPING_POW | method::CHECKED_POW | method::SATURATING_POW);
         let known = [n.a, arg].map(|i| if power { known_index(self.p.nodes[i as usize]) } else { None });
         let held = self.hold(n.a, if arg == NONE { 0 } else { self.flags(arg) });

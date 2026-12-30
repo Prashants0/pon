@@ -65,3 +65,20 @@ ok | use std::fmt::Display; struct A<F: Copy> { f: F } fn mk() -> A<impl Display
 ok | use std::fmt::Display; struct A<F: Copy> { f: F } fn mk() -> Option<A<impl Display + Copy>> { Some(A { f: 1 }) } fn main() { println!("{}", mk().unwrap().f); }
 missing-trait | use std::fmt::Display; struct A<F: Copy> { f: F } struct W<T>(T); impl<T: Copy> W<T> { fn mk(&self) -> A<impl Fn() -> T> { let t = self.0; A { f: move || t } } } fn main() { }
 ok | use std::fmt::Display; struct A<F: Copy> { f: F } struct W<T>(T); impl<T: Copy> W<T> { fn mk(&self) -> A<impl Fn() -> T + Copy> { let t = self.0; A { f: move || t } } } fn main() { println!("{}", (W(5).mk().f)()); }
+rust unsupported | fn id<F: Fn(&i32) -> i32>(f: F) -> F { f } fn main() { let g = id(&|x: &i32| x + 1); println!("{}", g(&1)); }
+wrong-lifetime | fn id<F: Fn(&i32) -> i32>(f: F) -> F { f } fn main() { let g = id(&|x| x + 1); println!("{}", g(&1)); }
+unknown-type | fn id<F: Fn(&i32) -> i32>(f: F) -> i32 { f(&1) } fn main() { println!("{}", id(&|x| *x + 1)); println!("{}", id(&mut |x| *x + 1)); println!("{}", id(Box::new(|x| *x + 1))); }
+unknown-type | fn id<F: Fn(&str) -> &str>(f: F) { println!("{}", f("ab")); } fn main() { id(&|x| &x[1..]); }
+ok | fn main() { let s = String::from("a"); let c = || { let _ = s; }; c(); println!("{s}"); }
+rust unsupported | fn main() { let s = String::from("a"); let c = move || { let _ = s; }; c(); println!("{s}"); }
+ok | fn main() { let q = Some(String::from("a")); let c = || { match q { _ => {} } }; c(); println!("{q:?}"); }
+ok | fn main() { let q = Some(String::from("a")); let c = || { match q { Some(_) => 1, None => 0 } }; println!("{}", c()); println!("{q:?}"); }
+ok | fn main() { let q = Some(String::from("a")); let c = || { let Some(_) = q else { return 0 }; 1 }; println!("{}", c()); println!("{q:?}"); }
+rust unsupported | fn main() { let q = (String::from("a"), String::from("b")); let c = || { let (a, _) = q; a.len() }; println!("{}", c()); println!("{}", q.1); }
+rust unsupported | fn main() { let q = (String::from("a"), String::from("b")); let c = || { let _ = q.0; 1 }; drop(q.0); println!("{}", c()); }
+rust unsupported | fn main() { let mut s = String::from("a"); let r = &mut s; let c = || { let _ = s; }; r.push('b'); c(); println!("{s}"); }
+rust unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0) } } fn main() { let d = D(1); { let c = move || { let _ = d; }; c(); println!("x"); } println!("y"); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0) } } fn main() { let d = D(1); { let c = || { let _ = d; }; c(); println!("x"); } println!("y"); }
+ok | fn main() { let q = (String::from("a"), String::from("b")); let c = move || q.0.len(); println!("{}", q.1); println!("{}", c()); }
+rust unsupported | fn main() { let q = (String::from("a"), String::from("b")); let c = || { let (ref a, _) = q; a.len() }; println!("{}", c()); drop(q.1); println!("{}", c()); }
+use-after-move | fn main() { let s = String::from("a"); let c = move || { let _ = s; s.len() }; c(); println!("{s}"); }
