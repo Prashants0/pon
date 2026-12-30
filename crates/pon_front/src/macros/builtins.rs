@@ -351,7 +351,8 @@ fn local_keys(group: &Tree, site: u32, file: &str) -> Res<Vec<Tree>> {
         }
         text.push_str("}\n");
     }
-    let mut result = trees(&mut Lexer::new(&text, false), 0, "", 0).map_err(|d| d.message)?;
+    // Generated tokens must retain function bodies even when they have no macros.
+    let mut result = trees(&mut Lexer::new(&text, false), 0, "", 1).map_err(|d| d.message)?;
     fn mark(t: &mut Tree, at: u32) {
         t.start = at;
         t.end = at;

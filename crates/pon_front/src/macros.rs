@@ -1554,7 +1554,6 @@ pub fn expand_file(src: &str, file: &str, own: bool) -> Result<Option<(String, M
     for edit in &mut e.edits {
         text.push_str(&src[prev..edit.start as usize]);
         edit.at = text.len() as u32;
-        if edit.name == "thread_local" { eprintln!("EXPANDED {}", edit.text); }
         let old = &src[edit.start as usize..edit.end as usize];
         let lines = old.matches('\n').count();
         if edit.text.contains('\n') {
