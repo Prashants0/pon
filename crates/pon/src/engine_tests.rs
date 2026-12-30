@@ -26,7 +26,7 @@ impl Stages for &Fake {
         SymId(i as u32)
     }
     fn set(&self, s: &mut FakeSigs, sym: SymId, sig: Option<Sig>) { s.sigs[sym.0 as usize] = sig; }
-    fn scan(&self, src: &str, _made: bool) -> Result<Vec<Item>, Vec<Diag>> {
+    fn scan(&self, src: &str, _: &Parts, _: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> {
         self.scans.fetch_add(1, Relaxed);
         let (mut items, mut at, mut test_at) = (vec![], 0u32, None);
         for (n, line) in src.split('\n').enumerate() {
@@ -316,7 +316,7 @@ fn snapshot_has_only_what_main_reaches() {
     engine!(f, e, "fn unused 0 = a\nfn a 0 = b\nfn b 0 = a\nfn main 0 = a main\n#[test]\nfn t 0 = b");
     let s = e.snapshot(false);
     let main = e.main().unwrap();
-    let lines = |sym| s.program(sym, "f", &[]).funcs.iter().map(|f| f.line).collect::<Vec<_>>();
+    let lines = |sym| s.program(sym, &["f".into()], &[]).funcs.iter().map(|f| f.line).collect::<Vec<_>>();
     assert_eq!(lines(main), [2, 3, 4]);
     assert_eq!(lines(e.tests(&given())[0].sym), [2, 3, 6]);
 }
@@ -389,11 +389,12 @@ fn release_code_follows_inlined_bodies() {
 struct Front { redone: Mutex<Vec<String>> }
 impl Stages for &Front {
     type Sigs = pon_front::Sigs;
+    fn writer_modes(&self, sigs: &Self::Sigs) -> [bool; 2] { sigs.writer_modes() }
     fn new_sigs(&self) -> Self::Sigs { Real::HOST.new_sigs() }
     fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId { Real::HOST.intern(sigs, name) }
     fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>) { Real::HOST.set(sigs, sym, sig) }
     fn set_order(&self, sigs: &mut Self::Sigs, sym: SymId, order: u32) { Real::HOST.set_order(sigs, sym, order) }
-    fn scan(&self, src: &str, made: bool) -> Result<Vec<Item>, Vec<Diag>> { Real::HOST.scan(src, made) }
+    fn scan(&self, src: &str, parts: &Parts, kept: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> { Real::HOST.scan(src, parts, kept) }
     fn lower(&self, text: &str, item: &Item, sigs: &Self::Sigs) -> Result<Lowered, Vec<Diag>> {
         self.redone.lock().unwrap().push(item.name.clone());
         let mut low = Real::HOST.lower(text, item, sigs)?;
@@ -504,7 +505,7 @@ fn a_wrong_declaration_is_reported_once_and_stays() {
     let mut e = Engine::new(&f);
     real_step(&mut e, &f, SHAPES);
     let bad = SHAPES.replace("b: Point }", "b: Pont }");
-    let found = |e: &Engine<&Front>| e.diags().iter().map(|d| format!("{} {}", d.code, &e.src.as_ref().unwrap()[d.start as usize..d.end as usize])).collect::<Vec<_>>();
+    let found = |e: &Engine<&Front>| e.diags().iter().map(|d| format!("{} {}", d.code, &e.src.as_ref().unwrap().text[d.start as usize..d.end as usize])).collect::<Vec<_>>();
     real_step(&mut e, &f, &bad);
     assert_eq!(found(&e), ["unknown-type Pont"]);
     real_step(&mut e, &f, &bad.replace("{ amount }", "{ amount + 2 }"));
@@ -716,13 +717,26 @@ fn built(e: &mut Engine<Real>, release: bool) -> Result<Vec<u8>, Vec<Diag>> {
     if !d.is_empty() { return Err(d) }
     let Some(main) = e.main() else { return Ok(vec![]) };
     if release { e.optimize(main); } else { e.ensure_debug_code() }
-    Ok(e.with_program(main, release, "x.pon", &pon_codegen::runtime(), |p, nums| pon_link::link(p, Some(&e.labels(nums)), pon_ir::Platform::host(), &pon_codegen::shims_for(pon_ir::Platform::host()))).unwrap())
+    Ok(e.with_program(main, release, &pon_codegen::runtime(), |p, nums| pon_link::link(p, Some(&e.labels(nums)), pon_ir::Platform::host(), &pon_codegen::shims_for(pon_ir::Platform::host()))).unwrap())
+}
+/// Files that are only in here.
+#[derive(Default)]
+struct Made(HashMap<std::path::PathBuf, Arc<str>>);
+impl crate::files::Files for Made {
+    fn has(&mut self, path: &std::path::Path) -> bool { self.0.contains_key(path) }
+    fn text(&mut self, path: &std::path::Path) -> Result<Arc<str>, crate::files::Problem> { Ok(self.0[path].clone()) }
 }
 /// How many functions of the library were made again for this text, whose program must be that of a build from nothing.
-fn closure_step(e: &mut Engine<Real>, src: &str) -> usize {
-    e.update(src);
+fn closure_step(e: &mut Engine<Real>, src: &str) -> usize { program_step(e, src, &mut Made::default()) }
+fn program_step(e: &mut Engine<Real>, src: &str, files: &mut Made) -> usize {
+    kept_step(e, src, files, &mut Default::default())
+}
+/// The same with what is kept of the macros in `made`, as the background process does.
+fn kept_step(e: &mut Engine<Real>, src: &str, files: &mut Made, made: &mut crate::files::Made) -> usize {
     let mut fresh = Engine::new(Real::HOST);
-    fresh.update(src);
+    e.update_program(src.into(), true, &mut Place { file: "main.rs", base: "".into(), files, made, helps: false });
+    fresh.update_program(src.into(), true, &mut Place { file: "main.rs", base: "".into(), files, made: &mut Default::default(), helps: false });
+    assert_eq!(format!("{:?}", e.diags()), format!("{:?}", fresh.diags()), "after {src}");
     for release in [false, true] { assert!(built(e, release) == built(&mut fresh, release), "release: {release}, after {src}") }
     let copy = |f: &&FnState| e.stages.is_provided(f.sym, &e.sigs) && e.stages.closure_in(f.sym, &e.sigs).is_none();
     e.fns[e.items.len()..].iter().filter(copy).filter(|f| f.version == e.generation).count()
@@ -1004,7 +1018,7 @@ fn macro_edits() {
     }
     for broken in [src.replace("a,1","a,true"),src.replace("a,1","a,")] {
         e.update(&broken);
-        assert_eq!(e.source(), broken);
+        assert_eq!(e.source().0, broken);
         let d = &e.diags()[0];
         assert!(d.message.contains("make!"), "{d:?}");
         assert!(broken[d.start as usize..d.end as usize].starts_with("make!"));
@@ -1393,6 +1407,14 @@ fn main() { calls() }
 ";
     there_and_back(known, &[("struct S;", "struct S;\nstruct Vec<T>(T);"), ("struct S;", "struct S;\ntype Vec<T> = Option<T>;"), ("struct S;", "struct S;\nuse std::collections::VecDeque as Vec;"), ("struct S;", "struct S;\nuse std::fmt::Result;"),
         ("struct S;", "struct S;\ntype Result<T, E> = std::result::Result<E, T>;"), ("struct S;", "struct S;\nstruct String;"), ("struct S;", "struct S;\nmod m { pub struct Vec<T>(T); }\nuse m::Vec;"), ("struct S;", "struct S;\nmod m { pub struct Vec<T>(T); }")]);
+    // What stands in a function of an `impl` can use its trait, and does not change itself when that is another one.
+    let own = "
+mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } }
+struct S; struct V; impl a::P for V {} impl a::Q for V {}
+impl a::Q for S { fn q(&self) -> i32 { fn g() -> i32 { fn h() -> i32 { V.q() } h() } g() } }
+fn main() { println!(\"{}\", a::Q::q(&V)); }
+";
+    there_and_back(own, &[("impl a::Q for S", "impl a::P for S"), ("impl a::Q for S", "impl S"), ("struct V;", "struct V; use a::P as _;"), ("struct V;", "struct V; use a::Q as _;"), ("fn g()", "use a::P; fn g()")]);
     let f = Front::default();
     let mut e = Engine::new(&f);
     let mut step = |text: &str| real_step(&mut e, &f, text);
@@ -1415,6 +1437,30 @@ fn random_modules(mut seed: u64, size: usize, steps: usize) {
         closure_step(&mut e, &tree.text());
         if e.diags().is_empty() { (last, good) = (tree.clone(), good + 1) } else if rnd(8) > 0 { tree = last.clone() }
         if step < steps { for _ in 0..[1, 1, 2, 4][rnd(4)] { tree.edit(&mut rnd); } }
+    }
+    assert!(good > steps / 8, "only {good} of these were programs without errors");
+}
+/// The same with modules in files of their own, which must make no difference to all of it in one file.
+fn random_files(mut seed: u64, size: usize, steps: usize) {
+    let mut rnd = |n: usize| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as usize % n };
+    let mut tree = trees::Tree::new(&mut rnd, size, &mut |text| { let mut e = Engine::new(Real::HOST); e.update(text); e.diags().is_empty() });
+    tree.place(&mut rnd, true);
+    let (mut e, mut last, mut good) = (Engine::new(Real::HOST), tree.clone(), 0);
+    // Which of two such `impl` blocks comes second depends on the order of the files.
+    let said = |e: &Engine<Real>| { let (text, _) = e.source(); let mut d: Vec<_> = e.diags().iter().map(|d| if d.code == "conflicting-impls" { (d.code, d.message.split(", by").next().unwrap_or("").to_string(), "".into()) } else { (d.code, d.message.clone(), text[d.start as usize..d.end as usize].to_string()) }).collect(); d.sort(); d };
+    for step in 0..=steps {
+        let (root, files) = tree.files();
+        if std::env::var_os("SHOW").is_some() { println!("//### {step}\n{root}"); for (p, t) in &files { println!("//## {p}\n{t}") } }
+        program_step(&mut e, &root, &mut Made(files.into_iter().map(|(p, t)| (p.into(), t.into())).collect()));
+        if !tree.doubles() {
+            let mut one = Engine::new(Real::HOST);
+            one.update_owned(tree.text(), false);
+            let (split, whole) = (said(&e), said(&one));
+            // Where reading goes on after such an error depends on the lines.
+            if split.iter().chain(&whole).any(|d| d.0 == "syntax") { assert!(!split.is_empty() && !whole.is_empty()) } else { assert_eq!(split, whole, "{}", tree.text()) }
+        }
+        if e.diags().is_empty() { (last, good) = (tree.clone(), good + 1) } else if rnd(8) > 0 { tree = last.clone() }
+        if step < steps { for _ in 0..[1, 1, 2, 4][rnd(4)] { if rnd(5) == 0 { tree.place(&mut rnd, false) } else { tree.edit(&mut rnd); } } }
     }
     assert!(good > steps / 8, "only {good} of these were programs without errors");
 }
@@ -1494,6 +1540,100 @@ fn random_edits_of_modules_more() {
     let (from, to) = seeds.split_once("..").unwrap();
     for seed in from.parse().unwrap()..to.parse().unwrap() { println!("seed {seed}"); random_modules(seed, 20 + seed as usize % 5 * 10, 60) }
 }
+#[test]
+#[ignore]
+fn random_edits_of_files_more() {
+    let seeds = std::env::var("SEEDS").unwrap_or("100..110".into());
+    let (from, to) = seeds.split_once("..").unwrap();
+    for seed in from.parse().unwrap()..to.parse().unwrap() { println!("seed {seed}"); random_files(seed, 20 + seed as usize % 5 * 10, 60) }
+}
+/// Files with macros in several of them, where each has one of several texts or is not there. What is kept of each file
+/// must never be used when a macro that it sees became another one, came, went or changed its place.
+fn random_macros(mut seed: u64, steps: usize) {
+    let mut rnd = |n: usize| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as usize % n };
+    // The first text of each is a program without errors, together with the first ones of the others.
+    let files: [(&str, &[&str]); 8] = [
+        ("main.rs", &[
+            "#[macro_use] mod a;\nmod b;\nmod c;\nfn main() { println!(\"{} {} {}\", b::f(1), c::g(), one!(5)); }\n",
+            "#[macro_use] mod a;\nmod c;\nmod b;\nfn main() { println!(\"{} {} {}\", b::f(2), c::g(), one!(5)); }\n",
+            "#[macro_use] mod a;\nmacro_rules! one { ($x:expr) => { $x * 1000 } }\nmod b;\nmod c;\nfn main() { println!(\"{} {} {}\", b::f(1), c::g(), one!(5)); }\n",
+            "mod b;\n#[macro_use] mod a;\nmod c;\nfn main() { println!(\"{} {}\", b::f(1), c::g()); }\n",
+            "mod a;\nmod b;\nmod c;\nfn main() { println!(\"{} {}\", b::f(1), c::g()); }\n",
+            "macro_rules! two { ($x:expr) => { $x + 7 } }\n#[macro_use] mod a;\nmod b;\nmod c;\nfn main() { println!(\"{} {} {}\", b::f(1), c::g(), one!(5)); }\n",
+            "#[macro_use] mod a;\nmake!(made, 3);\nmod b;\nmod c;\nfn main() { println!(\"{} {} {}\", b::f(1), c::g(), made()); }\n",
+        ]),
+        ("a.rs", &[
+            "#[macro_use] mod deep;\nmacro_rules! one { ($x:expr) => { $x + 1 } }\nmacro_rules! make { ($n:ident, $v:expr) => { pub fn $n() -> i32 { $v } } }\n",
+            "#[macro_use] mod deep;\nmacro_rules! one { ($x:expr) => { two!($x) + 1 } }\nmacro_rules! make { ($n:ident, $v:expr) => { pub fn $n() -> i32 { $v } } }\n",
+            "macro_rules! one { ($x:expr) => { two!($x) - 1 } }\n#[macro_use] mod deep;\nmacro_rules! make { ($n:ident, $v:expr) => { pub fn $n() -> i32 { $v + 1 } } }\n",
+            "mod deep;\nmacro_rules! one { ($x:expr) => { $x + 1 } }\nmacro_rules! make { ($n:ident, $v:expr) => { pub fn $n() -> i32 { $v } } }\n",
+            "\n\n// One line lower.\n#[macro_use] mod deep;\nmacro_rules! one { ($x:expr) => { $x + 1 } }\nmacro_rules! make { ($n:ident, $v:expr) => { pub fn $n() -> i32 { $v } } }\n",
+        ]),
+        ("a/deep.rs", &[
+            "macro_rules! two { ($x:expr) => { $x * 2 } }\n",
+            "macro_rules! two { ($x:expr) => { $x * 3 } }\n",
+            "macro_rules! two { ($x:expr) => { { let v = $x; v + v / 0 } } }\n",
+            "#[macro_export] macro_rules! two { ($x:expr) => { $x * 2 } }\n",
+            "macro_rules! two { ($x:expr) => { $crate::b::h($x) } }\n",
+            "macro_rules! other { () => { 1 } }\n",
+        ]),
+        ("b.rs", &[
+            "pub fn f(x: i32) -> i32 { one!(x) + two!(x) }\npub fn h(x: i32) -> i32 { x }\n",
+            "pub fn f(x: i32) -> i32 { one!(x) }\npub fn h(x: i32) -> i32 { x + 50 }\n",
+            "macro_rules! one { ($x:expr) => { $x + 100 } }\npub fn f(x: i32) -> i32 { one!(x) + two!(x) }\npub fn h(x: i32) -> i32 { x }\n",
+            "pub fn f(x: i32) -> i32 { x }\npub fn h(x: i32) -> i32 { x }\n",
+            "use crate::two;\npub fn f(x: i32) -> i32 { two!(x) }\npub fn h(x: i32) -> i32 { x }\n",
+            "make!(f0, 12);\npub fn f(x: i32) -> i32 { f0() + x }\npub fn h(x: i32) -> i32 { x }\n",
+        ]),
+        ("c.rs", &[
+            "mod inner;\nmake!(own, 4);\npub fn g() -> i32 { inner::k() + own() }\n",
+            "mod inner;\nmake!(own, line!() as i32);\npub fn g() -> i32 { inner::k() + own() }\n",
+            "mod inner;\npub fn g() -> i32 { inner::k() + one!(one!(1)) }\n",
+            "macro_rules! two { ($x:expr) => { $x - 9 } }\nmod inner;\npub fn g() -> i32 { inner::k() }\n",
+            "mod inner;\nmacro_rules! two { ($x:expr) => { $x - 9 } }\npub fn g() -> i32 { inner::k() + two!(1) }\n",
+        ]),
+        ("c/inner.rs", &[
+            "pub fn k() -> i32 { two!(3) }\n",
+            "\n\npub fn k() -> i32 { two!(3) }\n",
+            "pub fn k() -> i32 { println!(\"{} {}\", module_path!(), line!()); one!(3) }\n",
+            "pub fn k() -> i32 { let _x = 5; two!(_x) }\n",
+            "pub fn k() -> i32 { 3 }\n",
+            "pub fn k() -> i32 { two!(\"no\") }\n",
+        ]),
+        ("a/deep/mod.rs", &["", "macro_rules! two { ($x:expr) => { $x } }\n"]),
+        ("c/inner/mod.rs", &["", "pub fn k() -> i32 { one!(9) }\n"]),
+    ];
+    let (mut e, mut made) = (Engine::new(Real::HOST), Default::default());
+    let (mut now, mut last, mut good) = ([0; 8], [0; 8], 0);
+    for step in 0..=steps {
+        let there: HashMap<_, _> = files.iter().zip(now).skip(1).filter(|(f, i)| *i < f.1.len() && !f.1[*i].is_empty()).map(|(f, i)| (f.0.into(), f.1[i].into())).collect();
+        if std::env::var_os("SHOW").is_some() { println!("//### {step} {now:?}") }
+        kept_step(&mut e, files[0].1[now[0]], &mut Made(there), &mut made);
+        if e.diags().is_empty() { (last, good) = (now, good + 1) } else if rnd(3) > 0 { now = last }
+        for _ in 0..[1, 1, 1, 2, 3][rnd(5)] {
+            let i = rnd(files.len()).min(rnd(files.len() + 2));
+            // One more than there are texts: the file is gone.
+            let count = files[i].1.len() + (i > 0 && rnd(8) == 0) as usize;
+            now[i] = if rnd(3) == 0 { 0 } else { rnd(count) };
+        }
+    }
+    assert!(good > steps / 8, "only {good} of these were programs without errors");
+}
+#[test]
+fn random_edits_of_macros_in_files_1() { for seed in 0..5 { random_macros(seed, 60) } }
+#[test]
+fn random_edits_of_macros_in_files_2() { for seed in 5..10 { random_macros(seed, 60) } }
+#[test]
+#[ignore]
+fn random_edits_of_macros_in_files_more() {
+    let seeds = std::env::var("SEEDS").unwrap_or("100..110".into());
+    let (from, to) = seeds.split_once("..").unwrap();
+    for seed in from.parse().unwrap()..to.parse().unwrap() { println!("seed {seed}"); random_macros(seed, 120) }
+}
+#[test]
+fn random_edits_of_files_1() { for seed in 0..5 { random_files(seed, 40, 60) } }
+#[test]
+fn random_edits_of_files_2() { for seed in 5..10 { random_files(seed, 25, 60) } }
 #[test]
 fn random_edits_of_modules_1() { for seed in 0..6 { random_modules(seed, 40, 60) } }
 #[test]
@@ -1589,4 +1729,41 @@ fn long_chains_of_constants_can_be_edited() {
     let edits = [("A98 + 1", "A98 + 2"), ("N: i32 = 0", "N: i32 = 3")];
     there_and_back(&format!("{first}{}", (1..100).map(each).collect::<String>()), &edits);
     there_and_back(&format!("{}{first}", (1..100).rev().map(each).collect::<String>()), &edits);
+}
+
+#[test]
+fn edits_that_change_how_library_calls_are_lowered() {
+    let (plain, writer) = include_str!("writers.txt").split_once("//|\n").unwrap();
+    let io = "struct W; impl std::io::Write for W { fn write(&mut self, s: &[u8]) -> std::io::Result<usize> { Ok(s.len()) } fn flush(&mut self) -> std::io::Result<()> { Ok(()) } }";
+    let mut e = Engine::new(Real::HOST);
+    for src in [plain, writer, plain, &format!("{io} {plain}"), &format!("mod inner {{ {io} }} {plain}"), plain] {
+        closure_step(&mut e, src);
+        assert_eq!(e.diags(), []);
+    }
+    let duration = r#"fn main() { println!("{:?}", std::time::Duration::from_secs(3).checked_sub(std::time::Duration::from_millis(1))); }"#;
+    there_and_back(duration, &[("fn main", "trait Local { fn to_string(&self) -> i32; } fn main")]);
+}
+
+#[test]
+fn first_trait_does_not_change_derived_method_precedence() {
+    let src = r#"#[derive(Clone)] struct S(i32); impl S { fn clone(&mut self) -> S { S(99) } }
+fn main() { let mut x = S(2); println!("{}", x.clone().0); }"#;
+    there_and_back(src, &[("fn main", "trait Zork { fn zork(&self); } fn main"), ("fn main", "trait Empty {} fn main")]);
+}
+
+#[test]
+fn unrelated_trait_edits_keep_library_copies() {
+    let src = r#"fn main() { println!("{:?}", std::time::Duration::from_secs(3)); }"#;
+    let mut e = Engine::new(Real::HOST);
+    e.update(src);
+    let versions = |e: &Engine<Real>| e.fns[e.items.len()..].iter().map(|f| f.version).collect::<Vec<_>>();
+    let before = versions(&e);
+    assert!(!before.is_empty());
+    for ty in ["f64", "i32"] {
+        let next = format!("{src} trait Shape {{ fn area(&self) -> {ty}; }}");
+        assert_eq!(e.update(&next).redone, 0);
+        assert_eq!(versions(&e), before);
+    }
+    assert_eq!(e.update(src).redone, 0);
+    assert_eq!(versions(&e), before);
 }

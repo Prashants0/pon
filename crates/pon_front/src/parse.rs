@@ -230,6 +230,14 @@ pub mod special {
     pub const ARRAY_LENGTH: u8 = 219;
     /// `Types::iterator_kind`.
     pub const KIND_OF: u8 = 220;
+    /// A number that only this type has; address and length of the name that Rust gives it. See `type_text`.
+    pub const TYPE_KEY: u8 = 197;
+    /// What rustc says of how large a type is and how it is aligned, and the size as far as it is known. See `sizes`.
+    pub const SIZE_OF: u8 = 194;
+    pub const ALIGN_OF: u8 = 195;
+    pub const ROOM_OF: u8 = 196;
+    pub const TYPE_NAME: u8 = 198;
+    pub const TYPE_NAME_LEN: u8 = 199;
     /// Consume a value without running its destructor.
     pub const FORGET: u8 = 221;
     /// Read the discriminant value of an enum reference, or 0 for non-enums.
@@ -406,6 +414,37 @@ pub struct Parser<'a> {
     around: Vec<(u32, u32, bool)>,
     /// What only text from macros needs.
     made: group::Made,
+}
+
+/// Syntax shared by copies of the same library function. The checker
+/// writes to the nodes and patterns, so every use needs fresh arrays.
+pub(crate) struct Body {
+    root: u32, nodes: Vec<Node>, extra: Vec<u32>, pats: Vec<Pat>, lines: Vec<u32>,
+    types: Vec<(Type, (u32, u32))>, risky: bool,
+}
+impl Body {
+    pub(crate) fn save(p: &Parser, root: u32) -> Option<Box<Self>> {
+        if !p.diags.is_empty() || p.fatal || !p.strs.is_empty() || !p.trees.is_empty() || !p.big.is_empty()
+            || !p.specs.is_empty() || !p.uses.is_empty() || !p.homes.is_empty() || !p.allowed.is_empty()
+            || !p.blocks.is_empty() || !p.holes.is_empty() { return None }
+        Some(Box::new(Self {
+            root, nodes: p.nodes.to_vec(), extra: p.extra.to_vec(), pats: p.pats.clone(),
+            lines: p.lx.lines.to_vec(), types: p.types.clone(), risky: p.risky,
+        }))
+    }
+    pub(crate) fn load(&self, p: &mut Parser) -> u32 {
+        p.nodes.extend_from_slice(&self.nodes);
+        p.extra.extend_from_slice(&self.extra);
+        p.pats.clone_from(&self.pats);
+        p.types.clone_from(&self.types);
+        p.risky = self.risky;
+        p.lx.lines.clear();
+        p.lx.lines.extend_from_slice(&self.lines);
+        p.lx.nl = self.lines.len() as u32;
+        p.lx.pos = p.lx.src.len();
+        p.lx.next();
+        self.root
+    }
 }
 
 /// Something from a `use` in a block, and where that begins and ends. `spaces`: whether it is known as a type and as a
@@ -686,7 +725,7 @@ impl<'a> Parser<'a> {
                 self.diags.push(diag("duplicate-name", i.at.0, i.at.1, format!("`{}` is defined more than once", i.name)));
             }
             // A function is no name of a type.
-            let spaces = if i.path.starts_with("std::") { crate::names::spaces(&i.path) } else { [true; 2] };
+            let spaces = if crate::names::in_library(&i.path) { crate::names::spaces(&i.path) } else { [true; 2] };
             if spaces[Space::Type as usize] {
                 let mut before = String::new();
                 for t in &self.types[types..] { before.push(' '); t.0.write(&mut before) }
@@ -1680,28 +1719,43 @@ impl<'a> Parser<'a> {
     /// `<T as Trait>::name`. Apart, because `primary` is on the stack once for each level of what stands in each other.
     #[inline(never)]
     fn qualified(&mut self, start: u32, end: u32, leaf: Up) -> u32 {
+        let Some((name, typed)) = self.qualified_name(start) else { return self.err(start, end) };
+        if self.lx.tok != T::LParen {
+            let a = self.extra.len() as u32;
+            self.extra.extend(name);
+            self.extra.extend(typed);
+            return if typed[1] > 0 { self.mk(K::Long, TYPED, start, self.lx.prev_end, [a, 0, 0], leaf) } else { self.mk(K::Long, 0, start, name[3], [a, 0, 0], leaf) };
+        }
+        let base = self.args();
+        let mut up = leaf;
+        let (a, n) = self.named(name, base, &mut up);
+        if typed[1] > 0 { self.extra.extend(typed) }
+        self.mk(K::Call, if typed[1] > 0 { TYPED } else { 0 }, start, self.lx.prev_end, [start, a, n], up)
+    }
+    /// All of it before a `(`, and where the types in `::<..>` after the name are. None after an error.
+    pub(super) fn qualified_name(&mut self, start: u32) -> Option<([u32; NAME], [u32; 2])> {
         self.lx.at_angle();
         self.lx.next();
-        let Some(t) = self.whole_ty(true) else { return self.err(start, end) };
+        let t = self.whole_ty(true)?;
         let of = if self.lx.tok == T::As {
             self.lx.next();
-            if self.made.checking { self.a_path(); None } else { match crate::written::trait_ref(&mut self.lx, &mut self.diags, &mut self.scope, 0) { Some(of) => Some(of), None => { self.fatal = true; return self.err(start, end) } } }
+            if self.made.checking { self.a_path(); None } else { match crate::written::trait_ref(&mut self.lx, &mut self.diags, &mut self.scope, 0) { Some(of) => Some(of), None => { self.fatal = true; return None } } }
         } else { None };
-        if !self.lx.close_angle() { return self.unexpected("`>`") }
+        if !self.lx.close_angle() { self.unexpected("`>`"); return None }
         let at = (start, self.lx.prev_end);
-        if self.lx.tok != T::PathSep { return self.unexpected("`::`") }
+        if self.lx.tok != T::PathSep { self.unexpected("`::`"); return None }
         self.lx.next();
         let (mut s, mut e, mut hash) = (self.lx.start, self.lx.end, self.lx.hash);
-        if self.lx.tok != T::Ident { return self.unexpected("a name") }
+        if self.lx.tok != T::Ident { self.unexpected("a name"); return None }
         self.lx.next();
         let (mut t, mut of, mut at, mut typed) = (t, of, at, [0; 2]);
         let mut listed = false;
         while self.lx.tok == T::PathSep && typed[1] == 0 {
             self.lx.next();
-            if self.lx.tok == T::Ident { listed = false } else if std::mem::replace(&mut listed, true) { return self.unexpected("a name") }
-            if self.lx.tok != T::Ident { typed = self.angles(); if self.fatal { return self.err(start, end) } continue }
+            if self.lx.tok == T::Ident { listed = false } else if std::mem::replace(&mut listed, true) { self.unexpected("a name"); return None }
+            if self.lx.tok != T::Ident { typed = self.angles(); if self.fatal { return None } continue }
             let name = String::from_utf8_lossy(self.src(s, e)).into();
-            t = if of.is_some() { Type::Assoc(Box::new((t, of.take(), name))) } else if self.made.checking { t } else if let Some(t) = self.type_in(t, (start, s, e)) { t } else { return self.err(start, end) };
+            t = if of.is_some() { Type::Assoc(Box::new((t, of.take(), name))) } else if self.made.checking { t } else if let Some(t) = self.type_in(t, (start, s, e)) { t } else { return None };
             at.1 = e;
             (s, e, hash) = (self.lx.start, self.lx.end, self.lx.hash);
             self.lx.next();
@@ -1710,17 +1764,7 @@ impl<'a> Parser<'a> {
         let t = if let Some(of) = of { Type::Assoc(Box::new((t, Some(of), "".into()))) } else { t };
         self.types.push((t, at));
         let name = [self.types.len() as u32 - 1, IN_TYPES, s, e, hash];
-        if self.lx.tok != T::LParen {
-            let a = self.extra.len() as u32;
-            self.extra.extend(name);
-            self.extra.extend(typed);
-            return if typed[1] > 0 { self.mk(K::Long, TYPED, start, self.lx.prev_end, [a, 0, 0], leaf) } else { self.mk(K::Long, 0, start, e, [a, 0, 0], leaf) };
-        }
-        let base = self.args();
-        let mut up = leaf;
-        let (a, n) = self.named(name, base, &mut up);
-        if typed[1] > 0 { self.extra.extend(typed) }
-        self.mk(K::Call, if typed[1] > 0 { TYPED } else { 0 }, start, self.lx.prev_end, [start, a, n], up)
+        Some((name, typed))
     }
 
     pub fn lit_value(&self, n: Node) -> u128 {
@@ -2533,7 +2577,7 @@ impl<'a> Parser<'a> {
             },
             b'\r' if s.get(at + 1) == Some(&b'\n') => at + 1,
             c => {
-                let m = if c == 0 { "NUL characters are not supported in strings" } else { "bare carriage return in a string; write `\\r`" };
+                let m = if c == 0 { "a NUL character in a string is not supported; write `\\0`" } else { "bare carriage return in a string; write `\\r`" };
                 self.soft("syntax", off(at), off(at + 1), m.into(), None);
                 at + 1
             }

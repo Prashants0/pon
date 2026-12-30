@@ -5,7 +5,7 @@
 //! macros (`codec_struct!`, `codec_enum!`, `codec_unit!`, `fixed_le_struct!`). Lookup tables
 //! are zero-copy little-endian slices; signatures, plans and library IR decode lazily on demand.
 use crate::check::{Hold, Keep, Kept, Plan, Planned};
-use crate::instance::{Calls, STD, STD_TEXT, WrittenTraits, is_std};
+use crate::instance::{Calls, STD, STD_TEXT, WrittenTraits, is_std, std_files, std_text, target_platform};
 use crate::types::{FEW, Kind};
 use crate::modules::{Is, Module, Modules, Name, Space};
 use crate::{
@@ -20,7 +20,7 @@ use pon_ir::{
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-const MAGIC: u32 = 0x504F_4E36;
+const MAGIC: u32 = 0x504F_4E3A;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PreErr { Eof, BadUtf8, BadTag, BadIndex, BadMagic, StaleSource }
@@ -34,12 +34,13 @@ struct Enc {
     str_ends: Vec<u8>,
     str_count: u32,
     std_index: HashMap<u64, Vec<usize>>,
+    text: &'static str,
 }
 impl Enc {
-    fn new() -> Self { Self { buf: Vec::with_capacity(65536), str_map: HashMap::new(), str_bytes: vec![], str_ends: vec![], str_count: 0, std_index: HashMap::new() } }
+    fn new() -> Self { Self { buf: Vec::with_capacity(65536), str_map: HashMap::new(), str_bytes: vec![], str_ends: vec![], str_count: 0, std_index: HashMap::new(), text: std_text(target_platform()) } }
     fn with_std_index() -> Self {
         let mut e = Self::new();
-        let b = STD_TEXT.as_bytes();
+        let b = e.text.as_bytes();
         let mut pos = 0;
         while pos < b.len() {
             let end = b[pos..].iter().position(|&c| c == b'\n').map_or(b.len(), |i| pos + i);
@@ -54,7 +55,7 @@ impl Enc {
         let tb = text.as_bytes();
         if tb.len() < 8 { return None; }
         let key = u64::from_le_bytes(tb[..8].try_into().unwrap());
-        self.std_index.get(&key)?.iter().copied().find(|&off| STD_TEXT.as_bytes().get(off..off + tb.len()) == Some(tb)).map(|off| (off as u32, tb.len() as u32))
+        self.std_index.get(&key)?.iter().copied().find(|&off| self.text.as_bytes().get(off..off + tb.len()) == Some(tb)).map(|off| (off as u32, tb.len() as u32))
     }
     fn push_u8(&mut self, v: u8) { self.buf.push(v); }
     fn push_vu32(&mut self, mut v: u32) { while v >= 0x80 { self.buf.push(v as u8 | 0x80); v >>= 7; } self.buf.push(v as u8); }
@@ -293,7 +294,7 @@ codec_unit!(Form: Plain, Tuple, Named);
 codec_unit!(Calls: Shared, Changing, Once);
 codec_unit!(Kind: Array, Slice, Ref, RefMut, Vec, Str, RefStr, String, Fault, Tuple, Option, Result);
 codec_unit!(Hold: Ref, Mut, Value);
-codec_unit!(Ty: Unit, Bool, I32, U32, I64, U64, Usize, I8, U8, I16, U16, F32, F64);
+codec_unit!(Ty: Unit, Bool, I32, U32, I64, U64, Usize, I8, U8, I16, U16, F32, F64, F32x2, F32x4, F64x2);
 codec_unit!(BinOp: Add, Sub, Mul, Div, Rem, And, Or, Xor, Shl, Shr);
 codec_unit!(CmpOp: Eq, Ne, Lt, Le, Gt, Ge);
 codec_unit!(FloatOp: Sqrt, Abs, Floor, Ceil, Trunc, Round);
@@ -310,7 +311,10 @@ codec_enum!(Type {
 codec_enum!(Sig { Fn(a), Struct(a), Const(a), Trait(a), Impl(a), Alias(a), Use(a), Modules(a) });
 codec_enum!(Is { Item(a), Module(a) });
 codec_unit!(Space: Type, Value);
-codec_struct!(Name { name, space, is, seen, star, vague });
+impl<'a> Codec<'a> for Name {
+    fn enc(&self, e: &mut Enc) { let Name { name, space, is, seen, star, vague, late: _, by: _ } = self; name.enc(e); space.enc(e); is.enc(e); seen.enc(e); star.enc(e); vague.enc(e); }
+    fn dec(d: &mut Dec<'a>) -> Result<Self, PreErr> { Ok(Name { name: Codec::dec(d)?, space: Codec::dec(d)?, is: Codec::dec(d)?, seen: Codec::dec(d)?, star: Codec::dec(d)?, vague: Codec::dec(d)?, late: false, by: crate::modules::NOBODY }) }
+}
 codec_struct!(Module { path, up, at, names });
 codec_struct!(Modules { list, blocks, homes, inside, hidden, order, unclear, index, whole });
 // Without it, names are found more slowly.
@@ -335,7 +339,7 @@ codec_struct!(TraitRef { name, lives, args, assoc });
 codec_struct!(Bound { ty, of });
 codec_struct!(Generics { lives, types, numbers, bounds, loose, outlives, lasting, opaque, around });
 codec_struct!(Around { gen_, this, of });
-codec_struct!(FieldSig { name, ty, public, plain_prim });
+codec_struct!(FieldSig { name, ty, open, plain_prim });
 codec_struct!(VariantSig { name, form, fields, number, usual });
 codec_struct!(StructSig { fields, variants, form, derives, numbers, repr, generics, clone_at });
 codec_struct!(ConstSig { ty, value, place });
@@ -357,6 +361,9 @@ codec_struct!(Block { start, end, term, loop_depth });
 codec_struct!(Table { writable, bytes, links, funcs });
 codec_struct!(IrFn { sym, locals, param_count, ret, insts, blocks, slots, promises, mixes, strs, tables });
 codec_struct!(Lowered { ir, callees, uses });
+pub(crate) mod copies;
+mod header;
+pub(crate) use header::Header;
 
 // ------------------------------------------------------------ Zero-copy fixed-width tables
 
@@ -418,8 +425,8 @@ impl<'a, T: FixedLe + 'a> LeTable<'a, T> {
     #[inline] fn range(&self, s: usize, l: usize) -> impl Iterator<Item = T> + 'a { self.bytes[s * T::SIZE..(s + l) * T::SIZE].chunks_exact(T::SIZE).map(T::read_le) }
 }
 
-#[derive(Clone, Copy)] struct PreSym { name_start: u32, name_end: u32, hash: u32, sig_off: u32, sig_len: u32, plan_off: u32, plan_len: u32 }
-fixed_le_struct!(PreSym { name_start: u32, name_end: u32, hash: u32, sig_off: u32, sig_len: u32, plan_off: u32, plan_len: u32 });
+#[derive(Clone, Copy)] struct PreSym { name_start: u32, name_end: u32, hash: u32, sig_off: u32, sig_len: u32, plan_off: u32, plan_len: u32, head_off: u32, head_len: u32 }
+fixed_le_struct!(PreSym { name_start: u32, name_end: u32, hash: u32, sig_off: u32, sig_len: u32, plan_off: u32, plan_len: u32, head_off: u32, head_len: u32 });
 #[derive(Clone, Copy)] struct PreWritten { custom: u16, special: u16, needs_idx: u16 }
 fixed_le_struct!(PreWritten { custom: u16, special: u16, needs_idx: u16 });
 #[derive(Clone, Copy)] struct PreLibFn { sig_off: u32, sig_len: u32, ir_off: u32, ir_len: u32 }
@@ -432,20 +439,22 @@ struct PreFile<'a> {
     impls_of_idx: Blob<'a>, impl_syms: Blob<'a>, methods: Blob<'a>, method_traits: Blob<'a>,
     written: Blob<'a>, written_needs: Blob<'a>, lib_named_count: u32, lib_syms: Blob<'a>,
     sig_blob: Blob<'a>, plan_blob: Blob<'a>, lib_sig_blob: Blob<'a>, lib_ir_blob: Blob<'a>,
+    copies: Blob<'a>, generic: Blob<'a>, copy_data: Blob<'a>,
 }
 codec_struct!(PreFile<'a> {
     magic, source_hash, source_lens, str_bytes, str_ends, sym_text, slots, syms,
     known, calls, operators, sized, box_sym, pointer_sym,
     impls_of_idx, impl_syms, methods, method_traits,
     written, written_needs, lib_named_count, lib_syms,
-    sig_blob, plan_blob, lib_sig_blob, lib_ir_blob,
+    sig_blob, plan_blob, lib_sig_blob, lib_ir_blob, copies, generic, copy_data,
 });
 
-fn source_lens() -> [u32; 4] { [STD_TEXT.len() as u32, crate::library::LIB_SRC.len() as u32, crate::library::SORT_SRC.len() as u32, crate::library::TABLES.len() as u32] }
+fn source_lens(text: &str) -> [u32; 4] { [text.len() as u32, crate::library::LIB_SRC.len() as u32, crate::library::SORT_SRC.len() as u32, crate::library::TABLES.len() as u32] }
 
-pub fn source_hash() -> u64 {
+pub fn source_hash() -> u64 { version(std_text(target_platform()).as_bytes()) }
+fn version(text: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for part in [STD_TEXT.as_bytes(), crate::library::LIB_SRC.as_bytes(), crate::library::SORT_SRC.as_bytes(), crate::library::TABLES.as_bytes()] {
+    for part in [text, include_bytes!("pre/copies.txt").as_slice(), crate::library::LIB_SRC.as_bytes(), crate::library::SORT_SRC.as_bytes(), crate::library::TABLES.as_bytes(), include_bytes!("../../pon_ir/src/lib.rs").as_slice()] {
         for &b in part { h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3); }
         h = (h ^ 0xff).wrapping_mul(0x0000_0100_0000_01b3);
     }
@@ -454,13 +463,13 @@ pub fn source_hash() -> u64 {
 
 // ------------------------------------------------------------ Runtime lazy reader
 
-static INSTALLED: OnceLock<&'static [u8]> = OnceLock::new();
+static INSTALLED: OnceLock<(&'static [u8], u64)> = OnceLock::new();
 static LOADED: OnceLock<Option<PreLib>> = OnceLock::new();
 #[cfg(test)]
 thread_local! { static TEST_OVERRIDE: std::cell::Cell<Option<Option<&'static PreLib>>> = const { std::cell::Cell::new(None) }; }
 
 /// Install the build-time prepared library bytes (called once at process startup by `pon`).
-pub fn install(bytes: &'static [u8]) { let _ = INSTALLED.set(bytes); }
+pub fn install(bytes: &'static [u8], version: u64) { let _ = INSTALLED.set((bytes, version)); }
 
 #[inline]
 pub(crate) fn get() -> Option<&'static PreLib> {
@@ -473,9 +482,9 @@ pub(crate) fn get() -> Option<&'static PreLib> {
 #[cold]
 #[inline(never)]
 fn get_slow() -> Option<&'static PreLib> {
-    let bytes = *INSTALLED.get()?;
+    let (bytes, version) = *INSTALLED.get()?;
     if bytes.is_empty() { return None; }
-    LOADED.get_or_init(|| PreLib::load(bytes).ok()).as_ref()
+    LOADED.get_or_init(|| PreLib::load(bytes, version).ok()).as_ref()
 }
 
 // Allocate the lazy cells in small groups. Most programs use only a fraction
@@ -502,7 +511,7 @@ pub(crate) struct PreLib {
     #[cfg(test)] source_hash_val: u64,
     text: &'static [u8], str_bytes: &'static [u8], str_ends: &'static [u8],
     slots: LeTable<'static, u32>, syms: LeTable<'static, PreSym>,
-    sigs: Cells<Box<Sig>>, plans: Cells<Arc<Plan>>,
+    sigs: Cells<Box<Sig>>, plans: Cells<Arc<Plan>>, headers: Cells<Box<header::Header>>,
     pub(crate) known: Vec<SymId>, pub(crate) by_sym: Vec<Option<Known>>, pub(crate) calls: [SymId; 3], pub(crate) operators: Vec<SymId>,
     pub(crate) sized: SymId, pub(crate) box_sym: SymId, pub(crate) pointer_sym: SymId,
     impls_of_idx: LeTable<'static, [u32; 4]>, impl_syms: LeTable<'static, SymId>,
@@ -510,16 +519,17 @@ pub(crate) struct PreLib {
     written: LeTable<'static, PreWritten>, written_needs: LeTable<'static, [u32; Known::NAMES.len()]>,
     pub(crate) lib_named_count: usize, lib_syms: LeTable<'static, PreLibFn>, lib_sigs: Cells<Box<Sig>>,
     sig_blob: &'static [u8], plan_blob: &'static [u8], lib_sig_blob: &'static [u8], lib_ir_blob: &'static [u8],
+    copies: LeTable<'static, [u32; 2]>, generic: LeTable<'static, [u32; 4]>, copy_data: &'static [u8],
 }
 
 impl PreLib {
-    pub(crate) fn load(blob: &'static [u8]) -> Result<Self, PreErr> {
+    pub(crate) fn load(blob: &'static [u8], version: u64) -> Result<Self, PreErr> {
         let mut d = Dec::new(blob, &[], &[]);
         let f = PreFile::dec(&mut d)?;
         if !d.is_eof() { return Err(PreErr::BadTag); }
         if f.magic != MAGIC { return Err(PreErr::BadMagic); }
-        if f.source_lens != source_lens() { return Err(PreErr::StaleSource); }
-        #[cfg(test)] if f.source_hash != source_hash() { return Err(PreErr::StaleSource); }
+        if f.source_lens != source_lens(STD_TEXT) { return Err(PreErr::StaleSource); }
+        if f.source_hash != version { return Err(PreErr::StaleSource); }
         let text = f.sym_text.0;
         if !f.str_ends.0.len().is_multiple_of(4) { return Err(PreErr::BadTag); }
         let (syms, lib_syms) = (LeTable::from_blob(f.syms.0)?, LeTable::from_blob(f.lib_syms.0)?);
@@ -536,13 +546,14 @@ impl PreLib {
             #[cfg(test)] source_hash_val: f.source_hash,
             text, str_bytes: f.str_bytes.0, str_ends: f.str_ends.0,
             slots: LeTable::from_blob(f.slots.0)?, syms,
-            sigs: Cells::new(syms.len()), plans: Cells::new(syms.len()),
+            sigs: Cells::new(syms.len()), plans: Cells::new(syms.len()), headers: Cells::new(syms.len()),
             known: f.known, calls: f.calls, operators: f.operators, sized: f.sized, box_sym: f.box_sym, pointer_sym: f.pointer_sym,
             impls_of_idx: LeTable::from_blob(f.impls_of_idx.0)?, impl_syms: LeTable::from_blob(f.impl_syms.0)?,
             methods: LeTable::from_blob(f.methods.0)?, method_traits: LeTable::from_blob(f.method_traits.0)?,
             written: LeTable::from_blob(f.written.0)?, written_needs: LeTable::from_blob(f.written_needs.0)?,
             lib_named_count: f.lib_named_count as usize, lib_syms, lib_sigs: Cells::new(lib_syms.len()),
             sig_blob: f.sig_blob.0, plan_blob: f.plan_blob.0, lib_sig_blob: f.lib_sig_blob.0, lib_ir_blob: f.lib_ir_blob.0,
+            copies: LeTable::from_blob(f.copies.0)?, generic: LeTable::from_blob(f.generic.0)?, copy_data: f.copy_data.0,
         })
     }
     #[inline] pub(crate) fn sym_count(&self) -> usize { self.syms.len() }
@@ -715,7 +726,27 @@ fn encode_verified<T: for<'a> Codec<'a> + PartialEq>(enc: &mut Enc, val: &T, out
 /// Prepare all `.pon` library files from source. Fails with formatted diagnostics pointing into
 /// the offending `.pon` file if any file has a scan, type, check, or preparation error (u05).
 pub fn generate_checked() -> Result<Vec<u8>, String> {
-    generate_from(crate::instance::STD_FILES, crate::library::LIB_SRC, crate::library::SORT_SRC)
+    generate_from(std_files(target_platform()), crate::library::LIB_SRC, crate::library::SORT_SRC)
+}
+
+/// Only for the CI comparison. No prepared reader is installed in
+/// that process. Generate one target at a time because set_target is global.
+#[doc(hidden)]
+pub fn library_hashes(host: &[u8]) -> Result<String, String> {
+    use pon_ir::Platform::{self, *};
+    let mut out = String::new();
+    for target in [MacArm64, MacX64, LinuxArm64, LinuxX64, WinX64] {
+        let other;
+        let bytes = if target == Platform::host() { host } else {
+            crate::set_target(target);
+            other = generate_checked();
+            crate::set_target(Platform::host());
+            other.as_deref().map_err(|e| format!("{target:?}: {e}"))?
+        };
+        let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, &b| (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3));
+        out.push_str(&format!("{target:?} {} {hash:016x}\n", bytes.len()));
+    }
+    Ok(out)
 }
 
 fn generate_from(std_files: &[(&'static str, &str)], lib_src: &'static str, sort_src: &str) -> Result<Vec<u8>, String> {
@@ -754,7 +785,8 @@ fn generate_from(std_files: &[(&'static str, &str)], lib_src: &'static str, sort
                 Err(_) => { errors.push(format!("error[prepare]: compiler panicked checking `{name}`\n --> {}:{}", orig.0, orig.1)); (0, 0) }
             }
         } else { (0, 0) };
-        pre_syms.push(PreSym { name_start: ns, name_end: ne, hash, sig_off, sig_len, plan_off, plan_len });
+        let (head_off, head_len) = st.sigs.own_at(i).and_then(|sig| header::prepare(sig, name, &user_sigs, &mut enc, &mut plan_blob)).unwrap_or_default();
+        pre_syms.push(PreSym { name_start: ns, name_end: ne, hash, sig_off, sig_len, plan_off, plan_len, head_off, head_len });
     }
 
     let mut impl_pairs: Vec<(u32, Vec<SymId>)> = im.of.into_iter().map(|(k, v)| (k.0, v)).collect();
@@ -840,6 +872,7 @@ fn generate_from(std_files: &[(&'static str, &str)], lib_src: &'static str, sort
     }
     if !errors.is_empty() { return Err(errors.join("\n")); }
 
+    let (copies, generic, copy_data) = copies::prepare(&st.sigs, &mut enc);
     let (box_sym, pointer_sym) = (
         st.sigs.lookup("Box").map_or(SymId(0), |f| SymId(f.0.0 | STD)),
         st.sigs.lookup("FnPointer").map_or(SymId(0), |f| SymId(f.0.0 | STD)),
@@ -851,13 +884,14 @@ fn generate_from(std_files: &[(&'static str, &str)], lib_src: &'static str, sort
     let (written_raw, written_needs_raw) = (LeTable::encode(&written), LeTable::encode(&written_needs));
     let lib_syms_raw = LeTable::encode(&lib_syms);
     let file = PreFile {
-        magic: MAGIC, source_hash: source_hash(), source_lens: source_lens(),
+        magic: MAGIC, source_hash: source_hash(), source_lens: source_lens(enc.text),
         str_bytes: Blob(&str_bytes), str_ends: Blob(&str_ends), sym_text: Blob(st.sigs.all_text().as_bytes()),
         slots: Blob(&slots_raw), syms: Blob(&syms_raw), known: st.known, calls: st.calls, operators: st.operators,
         sized: st.sized, box_sym, pointer_sym, impls_of_idx: Blob(&impls_of_idx_raw), impl_syms: Blob(&impl_syms_raw),
         methods: Blob(&methods_raw), method_traits: Blob(&method_traits_raw), written: Blob(&written_raw),
         written_needs: Blob(&written_needs_raw), lib_named_count: lib.items.len() as u32, lib_syms: Blob(&lib_syms_raw),
         sig_blob: Blob(&sig_blob), plan_blob: Blob(&plan_blob), lib_sig_blob: Blob(&lib_sig_blob), lib_ir_blob: Blob(&lib_ir_blob),
+        copies: Blob(&copies), generic: Blob(&generic), copy_data: Blob(&copy_data),
     };
     let mut final_enc = Enc::new();
     file.enc(&mut final_enc);
@@ -913,7 +947,7 @@ mod tests {
         let fnsig = FnSig { params: vec![Type::Param(0)], ret: Type::Prim(Prim::Bool), has_self: true, generics: Some(gen_.clone()), body: Some(Arc::new(Body { text: "fn f() {}".into(), col: 2 })), fixed: Some(Arc::new(Fixed { text: "const fn f() {}".into(), constant: true })), tracked: true };
         for sig in [
             Sig::Fn(fnsig.clone()),
-            Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), public: true, plain_prim: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, numbers: Prim::U8, repr: true, generics: Some(gen_.clone()), clone_at: (1, 10) }),
+            Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), open: crate::OPEN, plain_prim: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, numbers: Prim::U8, repr: 3, generics: Some(gen_.clone()), clone_at: (1, 10) }),
             Sig::Const(ConstSig { ty: Type::Prim(Prim::Usize), value: ConstValue::Bits(7), place: true }),
             Sig::Trait(TraitSig { around: around.clone(), supers: vec![tr.clone()], assoc: vec![AssocSig { name: "Item".into(), bounds: vec![tr.clone()], loose: true, lives: vec![1] }], methods: vec![MethodSig { name: "next".into(), sig: fnsig, default: true }] }),
             Sig::Impl(ImplSig { around, of: tr, assoc: vec![("Item".into(), Type::Prim(Prim::I32))], methods: vec!["next".into()] }),
@@ -957,9 +991,13 @@ mod tests {
     fn prepared_library_equals_live_source() {
         let blob = generate_checked().expect("prepared library must build cleanly");
         eprintln!("pre_lib: {} bytes", blob.len());
+        assert!(generate_checked().unwrap() == blob, "library generation must be deterministic");
 
         let leaked: &'static [u8] = Box::leak(blob.into_boxed_slice());
-        let pre = PreLib::load(leaked).expect("load prepared library");
+        let mut changed = STD_TEXT.as_bytes().to_vec();
+        changed[0] ^= 1;
+        assert!(matches!(PreLib::load(leaked, version(&changed)), Err(PreErr::StaleSource)));
+        let pre = PreLib::load(leaked, source_hash()).expect("load prepared library");
         assert_eq!(pre.source_hash_val, source_hash());
 
         let st = crate::instance::build_std_live();
@@ -1002,7 +1040,15 @@ mod tests {
             assert_eq!(pre.lib_ir(k).unwrap(), crate::library::function_live(SymId(k as u32)).unwrap(), "lib ir {name}");
         }
 
+        assert!(matches!(PreLib::load(leaked, source_hash() ^ 1), Err(PreErr::StaleSource)));
         let pre_s = Box::leak(Box::new(pre));
+        let mut ordinary = PreLib::load(leaked, source_hash()).unwrap();
+        // Disable just the closed copies, keeping the same signatures and plans.
+        ordinary.copies = LeTable::from_blob(&[]).unwrap();
+        ordinary.generic = LeTable::from_blob(&[]).unwrap();
+        let ordinary = Box::leak(Box::new(ordinary));
+        copies::compare(pre_s, ordinary);
+
 
         let compile_all = |mode: Option<&'static PreLib>, src: &str| -> Result<Vec<IrFn>, Vec<pon_ir::Diag>> {
             TEST_OVERRIDE.with(|c| c.set(Some(mode)));
@@ -1026,7 +1072,7 @@ mod tests {
         };
 
         // Looking up a user function must not decode the library function of the same name.
-        let cold = Box::leak(Box::new(PreLib::load(leaked).unwrap()));
+        let cold = Box::leak(Box::new(PreLib::load(leaked, source_hash()).unwrap()));
         let ptr = cold.find(b"ptr_eq", crate::lex::hash(b"ptr_eq")).unwrap();
         let src = "fn ptr_eq<T>(x: T) -> T { x } fn main() { let _ = ptr_eq(1i32); }";
         assert_eq!(compile_all(Some(cold), src).unwrap(), compile_all(None, src).unwrap());
@@ -1066,6 +1112,33 @@ mod tests {
         for src in valid_programs {
             let live = compile_all(None, src).expect("live");
             assert_eq!(compile_all(Some(pre_s), src).expect("prepared"), live);
+        }
+        // These change global answers even for a body with no arguments.
+        for src in [
+            r#"trait Local { fn to_string(&self) -> i32; } fn main() { println!("{:?}", std::time::Duration::from_secs(3).checked_sub(std::time::Duration::from_millis(1))); }"#,
+            r#"struct W; impl std::fmt::Write for W { fn write_str(&mut self, _: &str) -> std::fmt::Result { Ok(()) } } fn main() { println!("{:?}", "x".parse::<i32>()); }"#,
+            r#"struct W; impl std::io::Write for W { fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { Ok(b.len()) } fn flush(&mut self) -> std::io::Result<()> { Ok(()) } } fn main() { println!("{:?}", "x".parse::<i32>()); }"#,
+        ] {
+            let expected = compile_all(Some(ordinary), src).expect("ordinary");
+            assert_eq!(compile_all(Some(pre_s), src).expect("prepared"), expected, "{src}");
+        }
+        // User copies before, between and after library calls. Vary the
+        // shadowed names, impls and imported methods independently.
+        let mut seed = 7u32;
+        for _ in 0..32 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let mut src = String::from("struct Mine(u32); fn id<T>(x:T)->T{x} ");
+            for (i, item) in [
+                "struct Formatter(u32);", "fn fmt_ready() {}", "fn args() {}",
+                "use std::fmt::Write;", "use std::collections::HashMap;",
+                "impl std::fmt::Display for Mine { fn fmt(&self, f:&mut std::fmt::Formatter<'_>)->std::fmt::Result { write!(f, \"{}\", self.0) } }",
+                "trait Local { fn len(&self)->usize; } impl Local for String { fn len(&self)->usize { 7 } }",
+            ].iter().enumerate() {
+                if seed >> i & 1 != 0 { src.push_str(item) }
+            }
+            src.push_str(r#"fn main() { let x=id(1u32); println!("{}",x); let y=id(true); let s=format!("{}",y); let _=id(s); }"#);
+            let expected = compile_all(Some(ordinary), &src);
+            assert_eq!(compile_all(Some(pre_s), &src), expected, "{src}");
         }
         for bad in [
             "use std::collections::BTreeMap;\nstruct NoOrd(i32);\nfn main() { let mut m: BTreeMap<NoOrd, i32> = BTreeMap::new(); m.insert(NoOrd(1), 2); }\n",
