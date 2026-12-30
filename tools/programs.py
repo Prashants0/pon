@@ -35,6 +35,7 @@ def run(seconds, *command, stdin=b''):
 def first(text): return next((l for l in text.split('\n') if l), '')[:150]
 
 KEPT = os.environ.get('PON_RUSTC_ANSWERS')
+RUSTC_TIMEOUT = int(os.environ.get('PON_RUSTC_TIMEOUT', '180'))
 VERSION = subprocess.run(['rustc', '-vV'], capture_output=True, text=True).stdout
 if options.rosetta and (options.target != 'x86_64-apple-darwin' or 'host: aarch64-apple-darwin' not in VERSION):
     parser.error('--rosetta requires --target x86_64-apple-darwin and an ARM Mac rustc')
@@ -46,7 +47,7 @@ def rust(d, src, text, flags, args, stdin):
     key = hashlib.sha256(json.dumps([VERSION, text, flags, args, stdin.decode('latin1')]).encode()).hexdigest()
     at = KEPT and f'{KEPT}/{key}'
     if at and os.path.exists(at): return json.load(open(at))
-    code, _, err = run(180, 'rustc', '--edition', '2024', '-Awarnings', *flags, src, '-o', d + '/r')
+    code, _, err = run(RUSTC_TIMEOUT, 'rustc', '--edition', '2024', '-Awarnings', *flags, src, '-o', d + '/r')
     says = [code, err, [] if code else list(run(30, d + '/r', *args, stdin=stdin)[:2])]
     # Neither a problem of this computer nor a time limit is an answer.
     if at and code in (0, 1) and (code == 0 or 'error' in err and 'linking with' not in err) and says[2][:1] != ['no end']:
@@ -66,7 +67,7 @@ def look(job):
         for mode, ours, theirs in MODES:
             code, err, want = rust(d, src, text, theirs, args, stdin)
             if code:
-                if 'linking with' in err or 'error' not in err: return name, 'RUSTC FAILS', first(err)
+                if 'linking with' in err or 'error' not in err: return name, 'RUSTC FAILS', f'{mode}: {code} {first(err)}'
                 return name, 'WRONG ACCEPT', first(err)
             code, out, err = run(60, PON, 'build', '--no-daemon', *TARGET, *ours, src, '-o', d + '/p')
             if code: return name, 'NO BUILD', f'{code} {first(err + out)}'

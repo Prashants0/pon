@@ -12,7 +12,6 @@ use pon_ir::{Arch, CFn, Code, CompiledFn, HEAP_SIZE, Import, Os, Platform, Progr
 use std::sync::OnceLock;
 
 pub const DARWIN: Platform = if cfg!(all(target_os = "macos", target_arch = "x86_64")) { Platform::MacX64 } else { Platform::MacArm64 };
-pub const PAGE: usize = DARWIN.page_size();
 const STUB_WORDS: usize = 3;
 pub const STUB_SIZE: usize = STUB_WORDS * 4;
 /// The line of a function, and the way to the name of its file.
@@ -114,11 +113,6 @@ impl std::fmt::Display for Owner {
 }
 
 impl<'a> Layout<'a> {
-    /// Place everything after `base`, a multiple of 4, for native Darwin images.
-    pub fn new(p: &'a Program<'a>, base: usize) -> Result<Layout<'a>, String> {
-        Layout::new_for(p, base, DARWIN)
-    }
-
     /// Place everything after `base`, a multiple of 4, for `platform`.
     pub fn new_for(p: &'a Program<'a>, base: usize, platform: Platform) -> Result<Layout<'a>, String> {
         assert_eq!(base % 4, 0);

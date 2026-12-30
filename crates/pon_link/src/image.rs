@@ -1,6 +1,6 @@
 //! Runs a program straight from memory in a forked child.
-use crate::layout::{Layout, PAGE};
-use pon_ir::{HEAP_SIZE, Import, Program};
+use crate::layout::Layout;
+use pon_ir::{HEAP_SIZE, Import, Platform, Program};
 use std::ffi::{c_char, c_int, c_uint, c_void, CString};
 use std::io::{Error, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -10,6 +10,8 @@ use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::ptr::null_mut;
 use std::sync::OnceLock;
+
+const PAGE: usize = Platform::host().page_size();
 
 #[repr(C)]
 struct IoVec { base: *mut c_void, len: usize }
@@ -158,10 +160,10 @@ fn imports() -> Result<[u64; Import::ALL.len()], String> {
     let find = || {
         let mut out = [0; Import::ALL.len()];
         for (slot, i) in out.iter_mut().zip(Import::ALL) {
-            let sym = i.symbol_for(pon_ir::Platform::host());
+            let sym = i.symbol_for(Platform::host());
             if sym.is_empty() { continue; }
             // dlsym wants the C name, without Mach-O's leading underscore.
-            let raw = if pon_ir::Platform::host().os() == pon_ir::Os::MacOs { &sym[1..] } else { sym };
+            let raw = if Platform::host().os() == pon_ir::Os::MacOs { &sym[1..] } else { sym };
             let name = CString::new(raw).unwrap();
             // SAFETY: `name` is a C string.
             *slot = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) } as u64;
@@ -179,7 +181,7 @@ impl Image {
     /// process may, but one signed with the hardened runtime may not, unless it
     /// has the entitlement com.apple.security.cs.allow-unsigned-executable-memory.
     pub fn load(p: &Program) -> Result<Image, String> {
-        let l = Layout::new(p, 0)?;
+        let l = Layout::new_for(p, 0, Platform::host())?;
         let imports = imports()?;
         let mut image = Self::map(l.start, l.got, l.writable, l.total, l.heap, l.links(), |buf| {
             l.emit(buf)?;
@@ -197,7 +199,7 @@ impl Image {
     /// As for standby, send offsets, then fix them up after mapping. The client
     /// resolves its own imports, so no daemon addresses cross the socket.
     pub fn pack(p: &Program) -> Result<Vec<u8>, String> {
-        let l = Layout::new(p, 0)?;
+        let l = Layout::new_for(p, 0, Platform::host())?;
         let mut buf = vec![0; l.total];
         l.emit(&mut buf)?;
         for (slot, i) in buf[l.got..l.tables()].chunks_exact_mut(8).zip(&l.imports) {
@@ -569,7 +571,7 @@ impl Standby {
         mut self, pool: &mut StandbyPool, p: &Program, io: Stdio, cwd_fd: RawFd, process: &[u8],
     ) -> Result<(i32, std::time::Duration), String> {
         let t = std::time::Instant::now();
-        let l = Layout::new(p, 0)?;
+        let l = Layout::new_for(p, 0, Platform::host())?;
         // After the program, the other process finds where addresses stand that it must fill in.
         let links = l.links();
         let payload = l.total + links.len() * 4;
