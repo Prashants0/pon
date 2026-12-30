@@ -1,0 +1,125 @@
+// // What a lifetime from outside is given must last, also where the function never ends or panics
+borrowed-too-short | fn f<'a>(r: &mut &'a i32) { let b = 2; *r = &b; loop {} }
+borrowed-too-short | fn f<'a>(r: &mut &'a i32) { let b = 2; *r = &b; panic!("x"); }
+ok | fn f<'a>(r: &mut &'a i32) { let b = String::new(); let c = &b; *r = &1; let _ = c; panic!("x"); }
+borrowed-too-short | fn f<'a>(r: &mut &'a String) { let b = String::new(); *r = &b; panic!("x"); }
+borrowed-too-short | fn f<'a>(r: &mut &'a String) { let b = String::new(); *r = &b; loop {} }
+borrowed-too-short | fn f<'a>(r: &mut &'a i32) { let b = 2; *r = &b; std::process::exit(1); }
+borrowed-too-short | fn f<'a>(mut r: &'a i32) { let b = 2; r = &b; let _ = r; loop {} }
+borrowed-too-short | fn main() { let a = 1; let mut r = &a; let mut c = move || { let b = 2; r = &b; loop {} }; if a > 1 { c(); } }
+borrowed-too-short | fn main() { let a = 1; let mut r = &a; let mut c = move || { let b = 2; r = &b; panic!("x"); }; if a > 1 { c(); } }
+borrowed-too-short | fn main() { let a = 1; let mut r = &a; let mut c = move || { let b = 2; r = &b; println!("{r}"); }; if a > 1 { c(); } }
+borrowed-too-short | fn main() { let a = 1; let mut r = &a; let c = move || { let b = 2; r = &b; println!("{r}"); drop(vec![r]); }; if a > 1 { c(); } }
+borrowed-too-short | fn main() { let a = 1; let mut r = &a; let v = vec![1]; let c = move || { let b = 2; r = &b; println!("{r}"); drop(v); }; if a > 1 { c(); } }
+borrowed-too-short | fn main() { let a = 1; let mut r = &a; let v = vec![1]; let c = move || { let b = 2; r = &b; drop(v); loop {} }; if a > 1 { c(); } }
+borrowed-too-short | fn main() { let a = 1; let mut r = &a; let mut c = || { let b = 2; r = &b; loop {} }; if a > 1 { c(); } }
+borrowed-too-short | fn main() { let a = 1; let mut r = &a; let mut c = || { let b = 2; r = &b; panic!("x"); }; if a > 1 { c(); } }
+borrowed-too-short | fn main() { let a = 1; let mut r = &a; let mut c = || { let b = 2; r = &b; panic!("x"); }; if a > 1 { c(); } println!("{r}"); }
+borrowed-too-short | fn main() { let a = 1; let mut r = &a; let mut c = || { let b = 2; r = &b; loop {} }; if a > 1 { c(); } println!("{r}"); }
+borrowed-too-short | fn main() { let mut c = |r: &mut &i32| { let b = 2; *r = &b; loop {} }; if false { c(&mut &1); } }
+borrowed-too-short | fn main() { let mut c = |r: &mut &i32| { let b = 2; *r = &b; panic!("x"); }; if false { c(&mut &1); } }
+borrowed-too-short | fn main() { let mut c = |r: &mut Vec<&i32>| { let b = 2; r.push(&b); panic!("x"); }; if false { c(&mut vec![]); } }
+borrowed-too-short | fn main() { let mut v: Vec<&i32> = vec![]; let mut c = |x: bool| { let b = 2; if x { v.push(&b); panic!("x"); } }; c(false); }
+borrowed-too-short | fn main() { let mut v: Vec<&i32> = vec![]; let mut c = move |x: bool| { let b = 2; if x { v.push(&b); panic!("x"); } }; c(false); }
+borrowed-too-short | fn main() { let mut v: Vec<&i32> = vec![]; let mut c = move |x: bool| { let b = 2; if x { v = vec![&b]; panic!("x"); } v.len() }; c(false); }
+borrowed-too-short | fn main() { let mut v: Option<&i32> = None; let mut c = move |x: bool| { let b = 2; if x { v = Some(&b); loop {} } v.is_some() }; c(false); }
+borrowed-too-short | fn main() { let mut v: Option<&i32> = None; let mut c = move |x: bool| { let b = 2; if x { v = Some(&b); loop {} } v.is_some() }; drop(c); }
+borrowed-too-short | fn main() { let mut v: (i32, &i32) = (1, &1); let mut c = move |x: bool| { let b = 2; if x { v.1 = &b; loop {} } v.0 }; c(false); }
+borrowed-too-short | fn main() { let mut v: [&i32; 2] = [&1, &1]; let mut c = move |x: bool| { let b = 2; if x { v[0] = &b; loop {} } v[1] == &1 }; c(false); }
+borrowed-too-short | fn main() { let mut v: &i32 = &1; let mut c = move |x: bool| { let b = 2; if x { v = &b; v = &3; } *v }; c(false); }
+borrowed-too-short | fn main() { let mut v: &i32 = &1; let mut c = || { let b = 2; v = &b; v = &3; }; c(); }
+borrowed-too-short | fn main() { let mut v: &i32 = &1; let mut c = || { let b = 2; v = &b; v = &3; }; c(); println!("{v}"); }
+borrowed-too-short | fn f<'a>(r: &mut &'a i32) { let b = 2; *r = &b; *r = &3; }
+wrong-lifetime | fn f<'a>(r: &mut &'a i32, s: &i32) { *r = s; loop {} }
+wrong-lifetime | fn f<'a>(r: &mut &'a i32, s: &i32) { *r = s; panic!("x"); }
+wrong-lifetime | fn main() { let mut v: &i32 = &1; let mut c = move |s: &i32| { v = s; loop {} }; if false { c(&1); } }
+wrong-lifetime | fn main() { let mut v: &i32 = &1; let mut c = move |s: &i32| { v = s; panic!("x"); }; if false { c(&1); } }
+wrong-lifetime | fn main() { let mut v: &i32 = &1; let w = vec![1]; let c = move |s: &i32| { drop(w); v = s; println!("{v}"); }; c(&1); }
+borrowed-too-short | fn main() { let mut v: &i32 = &1; let mut c = move |x: bool| { if x { let b = 2; v = &b; let _ = &v; loop {} } }; c(false); }
+ok | fn main() { let mut v: &i32 = &1; let mut c = move |x: bool| { let b = 2; if x { let mut w = v; w = &b; println!("{w}"); loop {} } *v }; c(false); }
+borrowed-too-short | fn main() { let k = 5; let mut v: &i32 = &1; let mut c = move |x: bool| { if x { v = &k; loop {} } *v }; c(false); }
+borrowed-too-short | fn main() { let k = 5; let mut v: &i32 = &1; let mut c = move |x: bool| { if x { v = &k; } *v }; c(false); }
+borrowed-too-short | fn f<'a>(r: &mut &'a i32, x: bool) { let b = 2; if x { *r = &b; loop {} } let _ = &b; } fn main() {}
+borrowed-too-short | fn main() { let mut r: &i32 = &1; let mut c = |x: bool| { let b = 2; if x { r = &b; panic!("x"); } let _ = *r; }; c(false); }
+borrowed-too-short | fn main() { let mut r: &i32 = &1; let mut c = move |x: bool| { let b = 2; if x { r = &b; unreachable!(); } let _ = *r; }; c(false); }
+borrowed-too-short | fn main() { let mut m = 1; let o = vec![1]; let mut r: &mut i32 = &mut m; let c = move |x: bool| { drop(o); let mut b = 2; if x { r = &mut b; loop {} } let _ = &*r; }; c(false); }
+ok | fn main() { let x = false; let mut b = 2; let mut m = 1; let mut r: &mut i32 = &mut m; if x { r = &mut b; panic!("x"); } let _ = &*r; }
+borrowed-too-short | fn f<'a>(r: &mut &'a mut i32, x: bool) { let mut b = 2; if x { *r = &mut b;  } let _ = &b; } fn main() {}
+borrowed-too-short | fn main() { let mut r: Option<&i32> = Some(&1); let mut c = |x: bool| { let b = 2; if x { r = Some(&b); loop { let _x = 1; } } let _ = r.is_some(); }; c(false); }
+borrowed-too-short | fn main() { let mut r: Option<&i32> = Some(&1); let mut c = move |x: bool| { let b = 2; if x { r = Some(&b); std::process::exit(0); } let _ = r.is_some(); }; c(false); }
+borrowed-too-short | fn main() { let o = vec![1]; let mut r: Option<&i32> = Some(&1); let c = move |x: bool| { drop(o); let b = 2; if x { r = Some(&b);  } let _ = r.is_some(); }; c(false); }
+ok | fn main() { let x = false; let b = 2; let mut r: Option<&i32> = Some(&1); if x { r.replace(&b); panic!("x"); } let _ = r.is_some(); }
+borrowed-too-short | fn f<'a>(r: &mut Option<&'a i32>, x: bool) { let b = 2; if x { r.insert(&b); panic!("x"); } let _ = &b; } fn main() {}
+borrowed-too-short | fn main() { let mut r: Option<&i32> = Some(&1); let mut c = |x: bool| { let b = 2; if x { if let Some(q) = &mut r { *q = &b; } loop {} } let _ = r.is_some(); }; c(false); }
+borrowed-too-short | fn main() { let mut r: Option<&i32> = Some(&1); let mut c = move |x: bool| { let b = 2; if x { if let Some(q) = &mut r { *q = &b; }  } let _ = r.is_some(); }; c(false); }
+borrowed-too-short | fn main() { let o = vec![1]; let mut r: (i32, &i32) = (1, &1); let c = move |x: bool| { drop(o); let b = 2; if x { r.1 = &b; loop { let _x = 1; } } let _ = r.0; }; c(false); }
+ok | fn main() { let x = false; let b = 2; let mut r: (i32, &i32) = (1, &1); if x { r.1 = &b; std::process::exit(0); } let _ = r.0; }
+borrowed-too-short | fn f<'a>(r: &mut (i32, &'a i32), x: bool) { let b = 2; if x { *r = (2, &b); loop {} } let _ = &b; } fn main() {}
+borrowed-too-short | fn main() { let mut r: (i32, &i32) = (1, &1); let mut c = |x: bool| { let b = 2; if x { r = (2, &b);  } let _ = r.0; }; c(false); }
+borrowed-too-short | fn main() { let mut r: [&i32; 2] = [&1, &1]; let mut c = move |x: bool| { let b = 2; if x { r[0] = &b; loop { let _x = 1; } } let _ = r.len(); }; c(false); }
+borrowed-too-short | fn main() { let o = vec![1]; let mut r: [&i32; 2] = [&1, &1]; let c = move |x: bool| { drop(o); let b = 2; if x { r[0] = &b; std::process::exit(0); } let _ = r.len(); }; c(false); }
+ok | fn main() { let x = false; let b = 2; let mut r: [&i32; 2] = [&1, &1]; if x { r[0] = &b;  } let _ = r.len(); }
+borrowed-too-short | fn f<'a>(r: &mut [&'a i32; 2], x: bool) { let b = 2; if x { for q in r.iter_mut() { *q = &b; }  } let _ = &b; } fn main() {}
+borrowed-too-short | fn main() { let mut r: Vec<&i32> = vec![&1]; let mut c = |x: bool| { let b = 2; if x { r.push(&b); loop { let _x = 1; } } let _ = r.len(); }; c(false); }
+borrowed-too-short | fn main() { let mut r: Vec<&i32> = vec![&1]; let mut c = move |x: bool| { let b = 2; if x { r.push(&b); std::process::exit(0); } let _ = r.len(); }; c(false); }
+borrowed-too-short | fn main() { let o = vec![1]; let mut r: Vec<&i32> = vec![&1]; let c = move |x: bool| { drop(o); let b = 2; if x { r.push(&b);  } let _ = r.len(); }; c(false); }
+ok | fn main() { let x = false; let b = 2; let mut r: Vec<&i32> = vec![&1]; if x { r[0] = &b; panic!("x"); } let _ = r.len(); }
+borrowed-too-short | fn f<'a>(r: &mut Vec<&'a i32>, x: bool) { let b = 2; if x { *r = vec![&b]; panic!("x"); } let _ = &b; } fn main() {}
+borrowed-too-short | fn main() { let mut r: Vec<&i32> = vec![&1]; let mut c = |x: bool| { let b = 2; if x { r.extend([&b]); loop {} } let _ = r.len(); }; c(false); }
+borrowed-too-short | fn main() { let mut r: Vec<&i32> = vec![&1]; let mut c = move |x: bool| { let b = 2; if x { r.extend([&b]);  } let _ = r.len(); }; c(false); }
+borrowed-too-short | fn main() { let o = vec![1]; let mut r: Vec<&i32> = vec![&1]; let c = move |x: bool| { drop(o); let b = 2; if x { let q = &mut r; q.push(&b); panic!("x"); } let _ = r.len(); }; c(false); }
+ok | struct P<'a, T>(&'a T); impl<'a, T> P<'a, T> { fn set(&mut self, t: &'a T) { self.0 = t; } } fn main() { let x = false; let b = 2; let mut r: P<'_, i32> = P(&1); if x { r.0 = &b; loop {} } let _ = r.0; }
+borrowed-too-short | struct P<'a, T>(&'a T); impl<'a, T> P<'a, T> { fn set(&mut self, t: &'a T) { self.0 = t; } } fn f<'a>(r: &mut P<'a, i32>, x: bool) { let b = 2; if x { r.0 = &b; std::process::exit(0); } let _ = &b; } fn main() {}
+borrowed-too-short | struct P<'a, T>(&'a T); impl<'a, T> P<'a, T> { fn set(&mut self, t: &'a T) { self.0 = t; } } fn main() { let mut r: P<'_, i32> = P(&1); let mut c = |x: bool| { let b = 2; if x { r.0 = &b;  } let _ = r.0; }; c(false); }
+borrowed-too-short | struct P<'a, T>(&'a T); impl<'a, T> P<'a, T> { fn set(&mut self, t: &'a T) { self.0 = t; } } fn main() { let mut r: P<'_, i32> = P(&1); let mut c = move |x: bool| { let b = 2; if x { r = P(&b); panic!("x"); } let _ = r.0; }; c(false); }
+borrowed-too-short | struct P<'a, T>(&'a T); impl<'a, T> P<'a, T> { fn set(&mut self, t: &'a T) { self.0 = t; } } fn main() { let o = vec![1]; let mut r: P<'_, i32> = P(&1); let c = move |x: bool| { drop(o); let b = 2; if x { r.set(&b); loop {} } let _ = r.0; }; c(false); }
+ok | struct P<'a, T>(&'a T); impl<'a, T> P<'a, T> { fn set(&mut self, t: &'a T) { self.0 = t; } } fn main() { let x = false; let b = 2; let mut r: P<'_, i32> = P(&1); if x { r.set(&b);  } let _ = r.0; }
+borrowed-too-short | fn f<'a>(r: &mut Box<&'a i32>, x: bool) { let b = 2; if x { **r = &b; panic!("x"); } let _ = &b; } fn main() {}
+borrowed-too-short | fn main() { let mut r: Box<&i32> = Box::new(&1); let mut c = |x: bool| { let b = 2; if x { *r = &b; unreachable!(); } let _ = **r; }; c(false); }
+borrowed-too-short | fn main() { let w = String::new(); let mut r: &String = &w; let mut c = move |x: bool| { let b = String::new(); if x { r = &b; loop {} } let _ = *r; }; c(false); }
+borrowed-too-short | fn main() { let w = String::new(); let o = vec![1]; let mut r: &String = &w; let c = move |x: bool| { drop(o); let b = String::new(); if x { r = &b;  } let _ = *r; }; c(false); }
+ok | fn main() { let x = false; let mut b = String::new(); let w = String::new(); let mut m = String::new(); let mut r: &mut String = &mut m; if x { r = &mut b; panic!("x"); } let _ = &*r; }
+borrowed-too-short | fn f<'a>(r: &mut Option<&'a String>, x: bool) { let b = String::new(); if x { *r = Some(&b); panic!("x"); } let _ = &b; } fn main() {}
+borrowed-too-short | fn main() { let w = String::new(); let mut r: Option<&String> = Some(&w); let mut c = |x: bool| { let b = String::new(); if x { r.replace(&b); loop {} } let _ = r.is_some(); }; c(false); }
+borrowed-too-short | fn main() { let w = String::new(); let mut r: Option<&String> = Some(&w); let mut c = move |x: bool| { let b = String::new(); if x { r.replace(&b);  } let _ = r.is_some(); }; c(false); }
+borrowed-too-short | fn main() { let w = String::new(); let o = vec![1]; let mut r: Option<&String> = Some(&w); let c = move |x: bool| { drop(o); let b = String::new(); if x { r.insert(&b); panic!("x"); } let _ = r.is_some(); }; c(false); }
+ok | fn main() { let x = false; let b = String::new(); let w = String::new(); let mut r: Option<&String> = Some(&w); if x { if let Some(q) = &mut r { *q = &b; } loop {} } let _ = r.is_some(); }
+borrowed-too-short | fn f<'a>(r: &mut (i32, &'a String), x: bool) { let b = String::new(); if x { r.1 = &b; loop {} } let _ = &b; } fn main() {}
+borrowed-too-short | fn main() { let w = String::new(); let mut r: (i32, &String) = (1, &w); let mut c = |x: bool| { let b = String::new(); if x { r.1 = &b;  } let _ = r.0; }; c(false); }
+borrowed-too-short | fn main() { let w = String::new(); let mut r: (i32, &String) = (1, &w); let mut c = move |x: bool| { let b = String::new(); if x { r = (2, &b); panic!("x"); } let _ = r.0; }; c(false); }
+borrowed-too-short | fn main() { let w = String::new(); let o = vec![1]; let mut r: [&String; 2] = [&w, &w]; let c = move |x: bool| { drop(o); let b = String::new(); if x { r[0] = &b; loop {} } let _ = r.len(); }; c(false); }
+ok | fn main() { let x = false; let b = String::new(); let w = String::new(); let mut r: [&String; 2] = [&w, &w]; if x { r[0] = &b;  } let _ = r.len(); }
+borrowed-too-short | fn f<'a>(r: &mut [&'a String; 2], x: bool) { let b = String::new(); if x { for q in r.iter_mut() { *q = &b; }  } let _ = &b; } fn main() {}
+borrowed-too-short | fn main() { let w = String::new(); let mut r: Vec<&String> = vec![&w]; let mut c = |x: bool| { let b = String::new(); if x { r.push(&b); panic!("x"); } let _ = r.len(); }; c(false); }
+borrowed-too-short | fn main() { let w = String::new(); let mut r: Vec<&String> = vec![&w]; let mut c = move |x: bool| { let b = String::new(); if x { r[0] = &b; loop {} } let _ = r.len(); }; c(false); }
+borrowed-too-short | fn main() { let w = String::new(); let o = vec![1]; let mut r: Vec<&String> = vec![&w]; let c = move |x: bool| { drop(o); let b = String::new(); if x { r[0] = &b;  } let _ = r.len(); }; c(false); }
+ok | fn main() { let x = false; let b = String::new(); let w = String::new(); let mut r: Vec<&String> = vec![&w]; if x { r = vec![&b]; panic!("x"); } let _ = r.len(); }
+borrowed-too-short | fn f<'a>(r: &mut Vec<&'a String>, x: bool) { let b = String::new(); if x { r.extend([&b]); panic!("x"); } let _ = &b; } fn main() {}
+borrowed-too-short | fn main() { let w = String::new(); let mut r: Vec<&String> = vec![&w]; let mut c = |x: bool| { let b = String::new(); if x { let q = &mut r; q.push(&b); loop {} } let _ = r.len(); }; c(false); }
+borrowed-too-short | fn main() { let w = String::new(); let mut r: Vec<&String> = vec![&w]; let mut c = move |x: bool| { let b = String::new(); if x { let q = &mut r; q.push(&b);  } let _ = r.len(); }; c(false); }
+borrowed-too-short | struct P<'a, T>(&'a T); impl<'a, T> P<'a, T> { fn set(&mut self, t: &'a T) { self.0 = t; } } fn main() { let w = String::new(); let o = vec![1]; let mut r: P<'_, String> = P(&w); let c = move |x: bool| { drop(o); let b = String::new(); if x { r.0 = &b; panic!("x"); } let _ = r.0; }; c(false); }
+ok | struct P<'a, T>(&'a T); impl<'a, T> P<'a, T> { fn set(&mut self, t: &'a T) { self.0 = t; } } fn main() { let x = false; let b = String::new(); let w = String::new(); let mut r: P<'_, String> = P(&w); if x { r = P(&b); loop {} } let _ = r.0; }
+borrowed-too-short | struct P<'a, T>(&'a T); impl<'a, T> P<'a, T> { fn set(&mut self, t: &'a T) { self.0 = t; } } fn f<'a>(r: &mut P<'a, String>, x: bool) { let b = String::new(); if x { r.set(&b); loop {} } let _ = &b; } fn main() {}
+borrowed-too-short | struct P<'a, T>(&'a T); impl<'a, T> P<'a, T> { fn set(&mut self, t: &'a T) { self.0 = t; } } fn main() { let w = String::new(); let mut r: P<'_, String> = P(&w); let mut c = |x: bool| { let b = String::new(); if x { r.set(&b);  } let _ = r.0; }; c(false); }
+borrowed-too-short | fn main() { let w = String::new(); let mut r: Box<&String> = Box::new(&w); let mut c = move |x: bool| { let b = String::new(); if x { *r = &b; panic!("x"); } let _ = **r; }; c(false); }
+borrowed-too-short | fn f(mut k: &str, b: bool) { let mut c = move || { let s = String::from("a"); if b { k = &s; panic!("p"); } println!("{k}"); }; c(); c(); } fn main() { f("k", false); }
+borrowed-too-short | fn f(mut k: &str, b: bool) { let mut c = move || { let s = String::from("a"); if b { k = &s; loop {} } println!("{k}"); }; c(); c(); } fn main() { f("k", false); }
+borrowed-too-short | fn f(mut k: &str, b: bool) { let mut c = move || { let s = String::from("a"); if b { k = &s; std::process::exit(1); } println!("{k}"); }; c(); c(); } fn main() { f("k", false); }
+unsupported | fn die() -> ! { panic!() } fn f(mut k: &str, b: bool) { let mut c = move || { let s = String::from("a"); if b { k = &s; die(); } println!("{k}"); }; c(); c(); } fn main() { f("k", false); }
+borrowed-too-short | fn f(mut k: Option<&str>, b: bool) { let mut c = move || { let s = String::from("a"); if b { k = Some(&s); panic!("p"); } println!("{k:?}"); }; c(); c(); } fn main() { f(None, false); }
+borrowed-too-short | fn f(mut k: (&str, u8), b: bool) { let mut c = move || { let s = String::from("a"); if b { k = (&s, 1); panic!("p"); } println!("{k:?}"); }; c(); c(); } fn main() { f(("k", 2), false); }
+borrowed-too-short | fn f(mut k: (&str, u8), b: bool) { let mut c = move || { let s = String::from("a"); if b { k.0 = &s; panic!("p"); } println!("{k:?}"); }; c(); c(); } fn main() { f(("k", 2), false); }
+borrowed-too-short | fn f(mut k: [&str; 2], b: bool) { let mut c = move || { let s = String::from("a"); if b { k[1] = &s; panic!("p"); } println!("{k:?}"); }; c(); c(); } fn main() { f(["k", "l"], false); }
+borrowed-too-short | fn f(mut k: Vec<&str>, b: bool) { let mut c = move || { let s = String::from("a"); if b { k.push(&s); panic!("p"); } println!("{k:?}"); }; c(); c(); } fn main() { f(vec!["k"], false); }
+borrowed-too-short | struct P<'a> { t: &'a str } fn f(mut k: P, b: bool) { let mut c = move || { let s = String::from("a"); if b { k.t = &s; panic!("p"); } println!("{}", k.t); }; c(); c(); } fn main() { f(P { t: "k" }, false); }
+borrowed-too-short | fn f(mut k: &str, b: bool) { let mut c = move || { let s = String::from("a"); if b { k = &s; println!("{k}"); k = "z"; } println!("{k}"); }; c(); c(); } fn main() { f("k", true); }
+borrowed-too-short | fn f(mut k: &str, b: bool) { let mut c = move || { let s = String::from("a"); k = &s; println!("{k}"); k = "z"; }; c(); c(); } fn main() { f("k", true); }
+ok | fn f(mut k: &str, b: bool) { let mut c = move || { if b { k = "z"; panic!("p"); } println!("{k}"); }; c(); c(); } fn main() { f("k", false); }
+ok | fn f<'a>(mut k: &'a str, o: &'a str, b: bool) { let mut c = move || { if b { k = o; } println!("{k}"); }; c(); c(); } fn main() { f("k", "o", true); }
+borrowed-too-short | fn f(mut k: &str, b: bool) { let c = move || { let s = String::from("a"); let r = &s; if b { k = r; panic!("p"); } println!("{k}"); }; c(); } fn main() { f("k", false); }
+borrowed-too-short | fn run(mut f: impl FnOnce()) { f() } fn f(mut k: &str, b: bool) { run(move || { let s = String::from("a"); k = &s; println!("{k}"); }); } fn main() { f("k", false); }
+borrowed-too-short | fn f(mut k: &str, b: bool) { let mut c = || { let s = String::from("a"); if b { k = &s; panic!("p"); } println!("{k}"); }; c(); c(); } fn main() { f("k", false); }
+wrong-lifetime | fn f(mut k: &str) { let mut c = move |s: &str| { if s.len() > 3 { k = s; panic!("p"); } println!("{k}"); }; c("a"); } fn main() { f("k"); }
+borrowed-too-short | fn f(mut k: &mut i32, b: bool) { let mut c = move || { let mut s = 1; if b { k = &mut s; panic!("p"); } *k += 1; }; c(); c(); } fn main() { f(&mut 3, false); }
+borrowed-too-short | fn f(mut k: Box<&str>, b: bool) { let mut c = move || { let s = String::from("a"); if b { *k = &s; panic!("p"); } println!("{k}"); }; c(); c(); } fn main() { f(Box::new("k"), false); }
+borrowed-too-short | fn main() {     let a = 1;     let mut r = &a;     let mut next = move |stop: bool| {         let b = 2;         if stop {             r = &b;             panic!("stop");         }         *r     };     println!("{} {}", next(false), next(false)); } 

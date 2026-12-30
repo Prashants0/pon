@@ -555,6 +555,11 @@ impl Flow<'_, '_, '_> {
         let returned = given.is_some();
         let next = self.next_use(loan, event, sets);
         let place = self.c.decls.get(root as usize).map(|d| self.text((d.start, d.end)));
+        // What a closure keeps lasts longer than each call.
+        let keep = self.within.as_ref().and_then(|w| {
+            let i = self.c.inner[w.number].keeps.iter().map(|k| k.decl).find(|d| self.regions_of(self.held[*d as usize]).iter().any(|r| self.l.is_outer(*r) && has(sets.row(*r as usize), loan)))?;
+            Some(self.text((self.c.decls[i as usize].start, self.c.decls[i as usize].end)))
+        });
         // How the borrow is used later.
         let later = match next {
             _ if returned => "and may be returned".to_string(),
@@ -564,7 +569,7 @@ impl Flow<'_, '_, '_> {
                 let holder = self.c.decls.get(self.l.owner[r as usize] as usize).map_or(String::new(), |d| format!(" through `{}`", self.text((d.start, d.end))));
                 format!("and used again{holder} on line {}", self.line(u.0))
             }
-            None => "by a parameter".to_string(),
+            None => match &keep { Some(k) => format!("by `{k}`, which the closure keeps"), None => "by a parameter".to_string() },
         };
         let by_loop = next.is_some_and(|(r, _)| self.l.owner[r as usize] == LOOP) && !returned;
         let held = self.text(borrow);
@@ -583,7 +588,7 @@ impl Flow<'_, '_, '_> {
                 (Some(p), Some(g)) if returned => ("returns-local-reference", g, format!("this returns a reference to `{p}`, which is gone when the function ends; return the value itself")),
                 (None, Some(g)) if returned => ("returns-local-reference", g, "this returns a reference to a temporary value, which is gone when the function ends; return the value itself".into()),
                 (Some(p), _) if next.is_none() && reached.contains(&ALWAYS) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but a `'static` reference to it is needed here, which lasts for ever, as a literal does")),
-                (Some(p), _) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but is borrowed here {later}; {}", if next.is_some() || returned { "declare it further out" } else { "use a new variable instead of the parameter" })),
+                (Some(p), _) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but is borrowed here {later}; {}", if next.is_some() || returned { "declare it further out" } else if keep.is_some() { "declare it outside of the closure" } else { "use a new variable instead of the parameter" })),
                 // In Rust it lasts.
                 (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && (n.start, n.end) == borrow && n.op & SOMETIMES != 0) =>
                     ("unsupported", borrow, super::ONLY_SOMETIMES.into()),

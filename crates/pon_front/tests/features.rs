@@ -88,6 +88,8 @@ const FILES: &[(&str, &str)] = &[
     ("keeps", include_str!("features/keeps.txt")),
     ("changed2", include_str!("features/changed2.txt")),
     ("late", include_str!("features/late.txt")),
+    ("left_early", include_str!("features/left_early.txt")),
+    ("never_ends", include_str!("features/never_ends.txt")),
     ("trait_lives", include_str!("features/trait_lives.txt")),
     ("dyn_lives", include_str!("features/dyn_lives.txt")),
     ("names", include_str!("features/names.txt")),

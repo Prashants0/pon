@@ -13,7 +13,7 @@ use crate::written::{FIRST, LINK};
 
 /// The walk of a closure's body.
 pub(super) struct Within {
-    number: usize,
+    pub(super) number: usize,
     /// It only finds out what the body does to the variables around it.
     pub record: bool,
     /// The lifetime of the closure itself while it is called, if it can be called again.
