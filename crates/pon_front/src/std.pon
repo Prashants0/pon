@@ -1432,8 +1432,8 @@ pub fn max<T: Ord>(a: T, b: T) -> T { a.max(b) }
 pub fn min<T: Ord>(a: T, b: T) -> T { a.min(b) }
 pub fn max_by<T, F: FnOnce(&T, &T) -> Ordering>(a: T, b: T, f: F) -> T { if f(&a, &b) == Ordering::Greater { a } else { b } }
 pub fn min_by<T, F: FnOnce(&T, &T) -> Ordering>(a: T, b: T, f: F) -> T { if f(&a, &b) == Ordering::Greater { b } else { a } }
-pub fn max_by_key<T, K: Ord, F: FnMut(&T) -> K>(a: T, b: T, mut f: F) -> T { if f(&a) > f(&b) { a } else { b } }
-pub fn min_by_key<T, K: Ord, F: FnMut(&T) -> K>(a: T, b: T, mut f: F) -> T { if f(&a) > f(&b) { b } else { a } }
+pub fn max_by_key<T, K: Ord, F: FnMut(&T) -> K>(a: T, b: T, mut f: F) -> T { if f(&b) < f(&a) { a } else { b } }
+pub fn min_by_key<T, K: Ord, F: FnMut(&T) -> K>(a: T, b: T, mut f: F) -> T { if f(&b) < f(&a) { b } else { a } }
 pub fn ptr_eq<T: ?Sized>(a: &T, b: &T) -> bool { address(a) == address(b) && extent(a) == extent(b) }
 pub fn mem_swap<T>(a: &mut T, b: &mut T) { let (p, q) = (address(a), address(b)); let x: T = read(p); let y: T = read(q); write(p, y); write(q, x) }
 pub fn mem_replace<T>(to: &mut T, x: T) -> T { let p = address(to); let old: T = read(p); write(p, x); old }
@@ -2032,8 +2032,8 @@ pub trait Iterator {
         while let Some(x) = self.next_back() { at -= 1; if f(x) { return Some(at) } }
         None
     }
-    fn max(self) -> Option<Self::Item> where Self::Item: Ord { self.reduce(|a, b| if a > b { a } else { b }) }
-    fn min(self) -> Option<Self::Item> where Self::Item: Ord { self.reduce(|a, b| if a > b { b } else { a }) }
+    fn max(self) -> Option<Self::Item> where Self::Item: Ord { self.reduce(|a, b| if b < a { a } else { b }) }
+    fn min(self) -> Option<Self::Item> where Self::Item: Ord { self.reduce(|a, b| if b < a { b } else { a }) }
     fn max_by<F: FnMut(&Self::Item, &Self::Item) -> Ordering>(self, mut f: F) -> Option<Self::Item> {
         self.reduce(|a, b| if f(&a, &b) == Ordering::Greater { a } else { b })
     }
@@ -2041,10 +2041,10 @@ pub trait Iterator {
         self.reduce(|a, b| if f(&a, &b) == Ordering::Greater { b } else { a })
     }
     fn max_by_key<B: Ord, F: FnMut(&Self::Item) -> B>(self, mut f: F) -> Option<Self::Item> {
-        match self.map(|x| (f(&x), x)).reduce(|a, b| if a.0 > b.0 { a } else { b }) { Some((_, x)) => Some(x), None => None }
+        match self.map(|x| (f(&x), x)).reduce(|a, b| if b.0 < a.0 { a } else { b }) { Some((_, x)) => Some(x), None => None }
     }
     fn min_by_key<B: Ord, F: FnMut(&Self::Item) -> B>(self, mut f: F) -> Option<Self::Item> {
-        match self.map(|x| (f(&x), x)).reduce(|a, b| if a.0 > b.0 { b } else { a }) { Some((_, x)) => Some(x), None => None }
+        match self.map(|x| (f(&x), x)).reduce(|a, b| if b.0 < a.0 { b } else { a }) { Some((_, x)) => Some(x), None => None }
     }
     fn sum<S: Sum<Self::Item>>(self) -> S { S::sum(self) }
     fn product<S: Product<Self::Item>>(self) -> S { S::product(self) }
@@ -5018,8 +5018,13 @@ impl<T> IntoIterator for Box<[T]> { type Item = T; type IntoIter = IntoIter<T>; 
 /// Of a boxed array. Unlike that of an array, `zip` does not take its items by number.
 #[derive(Clone)]
 pub struct BoxedArrayIter<T, const N: usize> { of: ArrayIter<T, N> }
+impl<T, const N: usize> BoxedArrayIter<T, N> {
+    pub fn as_slice(&self) -> &[T] { self.of.as_slice() }
+    pub fn as_mut_slice(&mut self) -> &mut [T] { self.of.as_mut_slice() }
+}
+impl<T: Debug, const N: usize> Debug for BoxedArrayIter<T, N> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("BoxedArrayIntoIter").field(&self.of.as_slice()).finish() } }
 impl<T, const N: usize> Iterator for BoxedArrayIter<T, N> { type Item = T; fn next(&mut self) -> Option<T> { self.of.next() } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
-impl<T, const N: usize> DoubleEndedIterator for BoxedArrayIter<T, N> { fn next_back(&mut self) -> Option<T> { self.of.next_back() } }
+impl<T, const N: usize> DoubleEndedIterator for BoxedArrayIter<T, N> { fn next_back(&mut self) -> Option<T> { self.of.next_back() } fn nth_back(&mut self, n: usize) -> Option<T> { self.of.nth_back(n) } }
 impl<T, const N: usize> ExactSizeIterator for BoxedArrayIter<T, N> {}
 impl<T, const N: usize> FusedIterator for BoxedArrayIter<T, N> {}
 impl<T, const N: usize> IntoIterator for Box<[T; N]> { type Item = T; type IntoIter = BoxedArrayIter<T, N>; fn into_iter(self) -> BoxedArrayIter<T, N> { BoxedArrayIter { of: (*self).into_iter() } } }

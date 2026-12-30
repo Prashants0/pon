@@ -238,7 +238,8 @@ impl<'s> Types<'s> {
         }
         let elem = self.rebuilt(d.elem, open)?;
         if !open && d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) { return None }
-        Some(if elem == d.elem { t } else { self.def(d.kind, elem, d.len) })
+        // The length can come from a variable, which `get` has looked up.
+        Some(if elem == d.elem && self.defs[(t - DEF) as usize].len == d.len { t } else { self.def(d.kind, elem, d.len) })
     }
 
     /// Copy the arguments only when a substitution changes one. Recursing
