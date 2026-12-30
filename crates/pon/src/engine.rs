@@ -42,6 +42,8 @@ pub trait Stages: Sync {
     /// What to say of an item that failed though nothing was reported.
     fn left(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Diag> { let _ = (sym, sigs); None }
     fn unmade<'s>(&self, sym: SymId, sigs: &'s Self::Sigs) -> (Option<&'s str>, Diag) { let _ = (sym, sigs); (None, Diag { code: "", message: String::new(), start: 0, end: 0, fix: None }) }
+    /// What is wrong if a program `needs` some provided functions together, and the one whose call shows it.
+    fn together(&self, needs: &dyn Fn(SymId) -> bool) -> Option<(SymId, Diag)> { let _ = needs; None }
     /// What other items can change meaning when `item` is added, removed, or changes signature.
     /// Returns `true` when every item and provided function must be checked again.
     fn affects<'a>(&self, _sigs: &'a Self::Sigs, item: &'a Item, words: &mut Vec<Word<'a>>, _syms: &mut Vec<SymId>) -> bool {
@@ -151,6 +153,7 @@ impl Stages for Real {
     fn lost(&self, sigs: &Self::Sigs) -> Option<String> { sigs.lost() }
     fn left(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Diag> { sigs.left(sym) }
     fn unmade<'s>(&self, sym: SymId, sigs: &'s Self::Sigs) -> (Option<&'s str>, Diag) { pon_front::unmade(sym, sigs) }
+    fn together(&self, needs: &dyn Fn(SymId) -> bool) -> Option<(SymId, Diag)> { pon_front::together(needs) }
     fn affects<'a>(&self, sigs: &'a Self::Sigs, item: &'a Item, words: &mut Vec<Word<'a>>, syms: &mut Vec<SymId>) -> bool {
         sigs.affects(item, words, syms)
     }
@@ -1150,6 +1153,10 @@ impl<S: Stages> Engine<S> {
             // For one of the library, the place in it says nothing: what counts is where the program calls it.
             if name.is_none() && d.end != 0 && let Some(called) = self.calls_it(f.sym) { (at, d.start, d.end) = (called, 0, 0) }
             (d.start, d.end, d.fix) = (at.0 + d.start, if d.end == 0 { at.1 } else { at.0 + d.end }, None);
+            out.push(d);
+        }
+        if out.is_empty() && let Some((sym, mut d)) = self.stages.together(&|s| self.index.contains_key(&s)) {
+            (d.start, d.end) = self.calls_it(sym).unwrap_or_default();
             out.push(d);
         }
         out.sort_by_key(|d| (d.start, d.end));

@@ -134,20 +134,26 @@ fn what_an_unset_number_cannot_change() {
         let (n, size) = (ty.size() / lane.size(), lane.size() as i32);
         for hole in 0..n {
             for at in 0..n {
-                for (op, want) in [(None, one), (Some(BinOp::Add), one), (Some(BinOp::Mul), one)] {
+                // `goes`: the vector goes on to another block before it is written.
+                for (op, goes) in [None, Some(BinOp::Add), Some(BinOp::Mul)].into_iter().flat_map(|op| [(op, false), (op, true)]) {
                     let mut l = vec![node(Op::Const(one), lane)];
                     l.extend((0..n).filter(|&i| i != hole).map(|i| node(Op::Store { addr: Value(1), off: i as i32 * size, a: Value(3) }, Ty::Unit)));
                     let v = l.len() as u32 + 3;
                     l.push(node(Op::Load { addr: Value(1), off: 0 }, ty));
                     let moved = if let Some(op) = op { l.push(node(bin(op, v, v), ty)); v + 1 } else { v };
-                    l.push(node(Op::Store { addr: Value(2), off: 0, a: Value(moved) }, Ty::Unit));
+                    let last = l.len() as u32 + 3;
+                    if goes { l.push(node(Op::Param, ty)) }
+                    l.push(node(Op::Store { addr: Value(2), off: 0, a: Value(if goes { last } else { moved }) }, Ty::Unit));
                     l.push(node(Op::Load { addr: Value(2), off: at as i32 * size }, lane));
                     let end = l.len() as u32 + 3;
-                    let r = run(lane, l, vec![block(vec![Value(0)], 1..end, ret(end - 1))], &[0]);
+                    let blocks = if goes {
+                        vec![block(vec![Value(0)], 1..last, Term::Jump(Edge { to: BlockId(1), args: vec![Value(moved)] })), block(vec![Value(last)], last + 1..end, ret(end - 1))]
+                    } else { vec![block(vec![Value(0)], 1..end, ret(end - 1))] };
+                    let r = run(lane, l, blocks, &[0]);
                     let float = |x: u64| if lane == Ty::F64 { f64::from_bits(x) } else { f32::from_bits(x as u32) as f64 };
-                    let want = match op { None => float(want), Some(BinOp::Add) => 3.0, _ => 2.25 };
-                    if at == hole { assert!(matches!(&r, Err(Stop::Broken(m)) if m.contains("never written")), "{ty:?} {op:?} {hole} {at}: {r:?}") }
-                    else { assert_eq!(r.map(float), Ok(want), "{ty:?} {op:?} {hole} {at}") }
+                    let want = match op { None => 1.5, Some(BinOp::Add) => 3.0, _ => 2.25 };
+                    if at == hole { assert!(matches!(&r, Err(Stop::Broken(m)) if m.contains("never written")), "{ty:?} {op:?} {goes} {hole} {at}: {r:?}") }
+                    else { assert_eq!(r.map(float), Ok(want), "{ty:?} {op:?} {goes} {hole} {at}") }
                 }
             }
         }

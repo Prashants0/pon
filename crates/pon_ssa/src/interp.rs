@@ -559,11 +559,12 @@ impl<'a> Interp<'a> {
             if ty.is_float() || (lo..=hi).contains(&x) { return Ok(()) }
             Err(Stop::Broken(format!("{v:?} = {:?} is {x}, which is not in {lo}..={hi}", f.node(v).op)))
         };
-        let (mut b, mut incoming) = (0usize, args.iter().map(|&a| (a, Is::Set)).collect::<Vec<_>>());
+        let (mut b, mut incoming) = (0usize, args.iter().map(|&a| (a, Is::Set, 0, 0)).collect::<Vec<_>>());
         loop {
             let bl = &f.blocks[b];
             for (p, a) in bl.params.iter().zip(&incoming) {
-                (val[p.0 as usize], is[p.0 as usize]) = *a;
+                (val[p.0 as usize], is[p.0 as usize]) = (a.0, a.1);
+                if !high.is_empty() { (high[p.0 as usize], gone[p.0 as usize]) = (a.2, a.3) }
                 if a.1 == Is::Set { check(*p, a.0)? }
             }
             for &v in &bl.nodes {
@@ -776,7 +777,8 @@ impl<'a> Interp<'a> {
                 Term::Panic { msg, loc } => return Err(Stop::Panic(f.strs[*msg as usize].clone(), *loc)),
                 Term::Unreachable => return Err(Stop::Broken("reached Unreachable".into())),
             };
-            incoming = e.args.iter().map(|v| (val[v.0 as usize], is[v.0 as usize])).collect();
+            let of = |v: Value| (val[v.0 as usize], is[v.0 as usize], high.get(v.0 as usize).copied().unwrap_or(0), gone.get(v.0 as usize).copied().unwrap_or(0));
+            incoming = e.args.iter().map(|&v| of(v)).collect();
             b = e.to.0 as usize;
         }
     }

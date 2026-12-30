@@ -103,8 +103,19 @@ pub fn check_for(x64: bool, t: &Trace, cfg: &Cfg, is: &Isel) -> Result<(), Strin
                 }
                 Ev::Narrow(l) => if let Some(x) = s.get_mut(&l) { x.retain(|x| !matches!(*x, Sym::V(v) if is.vregs[v as usize].wide)) },
                 Ev::Kill(l) => { s.remove(&l); }
-                Ev::Clobber => s.retain(|&l, _| if x64 { survives_calls_for::<X64Regs>(l) } else { survives_calls(l) }),
-                Ev::ClobberLight => s.retain(|&l, _| if x64 { survives_light_calls_for::<X64Regs>(l) } else { survives_light_calls(l) }),
+                Ev::Clobber | Ev::ClobberLight => {
+                    let light = matches!(e, Ev::ClobberLight);
+                    s.retain(|&l, _| match (x64, light) {
+                        (true, false) => survives_calls_for::<X64Regs>(l),
+                        (true, true) => survives_light_calls_for::<X64Regs>(l),
+                        (false, false) => survives_calls(l),
+                        (false, true) => survives_light_calls(l),
+                    });
+                    // Of d8-d15 a call keeps only 8 bytes.
+                    if !x64 && is.vectors {
+                        for (&l, x) in s.iter_mut() { if l < SLOT { x.retain(|x| !matches!(*x, Sym::V(v) if is.vregs[v as usize].wide)) } }
+                    }
+                }
                 Ev::Rename(b, k) => rename(&mut s, (b, k)),
                 Ev::Side(b, k) => out.push(((b, k), s.clone())),
                 Ev::Edge(to, r) => {
