@@ -50,7 +50,7 @@ def gen(r):
             if d:
                 b = (body(0, i, me) if r.random() < .4 else '') + ' '.join(loop(d - 1, me) + (' ' + r.choice(['', '', call(), use(), use()])) for _ in range(r.randint(1, 3))) + (body(0, i, me) if r.random() < .3 else ''); top = r.choice(['3', 'n / 3'])
             else: b = body(2, i, me)
-            return r.choice([f'{lab}: for {i} in 0..{top} {{ {b} }}', f'let mut {i} = 0; {lab}: while {i} < {top} {{ {i} += 1; {b} }}', f'let mut {i} = 0; {lab}: loop {{ {i} += 1; {b} if {i} >= {top} {{ {r.choice(["", call(), use()])} break; }} }}'])
+            return r.choice([f'{lab}: for {i} in 0..{top} {{ {b} }}', f'let mut {i} = 0; {lab}: while {i} < {top} {{ {i} += 1; {b} }}', f'let mut {i} = 0; {lab}: loop {{ if {i} >= {top} {{ {r.choice(["", call(), use()])} break; }} {i} += 1; {b} }}'])
         text = ''
         for _ in range(r.randint(1, 3)): text += loop(r.choice([0, 0, 1]), []) + '\n    ' + ' '.join(r.choice([call, use, use])() for _ in range(r.choice([0, 0, 1, 3]))) + '\n    '
         init = ' '.join(f'let mut s{g}{k}: {T} = {r.choice(["0.0", "t", "p1", "a[2]"])}; let mut l{g}{k}: {T} = 1.0;' for g in range(G) for k in range(n[g]))

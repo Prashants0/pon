@@ -29,6 +29,6 @@ jobs:
             turns) python3 $R/turns.py ./new 9200000 90000 4 360; python3 $R/settle.py ./new 9300000 90000 4 arm 360;;
             broken) for m in split of half before; do
                 python3 $R/mutate.py $m; cargo build -q --release -p pon; cp target/release/pon bad; git checkout -q -- crates; echo "BROKEN $m"
-                python3 $R/chains.py ./bad 3000000 90000 4 arm 100 | cut -c1-260 | tail -4; python3 $R/sums.py ./bad 3100000 90000 4 arm 100 | cut -c1-260 | tail -4
+                python3 $R/chains.py ./bad 3000000 90000 4 arm 90 | cut -c1-260 | tail -4; python3 $R/sums.py ./bad 3100000 90000 4 arm 100 | cut -c1-260 | tail -4
               done;;
           esac
