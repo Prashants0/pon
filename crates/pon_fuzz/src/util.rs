@@ -228,6 +228,21 @@ pub fn write(p: &Path, text: impl AsRef<[u8]>) {
     fs::write(p, text).unwrap_or_else(|e| die(&format!("cannot write {}: {e}", p.display())));
 }
 
+/// A program: the text of its first file, and path and text of the others.
+pub type Program = (String, Vec<(String, String)>);
+/// Write a program into the folder of `main`, in which nothing else stays.
+pub fn write_program(main: &Path, (root, files): &Program) {
+    let folder = main.parent().unwrap();
+    let mut old = vec![folder.to_path_buf()];
+    while let Some(d) = old.pop() {
+        for e in fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()) {
+            if e.is_dir() { old.push(e) } else if e != main && !files.iter().any(|f| folder.join(&f.0) == e) { let _ = fs::remove_file(e); }
+        }
+    }
+    for (path, text) in files { write(&folder.join(path), text) }
+    write(main, root);
+}
+
 /// Call `f(0..n)` from `jobs` threads. `f` returns false to stop everything early.
 pub fn parallel(n: usize, jobs: usize, f: impl Fn(usize) -> bool + Sync) {
     let next = AtomicU64::new(0);

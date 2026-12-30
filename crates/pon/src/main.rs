@@ -8,7 +8,6 @@ mod client;
 mod daemon;
 mod engine;
 mod exec;
-#[allow(dead_code)] // Until programs can have several files.
 mod files;
 #[cfg_attr(windows, path = "place_windows.rs")]
 mod place;
@@ -56,6 +55,7 @@ ERRORS go to stderr as text:
   With --json they go to stdout instead:
   {"type":"error","code":STR,"message":STR,"file":STR,"start":N,"end":N,"line":N,"column":N,
    "fix":null | {"description":STR,"start":N,"end":N,"replacement":STR}}
+  A fix for another file than that of the error names it with "file":STR before its "start".
   start and end are byte offsets in the file, end excluded; line and column count from 1, columns
   in characters. To apply a fix, replace its bytes start..end with replacement. When applying
   several, go from the last to the first. start, end, line and column are null for errors
@@ -73,11 +73,12 @@ TESTS
   {"type":"summary","passed":N,"failed":N,"skipped":N,"ignored":N}
 
 LANGUAGE
-  Every Pon program is a valid Rust program (edition 2024) with the same meaning, in one file.
-  Write plain Rust with the standard library: structs, enums, generics, traits, closures, modules
-  in the file, collections, iterators, text, input and output, Rc and RefCell, all integer types
+  Every Pon program is a valid Rust program (edition 2024) with the same meaning.
+  FILE is its first file; `mod name;` in it reads name.rs, name/mod.rs, or the same with .pon.
+  Write plain Rust with the standard library: structs, enums, generics, traits, closures, modules,
+  collections, iterators, text, input and output, Rc and RefCell, all integer types
   including 128-bit, f32 and f64.
-  Not supported: threads, async, unsafe, macro definitions, other crates and files. The error for
+  Not supported: threads, async, unsafe, macro definitions, other crates. The error for
   what is missing has the code `unsupported` and names it.
 
 BACKGROUND PROCESS
@@ -224,7 +225,7 @@ fn parse(args: &[OsString]) -> Parsed {
             }
             a if a.starts_with('-') => return Err(format!("unknown option `{a}`")),
             a if file.is_none() => file = Some(a.to_string()),
-            a => return Err(format!("one file at a time: unexpected `{a}`")),
+            a => return Err(format!("unexpected `{a}`: name only the first file of a program, which finds the others with `mod name;`")),
         } Ok(()) };
         if let Err(e) = word() { wrong.get_or_insert(e); }
         // It is a file all the same, so a `--` after it ends what is for us.

@@ -15,6 +15,7 @@ mod cfg;
 mod check;
 mod columns;
 mod consts;
+pub mod files;
 mod flow;
 mod formed;
 mod instance;
@@ -35,7 +36,9 @@ mod fixed;
 pub mod pre;
 mod rust_names;
 mod scan;
+mod sizes;
 mod traits;
+mod type_text;
 mod types;
 mod written;
 pub use instance::set_target;
@@ -98,8 +101,8 @@ pub struct StructSig {
     pub derives: u16,
     /// Of which type the numbers of the variants are.
     pub numbers: Prim,
-    /// `#[repr(..)]` stands before it, so rustc may give it another size.
-    pub repr: bool,
+    /// What `#[repr(..)]` before it says, with which rustc may give it another size: bits of `item`, or 0.
+    pub repr: u8,
     pub generics: Option<Arc<Generics>>,
     /// Relative `(lines_above, col)` of `Clone` inside `#[derive(Clone)]`, or `(0, 0)`.
     pub clone_at: (u32, u32),
@@ -153,8 +156,12 @@ pub struct VariantSig { pub name: Box<str>, pub form: Form, pub fields: Vec<Fiel
 /// How a variant is written: `A`, `A(i32)` or `A { x: i32 }`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Form { Plain, Tuple, Named }
+/// `open`: how many modules further out it is seen than its struct stands, or `OPEN`.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct FieldSig { pub name: Box<str>, pub ty: Type, pub public: bool, pub plain_prim: bool }
+pub struct FieldSig { pub name: Box<str>, pub ty: Type, pub open: u8, pub plain_prim: bool }
+/// Of a field that can be seen everywhere, and of one that its whole crate sees: no module is as deep as that.
+pub const OPEN: u8 = u8::MAX;
+pub const IN_CRATE: u8 = OPEN - 1;
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct ConstSig {
@@ -313,6 +320,8 @@ pub struct Sigs {
     /// These are the library's own, whose functions may use memory directly.
     library: bool,
     check_only: bool,
+    /// How rustc calls the program, which it has from the name of the file.
+    program: String,
     made: std::sync::Mutex<instance::Table>,
     modules: Option<SymId>,
     known_impls: std::sync::OnceLock<instance::Impls>,
@@ -360,7 +369,7 @@ impl Sigs {
         s
     }
     /// An empty table in which the numbers start at 0.
-    fn for_library() -> Self { Sigs { marked: false, syms: vec![], quiet: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, facts: Default::default(), leads: Default::default(), imports: vec![], library: true, check_only: false, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0, all_tests: false } }
+    fn for_library() -> Self { Sigs { marked: false, syms: vec![], quiet: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, facts: Default::default(), leads: Default::default(), imports: vec![], library: true, check_only: false, program: String::new(), modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0, all_tests: false } }
 
     /// Id for `name`, allocated on first use.
     pub fn intern(&mut self, name: &str) -> SymId {
@@ -522,6 +531,8 @@ impl Sigs {
     /// For a one-shot check whose lowered functions will never be emitted.
     /// A daemon keeps its functions for later builds and needs their positions.
     pub fn omit_call_sites(&mut self) { self.check_only = true }
+    pub fn name_program(&mut self, file: &str) { self.program = std::path::Path::new(file).file_stem().map_or("main".into(), |n| n.to_string_lossy().replace('-', "_")) }
+    pub(crate) fn program(&self) -> &str { &self.program }
     /// Check ordinary functions as `rustc --test` does too: with the traits and `impl` blocks that are there only for tests.
     pub fn see_tests(&mut self) { self.all_tests = true }
     /// Are there any of those?
@@ -639,8 +650,26 @@ pub fn library_methods_changed(old: &[Item], new: &[Item]) -> bool {
 
 /// A name, and the type that it is one of, if it is.
 pub type Word<'a> = (&'a str, Option<(SymId, &'a str)>);
+/// What a name can have in it.
+const WORD: [bool; 256] = { let (mut t, mut i) = ([false; 256], 0); while i < 256 { let c = i as u8; t[i] = c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80; i += 1 } t };
+/// Hashes names quickly. Whoever writes a program to make it slow has a slow program.
+#[derive(Clone, Copy, Default)]
+pub struct Quick(u64);
+impl std::hash::Hasher for Quick {
+    fn write(&mut self, bytes: &[u8]) {
+        for part in bytes.chunks(8) { let mut n = [0; 8]; n[..part.len()].copy_from_slice(part); self.write_u64(u64::from_le_bytes(n)) }
+    }
+    fn write_u8(&mut self, n: u8) { self.write_u64(n as u64) }
+    fn write_u16(&mut self, n: u16) { self.write_u64(n as u64) }
+    fn write_u64(&mut self, n: u64) { self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x9E37_79B9_7F4A_7C15) }
+    fn write_usize(&mut self, n: usize) { self.write_u64(n as u64) }
+    // The upper bits are the good ones, and a table takes the lower.
+    fn finish(&self) -> u64 { self.0.rotate_left(26) }
+}
+pub type Map<K, V> = std::collections::HashMap<K, V, std::hash::BuildHasherDefault<Quick>>;
+pub type Set<K> = std::collections::HashSet<K, std::hash::BuildHasherDefault<Quick>>;
 /// A set of names, to look for in text.
-pub struct Names<'w> { all: std::collections::HashSet<&'w str>, first: [bool; 256] }
+pub struct Names<'w> { all: Set<&'w str>, first: [bool; 256] }
 impl<'w> Names<'w> {
     pub fn new(all: impl IntoIterator<Item = &'w str>) -> Self {
         let mut names = Names { all: Default::default(), first: [false; 256] };
@@ -651,9 +680,34 @@ impl<'w> Names<'w> {
     pub fn add(&mut self, n: &'w str) -> bool { if let Some(&c) = n.as_bytes().first() { self.first[c as usize] = true } !n.is_empty() && self.all.insert(n) }
     pub fn is_empty(&self) -> bool { self.all.is_empty() }
     fn has(&self, n: &str) -> bool { self.all.contains(n) }
-    /// Those that stand in a text as whole words, until `is` says yes to one.
-    pub fn find(&self, text: &str, mut is: impl FnMut(&str) -> bool) -> bool {
-        const WORD: [bool; 256] = { let (mut t, mut i) = ([false; 256], 0); while i < 256 { let c = i as u8; t[i] = c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80; i += 1 } t };
+    /// Where they stand in a text as whole words, in order.
+    pub fn places(&self, text: &str) -> Vec<(u32, &'w str)> {
+        let mut out = vec![];
+        // Looking for each of a few takes many bytes at a time, but the more they are the longer.
+        if self.all.len() > 8 { self.find(text, |i, w| { out.push((i as u32, w)); false }); return out }
+        const STEP: usize = 128;
+        let (b, mark) = (text.as_bytes(), "›".as_bytes());
+        for &w in &self.all {
+            let (first, last, far) = (w.as_bytes()[0], w.as_bytes()[w.len() - 1], w.len() - 1);
+            let mut look = |i: usize| {
+                let (before, after) = (&b[..i], &b[(i + w.len()).min(b.len())..]);
+                if b[i..].starts_with(w.as_bytes()) && (before.last().is_none_or(|c| !WORD[*c as usize]) || before.ends_with(mark)) && (after.first().is_none_or(|c| !WORD[*c as usize]) || after.starts_with(mark)) { out.push((i as u32, w)) }
+            };
+            let mut from = 0;
+            while let Some(part) = b.get(from..from + STEP + far) {
+                let (one, two): (&[u8; STEP], &[u8; STEP]) = (part[..STEP].try_into().unwrap(), part[far..].try_into().unwrap());
+                let mut least = u8::MAX;
+                for i in 0..STEP { least = least.min((one[i] ^ first) | (two[i] ^ last)) }
+                if least == 0 { for i in 0..STEP { if one[i] == first && two[i] == last { look(from + i) } } }
+                from += STEP;
+            }
+            for i in from..b.len() { if b[i] == first { look(i) } }
+        }
+        out.sort_unstable();
+        out
+    }
+    /// Those that stand in a text as whole words and where, until `is` says yes to one.
+    fn find(&self, text: &str, mut is: impl FnMut(usize, &'w str) -> bool) -> bool {
         // What stands between a module and a name has bytes like those of letters.
         let (b, mut i) = (text.as_bytes(), 0);
         let part = |i: usize| WORD[b[i] as usize] && (b[i] != 0xE2 || !b[i..].starts_with("›".as_bytes()));
@@ -661,11 +715,11 @@ impl<'w> Names<'w> {
             if !part(i) { i += if b[i] == 0xE2 { 3 } else { 1 }; continue }
             let start = i;
             while i < b.len() && part(i) { i += 1 }
-            if self.first[b[start] as usize] && let Some(w) = self.all.get(&text[start..i]) && is(w) { return true }
+            if self.first[b[start] as usize] && let Some(&w) = self.all.get(&text[start..i]) && is(start, w) { return true }
         }
         false
     }
-    pub fn stand_in(&self, text: &str) -> bool { self.find(text, |_| true) }
+    pub fn stand_in(&self, text: &str) -> bool { self.find(text, |_, _| true) }
 }
 /// The name of an item if the compiler or the prelude has that too. As long as the item is there it hides the other one, so
 /// declarations with this name mean something else without it, though they look the same; see `shows`.
@@ -748,7 +802,7 @@ impl Item {
 }
 impl StructSig {
     /// Is it written like `struct Name(..)`, with fields that only its module sees?
-    pub fn is_closed(&self) -> bool { self.variants.is_none() && self.form != Form::Named && self.fields.iter().any(|f| !f.public) }
+    pub fn is_closed(&self) -> bool { self.variants.is_none() && self.form != Form::Named && self.fields.iter().any(|f| f.open < OPEN) }
 }
 impl Sig {
     /// Is it something that has names in it as a module does, so that `path::{self}` can mean it? An alias has not.
@@ -779,7 +833,12 @@ impl TraitSig {
 /// Reports duplicate names, anything at top level that is not supported, and
 /// unbalanced braces.
 pub fn scan(src: &str) -> Result<Vec<Item>, Vec<Diag>> { scan::scan(src, false) }
-/// The same for what `macros::expand` made. `Sigs::marked` must say so too.
+pub use scan::kept::Kept;
+/// The same for the text of several files, or one. `kept`: what is known since the last time.
+pub fn scan_files(src: &str, parts: &files::Parts, kept: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> {
+    if parts.list.is_empty() { *kept = Kept::default(); scan::scan_made(src, false, !parts.made.is_empty()) } else { scan::kept::scan(src, parts, kept) }
+}
+/// The same for what `macros::expand` made, as `Parts::made` says it. `Sigs::marked` must say so too.
 pub fn scan_made(src: &str) -> Result<Vec<Item>, Vec<Diag>> { scan::scan_made(src, false, true) }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -824,9 +883,9 @@ fn provided(sym: SymId, sigs: &Sigs, dependencies_only: bool) -> Option<Lowered>
     if let Some(from) = sigs.made_from(sym) {
         return match &*from {
             instance::Made::Copy { of, args } => {
-                if args.is_empty() && is_std(*of) && !instance::is_net(*of)
+                if is_std(*of) && !instance::is_net(*of)
                     && let Some(pre) = pre::get()
-                    && let Some(low) = pre.closed_copy(sigs, sym, *of, dependencies_only) {
+                    && let Some(low) = pre.closed_copy(sigs, sym, *of, args, dependencies_only) {
                     return Some(low)
                 }
                 copy(sym, *of, args, sigs)
@@ -885,7 +944,7 @@ pub fn unmade(sym: SymId, sigs: &Sigs) -> (Option<&str>, Diag) {
     let name = of.map(|s| sigs.name(s));
     if let Some(made) = sigs.made_from(sym) && let instance::Made::Copy { of, args } = &*made
         && let Some(Err(found)) = copied(sym, *of, args, sigs) && let Some(mut d) = found.into_iter().next()
-        && matches!(d.code, "constant-overflow" | "recursive-constant" | "unsupported" | "too-deep")
+        && matches!(d.code, "constant-overflow" | "recursive-constant" | "unsupported" | "too-deep" | "unknown-type")
         && let mut tt = types::Types::new(sigs) && !(d.code == "too-deep" && args.iter().any(|a| { let t = tt.known(a); tt.is_large(t) })) {
         if let Some(name) = name {
             let with: Vec<String> = args.iter().map(|a| { let t = tt.known(a); format!("`{}`", tt.show(&types::Vars::default(), t)) }).collect();
@@ -995,7 +1054,7 @@ fn lowered_once(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Dia
         }
         Some(item::Start::Struct | item::Start::Enum) => {
             let (mut name, mut at) = Default::default();
-            let sig = item::struct_decl(&mut p.lx, &mut p.diags, start == Some(item::Start::Enum), &attrs, p.scope.mods, &mut name, &mut at);
+            let sig = item::struct_decl(&mut p.lx, &mut p.diags, start == Some(item::Start::Enum), &attrs, p.scope.mods, None, &mut name, &mut at);
             (tt.declaring, tt.at) = (Some(sym), name);
             if p.diags.is_empty() && let Some(StructSig { derives, .. }) = sig && let Err(t) = tt.enter(sym, derives) { tt.report(t, name, text.as_bytes(), &mut p.diags) }
             let args = tt.frame.env.clone();
@@ -1064,7 +1123,7 @@ fn begin<'t>(text: &'t str, name: &'t str, sig: &Sig, sigs: &'t Sigs) -> (parse:
     while matches!(p.lx.tok, lex::T::Hash | lex::T::OuterDoc) {
         if p.lx.tok == lex::T::OuterDoc { p.lx.next() } else if !item::attribute(&mut p.lx, &mut p.diags, &mut attrs) { return (p, None, attrs, 0) }
     }
-    let start = item::item_start(&mut p.lx, &mut p.diags, &mut attrs.open, &mut line, owner.is_some());
+    let start = item::item_start(&mut p.lx, &mut p.diags, &mut attrs.open, &mut line, owner.is_some(), None);
     (p, if start == Some(item::Start::ConstFn) { Some(item::Start::Fn) } else { start }, attrs, line)
 }
 /// The code of a `const fn` or constant without type parameters, from its text.
@@ -1084,9 +1143,14 @@ fn copied(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Result<Lo
 fn copied_once(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Result<Lowered, Vec<Diag>>> {
     let sig = sigs.signature(of)?;
     let Sig::Fn(f @ FnSig { body: Some(body), .. }) = sig else { return None };
-    let plan = sigs.plan(of)?;
     let name = if is_std(of) { format!("::{}", sigs.name(of)) } else { sigs.name(of).to_string() };
-    let built = body.text.strip_suffix(';').filter(|_| is_std(of) && !f.is_constant()).map(|head| format!("{head}{}", instance::built(sigs.name(of))));
+    let (built, plan) = if is_std(of) && let Some(text) = instance::forwarded(sigs.name(of), args, &body.text) {
+        // The calls recorded for the default body do not occur in the forwarder.
+        (Some(text), Arc::default())
+    } else {
+        let built = body.text.strip_suffix(';').filter(|_| is_std(of) && !f.is_constant()).map(|head| format!("{head}{}", instance::built(sigs.name(of))));
+        (built, sigs.plan(of)?)
+    };
     let prepared = if is_std(of) && built.is_none() { pre::get().and_then(|pre| pre.header(of)) } else { None };
     let (p, line) = if let Some(header) = prepared {
         header.begin(&body.text, &name, sigs.marked)
