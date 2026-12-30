@@ -598,9 +598,6 @@ impl Sigs {
                 if let Some((_, Sig::Trait(t))) = self.look(path, false) { t.words(words) }
                 false
             }
-            // Even without an impl, a same-named method can change how
-            // own_traits_with resolves calls inside an existing copy.
-            Sig::Trait(t) => !t.methods.is_empty(),
             Sig::Impl(im) => self.affected_by(im, words, syms),
             _ => false,
         }
@@ -621,6 +618,25 @@ impl Sigs {
         !collect_user_types(self, &im.around.this, 0, syms)
     }
 }
+/// A method appearing for the first time or disappearing altogether can
+/// change lookup in a library copy, even without an implementation.
+/// Ordinary items are already matched by their identifier words.
+pub fn library_methods_changed(old: &[Item], new: &[Item]) -> bool {
+    fn names(items: &[Item]) -> std::collections::HashSet<(&str, bool)> {
+        let mut names = std::collections::HashSet::new();
+        for item in items {
+            if let Sig::Trait(t) = &item.sig {
+                for m in &t.methods {
+                    names.insert((&*m.name, true));
+                    if !item.testing { names.insert((&*m.name, false)); }
+                }
+            }
+        }
+        names
+    }
+    names(old).symmetric_difference(&names(new)).any(|(name, _)| instance::library_calls(name))
+}
+
 /// A name, and the type that it is one of, if it is.
 pub type Word<'a> = (&'a str, Option<(SymId, &'a str)>);
 /// A set of names, to look for in text.
@@ -794,10 +810,27 @@ pub fn laid_out(name: &str, sigs: &Sigs) -> Option<(u64, u32, u64)> {
 /// others change with the declarations in `uses`. None for all other functions, and
 /// for those of a struct that is declared wrongly.
 pub fn provide(sym: SymId, sigs: &Sigs) -> Option<Lowered> {
+    provided(sym, sigs, false)
+}
+
+/// Only the driver's one-shot check can discard code. Constant evaluation
+/// can ask for the same function through `provide` and must get real IR.
+pub fn provide_for_driver(sym: SymId, sigs: &Sigs) -> Option<Lowered> {
+    provided(sym, sigs, sigs.check_only)
+}
+
+fn provided(sym: SymId, sigs: &Sigs, dependencies_only: bool) -> Option<Lowered> {
     if sym.0 < LIBRARY { return library::function(sym) }
     if let Some(from) = sigs.made_from(sym) {
         return match &*from {
-            instance::Made::Copy { of, args } => copy(sym, *of, args, sigs),
+            instance::Made::Copy { of, args } => {
+                if args.is_empty() && is_std(*of) && !instance::is_net(*of)
+                    && let Some(pre) = pre::get()
+                    && let Some(low) = pre.closed_copy(sigs, sym, *of, dependencies_only) {
+                    return Some(low)
+                }
+                copy(sym, *of, args, sigs)
+            }
             instance::Made::Helper { of, which } => lower::helper(sym, of, *which, sigs),
             instance::Made::Closure(_) => sigs.code_of(sym),
         };
@@ -945,7 +978,7 @@ fn lowered_once(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Dia
                 let (what, (p, ..)) = (Source { name: &item.name, line: item.line, col: item.col, is_test: item.is_test }, begin(text, &item.name, &item.sig, sigs));
                 let mut tt = types::Types::new(sigs);
                 (tt.in_copy, tt.tests) = (true, sigs.sees_tests(sym));
-                let mut again = function(p, tt, what, sym, line - 1, Mode::Copy(&Arc::new(plan)))?.0;
+                let mut again = function(p, tt, what, sym, line - 1, Mode::Copy(&Arc::new(plan), None))?.0;
                 again.uses.extend(low.uses);
                 again.uses.sort_unstable_by_key(|s| s.0);
                 again.uses.dedup();
@@ -1054,8 +1087,14 @@ fn copied_once(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Resu
     let plan = sigs.plan(of)?;
     let name = if is_std(of) { format!("::{}", sigs.name(of)) } else { sigs.name(of).to_string() };
     let built = body.text.strip_suffix(';').filter(|_| is_std(of) && !f.is_constant()).map(|head| format!("{head}{}", instance::built(sigs.name(of))));
-    let (p, start, _, line) = begin(built.as_deref().unwrap_or(&body.text), &name, sig, sigs);
-    if !matches!(start, Some(item::Start::Fn | item::Start::Const)) { return None }
+    let prepared = if is_std(of) && built.is_none() { pre::get().and_then(|pre| pre.header(of)) } else { None };
+    let (p, line) = if let Some(header) = prepared {
+        header.begin(&body.text, &name, sigs.marked)
+    } else {
+        let (p, start, _, line) = begin(built.as_deref().unwrap_or(&body.text), &name, sig, sigs);
+        if !matches!(start, Some(item::Start::Fn | item::Start::Const)) { return None }
+        (p, line)
+    };
     let mut tt = types::Types::new(sigs);
     // Already the types that it is made for may be met here first, and their fields are seen as in the function.
     (tt.in_copy, tt.home) = (true, p.scope.mods.map_or(0, |m| m.1));
@@ -1065,7 +1104,7 @@ fn copied_once(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Resu
     tt.used(of);
     // The driver knows on which line `of` stands.
     let what = Source { name: &name, line, col: body.col, is_test: false };
-    let made = function(p, tt, what, sym, line - 1, Mode::Copy(&plan));
+    let made = function(p, tt, what, sym, line - 1, Mode::Copy(&plan, prepared));
     #[cfg(debug_assertions)]
     if let Err(e) = &made && std::env::var("PON_WHY").is_ok() { eprintln!("copy of {name}: {e:?} {:?}", sigs.lost()) }
     Some(made.map(|l| l.0))
@@ -1094,7 +1133,7 @@ enum Mode<'m> {
     /// For all types that its bounds allow. That checks it, and gives a plan for its copies.
     Template,
     /// For the types in the frame, with the plan that was made.
-    Copy(&'m Arc<check::Plan>),
+    Copy(&'m Arc<check::Plan>, Option<&'static pre::Header>),
 }
 
 /// A function, of which attributes and `fn` have been read.
@@ -1112,27 +1151,7 @@ fn given_up(tt: &types::Types, found: Option<Vec<Diag>>, text: &[u8]) -> Vec<Dia
     let (start, end) = if at.0 < at.1 && at.1 as usize <= text.len() { at } else { (0, line) };
     vec![diag(what.code(), start, end, what.message().into())]
 }
-fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: SymId, line: u32, mode: Mode) -> Result<(Lowered, check::Plan), Vec<Diag>> {
-    p.allows = tt.sigs.allows(tt.frame.of.unwrap_or(sym));
-    tt.home = p.scope.mods.map_or(0, |m| m.1);
-    let mut h = item::Header { scope: std::mem::take(&mut p.scope), may_end: matches!(mode, Mode::Template), ..Default::default() };
-    // Which it is stands before the name.
-    let known = sigs_fixed(tt.sigs, sym);
-    if known == Some(true) { item::const_header(&mut p.lx, &mut p.diags, &mut h) } else { item::header(&mut p.lx, &mut p.diags, &mut h) }
-    if !p.diags.is_empty() { return Err(finish(p.diags)) }
-    let sig = h.sig();
-    tt.at = h.name;
-    p.scope = written::Scope { declare: 0, ..std::mem::take(&mut h.scope) };
-    if let Mode::Template = mode && let Err(t) = tt.enter(sym, 0) { tt.report(t, h.name, p.lx.src, &mut p.diags) }
-    if let Mode::Plain = mode {
-        let g = &p.scope.gen_;
-        let wrong = g.lasting.iter().find_map(|l| tt.resolve_unsized(&l.0).err()).or_else(|| g.bounds.iter().find_map(|b| tt.resolve_unsized(&b.ty).and_then(|t| tt.trait_ref(t, &b.of)).err()));
-        if let Some(t) = wrong { tt.report(t, h.name, p.lx.src, &mut p.diags) }
-    }
-    let bare = p.lx.tok == lex::T::Semi;
-    if bare && let Some(q) = h.params.iter().find(|q| q.apart || q.mutable) {
-        p.diags.push(diag("syntax", q.name.0, q.name.1, "a function without a body can only name its parameters; write a name, without `mut` or a pattern".into()));
-    }
+fn parse_body(p: &mut parse::Parser, h: &item::Header, bare: bool) -> u32 {
     let mut list = vec![];
     for q in h.params.iter().filter(|q| q.apart) {
         // Go back to where it stands.
@@ -1150,6 +1169,39 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
         p.fatal = true;
     }
     if !bare { p.only_conditions(body, false) }
+    body
+}
+
+fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: SymId, line: u32, mode: Mode) -> Result<(Lowered, check::Plan), Vec<Diag>> {
+    p.allows = tt.sigs.allows(tt.frame.of.unwrap_or(sym));
+    tt.home = p.scope.mods.map_or(0, |m| m.1);
+    let known = sigs_fixed(tt.sigs, sym);
+    let (mut parsed, signature);
+    let (h, sig) = if let Mode::Copy(_, Some(header)) = mode {
+        (&header.h, header.sig)
+    } else {
+        parsed = item::Header { scope: std::mem::take(&mut p.scope), may_end: matches!(mode, Mode::Template), ..Default::default() };
+        if known == Some(true) { item::const_header(&mut p.lx, &mut p.diags, &mut parsed) } else { item::header(&mut p.lx, &mut p.diags, &mut parsed) }
+        if !p.diags.is_empty() { return Err(finish(p.diags)) }
+        signature = parsed.sig();
+        p.scope = written::Scope { declare: 0, ..std::mem::take(&mut parsed.scope) };
+        (&parsed, &signature)
+    };
+    tt.at = h.name;
+    if let Mode::Template = mode && let Err(t) = tt.enter(sym, 0) { tt.report(t, h.name, p.lx.src, &mut p.diags) }
+    if let Mode::Plain = mode {
+        let g = &p.scope.gen_;
+        let wrong = g.lasting.iter().find_map(|l| tt.resolve_unsized(&l.0).err()).or_else(|| g.bounds.iter().find_map(|b| tt.resolve_unsized(&b.ty).and_then(|t| tt.trait_ref(t, &b.of)).err()));
+        if let Some(t) = wrong { tt.report(t, h.name, p.lx.src, &mut p.diags) }
+    }
+    let bare = p.lx.tok == lex::T::Semi;
+    if bare && let Some(q) = h.params.iter().find(|q| q.apart || q.mutable) {
+        p.diags.push(diag("syntax", q.name.0, q.name.1, "a function without a body can only name its parameters; write a name, without `mut` or a pattern".into()));
+    }
+    let body = match mode {
+        Mode::Copy(_, Some(header)) => header.parse_body(&mut p),
+        _ => parse_body(&mut p, h, bare),
+    };
     if p.fatal { return Err(finish(p.diags)) }
     let owner = p.scope.owner.unwrap_or("");
     let mut params = List::with_room(h.params.len());
@@ -1169,7 +1221,7 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
     }
     // A signature made only of primitives has no bounds or lifetimes to check.
     let plain = sig.is_plain();
-    if !plain && p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) && !tt.frame.std {
+    if !plain && p.diags.is_empty() && !matches!(mode, Mode::Copy(..)) && !tt.frame.std {
         // What is hidden has only what is said of it.
         let shown = if hidden > 0 && tt.is_strict() {
             let before = (tt.checked.take(), tt.hides);
@@ -1192,13 +1244,13 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
         }
         if p.diags.is_empty() {
             let block = sig.generics.as_ref().and_then(|g| g.around.as_ref()).filter(|a| a.of.is_none() && a.this != Type::Param(0) && tt.block_demands(a));
-            let own = tt.function_demands(&sig, h.constant);
-            for of in block.map(|a| flow::Header::Block(a)).into_iter().chain(own.then_some(flow::Header::Function(&sig))) {
+            let own = tt.function_demands(sig, h.constant);
+            for of in block.map(|a| flow::Header::Block(a)).into_iter().chain(own.then_some(flow::Header::Function(sig))) {
                 if p.diags.is_empty() && !tt.blocked && let Err((code, m)) = flow::formed(tt, sym, of, h.name) { p.diags.push(diag(code, h.name.0, h.name.1, m)) }
             }
         }
     }
-    if !plain && p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) {
+    if !plain && p.diags.is_empty() && !matches!(mode, Mode::Copy(..)) {
         let mut all = vec![];
         tt.lifetimes(&sig.ret, &mut all);
         for g in sig.generics.iter().filter(|g| !g.opaque.is_empty()) {
@@ -1207,11 +1259,11 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
                 for t in of.args.iter().chain(of.assoc.iter().map(|a| &a.1)) { tt.lifetimes(t, &mut all) }
             }
         }
-        if all.contains(&written::ANON) && let Err(n) = tt.elided(&sig) { p.diags.push(item::no_lifetime(n, h.ret_at)) }
+        if all.contains(&written::ANON) && let Err(n) = tt.elided(sig) { p.diags.push(item::no_lifetime(n, h.ret_at)) }
     }
-    if !plain && p.diags.is_empty() && !tt.frame.std && !matches!(mode, Mode::Copy(_)) && let Some(t) = if h.constant { tt.leaves(&sig.ret, false) } else { tt.result_leaves(&sig) } { tt.report(t, h.ret_at, p.lx.src, &mut p.diags) }
+    if !plain && p.diags.is_empty() && !tt.frame.std && !matches!(mode, Mode::Copy(..)) && let Some(t) = if h.constant { tt.leaves(&sig.ret, false) } else { tt.result_leaves(sig) } { tt.report(t, h.ret_at, p.lx.src, &mut p.diags) }
     // The header of an `impl` for a trait is looked at by itself.
-    if p.diags.is_empty() && !tt.frame.std && !matches!(mode, Mode::Copy(_)) && let Some(a) = sig.generics.as_ref().and_then(|g| g.around.as_ref()) && a.of.is_none()
+    if p.diags.is_empty() && !tt.frame.std && !matches!(mode, Mode::Copy(..)) && let Some(a) = sig.generics.as_ref().and_then(|g| g.around.as_ref()) && a.of.is_none()
         && let Type::Of(of) = &a.this && let Some(t) = of.args.iter().find_map(|t| tt.leaves(t, true)) { tt.report(t, h.name, p.lx.src, &mut p.diags) }
     if p.diags.is_empty() && lower::by_address(tt, &types::Vars::default(), &params, ret).is_none() {
         let m = "the parameters of this function need more than 8 registers; put some of them together in a struct".into();
@@ -1232,13 +1284,13 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
         }
     }
     if bare { return declared(p, tt, sym).map(|l| (l, check::Plan::default())) }
-    if let Mode::Copy(plan) = mode { tt.copying = Some(types::Copying { plan: plan.clone(), within: sym, made: vec![] }) }
+    if let Mode::Copy(plan, _) = mode { tt.copying = Some(types::Copying { plan: plan.clone(), within: sym, made: vec![] }) }
     let mut c = check::Checker::new(&mut p, tt, ret);
     if hidden > 0 { ret = c.hide(of, &h.ret, h.ret_at) }
-    (c.is_template, c.plan) = (matches!(mode, Mode::Template), if let Mode::Copy(plan) = mode { Some(&**plan) } else { None });
-    c.function(&h, &params, body);
+    (c.is_template, c.plan) = (matches!(mode, Mode::Template), if let Mode::Copy(plan, _) = mode { Some(&**plan) } else { None });
+    c.function(h, &params, body);
     let mut checked = c.done();
-    if let Mode::Copy(plan) = mode { checked.lasting.clone_from(&plan.lasting) }
+    if let Mode::Copy(plan, _) = mode { checked.lasting.clone_from(&plan.lasting) }
     tt.vars = checked.vars.clone();
     tt.wants.clear();
     tt.weigh();
@@ -1248,18 +1300,18 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
         for i in 0..checked.decls.len() { tt.touch(checked.decls[i].ty) }
         if types::was_missed() { return Err(vec![]) }
     }
-    if h.constant && !matches!(mode, Mode::Copy(_)) && tt.may_hold_cell(&tt.vars, ret) && p.diags.is_empty() && !tt.blocked {
+    if h.constant && !matches!(mode, Mode::Copy(..)) && tt.may_hold_cell(&tt.vars, ret) && p.diags.is_empty() && !tt.blocked {
         let shows = consts::shows_cell(&p, consts::Typed { tys: &checked.tys, vars: &tt.vars, tt, wraps: None }, body);
         if tt.unmet && types::was_missed() { return Err(vec![]) }
         tt.sigs.keep_cell(sym, shows);
     }
-    if known.is_some() && !matches!(mode, Mode::Copy(_)) && p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, tt, h.constant)) }
-    let plan = if let Mode::Copy(plan) = mode { Some(&**plan) } else { None };
+    if known.is_some() && !matches!(mode, Mode::Copy(..)) && p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, tt, h.constant)) }
+    let plan = if let Mode::Copy(plan, _) = mode { Some(&**plan) } else { None };
     if checked.needs_flow && !tt.blocked && (plan.is_none() || !checked.inner.is_empty()) {
         // An unscanned item can start on line one even with leading attributes.
-        flow::check(&mut p, &mut checked, tt, (sym, &sig, ret), body, item.line.saturating_sub(line), plan)
+        flow::check(&mut p, &mut checked, tt, (sym, sig, ret), body, item.line.saturating_sub(line), plan)
     }
-    if p.risky && !matches!(mode, Mode::Copy(_)) && !is_std(sym) && p.diags.is_empty() && !tt.blocked {
+    if p.risky && !matches!(mode, Mode::Copy(..)) && !is_std(sym) && p.diags.is_empty() && !tt.blocked {
         p.diags.extend(certain::wrong(&p, &checked, &tt, body, params.len()));
     }
     if !p.diags.is_empty() || tt.blocked || tt.unmet && types::was_missed() { return Err(finish(p.diags)) }

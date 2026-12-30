@@ -24,6 +24,7 @@ mod inline;
 mod lend;
 mod lower;
 mod mem;
+mod pairs;
 mod peel;
 mod print;
 mod promote;
@@ -81,11 +82,13 @@ pub mod pass {
     pub const AMONG: u32 = 1048576;
     /// Read memory only behind the branch that asks for what is there.
     pub const LATE: u32 = 2097152;
-    pub const ALL: [(u32, &str); 22] = [
+    /// The same operation on several floating-point numbers at once.
+    pub const PAIRS: u32 = 4194304;
+    pub const ALL: [(u32, &str); 23] = [
         (INLINE, "inline"), (ROTATE, "rotate"), (SIMPLIFY, "simplify"), (RANGES, "ranges"), (CLEAN, "clean"),
         (SELECT, "select"), (HOIST, "hoist"), (DIVISION, "division"), (STRENGTH, "strength"), (TAIL, "tail"),
         (PROMOTE, "promote"), (MEMORY, "memory"), (CARRY, "carry"), (PEEL, "peel"),
-        (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"), (SOON, "soon"), (AMONG, "among"), (LATE, "late"),
+        (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"), (SOON, "soon"), (AMONG, "among"), (LATE, "late"), (PAIRS, "pairs"),
     ];
 }
 
@@ -249,6 +252,7 @@ fn run<'a>(
     if on(pass::THREAD) && thread::tails(&mut func) { layout = None; trace("tails", &func) }
     if on(pass::THREAD) && !o.overflow_checks && thread::states(&mut func) { layout = None; clean::dead(&mut func); trace("states", &func) }
     if on(pass::GROUP) && !o.overflow_checks && group::group(&mut func, x64) { layout = None; trace("group", &func) }
+    if on(pass::PAIRS) && !o.overflow_checks && pairs::pairs(&mut func, &lent, x64) { trace("pairs", &func) }
     if on(pass::SOON) && clean::soon(&mut func) { trace("soon", &func) }
     cfg::finish(&mut func, layout);
     trace("finish", &func);

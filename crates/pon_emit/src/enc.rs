@@ -97,6 +97,28 @@ pub const FRINTP: u32 = 0x1E64_C000;
 pub const FRINTM: u32 = 0x1E65_4000;
 pub const FRINTZ: u32 = 0x1E65_C000;
 pub const FRINTA: u32 = 0x1E66_4000;
+/// The same for two f64 side by side. `vector` makes the forms for f32 of them.
+pub const FADD_2D: u32 = 0x4E60_D400;
+pub const FSUB_2D: u32 = 0x4EE0_D400;
+pub const FMUL_2D: u32 = 0x6E60_DC00;
+pub const FDIV_2D: u32 = 0x6E60_FC00;
+pub const FNEG_2D: u32 = 0x6EE0_F800;
+pub const FSQRT_2D: u32 = 0x6EE1_F800;
+/// The lower halves of n and m side by side
+pub const ZIP1_2D: u32 = 0x4EC0_3800;
+pub const ZIP1_2S: u32 = 0x0E80_3800;
+/// All numbers of n times the first one of m. The other sizes come from `vector` as well.
+pub const FMUL_BY_2D: u32 = 0x4FC0_9000;
+/// d = the first number in n + the second one
+pub const FADDP_2D: u32 = 0x7E70_D800;
+/// d = the second number in n
+pub const DUP_D1: u32 = 0x5E18_0400;
+pub const DUP_S1: u32 = 0x5E0C_0400;
+/// All 16 bytes of n; the register number is wanted twice.
+pub const fn mov_q(d: u32, n: u32) -> u32 { 0x4EA0_1C00 | n << 16 | n << 5 | d }
+pub fn vector(op: u32, ty: pon_ir::Ty) -> u32 {
+    match ty { pon_ir::Ty::F64x2 => op, pon_ir::Ty::F32x4 => op & !(1 << 22), _ => op & !(1 << 22 | 1 << 30) }
+}
 /// Clears bit 22 to turn a double-precision scalar float opcode into single-precision (`s`).
 pub const fn fp_s(op: u32, single: bool) -> u32 { if single { op & !(1 << 22) } else { op } }
 /// Float width conversion: `fcvt dd, sn` and `fcvt sd, dn`.
@@ -324,6 +346,22 @@ mod tests {
             add(op | d | n | m, format!("{name} d1, d2, d3"));
             add(fp_s(op, true) | d | n | m, format!("{name} s1, s2, s3"));
         }
+        for (op, name) in [(FADD_2D, "fadd"), (FSUB_2D, "fsub"), (FMUL_2D, "fmul"), (FDIV_2D, "fdiv")] {
+            for (ty, l) in [(pon_ir::Ty::F64x2, "2d"), (pon_ir::Ty::F32x4, "4s"), (pon_ir::Ty::F32x2, "2s")] { add(vector(op, ty) | d | n | m, format!("{name} v1.{l}, v2.{l}, v3.{l}")); }
+        }
+        for (op, name) in [(FNEG_2D, "fneg"), (FSQRT_2D, "fsqrt")] {
+            for (ty, l) in [(pon_ir::Ty::F64x2, "2d"), (pon_ir::Ty::F32x4, "4s"), (pon_ir::Ty::F32x2, "2s")] { add(vector(op, ty) | d | n, format!("{name} v1.{l}, v2.{l}")); }
+        }
+        for (ty, l, e) in [(pon_ir::Ty::F64x2, "2d", "d"), (pon_ir::Ty::F32x4, "4s", "s"), (pon_ir::Ty::F32x2, "2s", "s")] {
+            for r in [3, 19] { add(vector(FMUL_BY_2D, ty) | d | n | r << 16, format!("fmul v1.{l}, v2.{l}, v{r}.{e}[0]")); }
+        }
+        add(FADDP_2D | d | n, "faddp d1, v2.2d".into());
+        add(fp_s(FADDP_2D, true) | d | n, "faddp s1, v2.2s".into());
+        add(ZIP1_2D | d | n | m, "zip1 v1.2d, v2.2d, v3.2d".into());
+        add(ZIP1_2S | d | n | m, "zip1 v1.2s, v2.2s, v3.2s".into());
+        add(DUP_D1 | d | n, "mov d1, v2.d[1]".into());
+        add(DUP_S1 | d | n, "mov s1, v2.s[1]".into());
+        add(mov_q(1, 2), "mov v1.16b, v2.16b".into());
         add(FMADD | d | n | m | a, "fmadd d1, d2, d3, d4".into());
         add(fp_s(FMADD, true) | d | n | m | a, "fmadd s1, s2, s3, s4".into());
         for (op, name) in [
