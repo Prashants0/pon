@@ -204,7 +204,8 @@ fn standard(a: &mut XAsm) -> usize {
     a.skip_jcc(Cc::BE)
 }
 
-/// write(edi: 1 or 2, rsi, rdx) that goes on until all is written: `rdx`, or -1 with `errno`. A console gets UTF-16.
+/// write(edi: 1, 2 or a handle, rsi, rdx) that goes on until all is written: `rdx`, or -1 with `errno`. A console gets UTF-16.
+/// No handle is 1 or 2. `pon test` gives one to the program for the messages of panics.
 /// As in Rust, everything goes well where there is no such stream, and a console takes nothing but UTF-8, whose
 /// characters may come in parts.
 fn write() -> CompiledFn {
@@ -250,9 +251,13 @@ fn write() -> CompiledFn {
     a.addr(RAX, Target::Argv);
     lea(a.buf(), true, RAX, Mem::index(RAX, RDI, 3, PARTS - 8));
     mov_mr(a.buf(), true, Mem::base(RSP, PENDING), RAX);
+    mov_rr(a.buf(), false, RAX, RDI);
+    alu_ri(a.buf(), Alu::Cmp, false, RDI, 2);
+    let handle = a.skip_jcc(Cc::A);
     mov_imm32(a.buf(), false, RCX, -10);
     alu_rr(a.buf(), Alu::Sub, false, RCX, RDI);
     let absent = standard(&mut a);
+    a.land(handle);
     mov_rr(a.buf(), true, R13, RAX);
     mov_rr(a.buf(), true, RCX, RAX);
     lea(a.buf(), true, RDX, Mem::base(RSP, DONE));
@@ -990,7 +995,11 @@ pub(super) fn start() -> CompiledFn {
     let mut a = XAsm::default();
     push(a.buf(), RBP);
     mov_rr(a.buf(), true, RBP, RSP);
-    alu_ri(a.buf(), Alu::Sub, true, RSP, 32);
+    alu_ri(a.buf(), Alu::Sub, true, RSP, 48);
+    // As in Rust: room to tell that the stack is full, which takes more than Windows keeps when a processor has many registers.
+    mov_mi(a.buf(), false, Mem::base(RSP, 40), 0x5000);
+    lea(a.buf(), true, RCX, Mem::base(RSP, 40));
+    call(&mut a, kernel("SetThreadStackGuarantee"));
     a.addr(RCX, Target::Argv);
     lea(a.buf(), true, RAX, Mem::base(RCX, IN));
     mov_mr(a.buf(), true, Mem::base(RCX, STDIN), RAX);

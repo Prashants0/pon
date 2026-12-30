@@ -1,19 +1,28 @@
 //! The `pon` command. See docs/DESIGN.md.
+// What serves the background process has no use on Windows yet.
+#![cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(windows, path = "background_windows.rs")]
+mod background;
 mod client;
+#[cfg(unix)]
 mod daemon;
 mod engine;
 mod exec;
 #[allow(dead_code)] // Until programs can have several files.
 mod files;
+#[cfg(unix)]
 mod place;
+#[cfg(unix)]
 mod proto;
 mod report;
 #[cfg_attr(target_os = "linux", path = "sys_linux.rs")]
+#[cfg_attr(windows, path = "sys_windows.rs")]
 mod sys;
 
 use client::Options;
 use exec::{Cmd, Request};
 use pon_ir::Platform;
+use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
 const HELP: &str = r#"pon - a small Rust-like language that compiles in milliseconds
@@ -22,7 +31,8 @@ USAGE
   pon check FILE.pon            report errors
   pon run   FILE.pon [-- ARGS]  compile in memory and run `main`
   pon test  FILE.pon            run every #[test] function
-  pon build FILE.pon [-o OUT]   write an executable (default: ./FILE without its extension)
+  pon build FILE.pon [-o OUT]   write an executable (default: ./FILE without its extension,
+                                with .exe for Windows)
   pon stop                      end the background process
   pon help | pon --version
 
@@ -37,7 +47,8 @@ OPTIONS
 
 EXIT CODES
   0 success   1 compile errors or failed tests   2 bad usage or internal error
-  `run` returns the program's own code: 101 after a panic, 128+N if killed by signal N.
+  `run` returns the program's own code: 101 after a panic, 128+N if killed by signal N
+  (on Windows, the number of the exception).
 
 ERRORS go to stderr as text:
   error[CODE]: MESSAGE
@@ -70,6 +81,7 @@ BACKGROUND PROCESS
   Started by the first command and keeps compiled functions in memory, so that only what changed
   is compiled again. Exits after 30 idle minutes. Pon writes nothing in your project except OUT.
   PON_SOCKET_DIR=DIR puts its socket in DIR, which must be yours alone (mode 700).
+  On Windows there is none yet: every command compiles all of the file.
 "#;
 
 static PRE_LIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pre_lib.bin"));
@@ -78,8 +90,20 @@ pub(crate) fn install_pre() {
     if !PRE_LIB.is_empty() { pon_front::pre::install(PRE_LIB); }
 }
 
+/// On Windows, the first thread has less room than elsewhere.
+#[cfg(windows)]
 fn main() {
+    let work = std::thread::Builder::new().stack_size(8 << 20).spawn(pon).expect("a thread");
+    let _ = work.join();
+    std::process::exit(2);
+}
+#[cfg(unix)]
+fn main() { pon() }
+
+fn pon() {
+    #[cfg(unix)]
     let mut raw = std::env::args_os().skip(1);
+    #[cfg(unix)]
     let mode = raw.next();
     #[cfg(target_os = "macos")]
     if mode.as_deref() == Some(std::ffi::OsStr::new("__image")) {
@@ -88,6 +112,7 @@ fn main() {
         sys::alarm(secs);
         pon_link::Image::run_fresh(fd);
     }
+    #[cfg(unix)]
     if mode.as_deref() == Some(std::ffi::OsStr::new("__standby")) && raw.next().is_none() {
         pon_link::standby_main();
     }
@@ -96,27 +121,35 @@ fn main() {
     }
     install_pre();
     let began = Instant::now();
-    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let raw_args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Good for finding our own words, but not for names of files.
+    let args: Vec<String> = raw_args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let flags = args.split(|a| a == "--").next().unwrap();
     // If our caller ignores it, exit codes of programs would be lost.
+    #[cfg(unix)]
     sys::default_signal(sys::SIGCHLD);
     let json = flags.iter().any(|a| a == "--json");
     std::panic::set_hook(Box::new(move |info| {
         let _ = client::fail(json, "internal-error", &format!("internal compiler error: {info}"), None);
+        #[cfg(windows)]
+        pon_link::clean();
         std::process::exit(2);
     }));
     let code = match args.first().map(|s| s.as_str()) {
         None => { eprint!("{HELP}"); 2 }
         Some("help" | "--help" | "-h") => { print_help(); 0 }
         Some("--version" | "-V") => { println!("pon {}", env!("CARGO_PKG_VERSION")); 0 }
+        #[cfg(unix)]
         Some("__daemon") if args.len() == 3 => daemon::main(&args[1], &args[2]),
-        Some("stop") if args.len() == 1 => client::stop(),
+        Some("stop") if args.len() == 1 => background::stop(),
         Some(_) if flags.iter().any(|a| a == "--help" || a == "-h") => { print_help(); 0 }
-        Some(_) => match parse(&args) {
+        Some(_) => match parse(&raw_args) {
             Ok(o) => client::run(o, began),
             Err(e) => client::fail(json, "usage", &format!("{e}; see `pon help`"), None),
         },
     };
+    #[cfg(windows)]
+    pon_link::clean();
     std::process::exit(code);
 }
 
@@ -125,8 +158,14 @@ fn print_help() {
     let _ = std::io::stdout().write_all(HELP.as_bytes());
 }
 
-fn parse(args: &[String]) -> Result<Options, String> {
-    let cmd = match args[0].as_str() {
+/// What we must understand. Another file could have the name that is left if the rest is dropped.
+fn text(a: &OsString) -> Result<&str, String> {
+    a.to_str().ok_or_else(|| format!("`{}` is not valid Unicode", a.to_string_lossy()))
+}
+
+fn parse(args: &[OsString]) -> Result<Options, String> {
+    let name = text(&args[0])?;
+    let cmd = match name {
         "check" => Cmd::Check,
         "build" => Cmd::Build,
         "run" => Cmd::Run,
@@ -140,7 +179,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     let mut rest = args[1..].iter();
     let mut process = vec![];
     while let Some(a) = rest.next() {
-        match a.as_str() {
+        match text(a)? {
             "--" if cmd == Cmd::Run && file.is_some() => break,
             "--json" => json = true,
             "--time" => time = true,
@@ -151,12 +190,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "-o" => out = Some(rest.next().filter(|p| !p.is_empty()).ok_or("-o needs a file name")?.into()),
             "--target" if cmd != Cmd::Build => return Err("--target works only with `pon build`".into()),
             "--target" => {
-                let v = rest.next().filter(|p| !p.is_empty()).ok_or("--target needs a target triple")?;
+                let v = text(rest.next().filter(|p| !p.is_empty()).ok_or("--target needs a target triple")?)?;
                 target = Platform::parse(v)?;
             }
             "--timeout" if cmd != Cmd::Test => return Err("--timeout works only with `pon test`".into()),
             "--timeout" => {
-                let v = rest.next().ok_or("--timeout needs a number of seconds")?;
+                let v = text(rest.next().ok_or("--timeout needs a number of seconds")?)?;
                 limit = v.parse().ok().filter(|s| *s >= 0.001 && *s <= 86400.0).map(Duration::from_secs_f64)
                     .ok_or(format!("--timeout needs a number of seconds from 0.001 to 86400, not `{v}`"))?;
             }
@@ -165,13 +204,26 @@ fn parse(args: &[String]) -> Result<Options, String> {
             a => return Err(format!("one file at a time: unexpected `{a}`")),
         }
     }
-    let file = file.ok_or(format!("name a file: pon {} FILE.pon", args[0]))?;
+    let file = file.ok_or(format!("name a file: pon {name} FILE.pon"))?;
+    #[cfg(windows)]
     if cmd == Cmd::Run {
+        use std::os::windows::ffi::OsStrExt;
+        // The command line of the program, whose first word is the file.
+        let mut line: Vec<u16> = vec![];
+        quote(&mut line, file.encode_utf16(), true);
+        for a in rest {
+            line.push(b' ' as u16);
+            quote(&mut line, a.encode_wide(), a.is_empty() || a.encode_wide().any(|c| c == b' ' as u16 || c == b'\t' as u16));
+        }
+        process.extend(line.iter().flat_map(|c| c.to_le_bytes()));
+    }
+    #[cfg(unix)]
+    if matches!(cmd, Cmd::Run | Cmd::Test) {
         use std::os::unix::ffi::OsStrExt;
         // NUL-terminated arguments, then NAME=value entries. Keep arbitrary Unix bytes.
         process.extend(file.as_bytes());
         process.push(0);
-        for a in std::env::args_os().skip(1 + args.len() - rest.len()) {
+        for a in rest {
             process.extend(a.as_bytes());
             process.push(0);
         }
@@ -192,10 +244,37 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(Options { req: Request { process, cmd, json, time, release, target, limit, file }, out, no_daemon })
 }
 
+/// One argument in a command line, so that a program gets it as it is.
+#[cfg(any(windows, test))]
+fn quote(line: &mut Vec<u16>, arg: impl Iterator<Item = u16>, quotes: bool) {
+    let (quote, slash) = (b'"' as u16, b'\\' as u16);
+    if quotes { line.push(quote); }
+    // Backslashes stand for themselves, unless a quote follows.
+    let mut slashes = 0;
+    for c in arg {
+        if c == quote { line.extend(std::iter::repeat_n(slash, slashes + 1)); }
+        slashes = if c == slash { slashes + 1 } else { 0 };
+        line.push(c);
+    }
+    if quotes {
+        line.extend(std::iter::repeat_n(slash, slashes));
+        line.push(quote);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn p(s: &str) -> Result<Options, String> { parse(&s.split(' ').map(String::from).collect::<Vec<_>>()) }
+    fn p(s: &str) -> Result<Options, String> { parse(&s.split(' ').map(OsString::from).collect::<Vec<_>>()) }
+
+    #[test]
+    fn quotes() {
+        for (arg, quotes, want) in [("a", false, "a"), ("", true, "\"\""), ("a b", true, "\"a b\""), (r"a\", false, r"a\"), (r"a b\", true, r#""a b\\""#), (r#"a\"b"#, false, r#"a\\\"b"#), (r"a\b", true, r#""a\b""#)] {
+            let mut line = vec![];
+            quote(&mut line, arg.encode_utf16(), quotes);
+            assert_eq!(String::from_utf16(&line).unwrap(), want);
+        }
+    }
 
     #[test]
     fn arguments() {

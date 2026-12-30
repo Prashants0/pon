@@ -1,5 +1,6 @@
 //! Runs the real `pon` command against a background process of its own, in a
 //! private socket directory that is stopped and checked at the end.
+#![cfg(unix)]
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -39,8 +40,14 @@ impl Env {
         all.into_iter().filter(|p| !kids.contains(p)).collect()
     }
     fn daemon(&self) -> i32 {
-        let d = self.daemons();
-        assert_eq!(d.len(), 1, "expected one background process");
+        // On a busy Mac, `pgrep` once found none of many: look again, and say what is known if there is really none.
+        let mut d = self.daemons();
+        for _ in 0..20 {
+            if !d.is_empty() { break }
+            std::thread::sleep(Duration::from_millis(50));
+            d = self.daemons();
+        }
+        assert_eq!(d.len(), 1, "expected one background process; in its folder: {:?}; pon stop: {:?}", names(&self.sockets), self.pon("stop"));
         d[0]
     }
     /// The process id of the one program the background process is running.
@@ -1197,6 +1204,19 @@ fn bad_usage_and_help() {
     assert!(j.code == Some(2) && j.err.is_empty() && j.out.starts_with("{\"type\":\"error\",\"code\":\"usage\""));
     let h = e.pon("help");
     assert!(h.code == Some(0) && h.err.is_empty() && h.out.lines().all(|l| l.chars().count() <= 110));
+    // No other file is taken for one whose name is not Unicode.
+    e.write("x\u{fffd}.pon", HELLO);
+    let odd: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(b"x\xff.pon");
+    let with = |before: &str, after: &[&str]| finish(e.cmd(before).arg(odd).args(after).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    for (before, after) in [("run", &[][..]), ("check", &[]), ("test", &[]), ("build -o --", &[]), ("build -o a -o --", &[]), ("build", &["--"]), ("run", &["--", "a"])] {
+        let r = with(before, after);
+        assert!(r.code == Some(2) && r.out.is_empty() && r.err.contains("not valid Unicode"), "{before} {after:?} {r:?}");
+    }
+    assert!(!e.path("--").exists() && !e.path("a").exists());
+    // The output may have any name, if the disk allows it; on a Mac it does not.
+    let r = with("build x\u{fffd}.pon -o", &[]);
+    assert_eq!((r.code, e.path("").join(odd).exists()), if cfg!(target_os = "linux") { (Some(0), true) } else { (Some(2), false) }, "{r:?}");
+    assert_eq!(fs::read_to_string(e.path("x\u{fffd}.pon")).unwrap(), HELLO);
     e.write("latin1.pon", "");
     fs::write(e.path("latin1.pon"), b"// caf\xe9\nfn main() {}\n").unwrap();
     let r = e.pon("check latin1.pon --json");
@@ -1329,6 +1349,27 @@ fn main() {
             assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{i} [\"a b\", \"\", \"--help\"]\n"));
         }
     }
+}
+
+/// The background process has hardly any environment itself.
+#[test]
+fn tests_find_the_environment_of_the_invocation() {
+    let e = Env::new();
+    e.write("t.pon", r#"
+#[test]
+fn t() {
+    let args: Vec<String> = std::env::args().collect();
+    let (dir, home) = (std::env::current_dir().unwrap(), std::env::var("HOME"));
+    assert!(false, "{:?} {args:?} {dir:?} {home:?} {}", std::env::var("CHECK_ME").ok(), std::env::vars().count());
+}
+"#);
+    let test = |value: &str, args: &str| finish(e.cmd(args).env("CHECK_ME", value).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    for value in ["one", "two \n é"] {
+        let r = test(value, "test t.pon");
+        assert_eq!(r, test(value, "test t.pon --no-daemon"));
+        assert!(r.out.contains(&format!("Some({value:?}) [\"t.pon\"]")), "{r:?}");
+    }
+    e.daemon();
 }
 
 #[test]
