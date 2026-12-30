@@ -164,7 +164,7 @@ impl Loop<'_> {
                         // Which operand of a sum or product comes first is only seen in the bits of a NaN.
                         let first = a == v || matches!(op, BinOp::Add | BinOp::Mul);
                         does = true;
-                        shape.extend([1, block, op as u32, first as u32]);
+                        shape.extend([1, of, block, op as u32, first as u32]);
                         steps.push((by, Step::Do { block, of, with: if a == v { b } else { a }, first, op, loc }));
                     }
                     User::Edge(e, i) => {
