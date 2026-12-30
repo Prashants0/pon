@@ -61,7 +61,7 @@ ok | trait T: Default { fn f(x: Option<Self>); } fn main() { }
 unsized-value | trait T: std::fmt::Debug { fn f(x: Option<Self>); } fn main() { }
 unsized-value | trait T: Iterator { fn f(x: Option<Self>); } fn main() { }
 ok | trait T: From<i32> { fn f(x: Option<Self>); } fn main() { }
-rust unsupported | trait T { fn f(x: Box<Self>, y: std::rc::Rc<Self>, z: &mut Self, w: *const i32) ; } fn main() { }
+ok | trait T { fn f(x: Box<Self>, y: std::rc::Rc<Self>, z: &mut Self, w: *const i32) ; } fn main() { }
 ok | trait T { fn f(x: Box<Self>, y: std::rc::Rc<Self>, z: &mut Self) ; } fn main() { }
 unsized-value | trait T { fn f(x: impl Fn(Self)); } fn main() { }
 ok | trait T { fn f(x: fn(Self) -> Self); } fn main() { }

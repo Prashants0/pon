@@ -1109,3 +1109,9 @@ pub const ENV_EXE_EXTENSION: &str = "exe";
 pub const ENV_DLL_PREFIX: &str = "";
 pub const ENV_DLL_SUFFIX: &str = ".dll";
 pub const ENV_DLL_EXTENSION: &str = "dll";
+
+// Nonzero stream numbers also keep the lock guards live.
+fn sys_lock_stdin() -> usize { c_flock(1); 1 }
+fn sys_lock_stdout() -> usize { c_flock(2); 2 }
+fn sys_lock_stderr() -> usize { c_flock(3); 3 }
+fn sys_unlock(token: usize) { c_funlock(token); }

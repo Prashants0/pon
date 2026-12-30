@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn main(){ let m=Mutex::new(1); match m.lock() { Ok(g)=>println!("{g}"), Err(e)=>println!("{e}") } ; match m.try_lock() { Ok(g)=>println!("{g}"), Err(TryLockError::WouldBlock)=>println!("w"), Err(TryLockError::Poisoned(e))=>println!("{e}") } }

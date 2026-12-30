@@ -220,7 +220,7 @@ impl Image {
         });
         if start >= got || got > tables || tables > writable || writable > total || writable % PAGE != 0 || total > bytes.len()
             || got % PAGE != 0 || total % PAGE != 0 || tables % 8 != 0 || bytes.len() % 4 != 0
-            || (heap != 0 && heap != HEAP_SIZE) { return Err(bad.into()); }
+            || ![0, PAGE, HEAP_SIZE, HEAP_SIZE + PAGE].contains(&heap) { return Err(bad.into()); }
         let imports = imports()?;
         let links = bytes[total..].chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
         let mut resolver = false;
@@ -285,12 +285,12 @@ impl Image {
     pub fn spawn_at(&self, io: Stdio, cwd_fd: RawFd) -> Result<i32, String> { self.spawn_with_dir(io, None, &dir_of(cwd_fd)?, false) }
 
     /// Like both, in the current directory without `cwd_fd`. The child also has `report`, as `REPORT_FD`.
-    pub fn spawn_reporting(&self, io: Stdio, report: RawFd, cwd_fd: Option<RawFd>, limit: u64) -> Result<i32, String> {
+    pub fn spawn_reporting(&self, io: Stdio, report: RawFd, cwd_fd: Option<RawFd>, backstop: u32) -> Result<i32, String> {
         let dir = cwd_fd.map_or_else(|| dir_at(".".as_ref()), dir_of)?;
-        self.spawn_with_dir(io, Some((report, limit)), &dir, false)
+        self.spawn_with_dir(io, Some((report, backstop)), &dir, false)
     }
 
-    fn spawn_with_dir(&self, io: Stdio, report: Option<(RawFd, u64)>, dir: &Fd, keep_inherited: bool) -> Result<i32, String> {
+    fn spawn_with_dir(&self, io: Stdio, report: Option<(RawFd, u32)>, dir: &Fd, keep_inherited: bool) -> Result<i32, String> {
         // Everything that can fail is done before the fork, where it can be reported.
         let copy = |fd: RawFd, name: &str| {
             // SAFETY: each successful duplication has its own owner, even for shared stdio.
@@ -303,7 +303,7 @@ impl Image {
         // Darwin's resolver can initialize Objective-C classes. A program that
         // uses it needs a fresh process even after the compiler's workers end.
         if let Some(data) = &self.fresh {
-            return self.spawn_fresh(data, &fds, dir, keep_inherited, report.map_or(0, |(_, micros)| micros));
+            return self.spawn_fresh(data, &fds, dir, keep_inherited, report.map_or(0, |(_, secs)| secs));
         }
 
         // SAFETY: with no other thread running, the child is a full copy of
@@ -325,7 +325,7 @@ impl Image {
         }
     }
 
-    fn spawn_fresh(&self, data: &[u8], fds: &[Fd], dir: &Fd, keep: bool, micros: u64) -> Result<i32, String> {
+    fn spawn_fresh(&self, data: &[u8], fds: &[Fd], dir: &Fd, keep: bool, backstop: u32) -> Result<i32, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let exe = CString::new(exe.as_os_str().as_bytes()).map_err(|_| "invalid executable name")?;
         let (mut tx, rx) = UnixStream::pair().map_err(|e| e.to_string())?;
@@ -335,8 +335,8 @@ impl Image {
             .ok_or_else(|| os_error("cannot duplicate runner socket"))?;
         let arg = CString::new(channel.0.to_string()).unwrap();
         // posix_spawn does not run the pthread_atfork callback that arms the test timeout.
-        let micros = CString::new(micros.to_string()).unwrap();
-        let argv = [exe.as_ptr().cast_mut(), c"__image".as_ptr().cast_mut(), arg.as_ptr().cast_mut(), micros.as_ptr().cast_mut(), null_mut()];
+        let secs = CString::new(backstop.to_string()).unwrap();
+        let argv = [exe.as_ptr().cast_mut(), c"__image".as_ptr().cast_mut(), arg.as_ptr().cast_mut(), secs.as_ptr().cast_mut(), null_mut()];
         let (mut fa, mut attr, mut pid) = (null_mut(), null_mut(), 0);
         // SAFETY: spawn borrows the descriptors, environment and terminated
         // strings until it returns. Destroy only initialized spawn objects.
@@ -652,9 +652,6 @@ fn limit(pair: &[u8]) -> RLimit {
              max: u64::from_le_bytes(pair[8..].try_into().unwrap()) }
 }
 
-/// Those that `append_limits` put there and which of them the daemon will set.
-pub fn limits_of(process: &[u8]) -> &[u8] { &process[process.len().saturating_sub(LIMIT_BYTES + 2)..] }
-
 /// Called only by the daemon, after it has raised its descriptor limit.
 /// Mark differences for the runner. Avoid trying to raise a hard limit or
 /// resize the stack of an already running process.
@@ -731,7 +728,7 @@ pub fn standby_main() -> ! {
         close(4);
         if src as isize == -1 { _exit(126); }
         // The heap's state comes after the program, on pages that nothing was written to.
-        let code = mmap(null_mut(), STANDBY_CAP + HEAP_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0);
+        let code = mmap(null_mut(), STANDBY_CAP + HEAP_SIZE + PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0);
         if code as isize == -1 { _exit(126); }
         // Pre-fault the first 512 KB off the hot path so copying code takes ~15 us.
         let mut off = 0usize;

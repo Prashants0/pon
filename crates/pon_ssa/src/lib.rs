@@ -178,6 +178,8 @@ pub struct Block {
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Func {
+    /// Set also when a raw dereference was inlined into this function.
+    pub raw_access: bool,
     pub sym: SymId,
     pub ret: Ty,
     /// May contain dead entries that no block lists.
@@ -195,6 +197,14 @@ pub struct Func {
     pub tables: Vec<Arc<Table>>,
 }
 impl Func {
+    /// Can this leave the function by a panic? A division by a number that is known cannot, but by 0, or by -1.
+    pub fn panics(&self, v: Value) -> bool {
+        let Node { op, ty } = *self.node(v);
+        if let Op::Bin { op: BinOp::Div | BinOp::Rem, b, .. } = op && let Op::Const(c) = self.node(b).op {
+            return !ty.is_float() && (c == 0 || ty.is_signed() && interp::mask(ty, c) == interp::mask(ty, u64::MAX));
+        }
+        op.can_panic(ty)
+    }
     pub fn node(&self, v: Value) -> &Node { &self.nodes[v.0 as usize] }
     pub fn ty(&self, v: Value) -> Ty { self.nodes[v.0 as usize].ty }
     pub fn args(&self, a: Args) -> &[Value] { &self.pool[a.start as usize..(a.start + a.len) as usize] }
@@ -236,6 +246,16 @@ impl Op {
             | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
             | Op::Format { .. } | Op::FormatFixed { .. } | Op::PanicBytes { .. } => true,
             _ => false,
+        }
+    }
+    /// Can leave the function by a panic, as far as the operation alone says it: see `Func::panics`.
+    /// Without overflow checks nothing else has `trap`.
+    pub fn can_panic(&self, ty: Ty) -> bool {
+        match self {
+            Op::Bin { op: BinOp::Div | BinOp::Rem, .. } => !ty.is_float(),
+            Op::Bin { trap, .. } | Op::Neg { trap, .. } => *trap,
+            _ => matches!(self, Op::Call { .. } | Op::CallAt { .. } | Op::Bounds { .. } | Op::PanicBytes { .. }
+                | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }),
         }
     }
     /// Can write memory that a Load may read.

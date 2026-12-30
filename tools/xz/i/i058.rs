@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+struct A(Mutex<Vec<A>>); fn main(){ let a=Arc::new(A(Mutex::new(vec![]))); let b=a.clone(); thread::spawn(move||b.0.lock().unwrap().push(A(Mutex::new(vec![])))).join().unwrap(); println!("{}",a.0.lock().unwrap().len()); }

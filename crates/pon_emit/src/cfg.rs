@@ -312,9 +312,24 @@ impl Cfg {
         false
     }
 
+    /// What is only reached after a panic, with the loops in it.
+    fn after_panics(&mut self, f: &Func) {
+        let pad = |x: &Blk, p: u32| x.end == End::Branch && matches!(f.blocks[p as usize].term, Term::Branch { cond, .. } if matches!(f.node(cond).op, Op::CallC { f: pon_ir::CFn::Landing, .. }));
+        for i in 1..self.rpo.len() {
+            let b = self.rpo[i];
+            let cold = self.preds(b).iter().filter(|&&p| self.blocks[p as usize].rpo < i as u32).all(|&p| {
+                let x = &self.blocks[p as usize];
+                x.cold || x.succ[1] != b && pad(x, p)
+            });
+            self.blocks[b as usize].cold = cold;
+        }
+    }
+
     fn frequencies(&mut self, f: &Func) {
+        if pon_ir::cleanup() { self.after_panics(f) }
         for i in (0..self.rpo.len()).rev() {
             let b = self.rpo[i];
+            if self.blocks[b as usize].cold { continue; }
             self.blocks[b as usize].cold = match self.blocks[b as usize].end {
                 End::Panic | End::Brk => b != 0,
                 End::Ret => false,

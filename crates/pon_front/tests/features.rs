@@ -152,6 +152,8 @@ const FILES: &[(&str, &str)] = &[
     ("changed_programs", include_str!("features/changed_programs.txt")),
     ("sizes_in_headers", include_str!("features/sizes_in_headers.txt")),
     ("kept_for_ever", include_str!("features/kept_for_ever.txt")),
+    ("threads", include_str!("features/threads.txt")),
+    ("locks", include_str!("features/locks.txt")),
     ("functions_in_arms", include_str!("features/functions_in_arms.txt")),
 ];
 
@@ -208,7 +210,11 @@ fn disagreements(name: &str, text: &str) -> u32 {
         let fine = *want == "ok" || want.starts_with("rust ");
         // Some errors only come when rustc makes the functions.
         if fine != (theirs.is_none() && (fine || rustc_builds(src, &dir))) { eprintln!("we say {want}, rustc says {theirs:?}: {src:?}"); wrong += 1 }
-        if let (Ok(p), None) = (ours, theirs) { runs.push((src.clone(), run(&p, "main", 50_000_000))) }
+        if let (Ok(p), None) = (ours, theirs) {
+            let end = run(&p, "main", 50_000_000);
+            // Programs with threads run in programs.py.
+            if end.1 != End::GaveUp || !src.contains("thread") { runs.push((src.clone(), end)) }
+        }
     }
     let theirs = rustc_run_all(&runs.iter().map(|r| r.0.clone()).collect::<Vec<_>>(), &dir);
     for ((src, ours), theirs) in runs.iter().zip(&theirs) {

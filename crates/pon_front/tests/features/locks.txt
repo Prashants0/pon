@@ -1,0 +1,53 @@
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = m.lock(); }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = m.try_lock(); }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = m.lock().unwrap(); }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = l.read(); }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = l.write().unwrap(); }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = l.read().unwrap(); }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; _ = m.lock(); }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; _ = m.lock().unwrap(); }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let g = m.lock(); let _ = g; }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let g = m.lock().unwrap(); _ = g; }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _: LockResult<MutexGuard<i32>> = m.lock(); }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let (_, a) = (m.lock(), 1); println!("{a}"); }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let (mut a, _) = (1, m.lock().unwrap()); a += 1; println!("{a}"); }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let [_] = [m.lock()]; }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = if c { m.lock() } else { m.lock() }; }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let v = (m.lock().unwrap(), 2); let (_, b) = v; println!("{b}"); }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let v = (m.lock().unwrap(), 2); let _ = v.0; }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let S(_) = S(m.lock().unwrap()); }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let Some(_) = Some(m.lock().unwrap()) else { return }; }
+unused-lock | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let r: &MutexGuard<i32> = &m.lock().unwrap(); let _ = *r; }
+ok | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = Some(m.lock().unwrap()); }
+ok | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = S(m.lock().unwrap()); }
+ok | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = (m.lock().unwrap(), 1); }
+ok | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = [m.lock().unwrap()]; }
+ok | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = Box::new(m.lock().unwrap()); }
+ok | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = &m.lock().unwrap(); }
+ok | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = vec![m.lock().unwrap()]; }
+ok | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; match m.lock().unwrap() { _ => println!("x") } }
+ok | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; if let Ok(_) = m.lock() { println!("x") } }
+ok | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = *m.lock().unwrap(); }
+ok | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _g = m.lock().unwrap(); }
+ok | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; drop(m.lock().unwrap()); }
+ok | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = m.lock().map(|g| *g); }
+ok | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = std::cell::RefCell::new(1).borrow(); }
+ok | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; #[allow(let_underscore_lock)] let _ = m.lock().unwrap(); }
+ok | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = m.lock().is_ok(); }
+ok | use std::sync::*; struct S<T>(T); fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; for _ in [m.lock().unwrap()] { println!("x") } }
+ok | use std::sync::Mutex; #[allow(let_underscore_lock)] fn main() { let m = Mutex::new(1); let _ = m.lock().unwrap(); println!("a"); }
+ok | use std::sync::Mutex; fn f<T>(t: T) { let _ = t; } fn main() { let m = Mutex::new(1); f(m.lock().unwrap()); println!("a"); }
+ok | use std::sync::Mutex; struct M; struct MutexGuard; impl M { fn lock(&self) -> MutexGuard { MutexGuard } } fn main() { let _ = M.lock(); println!("a"); let _ = Mutex::new(1); }
+unused-lock | use std::sync::*; struct S<T>(T); fn id<T>(t: T) -> T { t } fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = m.lock().unwrap_or_else(|e| e.into_inner()); }
+unused-lock | use std::sync::*; struct S<T>(T); fn id<T>(t: T) -> T { t } fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = id(m.lock()); }
+unused-lock | use std::sync::*; struct S<T>(T); fn id<T>(t: T) -> T { t } fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = id(m.lock().unwrap()); }
+unused-lock | use std::sync::*; struct S<T>(T); fn id<T>(t: T) -> T { t } fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = (|| m.lock())(); }
+unused-lock | use std::sync::*; struct S<T>(T); fn id<T>(t: T) -> T { t } fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = id(l.read().unwrap()); }
+unused-lock | use std::sync::*; struct S<T>(T); fn id<T>(t: T) -> T { t } fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = id(id(m.lock().unwrap())); }
+unused-lock | use std::sync::*; struct S<T>(T); fn id<T>(t: T) -> T { t } fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = match c { true => id(m.lock()), false => m.lock() }; }
+unused-lock | use std::sync::*; struct S<T>(T); fn id<T>(t: T) -> T { t } fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let (_, _b) = (id(m.lock().unwrap()), 1); }
+unused-lock | use std::sync::*; struct S<T>(T); fn id<T>(t: T) -> T { t } fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let S(_) = S(id(m.lock().unwrap())); }
+unused-lock | use std::sync::*; struct S<T>(T); fn id<T>(t: T) -> T { t } fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = Some(m.lock().unwrap()).unwrap(); }
+ok | use std::sync::*; struct S<T>(T); fn id<T>(t: T) -> T { t } fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; let _ = "1".parse().unwrap_or(1); let _ = std::mem::take(&mut *m.lock().unwrap()); println!("{c} {}", m.lock().unwrap()); }
+ok | use std::sync::*; struct S<T>(T); fn id<T>(t: T) -> T { t } fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; drop(id(m.lock())); let _g = id(l.read()); println!("{c}"); }
+ok | use std::sync::*; struct S<T>(T); fn id<T>(t: T) -> T { t } fn main() { let m = Mutex::new(1); let l = RwLock::new(1); let c = true; fn g<T>(t: T) { let _ = id(t); } g(m.lock()); let f = |t| { let _ = t; }; f(m.lock()); println!("{c}"); }

@@ -1,0 +1,1 @@
+use std::sync::*; use std::cell::*; fn id<T>(t:T)->T{t} fn mk<T>(v:Vec<T>)->Option<T>{ v.into_iter().next() } struct K<'a>{ g:MutexGuard<'a,i32>, n:i32 } fn p(_:MutexGuard<i32>){} macro_rules! ig{ ($e:expr)=>{ let _ = $e; } } fn main(){ let m=Mutex::new(1); let l=RwLock::new(2); let _ = l.try_write(); }
