@@ -1,7 +1,7 @@
 //! `match` as a jump through a table. The front end makes a tree of comparisons of one number, which
 //! everything before this can follow. The code generators replace a tree that does nothing else by
 //! one jump: here is how to find it in `IrFn`. `pon_emit` finds it in its own code.
-use pon_ir::table::{MAX_TESTS, Plan, Test, plan};
+use pon_ir::table::{Plan, Test, Tree, plan};
 use pon_ir::*;
 
 const NONE: u32 = u32::MAX;
@@ -73,17 +73,18 @@ impl Tables {
         self.list.clear();
         self.gone.clear();
         if f.blocks.len() < few { return }
-        let (mut preds, mut place) = (vec![], vec![]);
+        let (mut preds, mut place, mut as_bad, mut tree) = (vec![], vec![], vec![], Tree::default());
         for (b, block) in f.blocks.iter().enumerate() {
             // Most branches are no part of a tree.
             let Term::Branch { then, els, .. } = block.term else { continue };
-            if self.is_gone(b) { continue }
+            if self.is_gone(b) || as_bad.get(b) == Some(&true) { continue }
             let Some((l, get, ty, first)) = test(f, block) else { continue };
             let more = |s: BlockId| test(f, &f.blocks[s.0 as usize]).filter(|t| (t.0, t.1, t.2) == (l, f.blocks[s.0 as usize].start, ty));
             if more(then).or_else(|| more(els)).is_none() { continue }
             if preds.is_empty() {
                 preds.resize(f.blocks.len(), 0u32);
                 place.resize(f.blocks.len(), NONE);
+                as_bad.resize(f.blocks.len(), false);
                 preds[0] = 1;
                 for x in &f.blocks {
                     match x.term {
@@ -94,14 +95,17 @@ impl Tables {
                 }
             }
             let mut tests = vec![(b as u32, first)];
+            tree.root();
             let mut i = 0;
-            while i < tests.len() && tests.len() < MAX_TESTS {
+            while i < tests.len() {
+                if !tree.goes_on(i) { i += 1; continue }
                 let Term::Branch { then, els, .. } = f.blocks[tests[i].0 as usize].term else { unreachable!() };
                 for s in [then, els] {
                     if preds[s.0 as usize] != 1 || s.0 as usize == b || place[s.0 as usize] != NONE { continue }
                     let Some((.., t)) = more(s) else { continue };
                     place[s.0 as usize] = tests.len() as u32;
                     tests.push((s.0, t));
+                    tree.add(i);
                 }
                 i += 1;
             }
@@ -119,7 +123,7 @@ impl Tables {
             let plan = if tests.len() + 1 < few { None } else { plan(few, ty.bits(), &mut borders, go, |a, b| a == b) };
             for t in &tests[1..] { place[t.0 as usize] = NONE }
             // Then a part of the tree may be one.
-            let Some(plan) = plan else { continue };
+            let Some(plan) = plan else { for i in tree.as_bad() { as_bad[tests[i].0 as usize] = true } continue };
             self.gone.resize(f.blocks.len(), false);
             for t in &tests[1..] { self.gone[t.0 as usize] = true }
             self.list.push(Table { block: b as u32, get, ty, plan });

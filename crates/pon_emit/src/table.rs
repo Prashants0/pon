@@ -6,7 +6,7 @@ use crate::enc::*;
 use crate::isel::{Isel, K, Mi, Span};
 use crate::ra::{Ra, SLOT};
 use crate::x64::XOp;
-use pon_ir::table::{MAX_TESTS, Plan, Test, plan};
+use pon_ir::table::{Plan, Test, Tree, plan};
 use pon_ir::{BinOp, CmpOp};
 
 /// Fewer parts than this are found as fast by comparing, as in debug, where the comparisons are slower.
@@ -95,6 +95,9 @@ pub struct Tables {
     tests: Vec<(u32, Test)>,
     /// Per block: its place in `tests`.
     test_of: Vec<u32>,
+    tree: Tree,
+    /// Per block: a table that starts there was looked for with one before it.
+    as_bad: Vec<bool>,
     borders: Vec<u64>,
     reads: Vec<u32>,
     /// See `FEW_ARM64`.
@@ -115,8 +118,10 @@ impl Tables {
         if none || cfg.rpo.len() < self.few { return; }
         self.test_of.clear();
         self.test_of.resize(n, NONE);
+        self.as_bad.clear();
+        self.as_bad.resize(n, false);
         for &b in &cfg.rpo {
-            if cfg.blocks[b as usize].end != End::Branch || self.gone[b as usize] { continue; }
+            if cfg.blocks[b as usize].end != End::Branch || self.gone[b as usize] || self.as_bad[b as usize] { continue; }
             self.tree(cfg, is, ra, keep, &moves, b);
         }
     }
@@ -130,14 +135,17 @@ impl Tables {
             else if self.is_private(is, from) && self.is_still(ra, from + 1, cut + 1) { cut = from; }
         }
         self.tests.push((root, first));
+        self.tree.root();
         let mut i = 0;
-        while i < self.tests.len() && self.tests.len() < MAX_TESTS {
+        while i < self.tests.len() {
+            if !self.tree.goes_on(i) { i += 1; continue; }
             let b = self.tests[i].0;
             for k in 0..2 {
                 if !self.belongs(cfg, is, ra, keep, moves, (b, k), first.bits, v) { continue; }
                 let s = cfg.blocks[b as usize].succ[k];
                 self.test_of[s as usize] = self.tests.len() as u32;
                 self.tests.push((s, test(is, is.spans[s as usize]).unwrap().0));
+                self.tree.add(i);
             }
             i += 1;
         }
@@ -164,7 +172,10 @@ impl Tables {
         self.borders = borders;
         self.forget();
         // If it is None, a part of the tree may still be one.
-        let Some(plan) = plan else { return };
+        let Some(plan) = plan else {
+            for i in self.tree.as_bad() { self.as_bad[self.tests[i].0 as usize] = true; }
+            return;
+        };
         for &(b, _) in &self.tests[1..] { self.gone[b as usize] = true; }
         self.at[root as usize] = self.list.len() as u32;
         self.list.push(Table { v, bits: first.bits, plan, cut });
