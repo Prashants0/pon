@@ -1,0 +1,39 @@
+// What a guard may change is read again by later patterns
+borrow-conflict | fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { Some(x @ 0..=3) if *x == 1 => Some(x), Some(1) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+borrow-conflict | fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { Some(x @ 0..=3) if *x == 1 => Some(x), Some(1|2) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+borrow-conflict | fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { Some(x @ 0..=3) if *x == 1 => Some(x), Some(1..=2) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+borrow-conflict | fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { Some(x @ 0..=3) if *x == 1 => Some(x), Some(7) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+borrow-conflict | fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { Some(x @ 0..=3) if *x == 1 => Some(x), Some(4..=9) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+borrow-conflict | fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { Some(x @ 0..=3) if *x == 1 => Some(x), Some(3..=9) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+ok | fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { Some(x @ 0..=3) if *x == 1 => Some(x), Some(0..=3) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+borrow-conflict | fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { Some(x @ 0..=3) if *x == 1 => Some(x), Some(0..4) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+ok | fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { Some(x @ 1) if *x == 1 => Some(x), Some(1) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+ok | fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { Some(x @ 1) if *x == 1 => Some(x), Some(2) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+borrow-conflict | fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { Some(x @ 1) if *x == 1 => Some(x), Some(0..=3) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+borrow-conflict | fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { Some(x @ 1) if *x == 1 => Some(x), Some(2..=3) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+borrow-conflict | fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { Some(x @ 1) if *x == 1 => Some(x), Some(2..=3) => None, Some(3) => None, Some(1..) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+borrow-conflict | fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { Some(x @ 1) if *x == 1 => Some(x), Some(..=0) => None, Some(3) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+borrow-conflict | fn f(v: &mut Option<char>) -> Option<&mut char> { match v { Some(x @ 'a'..='c') if *x == 'b' => Some(x), Some('b') => None, _ => None } } fn main() { println!("{:?}", f(&mut Some('b'))); }
+borrow-conflict | fn f(v: &mut Option<char>) -> Option<&mut char> { match v { Some(x @ 'a'..='c') if *x == 'b' => Some(x), Some('z') => None, _ => None } } fn main() { println!("{:?}", f(&mut Some('b'))); }
+borrow-conflict | fn f(v: &mut Option<f64>) -> Option<&mut f64> { match v { Some(x @ 0.0..=1.0) if *x == 0.5 => Some(x), Some(0.5) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(0.5))); }
+borrow-conflict | fn f(v: &mut Option<f64>) -> Option<&mut f64> { match v { Some(x @ 0.0..=1.0) if *x == 0.5 => Some(x), Some(2.5) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(0.5))); }
+borrow-conflict | fn f(v: &mut Option<f64>) -> Option<&mut f64> { match v { Some(x @ 0.5) if *x == 0.5 => Some(x), Some(2.5) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(0.5))); }
+ok | fn f(v: &mut Option<f64>) -> Option<&mut f64> { match v { Some(x @ 0.5) if *x == 0.5 => Some(x), Some(0.5) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(0.5))); }
+ok | fn f<'a, 'b>(v: &'a mut Option<&'b str>) -> Option<&'a mut &'b str> { match v { Some(x @ "a") if x.len() == 1 => Some(x), Some("a") => None, _ => None } } fn main() { println!("{:?}", f(&mut Some("a"))); }
+borrow-conflict | fn f<'a, 'b>(v: &'a mut Option<&'b str>) -> Option<&'a mut &'b str> { match v { Some(x @ "a") if x.len() == 1 => Some(x), Some("b") => None, _ => None } } fn main() { println!("{:?}", f(&mut Some("a"))); }
+borrow-conflict | fn f(v: &mut Option<u128>) -> Option<&mut u128> { match v { Some(x @ 0..=3) if *x == 1 => Some(x), Some(1) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+borrow-conflict | fn f(v: &mut Option<u128>) -> Option<&mut u128> { match v { Some(x @ 0..=3) if *x == 1 => Some(x), Some(7) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+borrow-conflict | fn f(v: &mut Option<i128>) -> Option<&mut i128> { match v { Some(x @ -4..=3) if *x == 1 => Some(x), Some(-9..-4) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+ok | fn f(v: &mut Option<bool>) -> Option<&mut bool> { match v { Some(x @ true) if *x => Some(x), Some(true) => None, Some(false) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(true))); }
+ok | fn f(v: &mut [i32]) -> Option<&mut i32> { match v { [x, ..] if *x == 1 => Some(x), [_, _] => None, _ => None } } fn main() { println!("{:?}", f(&mut [1])); }
+borrow-conflict | fn f(v: &mut [i32]) -> Option<&mut i32> { match v { [x, ..] if *x == 1 => Some(x), [1, _] => None, _ => None } } fn main() { println!("{:?}", f(&mut [1])); }
+ok | fn f(v: &mut [i32]) -> Option<&mut i32> { match v { [_, x] if *x == 1 => Some(x), [1, ..] => None, _ => None } } fn main() { println!("{:?}", f(&mut [1, 2])); }
+ok | fn f(v: &mut (i32, i32)) -> Option<&mut i32> { match v { (0..=5, x) if *x == 1 => Some(x), (3, _) => None, _ => None } } fn main() { println!("{:?}", f(&mut (1, 1))); }
+ok | fn f(v: &mut (i32, i32)) -> Option<&mut i32> { match v { (y @ 0..=5, x) if *x == 1 => { *y += 1; Some(x) } (3, _) => None, _ => None } } fn main() { println!("{:?}", f(&mut (1, 1))); }
+borrow-conflict | fn f(v: &mut (i32, i32)) -> Option<(&mut i32, &mut i32)> { match v { (y @ 0..=5, x) if *x == 1 => Some((y, x)), (3, _) => None, _ => None } } fn main() { println!("{:?}", f(&mut (1, 1))); }
+borrow-conflict | fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { Some(x @ 0..=3) if *x == 1 => Some(x), Some(5) => None, Some(2) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+borrow-conflict | fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { None => None, Some(1) => None, Some(x @ 0..=3) if *x == 1 => Some(x), Some(2) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+borrow-conflict | const K: i32 = 2; fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { Some(x @ 0..=3) if *x == 1 => Some(x), Some(K) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+borrow-conflict | const K: i32 = 9; fn f(v: &mut Option<i32>) -> Option<&mut i32> { match v { Some(x @ 0..=3) if *x == 1 => Some(x), Some(K) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }
+rust borrow-conflict | const K: &str = "a"; fn f<'a, 'b>(v: &'a mut Option<&'b str>) -> Option<&'a mut &'b str> { match v { Some(x @ "a") if x.len() == 1 => Some(x), Some(K) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some("a"))); }
+borrow-conflict | fn f(v: &mut Option<u8>) -> Option<&mut u8> { match v { Some(x @ b'a'..=b'c') if *x == 1 => Some(x), Some(b'a'..) => None, _ => None } } fn main() { println!("{:?}", f(&mut Some(1))); }

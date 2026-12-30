@@ -343,19 +343,19 @@ fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, 
     if l.c.splits { l.collect_cuts(body) }
     for (i, d) in keeps.iter().map(|k| k.decl).enumerate() {
         let (from, t) = l.field(from, t, i as u32);
-        // The next call has to find what this one leaves in it. A place at the start of what an address
-        // leads to stands for a reference in a local, so this is said as one that is further on.
-        if let Place::Ptr(at, off) = from && !owned && l.tt.is_ref(t) && l.c.decls[d as usize].mutable {
-            l.homes[d as usize] = if off > 0 { from } else {
-                let (a, step, before) = (l.emit(Inst::Get(at)), l.constant(Ty::Usize, 8), l.new_local(Ty::Usize));
-                let a = l.plain(BinOp::Sub, Ty::Usize, a, step);
-                l.emit(Inst::Set(before, a));
-                Place::Ptr(before, 8)
-            };
-            continue;
-        }
         l.homes[d as usize] = match from {
             Place::Locals(at) if l.tt.is_ref(t) => Place::Ptr(Local(at), 0),
+            // It may lead to something else at the next call, so it stays where it is. At offset 0 it would count as what
+            // it leads to.
+            Place::Ptr(at, off) if l.tt.is_ref(t) && l.c.decls[d as usize].mutable && l.tt.kind(env) == Some(Kind::RefMut) => {
+                l.c.decls[d as usize].mem = true;
+                if off > 0 { from } else {
+                    let (a, by, to) = (l.emit(Inst::Get(at)), l.constant(Ty::Usize, 8), l.new_local(Ty::Usize));
+                    let before = l.plain(BinOp::Sub, Ty::Usize, a, by);
+                    l.store(Place::Locals(to.0), Ty::Usize, before);
+                    Place::Ptr(to, 8)
+                }
+            }
             // What it leads to is found once: the variable itself does not change for the next call.
             Place::Ptr(..) if l.tt.is_ref(t) => {
                 let Place::Locals(to) = l.new_locals(t) else { continue };
@@ -864,6 +864,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     fn expr(&mut self, id: u32, to: To) -> Value {
         let n = self.p.nodes[id as usize];
+        if self.must_last(id) { self.not_kept(id) }
         if (self.refs || matches!(to, To::Ref(..))) && self.is_reference(self.c.ty(id)) && let Some(v) = self.reference(id, n, to) { return v }
         // A value that nobody wants goes away after all that is in the block.
         if to == To::Nowhere && matches!(n.kind, K::Block | K::If | K::Loop | K::Match) && self.tt.owns(&self.c.vars, self.c.ty(id)) { self.place(id, false); return NO_VALUE }

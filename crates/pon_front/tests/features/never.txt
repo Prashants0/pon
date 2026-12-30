@@ -70,7 +70,7 @@ ok | mod m { pub fn die(c: u8) -> ! { panic!("exit {}", c as i32) } } use m::die
 ok | fn die() -> ! { panic!("d") } #[derive(Debug)] enum E { A, B } fn p(s: &str) -> E { match s { "a" => E::A, "b" => E::B, _ => die() } } fn main() { println!("{:?} {:?}", p("a"), p("b")); p("c"); }
 ok | fn f() -> ! { fn g() -> ! { panic!("inner") } g() } fn main() { f() }
 rust unsupported | fn f() -> ! { let g = || -> ! { panic!("inner") }; g() } fn main() { f() }
-rust unsupported | fn quit(x: i32) -> ! { println!("bye {x}"); panic!("exit {}", 3) } fn main() { let f: fn(i32) -> ! = quit; f(2) }
+ok | fn quit(x: i32) -> ! { println!("bye {x}"); panic!("exit {}", 3) } fn main() { let f: fn(i32) -> ! = quit; f(2) }
 rust unknown-type | fn f() -> ! { None.unwrap() } fn main() { f() }
 unknown-type | fn f() -> ! { "5".parse().unwrap() } fn main() { f() }
 unknown-type | fn f() -> ! { return Default::default() } fn main() { f() }

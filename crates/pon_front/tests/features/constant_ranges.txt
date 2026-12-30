@@ -16,9 +16,9 @@ ok | const A: std::ops::Range<f64> = 0.0..1.5; fn main() { println!("{:?} {}", A
 ok | struct S; impl S { const R: std::ops::RangeInclusive<u16> = 1..=9; fn ok(x: u16) -> bool { Self::R.contains(&x) } } fn main() { println!("{} {}", S::ok(3), S::ok(10)); }
 rust unsupported | const A: std::ops::Range<String> = String::new()..String::new(); fn main() { println!("{:?}", A); }
 ok | const A: std::ops::Range<i32> = 0..5; fn main() { let a = A; let s: i32 = A.map(|x| x * 2).sum(); println!("{s} {}", a.rev().next().unwrap()); match 3 { x if A.contains(&x) => println!("in"), _ => println!("out") } }
-rust returns-local-reference | fn f() -> &'static std::ops::Range<i32> { &(1..5) } fn main() { println!("{:?}", f()); }
-rust returns-local-reference | fn f() -> &'static std::ops::RangeInclusive<i32> { &(1..=5) } fn main() { println!("{:?}", f()); }
-rust returns-local-reference | fn f() -> &'static [std::ops::Range<i32>] { &[1..5, 2..3] } fn main() { println!("{:?}", f()); }
+rust unsupported | fn f() -> &'static std::ops::Range<i32> { &(1..5) } fn main() { println!("{:?}", f()); }
+rust unsupported | fn f() -> &'static std::ops::RangeInclusive<i32> { &(1..=5) } fn main() { println!("{:?}", f()); }
+rust unsupported | fn f() -> &'static [std::ops::Range<i32>] { &[1..5, 2..3] } fn main() { println!("{:?}", f()); }
 ok | use std::ops::Range; const A: Range<usize> = 2..5; fn main() { for i in A { println!("{i}"); } }
 ok | use std::ops::Range; const A: Range<usize> = 2..5; fn main() { let v = [1, 2, 3, 4, 5, 6]; println!("{:?}", &v[A]); }
 ok | const V: [i32; 2] = [1, 2]; fn main() { for i in V { println!("{i}"); } }

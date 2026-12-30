@@ -168,3 +168,54 @@ bad-operator | struct B<T>(T); impl PartialEq for B<i32> { fn eq(&self, o: &Self
 ok | struct B<T>(T); impl PartialEq for B<i32> { fn eq(&self, o: &Self) -> bool { true } } impl PartialEq for B<u8> { fn eq(&self, o: &Self) -> bool { false } } fn main() { println!("{} {}", vec![B(1u8)] == vec![B(2)], B(1i32) == B(2)); }
 ok | fn f<T: Clone>(t: T) -> T { t.clone() } struct B<T>(T); impl<T: Copy> Clone for B<T> { fn clone(&self) -> Self { B(self.0) } } fn g<T: Copy>(t: T) -> T { f(B(t)).0 } fn main() { println!("{}", g(4)); }
 missing-trait | fn f<T: Clone>(t: T) -> T { t.clone() } struct B<T>(T); impl<T: Copy> Clone for B<T> { fn clone(&self) -> Self { B(self.0) } } fn g<T: Clone>(t: T) -> T { f(B(t)).0 } fn main() { println!("{}", g(4)); }
+conflicting-impls | struct S; impl std::ops::Deref for Box<S> { type Target = i32; fn deref(&self) -> &i32 { &1 } }
+ok | struct S; impl std::ops::Deref for S { type Target = i32; fn deref(&self) -> &i32 { &1 } }
+conflicting-impls | struct S; impl std::ops::DerefMut for Box<S> { fn deref_mut(&mut self) -> &mut S { todo!() } }
+conflicting-impls | struct S; impl std::borrow::Borrow<S> for &S { fn borrow(&self) -> &S { self } }
+conflicting-impls | struct S; impl std::borrow::Borrow<S> for S { fn borrow(&self) -> &S { self } }
+conflicting-impls | struct S; impl std::borrow::Borrow<S> for Box<S> { fn borrow(&self) -> &S { self } }
+ok | struct S; impl std::borrow::Borrow<i32> for &S { fn borrow(&self) -> &i32 { &1 } }
+ok | struct S; impl std::borrow::Borrow<i32> for S { fn borrow(&self) -> &i32 { &1 } }
+conflicting-impls | struct S; impl std::borrow::BorrowMut<S> for S { fn borrow_mut(&mut self) -> &mut S { self } }
+conflicting-impls | struct S; impl std::borrow::BorrowMut<S> for &mut S { fn borrow_mut(&mut self) -> &mut S { self } }
+ok | struct S; impl AsRef<S> for &S { fn as_ref(&self) -> &S { self } }
+ok | struct S; impl AsRef<i32> for &S { fn as_ref(&self) -> &i32 { &1 } }
+ok | struct S; impl AsRef<S> for S { fn as_ref(&self) -> &S { self } }
+conflicting-impls | struct S; impl AsRef<S> for Box<S> { fn as_ref(&self) -> &S { self } }
+ok | struct S; impl AsRef<i32> for Box<S> { fn as_ref(&self) -> &i32 { &1 } }
+ok | struct S; impl Iterator for &mut S { type Item = i32; fn next(&mut self) -> Option<i32> { None } }
+ok | struct S; impl Iterator for &S { type Item = i32; fn next(&mut self) -> Option<i32> { None } }
+ok | struct S; impl Iterator for Box<S> { type Item = i32; fn next(&mut self) -> Option<i32> { None } }
+conflicting-impls | struct S; impl Iterator for S { type Item = i32; fn next(&mut self) -> Option<i32> { None } } impl IntoIterator for S { type Item = i32; type IntoIter = S; fn into_iter(self) -> S { self } }
+ok | struct S; impl IntoIterator for &S { type Item = i32; type IntoIter = std::vec::IntoIter<i32>; fn into_iter(self) -> std::vec::IntoIter<i32> { vec![].into_iter() } }
+ok | struct S; impl IntoIterator for &mut S { type Item = i32; type IntoIter = std::vec::IntoIter<i32>; fn into_iter(self) -> std::vec::IntoIter<i32> { vec![].into_iter() } }
+ok | struct S; impl IntoIterator for Box<S> { type Item = i32; type IntoIter = std::vec::IntoIter<i32>; fn into_iter(self) -> std::vec::IntoIter<i32> { vec![].into_iter() } }
+conflicting-impls | struct S; impl From<S> for S { fn from(s: S) -> S { s } }
+conflicting-impls | struct S; impl From<S> for Box<S> { fn from(s: S) -> Box<S> { Box::new(s) } }
+conflicting-impls | struct S; impl From<S> for Option<S> { fn from(s: S) -> Option<S> { Some(s) } }
+conflicting-impls | struct S; impl From<S> for std::rc::Rc<S> { fn from(s: S) -> std::rc::Rc<S> { std::rc::Rc::new(s) } }
+conflicting-impls | struct S; impl From<S> for std::cell::RefCell<S> { fn from(s: S) -> std::cell::RefCell<S> { std::cell::RefCell::new(s) } }
+conflicting-impls | struct S; impl From<S> for std::cell::Cell<S> { fn from(s: S) -> std::cell::Cell<S> { std::cell::Cell::new(s) } }
+ok | struct S; impl From<&S> for S { fn from(_s: &S) -> S { S } }
+ok | struct S; impl From<std::convert::Infallible> for S { fn from(_s: std::convert::Infallible) -> S { S } }
+conflicting-impls | struct S; impl Into<S> for S { fn into(self) -> S { self } }
+ok | struct S; impl Into<i32> for S { fn into(self) -> i32 { 1 } }
+conflicting-impls | struct S; impl From<S> for i32 { fn from(_: S) -> i32 { 1 } } impl Into<i32> for S { fn into(self) -> i32 { 1 } }
+conflicting-impls | struct S; impl TryFrom<S> for S { type Error = (); fn try_from(s: S) -> Result<S, ()> { Ok(s) } }
+conflicting-impls | struct S; impl From<i32> for S { fn from(_: i32) -> S { S } } impl TryFrom<i32> for S { type Error = (); fn try_from(_s: i32) -> Result<S, ()> { Ok(S) } }
+conflicting-impls | struct S; impl TryInto<S> for S { type Error = (); fn try_into(self) -> Result<S, ()> { Ok(self) } }
+ok | struct S; impl std::hash::Hash for &mut S { fn hash<H: std::hash::Hasher>(&self, _h: &mut H) {} }
+ok | struct S; impl std::hash::Hash for Box<S> { fn hash<H: std::hash::Hasher>(&self, _h: &mut H) {} }
+ok | struct S; impl std::hash::Hasher for &mut S { fn finish(&self) -> u64 { 0 } fn write(&mut self, _: &[u8]) {} }
+ok | struct S; impl std::hash::Hasher for Box<S> { fn finish(&self) -> u64 { 0 } fn write(&mut self, _: &[u8]) {} }
+ok | struct S; impl std::io::Write for &mut S { fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { Ok(b.len()) } fn flush(&mut self) -> std::io::Result<()> { Ok(()) } }
+ok | struct S; impl std::io::Write for &S { fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { Ok(b.len()) } fn flush(&mut self) -> std::io::Result<()> { Ok(()) } }
+ok | struct S; impl std::io::Write for Box<S> { fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { Ok(b.len()) } fn flush(&mut self) -> std::io::Result<()> { Ok(()) } }
+ok | struct S; impl std::fmt::Write for &mut S { fn write_str(&mut self, _: &str) -> std::fmt::Result { Ok(()) } }
+ok | struct S; impl std::fmt::Write for &S { fn write_str(&mut self, _: &str) -> std::fmt::Result { Ok(()) } }
+ok | struct S; impl Extend<i32> for &mut S { fn extend<I: IntoIterator<Item = i32>>(&mut self, _i: I) {} }
+conflicting-impls | struct S; impl FromIterator<S> for Box<[S]> { fn from_iter<I: IntoIterator<Item = S>>(_i: I) -> Self { todo!() } }
+ok | struct S; impl FromIterator<i32> for Box<S> { fn from_iter<I: IntoIterator<Item = i32>>(_i: I) -> Self { todo!() } }
+ok | struct S; impl std::iter::Sum<S> for i32 { fn sum<I: Iterator<Item = S>>(_i: I) -> i32 { 0 } }
+ok | struct S; impl std::iter::Sum<&'static S> for S { fn sum<I: Iterator<Item = &'static S>>(_i: I) -> S { S } }
+ok | struct S; impl std::str::FromStr for Box<S> { type Err = (); fn from_str(_: &str) -> Result<Self, ()> { Err(()) } }

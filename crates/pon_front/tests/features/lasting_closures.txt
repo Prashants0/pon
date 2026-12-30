@@ -24,7 +24,7 @@ ok | fn f<'a>(x: &'a i32) -> &'a dyn Fn() -> i32 { &|| 5 } fn main() { println!(
 ok | fn f<T: std::fmt::Debug + 'static>() -> &'static dyn Fn(T) -> String { &|t| format!("{t:?}") } fn main() { println!("{}", f::<u8>()(3)); }
 ok | fn f<T: std::fmt::Debug>() -> &'static dyn Fn(T) -> String { &|t| format!("{t:?}") } fn main() { println!("{}", f::<u8>()(3)); }
 ok | fn main() { let v: [&dyn Fn() -> i32; 2]; v = [&|| 1, &|| 2]; println!("{}", v[0]() + v[1]()); }
-rust borrowed-too-short | fn main() { let r: &'static _ = &(|x: i32| x, 5); println!("{}", (r.0)(3)); }
+rust unsupported | fn main() { let r: &'static _ = &(|x: i32| x, 5); println!("{}", (r.0)(3)); }
 ok | fn main() { let g: Option<&dyn Fn(i32) -> i32> = Some(&|x| x + 1); println!("{}", g.unwrap()(1)); }
 ok | fn run(f: &dyn Fn(&dyn Fn(i32) -> i32) -> i32) -> i32 { f(&|x| x + 1) } fn main() { println!("{}", run(&|g| g(3))); }
 borrowed-too-short | fn main() { let c = std::cell::Cell::new(1); let mut v: Vec<&dyn Fn()> = vec![]; v.push(&|| c.set(2)); v[0](); }

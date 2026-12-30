@@ -64,8 +64,9 @@ pub(super) struct Loans {
     outer: Vec<Outer>,
     /// The regions of what the result hides, which are for the caller too.
     pub hidden: Vec<u32>,
-    /// A region that is in the type of something hidden, although that lasts for longer, and the one that says how long.
-    pub veiled: Vec<(u32, u32, (u32, u32))>,
+    /// Regions in the type of something hidden whose bound says that it lasts for longer: whoever uses it, or asks how long it
+    /// lasts, asks nothing of them. In all else they are like others.
+    quiet: std::collections::HashSet<u32>,
     /// The regions of lifetimes that can be any, and where they are needed.
     pub any: Vec<(u32, (u32, u32))>,
 }
@@ -134,6 +135,8 @@ impl Loans {
         }
         all
     }
+    pub fn hush(&mut self, r: u32) { if r != ALWAYS && r < NOBODY { self.quiet.insert(r); } }
+    pub fn is_quiet(&self, r: u32) -> bool { !self.quiet.is_empty() && self.quiet.contains(&r) }
     pub fn owned_by(&mut self, r: u32, owner: u32) { self.owner[r as usize] = owner }
     pub fn flow(&mut self, from: u32, to: u32, at: (u32, u32)) { if from != to && from != NOBODY && to != NOBODY { self.edges.push((from, to, at)) } }
     /// How much has been asked for so far.
@@ -236,7 +239,6 @@ struct Gone {
 impl Flow<'_, '_, '_> {
     /// Check every use of a place against the loans that are active there.
     pub(super) fn solve_loans(&mut self) {
-        if !self.l.veiled.is_empty() { self.unveil() }
         let mut sets = Table::new(self.l.marks.len(), self.l.loans.len());
         for &(r, l) in &self.l.own { put(sets.row_mut(r as usize), l, true) }
         self.l.close(&mut sets);
@@ -308,7 +310,8 @@ impl Flow<'_, '_, '_> {
                     Event::Check(a) => {
                         let a = &self.l.accesses[a as usize];
                         let clash = bits(&s[..words]).find(|&l| self.l.forbids(&self.l.loans[l as usize], a, has(&s[words..], l)));
-                        if let Some(l) = clash { self.clash(l, a.how, a.at, (b, e), &sets, &mut told) }
+                        if clash.is_some() && let Some(node) = self.kept(a.root, self.sure) { self.keeps.push(node) }
+                        else if let Some(l) = clash { self.clash(l, a.how, a.at, (b, e), &sets, &mut told) }
                     }
                     Event::Start(l) => {
                         let this = &self.l.loans[l as usize];
@@ -425,6 +428,13 @@ impl Flow<'_, '_, '_> {
         live
     }
 
+    /// The node of this temporary value, if it lasts for ever when it must. One that is changed does not.
+    fn kept(&self, root: u32, sure: u32) -> Option<u32> {
+        let node = self.made[self.made.binary_search_by_key(&root, |v| v.0).ok()?].1;
+        let changed = || self.l.loans.iter().any(|l| l.root == root && l.mutable);
+        (self.lasts_anyway(node, sure) && (!changed() || self.is_empty(node))).then_some(node)
+    }
+
     // -------------------------------------------- Reporting
 
     /// The line of the file that `at` is on.
@@ -467,22 +477,6 @@ impl Flow<'_, '_, '_> {
         all
     }
 
-    /// What the result hides is of a type that has all lifetimes in it, also those of something that lasts for longer.
-    #[cold]
-    fn unveil(&mut self) {
-        let mut all = self.l.hidden.clone();
-        let mut i = 0;
-        while let Some(&r) = all.get(i) {
-            i += 1;
-            for e in &self.l.edges { if e.1 == r && !all.contains(&e.0) { all.push(e.0) } }
-        }
-        for (r, new, at) in std::mem::take(&mut self.l.veiled) {
-            if !all.contains(&new) { continue }
-            let own = self.l.region(NONE);
-            self.l.hidden.push(own);
-            self.l.flow(r, own, at);
-        }
-    }
     /// Check what gets a lifetime of the header, for which a loan of this function's own is not
     /// good enough, nor another lifetime that may be shorter.
     fn check_outer(&mut self) {
@@ -569,6 +563,11 @@ impl Flow<'_, '_, '_> {
         let returned = given.is_some();
         let next = self.next_use(loan, event, sets);
         let place = self.c.decls.get(root as usize).map(|d| self.text((d.start, d.end)));
+        // What a closure keeps lasts longer than each call.
+        let keep = self.within.as_ref().and_then(|w| {
+            let i = self.c.inner[w.number].keeps.iter().map(|k| k.decl).find(|d| self.regions_of(self.held[*d as usize]).iter().any(|r| self.l.is_outer(*r) && has(sets.row(*r as usize), loan)))?;
+            Some(self.text((self.c.decls[i as usize].start, self.c.decls[i as usize].end)))
+        });
         // How the borrow is used later.
         let later = match next {
             _ if returned => "and may be returned".to_string(),
@@ -578,7 +577,7 @@ impl Flow<'_, '_, '_> {
                 let holder = self.c.decls.get(self.l.owner[r as usize] as usize).map_or(String::new(), |d| format!(" through `{}`", self.text((d.start, d.end))));
                 format!("and used again{holder} on line {}", self.line(u.0))
             }
-            None => "by a parameter".to_string(),
+            None => match &keep { Some(k) => format!("by `{k}`, which the closure keeps"), None => "by a parameter".to_string() },
         };
         let by_loop = next.is_some_and(|(r, _)| self.l.owner[r as usize] == LOOP) && !returned;
         let held = self.text(borrow);
@@ -590,14 +589,12 @@ impl Flow<'_, '_, '_> {
             let (code, at, m) = match (place, goal) {
                 // Rust gives some of those a place that lasts.
                 (None, _) if constant => ("unsupported", borrow, "in a constant, `&` of a temporary value is only supported where the reference is itself a part of the value".into()),
-                (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && (n.start, n.end) == borrow && (n.op & PASS_MUT == 0 || self.is_empty(n.a)) && self.lasts_anyway(whole_of(self.p, n.a), 1)) =>
-                    ("unsupported", borrow, "Rust keeps this value for ever, but Pon only does so where no statement or branch is in it; write the `&` right before the value, as in `{ f(); &2 }` instead of `&{ f(); 2 }`".into()),
+                (None, _) if self.kept(root, crate::consts::IN_RUST).is_some() =>
+                    ("unsupported", borrow, "Rust keeps this value for ever, but Pon only does so for numbers, text and what is made of them, with no statement or branch in it; put it into a variable that lasts long enough, or write the `&` right before the value, as in `{ f(); &2 }` instead of `&{ f(); 2 }`".into()),
                 (Some(p), Some(g)) if returned => ("returns-local-reference", g, format!("this returns a reference to `{p}`, which is gone when the function ends; return the value itself")),
                 (None, Some(g)) if returned => ("returns-local-reference", g, "this returns a reference to a temporary value, which is gone when the function ends; return the value itself".into()),
                 (Some(p), _) if next.is_none() && reached.contains(&ALWAYS) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but a `'static` reference to it is needed here, which lasts for ever, as a literal does")),
-                (Some(p), _) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but is borrowed here {later}; {}", if next.is_some() || returned { "declare it further out" } else { "use a new variable instead of the parameter" })),
-                (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && n.op & PASS_MUT == 0 && (n.start, n.end) == borrow && self.c.inner.iter().any(|i| i.node == n.a && i.keeps.is_empty())) =>
-                    ("unsupported", borrow, "Rust keeps a closure that uses no variables from around it for ever, but Pon does not; put it into a variable first, with `let`".into()),
+                (Some(p), _) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but is borrowed here {later}; {}", if next.is_some() || returned { "declare it further out" } else if keep.is_some() { "declare it outside of the closure" } else { "use a new variable instead of the parameter" })),
                 // In Rust it lasts.
                 (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && (n.start, n.end) == borrow && n.op & SOMETIMES != 0) =>
                     ("unsupported", borrow, super::ONLY_SOMETIMES.into()),

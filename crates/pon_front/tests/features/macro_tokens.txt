@@ -96,7 +96,7 @@ ok | macro_rules! m { ($e:expr) => { { const M: i32 = 1; { const M: i32 = 2; pri
 ok | macro_rules! m { ($v:expr) => { { const LO: i32 = 1; const HI: i32 = 3; match $v { LO => "lo", LO..=HI => "mid", _ => "hi" } } } }\Nfn main() { println!("{} {} {}", m!(1), m!(2), m!(9)); }
 ok | macro_rules! m { ($t:ty) => { { fn big(x: $t) -> bool { x > 10 } big(5) || big(11) } } }\Nfn main() { println!("{} {}", m!(u8), m!(i64)); }
 ok | macro_rules! m { ($t:ty) => { { const M: $t = 1; let v = vec![M, M + 1]; let a = [M; 3]; v.len() + a.len() + M as usize } } }\Nfn main() { println!("{} {}", m!(u8), m!(i64)); }
-ok | macro_rules! m { ($e:expr) => { { const M: i32 = 5; let x: i32 = $e; x / (M - 5) } } }\Nfn main() { println!("{}", std::env::args().count()); println!("{} {}", m!(1), m!(2)); }
+always-fails | macro_rules! m { ($e:expr) => { { const M: i32 = 5; let x: i32 = $e; x / (M - 5) } } }\Nfn main() { println!("{}", std::env::args().count()); println!("{} {}", m!(1), m!(2)); }
 ok | macro_rules! m { ($e:expr) => { { fn f(n: i32) -> i32 { if n == 0 { $e } else { f(n - 1) } } f(3) } } }\Nfn main() { println!("{} {}", m!(1), m!(2)); }
 ok | macro_rules! m { ($e:expr) => { { fn f(n: i32) -> i32 { n + $e } vec![1, 2].into_iter().map(f).sum::<i32>() } } }\Nfn main() { println!("{} {}", m!(1), m!(2)); }
 type-mismatch | macro_rules! m { ($e:expr) => { { const M: i32 = "a"; M } } }\Nfn main() { println!("{} {}", m!(1), m!(2)); }

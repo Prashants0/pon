@@ -7,7 +7,7 @@
 //! from what another does.
 use crate::written::{Bound, Generics, ANON, FIRST, LINK, Lt, Of, STATIC, each_life};
 use crate::parse::{K, Parser};
-use crate::check::{Hold, Plan};
+use crate::check::{Distinct, Hold, Plan};
 use crate::instance::{self, Calls, Made, is_box};
 use crate::consts::Tree;
 use crate::list::List;
@@ -563,12 +563,14 @@ pub struct Types<'s> {
     pub later: Vec<(usize, u32)>,
     /// Behind how many vectors and the like the type stands that is declared now.
     behind: u32,
+    /// The types of which it is being asked why there is no such type.
+    explained: Vec<usize>,
     /// Variables for the parts that the type to resolve next leaves open.
     pub open: Vec<Tv>,
     /// Inside how many vectors the type being resolved is.
     pub in_vec: u32,
     /// Types and constants looked at.
-    pub uses: Vec<SymId>,
+    pub uses: Distinct,
     /// Is what is there only for tests known here?
     pub tests: bool,
     /// Lookups made through shared references, including aliases and supertraits.
@@ -581,8 +583,6 @@ pub struct Types<'s> {
     /// How deep the current declaration is inside others.
     chain: u32,
     too_deep: bool,
-    /// The most that `chain` was since somebody asked.
-    highest: u32,
     /// How many of `consts` do not count if they are known.
     apart: usize,
     /// How many traits and associated types are looked for because of each other.
@@ -602,9 +602,9 @@ pub struct Types<'s> {
 impl<'s> Types<'s> {
     pub fn new(sigs: &'s Sigs) -> Self {
         Types {
-            sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), found_index: RefCell::default(), named: Vec::new(), named_index: RefCell::default(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, from_text: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, first_custom_object: None, first_special: None, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), plain: Cell::new(0), index: RefCell::default(), filled: Vec::new(), has_cells: false, fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Vec::new(), tests: true, indirect_uses: RefCell::default(),
-            later: Vec::new(), behind: 0, open: Vec::new(), in_vec: 0,
-            blocked: false, cycle: None, chain: 0, too_deep: false, highest: 0, apart: 0, nest: 0, over: Cell::new(None), loose: Cell::new(0), steps: Cell::new(0), tried: Cell::new(0), huge: false,
+            sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), found_index: RefCell::default(), named: Vec::new(), named_index: RefCell::default(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, from_text: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, first_custom_object: None, first_special: None, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), plain: Cell::new(0), index: RefCell::default(), filled: Vec::new(), has_cells: false, fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Distinct::default(), tests: true, indirect_uses: RefCell::default(),
+            later: Vec::new(), behind: 0, explained: Vec::new(), open: Vec::new(), in_vec: 0,
+            blocked: false, cycle: None, chain: 0, too_deep: false, apart: 0, nest: 0, over: Cell::new(None), loose: Cell::new(0), steps: Cell::new(0), tried: Cell::new(0), huge: false,
         }
     }
 
@@ -1421,11 +1421,10 @@ impl<'s> Types<'s> {
         }.into()
     }
 
-    pub fn used(&mut self, sym: SymId) { if !instance::is_std(sym) && !self.uses.contains(&sym) { self.uses.push(sym) } }
-    /// The same for all that something else uses, where each is there once.
+    pub fn used(&mut self, sym: SymId) { if !instance::is_std(sym) { self.uses.add(sym); } }
+    /// The same for all that something else uses.
     pub fn used_too(&mut self, all: &[SymId]) {
-        let count = self.uses.len();
-        for u in all { if !instance::is_std(*u) && !self.uses[..count].contains(u) { self.uses.push(*u) } }
+        if all.iter().any(|s| is_std(*s)) { for u in all { self.used(*u) } } else { self.uses.add_all(all) }
     }
 
     pub(crate) fn used_indirectly(&self, sym: SymId) {
@@ -1435,8 +1434,8 @@ impl<'s> Types<'s> {
     pub fn indirectly_used(&self, is: impl FnMut(&SymId) -> bool) -> bool { self.indirect_uses.borrow().iter().any(is) }
     pub fn all_uses(&self) -> Vec<SymId> {
         let mut all = self.uses.clone();
-        for a in self.indirect_uses.borrow().iter() { if !all.contains(a) { all.push(*a) } }
-        all
+        for a in self.indirect_uses.borrow().iter() { all.add(*a); }
+        all.all
     }
     /// A path as it would be without `use`.
     pub fn real<'n>(&self, name: &'n str) -> std::borrow::Cow<'n, str> {
@@ -2354,8 +2353,12 @@ impl<'s> Types<'s> {
     #[cold]
     fn why_broken(&mut self, i: usize) -> Trouble {
         let (sym, args) = (self.structs[i].sym, self.structs[i].args.clone());
-        if args.is_empty() || self.is_over() { return Trouble::Blocked }
-        self.unmet(sym, self.bounds_of(sym), &args).map_or(Trouble::Blocked, |m| Report("missing-trait", m, None))
+        // What is asked for can name the same type.
+        if args.is_empty() || self.is_over() || self.explained.contains(&i) { return Trouble::Blocked }
+        self.explained.push(i);
+        let why = self.unmet(sym, self.bounds_of(sym), &args).map_or(Trouble::Blocked, |m| Report("missing-trait", m, None));
+        self.explained.pop();
+        why
     }
 
     /// A type that is met as an argument or the like, and may now be needed with its size: whatever of it
@@ -2469,20 +2472,8 @@ impl<'s> Types<'s> {
     fn deep(&mut self, chain: u32) -> bool {
         let deep = chain > MAX_CHAIN || instance::is_full();
         self.too_deep |= deep;
-        self.highest = self.highest.max(chain);
         deep
     }
-    /// Do something, and say how many levels it goes down from here.
-    pub fn levels_of<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> (T, u32) {
-        let outer = std::mem::replace(&mut self.highest, self.chain);
-        let r = f(self);
-        let levels = self.highest - self.chain;
-        self.highest = self.highest.max(outer);
-        (r, levels)
-    }
-    /// Is it too deep to use something here that goes down so many levels? Whether its value is known already must not matter.
-    pub fn is_too_deep_with(&mut self, levels: u32) -> bool { self.deep(self.chain + levels) }
-
     pub fn deep_code(&self) -> &'static str { if self.structs.len() > MAX_TYPES { "too-large" } else { "too-deep" } }
     pub fn why_deep(&self) -> &'static str { if self.structs.len() > MAX_TYPES { TOO_MANY } else { TOO_DEEP } }
     /// Did a chain get too long that starts here?
@@ -2763,6 +2754,8 @@ impl<'s> Types<'s> {
         self.complete_since(since)?;
         match &c.value {
             ConstValue::Bits(b) => Ok((t, *b)),
+            // It is known afterwards, or this goes on to say what is wrong.
+            ConstValue::Text(_) if self.chain as usize >= crate::instance::MANY_VALUES && sigs.beyond(sym).is_none() => Err(Trouble::Blocked),
             ConstValue::Text(s) => consts::value(self, s, t, (crate::owner(sigs.name(sym)), sym)).map(|v| (t, v)).map_err(|e| e.1),
         }
     }
@@ -2781,7 +2774,11 @@ impl<'s> Types<'s> {
         let t = self.inside(f, env.clone(), |tt| tt.resolve(&sig.ret, "", At::Fn))?;
         self.complete_since(since)?;
         let Some(sym) = self.made_for(f, &env) else { self.goes_on(Over::Trait); return Err(Trouble::Blocked) };
-        let found = self.sigs.worth(sym, |m| m.value_of(sym, self, t)).map_err(Stop::trouble)?;
+        let found = self.sigs.worth(sym, |m| m.value_of(sym, self, t)).map_err(|why| {
+            let Stop::Cycle = why else { return why.trouble() };
+            let (code, m) = consts::needs_own_value(sig.fixed.as_ref().map_or("", |f| &f.text));
+            Trouble::Report(code, m.into(), None)
+        })?;
         self.used_too(&found.uses);
         Ok((t, self.keep_tree(t, &found.is)))
     }
@@ -2814,7 +2811,12 @@ impl<'s> Types<'s> {
             None => {
                 // One of a type must name its lifetimes, and one that stands alone need not.
                 let of_type = matches!(self.look(crate::owner(self.sigs.name(sym))), Some((_, Sig::Struct(_))));
-                match self.resolve(&c.ty, "", if of_type { At::Field } else { At::Fn }) {
+                // Its type cannot need its value.
+                let i = self.consts.len();
+                self.consts.push((sym, State::Busy, ERR, 0));
+                let t = self.resolve(&c.ty, "", if of_type { At::Field } else { At::Fn });
+                self.consts.remove(i);
+                match t {
                     Ok(t) if self.constant_refused(t) => diags.push(diag("unsupported", at.ty.0, at.ty.1, "constants of this type are not supported; use `&str`, an array or a slice such as `&[i32]`".into())),
                     Ok(t) if c.place && !matches!(self.auto_answer(t, SYNC), crate::traits::Answer::Yes(_)) => {
                         let m = format!("a `static` may be used by several threads at once, which `{}` does not allow", self.show(&self.vars, t));
@@ -2823,6 +2825,7 @@ impl<'s> Types<'s> {
                     Ok(t) => return self.check_const(sym, t, at, src),
                     Err(e) => self.report(e, at.ty, src.as_bytes(), &mut diags),
                 }
+                if diags.is_empty() && self.cycle.take().is_some() { diags.push(needs_itself(at.ty)) }
                 return diags;
             }
         };
@@ -2844,7 +2847,7 @@ impl<'s> Types<'s> {
             }
             let whole = |code, m: &str| diag(code, at.expr.0, at.expr.1, m.into());
             match why {
-                Trouble::Cycle(_) => diags.push(whole("recursive-constant", "the value of this constant depends on itself")),
+                Trouble::Cycle(_) => { let (code, m) = consts::needs_own_value(expr); diags.push(whole(code, m)) }
                 Trouble::Blocked if diags.is_empty() && self.too_deep => diags.push(whole(self.deep_code(), self.why_deep())),
                 Trouble::Blocked if diags.is_empty() && self.huge => diags.push(whole("unsupported", TOO_BIG)),
                 _ => {}
@@ -2864,6 +2867,7 @@ fn constant_type(t: &Type) -> Option<Tv> {
     }
 }
 
+pub fn needs_itself(at: (u32, u32)) -> Diag { diag("recursive-constant", at.0, at.1, "the value of this constant depends on itself".into()) }
 const TOO_MANY: &str = "this function has to do with too many different types; make several functions of it";
 pub const TOO_DEEP: &str = "this is built from too many levels of other declarations";
 pub const TOO_BIG: &str = "values of more than 1 GB are not supported; allocate large buffers on the heap with `Vec` instead";

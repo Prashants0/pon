@@ -7,6 +7,9 @@ use super::*;
 use crate::check::children;
 use crate::types::Kind as T;
 
+/// See `Flow::seen`.
+const SWITCH: u32 = NONE - 1;
+
 /// A place that a pattern is about.
 #[derive(Clone)]
 struct Spot {
@@ -120,21 +123,33 @@ impl Flow<'_, '_, '_> {
         match p.kind {
             P::Err | P::Wild | P::Rest | P::Path => {}
             P::Bind => { let sub = self.p.extra[p.a as usize + 3]; if sub != NONE { self.test(sub, s) } }
-            P::Value | P::Range => { let s = self.follow(s, refs); self.read(&s, (p.start, p.end)) }
+            P::Value | P::Range => {
+                let s = self.follow(s, refs);
+                let number = p.kind == P::Value && { let t = self.c.ty(p.a); t < PRIMS && !is_float_ty(t) };
+                self.read(&s, (p.start, p.end), if number { SWITCH } else { id })
+            }
             P::Ref => { let s = self.follow(s, refs); self.test(p.a, &s) }
             P::Or => for i in 0..p.b { self.test(self.p.extra[(p.a + i) as usize], s) },
             P::Tuple | P::Variant | P::Struct => {
                 let s = self.follow(s, refs);
-                if p.kind != P::Tuple && p.c != NONE { self.read(&s, (p.start, p.end)) }
+                if p.kind != P::Tuple && p.c != NONE { self.read(&s, (p.start, p.end), NONE) }
                 for (i, q) in children(self.p, self.tt, &p, s.place.ty) { let s = self.inside(&s, i); self.test(q, &s) }
             }
             P::List => {
                 let s = self.follow(s, refs);
                 // How long it is.
-                if self.tt.kind(s.place.ty) == Some(T::Slice) { self.read(&s, (p.start, p.end)) }
+                if self.tt.kind(s.place.ty) == Some(T::Slice) { self.read(&s, (p.start, p.end), NONE) }
                 for (i, q) in children(self.p, self.tt, &p, s.place.ty) { let s = self.inside(&s, i); self.test(q, &s) }
             }
         }
+    }
+    /// What the pattern tests is known from here on.
+    fn keep_tests(&mut self, id: u32, s: &Spot) {
+        self.noting = true;
+        let dead = std::mem::replace(&mut self.dead, false);
+        self.test(id, s);
+        self.dead = dead;
+        self.noting = false;
     }
     /// Collect every place a pattern inspects (and any reference prefixes along `DEREF` steps), deduplicated.
     fn collect_tested(&mut self, id: u32, s: &Spot, out: &mut Vec<Place>) {
@@ -209,7 +224,7 @@ impl Flow<'_, '_, '_> {
             self.borrows.push(Borrow::value(v, ERR, at));
         }
         if q.val.n > 0 && self.regions_of(q.val).iter().any(|&r| !self.l.is_outer(r)) {
-            self.borrows.push(Borrow::value(q.val, q.ty, at));
+            self.borrows.push(Borrow::value(q.val, ERR, at));
         }
     }
     /// Can no value fit both, because they are different variants somewhere?
@@ -232,8 +247,12 @@ impl Flow<'_, '_, '_> {
             _ => false,
         }
     }
-    fn read(&mut self, s: &Spot, at: (u32, u32)) {
-        if self.seen.iter().any(|p| p.root == s.place.root && p.steps == s.place.steps) { return }
+    /// `what`: see `Flow::seen`.
+    fn read(&mut self, s: &Spot, at: (u32, u32), what: u32) {
+        let text = |i: u32| { let p = self.p.pats[i as usize]; self.p.raw(p.start, p.end) };
+        let same = |k: u32| k == what || k < SWITCH && what < SWITCH && self.p.pats[k as usize].kind == self.p.pats[what as usize].kind && text(k) == text(what);
+        if self.seen.iter().any(|(p, k)| p.root == s.place.root && p.steps == s.place.steps && same(*k)) { return }
+        if self.noting { return self.seen.push((s.place.clone(), what)) }
         self.need(&s.place, at);
         self.access(Access::Read, &s.place, at);
         self.touch(&s.place, at);
@@ -424,20 +443,18 @@ impl Flow<'_, '_, '_> {
                     let saved = self.scope.split_off(base);
                     self.scope.extend_from_slice(&all);
                     self.unwind(base);
-                    let mut known = vec![];
-                    self.collect_tested(p, &s, &mut known);
+                    self.keep_tests(p, &s);
                     for k in i + 1..n.c {
                         let q = self.p.extra[(n.b + 3 * k) as usize];
                         if !self.apart(p, q) {
-                            self.seen = known;
                             self.test(q, &s);
-                            known = std::mem::take(&mut self.seen);
-                            self.collect_tested(q, &s, &mut known);
+                            self.keep_tests(q, &s);
                         }
                         let other = self.label();
                         self.end([arms[k as usize], other]);
                         self.place(other);
                     }
+                    self.seen.clear();
                     self.end([NONE; 2]);
                     self.scope.extend(saved);
                 } else {

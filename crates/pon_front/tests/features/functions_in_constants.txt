@@ -92,9 +92,9 @@ ok | const A: [fn(i32) -> i32; 2] = [|x| x + 1; 2]; fn main() { println!("{}", A
 ok | const N: usize = 3; const A: [fn(i32) -> i32; N] = [neg; N]; fn neg(x: i32) -> i32 { -x } fn main() { println!("{}", A[1](1)); }
 ok | const F: fn(u8) -> u8 = |x| x + 250; fn main() { println!("{}", F(1)); }
 recursive-constant | const F: fn(i32) -> i32 = G; const G: fn(i32) -> i32 = F; fn main() { println!("{}", F(1)); }
-rust recursive-constant | const F: fn(i32) -> i32 = |x| if x == 0 { 0 } else { G(x - 1) + 1 }; const G: fn(i32) -> i32 = |x| if x == 0 { 0 } else { F(x - 1) + 1 }; fn main() { println!("{}", F(5)); }
-rust recursive-constant | const F: fn(i32) -> i32 = |x| if x == 0 { 0 } else { F(x - 1) + 1 }; fn main() { println!("{}", F(5)); }
-rust recursive-constant | static F: fn(i32) -> i32 = |x| if x == 0 { 0 } else { F(x - 1) + 1 }; fn main() { println!("{}", F(5)); }
+rust unsupported | const F: fn(i32) -> i32 = |x| if x == 0 { 0 } else { G(x - 1) + 1 }; const G: fn(i32) -> i32 = |x| if x == 0 { 0 } else { F(x - 1) + 1 }; fn main() { println!("{}", F(5)); }
+rust unsupported | const F: fn(i32) -> i32 = |x| if x == 0 { 0 } else { F(x - 1) + 1 }; fn main() { println!("{}", F(5)); }
+rust unsupported | static F: fn(i32) -> i32 = |x| if x == 0 { 0 } else { F(x - 1) + 1 }; fn main() { println!("{}", F(5)); }
 not-constant | const B: bool = { let f: fn() = main; let g: fn() = main; f == g }; fn main() {}
 unsupported | const F: usize = main as usize; fn main() {}
 ok | const T: &[fn() -> i32] = &[|| 1, || 2, || 3]; fn main() { let s: i32 = T.iter().map(|f| f()).sum(); println!("{s}"); let mut v = T.to_vec(); v.reverse(); println!("{}", v[0]()); println!("{}", T.len()); }

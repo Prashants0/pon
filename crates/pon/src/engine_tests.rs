@@ -39,7 +39,7 @@ impl Stages for &Fake {
                 let sig = FnSig { params: vec![Type::default(); w.next().unwrap().parse().unwrap()], ..FnSig::default() };
                 items.push(Item {
                     name, sig: Sig::Fn(sig), start: test_at.unwrap_or(at), end,
-                    line: n as u32 + 1, col: 0, is_test: test_at.is_some(), expects: Default::default(), testing: test_at.is_some(), within: None,
+                    line: n as u32 + 1, col: 0, is_test: test_at.is_some(), expects: Default::default(), testing: test_at.is_some(), within: None, allows: 0,
                 });
                 test_at = None;
             }
@@ -1319,6 +1319,8 @@ fn random_edits_of_names_in_modules() { random_places(2, 13, 60) }
 fn random_edits_of_names_of_values_and_for_tests() { random_places(3, 13, 300) }
 #[test]
 fn random_edits_of_names_that_hide_others() { random_places(4, 13, 150) }
+#[test]
+fn random_edits_of_functions_in_constants() { random_places(5, 13, 150) }
 
 /// A new name in a file with modules: only what uses it is looked at again, also when it hides one of the library.
 #[test]
@@ -1533,4 +1535,14 @@ fn main() {
         ("type Big = u64;", "type Big = u128;"),
         ("type Flt = f64;\ntype Big = u64;", "type Flt = f32;\ntype Big = u128;"),
     ]);
+}
+
+/// How many constants wait for each other does not depend on their order, nor on which of them are known already.
+#[test]
+fn long_chains_of_constants_can_be_edited() {
+    let each = |i: usize| format!("const A{i}: i32 = A{} + 1;\nimpl T for S{i} {{ const N: i32 = S{}::N + 1; }}\nstruct S{i};\n", i - 1, i - 1);
+    let first = "trait T { const N: i32; }\nconst A0: i32 = 1;\nstruct S0;\nimpl T for S0 { const N: i32 = 0; }\nfn main() { println!(\"{} {}\", A99, S99::N); }\n";
+    let edits = [("A98 + 1", "A98 + 2"), ("N: i32 = 0", "N: i32 = 3")];
+    there_and_back(&format!("{first}{}", (1..100).map(each).collect::<String>()), &edits);
+    there_and_back(&format!("{}{first}", (1..100).rev().map(each).collect::<String>()), &edits);
 }

@@ -376,6 +376,11 @@ pub struct Parser<'a> {
     pub inner: Vec<[u32; 4]>,
     /// A syntax error ended parsing early.
     pub fatal: bool,
+    /// Is there an operation that can fail with known values? `certain` looks for no others.
+    pub risky: bool,
+    /// The names of variables that got a tuple, array or struct written on the spot, whose parts `certain` may know, and
+    /// how many nodes have been looked at for that. Only where a part is read does anybody look.
+    made_of_parts: (Vec<u32>, usize),
     tmp: List<u32>,
     nest: u32,
     /// Directly inside a condition, where `{` starts the body.
@@ -423,6 +428,8 @@ impl<'a> Parser<'a> {
             strs: Vec::new(), trees: Vec::new(), big: Vec::new(), types: Vec::new(), pats: Vec::new(), specs: Vec::new(), holes: Vec::new(), scope: crate::written::Scope { owner, ..Default::default() },
             diags: Vec::new(), uses: Vec::new(), blocks: Vec::new(), homes: Vec::new(), inner: Vec::new(),
             fatal: false,
+            risky: false,
+            made_of_parts: (vec![], 0),
             tmp: List::with_room(16),
             nest: 0,
             in_cond: false,
@@ -993,6 +1000,7 @@ impl<'a> Parser<'a> {
                 }
                 let up = self.up(ASG, &[lhs, rhs]);
                 let (k, op) = if t == T::Eq { (K::Assign, 0) } else { (K::AssignOp, t as u8 - T::PlusEq as u8) };
+                if k == K::AssignOp { self.risks(op, lhs, rhs, true) }
                 lhs = self.mk(k, op, start, end, [lhs, rhs, 0], up);
                 continue;
             }
@@ -1018,8 +1026,62 @@ impl<'a> Parser<'a> {
                 if l.kind == K::Bin {
                     up.depth = l.depth.max(self.nodes[rhs as usize].depth.saturating_add(1));
                 }
+                self.risks(t as u8 - T::Plus as u8, lhs, rhs, false);
                 self.mk(K::Bin, t as u8 - T::Plus as u8, start, end, [lhs, rhs, op_start], up)
             };
+        }
+    }
+
+    /// Could `certain` know the value of this?
+    fn may_be_known(&mut self, id: u32) -> bool {
+        let n = self.nodes[id as usize];
+        match n.kind {
+            K::Deref | K::Ref | K::Str => false,
+            K::Field | K::Index => self.part_may_be_known(n.a),
+            _ => true,
+        }
+    }
+    /// The same for a part of this.
+    #[inline(never)]
+    fn part_may_be_known(&mut self, of: u32) -> bool {
+        let n = self.nodes[of as usize];
+        if n.kind != K::Path { return self.has_parts(of) }
+        for i in self.made_of_parts.1..self.nodes.len() {
+            let n = self.nodes[i];
+            match n.kind {
+                K::Let if n.b != NONE && self.has_parts(n.b) => self.made_of_parts.0.push(self.extra[n.a as usize + 2]),
+                K::Assign if self.nodes[n.a as usize].kind == K::Path && self.has_parts(n.b) => self.made_of_parts.0.push(self.nodes[n.a as usize].c),
+                _ => {}
+            }
+        }
+        self.made_of_parts.1 = self.nodes.len();
+        self.made_of_parts.0.contains(&n.c)
+    }
+    /// Is this a tuple, array or struct that is written here?
+    fn has_parts(&self, mut id: u32) -> bool {
+        loop {
+            let n = &self.nodes[id as usize];
+            match n.kind {
+                K::Block if n.c != NONE => id = n.c,
+                K::Tuple | K::Array | K::Struct => return true,
+                // Perhaps one with a `struct S(..);`.
+                K::Call => return self.lx.src[self.extra[n.b as usize - 3] as usize].is_ascii_uppercase(),
+                _ => return false,
+            }
+        }
+    }
+    /// Set `risky` if this operator can fail with known values. `assigns`: it changes what stands on its left.
+    fn risks(&mut self, op: u8, a: u32, b: u32, assigns: bool) {
+        self.risky |= match op {
+            // Of what is changed, only a variable may be known, and only if nothing but simple statements stand between that
+            // and where it got its value.
+            0..=2 if assigns => matches!(self.nodes[a as usize].kind, K::Path | K::Field) && self.may_be_known(a) && self.may_be_known(b) && !(a as usize).checked_sub(1).is_some_and(|i| {
+                matches!(self.nodes[i].kind, K::If | K::Bin | K::Method | K::Call | K::While | K::For | K::Loop | K::Match | K::Index | K::Invoke | K::Print)
+            }),
+            0..=2 => self.may_be_known(a) && self.may_be_known(b),
+            // Dividing by a small number that is not zero is always right, and so is shifting by one.
+            3 | 4 | 8 | 9 => self.may_be_known(b) && { let r = &self.nodes[b as usize]; !(r.kind == K::Lit && r.b == 0 && r.a.wrapping_sub(1) < 7) },
+            _ => false,
         }
     }
 
@@ -1066,7 +1128,9 @@ impl<'a> Parser<'a> {
                 self.nest -= 1;
                 let end = self.nodes[e as usize].end;
                 self.joins(start, end, &[start, self.right(e)]);
-                if t == T::Minus && self.nodes[e as usize].kind == K::Lit { self.nodes[e as usize].flags |= NEGLIT }
+                if t == T::Minus {
+                    if self.nodes[e as usize].kind == K::Lit { self.nodes[e as usize].flags |= NEGLIT } else { self.risky |= self.may_be_known(e) }
+                }
                 let up = self.up(if mutable { ASG } else { 0 }, &[e]);
                 let kind = match t { T::Minus => K::Neg, T::Not => K::Not, T::Star => K::Deref, _ => K::Ref };
                 if t != T::AndAnd { return self.mk(kind, mutable as u8, start, end, [e, 0, 0], up) }
@@ -1126,7 +1190,7 @@ impl<'a> Parser<'a> {
     fn can_begin_value(&self) -> bool {
         matches!(
             self.lx.tok,
-            T::Ident | T::SelfValue | T::SelfType | T::Up | T::Const | T::Underscore | T::Int | T::Float | T::Str | T::Char | T::Lifetime | T::Bad | T::Break
+            T::Ident | T::SelfValue | T::SelfType | T::Up | T::Const | T::Int | T::Float | T::Str | T::Char | T::Lifetime | T::Bad | T::Break
                 | T::Continue | T::Return | T::False | T::True | T::For | T::If | T::Loop | T::Match | T::While
                 | T::OtherKw | T::LParen | T::LBrace | T::LBracket | T::DotDot | T::PathSep | T::Not | T::AndAnd
                 | T::OrOr | T::Minus | T::Star | T::And | T::Or | T::Lt | T::Shl | T::LArrow | T::Hash | T::Open
@@ -1205,6 +1269,7 @@ impl<'a> Parser<'a> {
                         self.mk(K::Part, r.op, start, self.lx.prev_end, [e, r.a, r.b], up)
                     } else {
                         let up = self.up(0, &[e, i]);
+                        self.risky |= self.may_be_known(i);
                         self.mk(K::Index, 0, start, self.lx.prev_end, [e, i, 0], up)
                     };
                 }

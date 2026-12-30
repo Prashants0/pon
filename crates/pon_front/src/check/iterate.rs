@@ -70,6 +70,49 @@ impl Checker<'_, '_, '_> {
         self.p.nodes[id as usize] = call;
         self.known_call(id, call, [0, 0, n.start, n.end, 0], exp)
     }
+    /// `x?` for a `ControlFlow` of type `t`: `match x { Continue(v) => v, Break(b) => return Break(b) }`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn attempt_flow(&mut self, id: u32, n: Node, t: Tv) -> Tv {
+        let (sym, args) = { let s = self.tt.as_struct(t).expect("a `ControlFlow`"); (s.sym, s.args.clone()) };
+        let mut ret = self.res(self.ret);
+        if self.is_unknown(ret) {
+            // Only a closure leaves that open.
+            let value = self.new_var(ANY);
+            let Ok(whole) = self.tt.with(sym, vec![args[0], value]) else { return ERR };
+            self.unify(ret, whole);
+            ret = whole;
+        }
+        if ret == ERR { return ERR }
+        let want = self.tt.as_struct(ret).filter(|s| s.sym == sym).map(|s| s.args[0]);
+        // Here nothing turns into another type.
+        if !want.is_some_and(|w| self.unify(args[0], w)) {
+            let m = format!("`?` returns the `Break(..)` of a `{}` from the function, but this one returns `{}`", self.show(t), self.show(ret));
+            self.report("bad-try", (n.start, n.end), m, None);
+            return ERR;
+        }
+        self.set_aside(n.a);
+        let head = self.node(n.a);
+        let name = [head.start, head.end, HIDDEN];
+        let node = |kind: K, a: u32| Node { kind, op: 0, a, b: NONE, c: NONE, flags: CF, ..head };
+        let way = |c: &mut Self, number: u32| {
+            let a = c.p.extra.len() as u32;
+            c.p.extra.extend([name[0], name[1], name[2], NONE]);
+            let bind = c.add_pattern(Pat { start: name[0], end: name[1], a, b: NONE, c: NONE, kind: P::Bind, flags: 0 });
+            let list = c.p.extra.len() as u32;
+            c.p.extra.push(bind);
+            let pattern = c.add_pattern(Pat { start: name[0], end: name[1], a: list, b: 1, c: number, kind: P::Variant, flags: BUILT });
+            (pattern, c.add(Node { a: name[0], b: name[1], c: name[2], flags: 0, ..node(K::Path, 0) }))
+        };
+        let ((go, value), (stop, broken)) = (way(self, 0), way(self, 1));
+        let broken = self.call_known("broken", broken, (id, HEAD));
+        let leave = self.add(Node { flags: CF | JUMP, ..node(K::Return, broken) });
+        let arms = self.p.extra.len() as u32;
+        self.p.extra.extend([go, NONE, value, stop, NONE, leave]);
+        let whole = Node { kind: K::Match, op: 0, a: n.a, b: arms, c: 2, flags: n.flags | CF | JUMP, ..n };
+        self.p.nodes[id as usize] = whole;
+        self.match_expr(id, whole, Exp::None)
+    }
     /// Has the template checked this loop like that?
     pub(super) fn is_planned_loop(&self, id: u32) -> bool { self.plan.is_some_and(|p| p.calls.iter().any(|c| c.key == HEAD | id)) }
 

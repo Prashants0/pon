@@ -34,7 +34,7 @@ ok | struct S<X>(X); trait T { const N: i32; } impl T for u8 { const N: i32 = 5;
 ok | struct S<const K: usize>([u8; K]); impl<const K: usize> S<K> { const D: usize = K * 2; fn f(&self) -> usize { Self::D + self.0.len() } } fn main() { println!("{}", S([0; 3]).f()); }
 ok | trait T { const N: u8 = 255; const M: u8 = Self::N + 1; } struct A; impl T for A {} fn main() { println!("{}", A::N); }
 constant-overflow | trait T { const N: u8 = 255; const M: u8 = Self::N + 1; } struct A; impl T for A {} fn main() { println!("{}", A::M); }
-constant-overflow | trait T { const N: u8; } struct A; impl T for A { const N: u8 = 255 + 1; } fn main() { }
+always-fails | trait T { const N: u8; } struct A; impl T for A { const N: u8 = 255 + 1; } fn main() { }
 ok | trait T { const N: u8; } struct A; impl T for A { const N: u8 = 3; } fn f<X: T>() -> &'static u8 { &X::N } fn main() { println!("{}", f::<A>()); }
 ok | trait T { const N: u8; } struct A; impl T for A { const N: u8 = 3; } fn f() -> &'static u8 { &A::N } fn main() { println!("{}", f()); }
 ok | trait T { const F: Option<i32>; } struct A; impl T for A { const F: Option<i32> = Some(3); } struct B; impl T for B { const F: Option<i32> = None; } fn f<X: T>() -> i32 { X::F.unwrap_or(-1) } fn main() { println!("{} {}", f::<A>(), f::<B>()); }
@@ -63,7 +63,7 @@ ok | trait T { const X: i32 = 10 / Self::N; const N: i32; }\Nstruct A; impl T fo
 constant-overflow | trait T { const X: i32 = 10 / Self::N; const N: i32; }\Nstruct A; impl T for A { const N: i32 = 0; }\Nfn main() { println!("{}", A::X); }
 constant-overflow | trait T { const X: i32 = 10 / Self::N; const N: i32; }\Nstruct A; impl T for A { const N: i32 = 0; }\Nfn g<U: T>() -> i32 { U::X }\Nfn main() { println!("{}", g::<A>()); }
 constant-overflow | struct A; impl A { const N: i32 = 1 / 0; }\Nfn main() { println!("a"); }
-constant-overflow | trait T { const N: i32; } struct A; impl T for A { const N: i32 = 1 / 0; }\Nfn main() { println!("a"); }
+always-fails | trait T { const N: i32; } struct A; impl T for A { const N: i32 = 1 / 0; }\Nfn main() { println!("a"); }
 constant-overflow | const N: i32 = 1 / 0;\Nfn main() { println!("a"); }
 constant-overflow | const fn f(x: usize) -> usize { if x == 0 { panic!("empty") } x }\Nstruct B<const N: usize>; impl<const N: usize> B<N> { const K: usize = f(N); fn g() -> usize { Self::K } }\Nfn main() { println!("{} {}", B::<3>::g(), B::<0>::g()); }
 recursive-constant | struct B<const N: usize>; impl<const N: usize> B<N> { const K: usize = if N == 0 { 1 } else { B::<0>::K + N }; }\Nfn main() { println!("{} {}", B::<3>::K, B::<0>::K); }

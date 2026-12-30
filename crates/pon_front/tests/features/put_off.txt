@@ -86,7 +86,7 @@ wrong-lifetime | fn f<'a, 'b>(a: &mut [Result<&'a str, &'b str>], s: &'b str) { 
 ok | fn f(a: &mut Vec<Result<&'static str, &'static str>>) { a.resize(3, Ok("")); a[1..].fill(Err("q")); } fn main() { let mut a = vec![Err("x")]; f(&mut a); println!("{a:?}"); }
 ok | fn main() { let s = String::from("k"); let mut a = [Err("x"), Ok("t")]; a[..1].fill(Ok(s.as_str())); println!("{a:?}"); a.fill(Err(&s)); println!("{a:?}"); }
 borrowed-too-short | fn main() { let mut a: [Result<&str, &str>; 2] = [Err("x"), Ok("t")]; { let s = String::from("k"); a[..1].fill(Ok(s.as_str())); } println!("{a:?}"); }
-rust unsupported | fn f(a: &mut [Result<&'static str, &'static str>; 1]) { a[..].clone_from_slice(&[Ok("")]); a[0..].copy_from_slice(&[Err("z")]); a[..].swap(0, 0); a[..].reverse(); } fn main() { let mut a = [Err("x")]; f(&mut a); println!("{a:?}"); }
+ok | fn f(a: &mut [Result<&'static str, &'static str>; 1]) { a[..].clone_from_slice(&[Ok("")]); a[0..].copy_from_slice(&[Err("z")]); a[..].swap(0, 0); a[..].reverse(); } fn main() { let mut a = [Err("x")]; f(&mut a); println!("{a:?}"); }
 ok | fn f(a: &mut [Result<&'static str, &'static str>; 1]) -> Vec<Result<&'static str, &'static str>> { a[..].to_vec() } fn main() { let mut a = [Err("x")]; println!("{:?}", f(&mut a)); }
 ok | fn f(a: &mut [Result<&'static str, &'static str>; 2]) { a[..].sort(); a[..].rotate_left(1); } fn main() { let mut a = [Err("x"), Ok("a")]; f(&mut a); println!("{a:?}"); }
 ok | use std::collections::HashMap; fn f(a: &mut [HashMap<&'static str, &'static str>; 1]) { let e = HashMap::from([("a", "b")]); a[..].fill(e); } fn main() { let mut a = [HashMap::new()]; f(&mut a); println!("{a:?}"); }

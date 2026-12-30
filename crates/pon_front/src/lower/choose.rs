@@ -523,6 +523,9 @@ impl Lower<'_, '_, '_> {
             self.keep_borrowed(self.p.nodes[of as usize]);
             let p = self.place(of, mem);
             m.behind = Some(self.stable(p, CF));
+        } else if self.must_last(of) {
+            // What is moved out of it is only copied, so nothing is written there.
+            if let Some(p) = self.constant_place(of, true) { (m.whole, m.fixed) = (Some(self.stable(p, CF)), true) }
         } else if lent && let Some(p) = { self.borrowed = of; self.constant_place(of, true) } {
             // Nothing in it has to be freed, whatever its names take.
             (m.whole, m.fixed) = (Some(self.stable(p, CF)), true);

@@ -42,7 +42,7 @@ ok | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: f64 = 1.5; const T: (
 ok | mod a { pub struct L<'a> { pub s: &'a str } impl<'a> L<'a> { pub const M: usize = 3; const P: usize = 2; pub fn p() -> usize { Self::P } } } use a::L; fn main() { println!("{} {}", L::M, a::L::M + L::p()); }
 unknown-constant | mod a { pub struct L<'a> { pub s: &'a str } impl<'a> L<'a> { const P: usize = 2; } } fn main() { println!("{}", a::L::P); }
 type-mismatch | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: i32 = "x"; } fn main() { }
-constant-overflow | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: i32 = 1 / 0; } fn main() { println!("{}", L { s: "a" }.s); }
+always-fails | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: i32 = 1 / 0; } fn main() { println!("{}", L { s: "a" }.s); }
 literal-out-of-range | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: u8 = 256; } fn main() { }
 duplicate-name | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: u8 = 1; const M: u8 = 2; } fn main() { }
 recursive-constant | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: u8 = Self::M; } fn main() { println!("{}", L::M); }

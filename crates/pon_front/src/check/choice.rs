@@ -393,7 +393,7 @@ impl<'s> Checker<'_, '_, 's> {
         let mut value = if p.kind == P::Value { p.a } else { NONE };
         if p.flags & BUILT != 0 && p.kind != P::Bind {
             let ty = self.innermost(t);
-            return self.variant_pattern(id, p, Way { ty, way: p.c, form: if p.b > 0 { Form::Tuple } else { Form::Plain }, first: 0, count: p.b }, t, mode, names);
+            return self.variant_pattern(id, p, Way { ty, way: p.c, form: if p.b > 0 { Form::Tuple } else { Form::Plain }, first: if self.tt.as_struct(ty).is_some() { p.c } else { 0 }, count: p.b }, t, mode, names);
         }
         if p.kind == P::Path {
             let name = self.name_before(p.a);
@@ -813,14 +813,14 @@ impl<'s> Checker<'_, '_, 's> {
     fn bind_name(&mut self, id: u32, p: Pat, mut t: Tv, mode: Mode, names: &mut Vec<(u32, Mode)>) {
         let [s, e, hash, sub] = [0, 1, 2, 3].map(|k| self.p.extra[(p.a + k) as usize]);
         // The name of a struct without fields is a pattern for that.
-        if p.flags == 0 && sub == NONE && (self.p.src(s, s + 1)[0].is_ascii_uppercase() || !self.p.uses.is_empty()) && matches!(self.global([0, 0, s, e, hash]), Some((_, Sig::Struct(s))) if s.form == Form::Plain && s.variants.is_none()) {
+        if p.flags == 0 && hash != HIDDEN && sub == NONE && (self.p.src(s, s + 1)[0].is_ascii_uppercase() || !self.p.uses.is_empty()) && matches!(self.global([0, 0, s, e, hash]), Some((_, Sig::Struct(s))) if s.form == Form::Plain && s.variants.is_none()) {
             self.p.extra.extend([0, 0, s, e, hash]);
             let q = &mut self.p.pats[id as usize];
             (q.kind, q.a) = (P::Path, self.p.extra.len() as u32);
             return self.pat(id, t, mode, names);
         }
         // `use` can bring in a variant or constant.
-        if (self.sigs.has_uses() || !self.p.uses.is_empty()) && p.flags == 0 && sub == NONE && let name = [0, 0, s, e, hash] && !self.real(name).0.is_empty() {
+        if (self.sigs.has_uses() || !self.p.uses.is_empty()) && p.flags == 0 && hash != HIDDEN && sub == NONE && let name = [0, 0, s, e, hash] && !self.real(name).0.is_empty() {
             self.p.extra.extend(name);
             let q = &mut self.p.pats[id as usize];
             (q.kind, q.a) = (P::Path, self.p.extra.len() as u32);
@@ -1048,11 +1048,8 @@ impl<'s> Checker<'_, '_, 's> {
         let (some, ok) = (self.tt.parts(t, Kind::Option).first().copied(), self.tt.parts(t, Kind::Result).to_vec());
         let Some(value) = some.or(ok.first().copied()) else {
             let is_cf = self.tt.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.sigs.name(s.sym) == "ControlFlow");
-            if is_cf {
-                self.report("unsupported", (n.start, n.end), "`?` on `ControlFlow` is not supported; use `match` instead".into(), None);
-            } else {
-                self.report("bad-operator", (n.start, n.end), format!("`?` needs an `Option` or a `Result`, but this is a `{}`", self.show(t)), None);
-            }
+            if is_cf { return self.attempt_flow(id, n, t) }
+            self.report("bad-operator", (n.start, n.end), format!("`?` needs an `Option` or a `Result`, but this is a `{}`", self.show(t)), None);
             return ERR;
         };
         let mut ret = self.res(self.ret);

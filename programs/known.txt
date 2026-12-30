@@ -1,15 +1,8 @@
-found/g04 on purpose: rustc has a lint for what surely overflows, Pon has none
-found/sa04 on purpose, as g04
-found/sa05 on purpose, as g04
-found/sa06 on purpose, as g04
 found/z05 on purpose: a panic runs no drops
 found/sa08 on purpose: Rust promises no exact last digit of this function, and `rustc -O` calculates it in another way than its debug build
 found/sa09 on purpose, as sa08
 found/sb03 on purpose, as sa08
 found/sb04 on purpose, as sa08; x * x for `powf(x, 2.0)` is still to come, because it is faster
-found/ks04 on purpose: a lint of rustc about calculations that always fail
-found/ks05 on purpose: a lint of rustc about calculations that always fail
-found/ks06 on purpose: a lint of rustc about calculations that always fail
 found/ue02 cleanup on panics, being repaired
 found/ue04 cleanup on panics, being repaired
 found/ue06 cleanup on panics, being repaired
@@ -27,9 +20,9 @@ found/ue18 cleanup on panics, being repaired
 found/ue19 cleanup on panics, being repaired
 found/ue21 cleanup on panics, being repaired
 found/kg13 refused: a function pointer in an implementation that takes less than the one in the trait
-found/km01 a value that always fails, seen by rustc, being repaired
-found/km02 a value that always fails, seen by rustc, being repaired
-found/km03 a value that always fails, seen by rustc, being repaired
 found/by05 refused: `as_mut` on a `&mut String`, being repaired
+found/km01 accepted: what always fails, where the number is a variant of an enum in a constant
+found/km02 accepted: what always fails, where the number is a part of a value written on the spot
+found/km03 accepted: what always fails in a constant of an `impl` that nothing uses, where only a call decides whether it runs
 found/mn07 text that a macro throws away and that Rust refuses, being repaired
 found/mn08 text that a macro throws away and that Rust refuses, being repaired
