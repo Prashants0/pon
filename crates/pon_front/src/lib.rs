@@ -1049,6 +1049,8 @@ fn copied(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Result<Lo
     if !matches!(start, Some(item::Start::Fn | item::Start::Const)) { return None }
     let mut tt = types::Types::new(sigs);
     tt.in_copy = true;
+    // Which fields are seen counts from where `of` stands, also for the types that it is made for.
+    tt.home = p.scope.mods.map_or(0, |m| m.1);
     let env: Vec<types::Tv> = args.iter().map(|t| tt.known(t)).collect();
     if env.first().is_some_and(|t| tt.is_object(*t)) && let Some(k) = tt.place_in_table(of, &env) { return lower::through_table(sym, k, tt).map(Ok) }
     tt.frame = types::Frame { env, std: is_std(of), bounds: tt.bounds_of(of), of: Some(of) };
