@@ -114,8 +114,11 @@ impl Lower<'_, '_, '_> {
     pub(super) fn cut_apart(&mut self) { self.flags.how.parts |= self.cuts.is_some() && self.tt.has_droppers() }
     /// Have the parts of what is there flags, and not the whole?
     fn is_split(&self, at: Spot) -> bool { self.flags.how.parts && self.depth_of(at) <= self.flags.how.deep }
-    /// Is that never taken apart?
-    fn is_piece(&self, t: Tv) -> bool { self.is_marked(t) || self.tt.taken_from(&self.c.vars, t).is_some() }
+    /// Of what cannot say it: is that never taken apart, so that one flag is enough? So is an enum with several variants, of which only one is there.
+    fn is_piece(&self, t: Tv) -> bool {
+        self.is_marked(t) || self.tt.taken_from(&self.c.vars, t).is_some()
+            || (self.tt.as_struct(t).is_some_and(|s| s.variants.is_some()) || self.tt.kind(t) == Some(Kind::Result)) && self.shape(t).tag != Ty::Unit
+    }
     /// How many flags has it by value?
     fn flag_count(&self, t: Tv) -> u64 {
         let t = self.c.vars.settle(t);
@@ -246,5 +249,17 @@ impl Lower<'_, '_, '_> {
         if !moved || self.cuts.is_some() || !self.tt.is_silent(&self.c.vars, part) { return moved }
         self.forget(whole, t);
         false
+    }
+    /// The same before the part, which lies at `from`, is read. Gives where it is then as well: what says that the
+    /// whole is gone may be written over it, as the length of a `String` that another variant has there, or a number
+    /// that has its place in the part itself.
+    pub(super) fn let_go_first(&mut self, whole: Place, t: Tv, (from, part): (Place, Tv), moved: bool) -> (Place, bool) {
+        if !moved || self.cuts.is_some() || !self.tt.is_silent(&self.c.vars, part) { return (from, moved) }
+        let shape = self.shape(t);
+        let way = self.tt.says_gone(&self.c.vars, &shape).and_then(|(_, way)| shape.ways.get(way? as usize).copied());
+        let covers = matches!(shape.coding, Coding::Niche { .. }) || way.is_some_and(|(first, count)| shape.parts[first as usize..][..count as usize].iter().any(|p| self.tt.owns(&self.c.vars, p.ty)));
+        let at = if covers { let aside = self.new_place(part, false); self.copy(from, aside, part); aside } else { from };
+        self.forget(whole, t);
+        (at, false)
     }
 }

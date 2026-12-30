@@ -2301,6 +2301,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             if self.node(n.a).kind != K::Block { self.lend_raw(n.a, from, self.behind(from), mutable || !whole) }
         } else if let Some((have, change)) = self.tt.raw_pointer(from) {
             if self.is_unknown(elem) && !(change >= mutable && self.unify(have, elem)) { return self.unknown_type(id) }
+            if self.sigs.asks_for_place() && !self.tt.fits_type(have, elem) { self.report("unsupported", self.span(id), crate::ELSEWHERE.into(), None) }
         } else if from != ERR {
             self.report("bad-cast", self.span(id), "expected a matching reference, a thin pointer or an integer".into(), None);
         }
@@ -2308,10 +2309,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     }
 
     fn cast_types(&mut self, id: u32, from: Tv, to: Tv) {
-        if is_int_ty(to) && let Some((elem, _)) = self.tt.raw_pointer(from) {
-            if self.tt.sure(elem, |tt| tt.asks_for_place(elem, &mut vec![])) {
-                self.report("unsupported", self.span(id), format!("a value of type `{}` may stand elsewhere than its `#[repr(align(..))]` asks for, so its address as a number is not supported", self.show(elem)), None);
-            }
+        if is_int_ty(to) && self.tt.raw_pointer(from).is_some() {
+            if self.sigs.asks_for_place() { self.report("unsupported", self.span(id), crate::ELSEWHERE.into(), None) }
             let a = self.node(id).a;
             self.wrap(a, K::Raw, USIZE);
             self.p.nodes[a as usize] = self.pointer_op(self.node(a), special::PTR_CAST);

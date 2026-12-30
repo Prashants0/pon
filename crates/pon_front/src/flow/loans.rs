@@ -420,9 +420,13 @@ impl Flow<'_, '_, '_> {
     /// Make a use of each `End` at which the variable may still have its value, and find out for each `Panic` which
     /// may. As in rustc, its regions matter only where it may have one: gives those that do not at the end of each block.
     fn settle_ends(&mut self) -> Table {
-        let mut roots: Vec<u32> = self.events.iter().filter_map(|e| if let Event::End(_, v) = e { Some(*v) } else { None }).chain(self.ways.iter().map(|w| w.0).filter(|v| self.ended(*v) != NO)).collect();
-        roots.sort_unstable();
-        roots.dedup();
+        // In order, each once: most have several ends.
+        let mut seen: Vec<u64> = vec![];
+        for v in self.events.iter().filter_map(|e| if let Event::End(_, v) = e { Some(*v) } else { None }).chain(self.ways.iter().map(|w| w.0).filter(|v| self.ended(*v) != NO)) {
+            if seen.len() <= v as usize / 64 { seen.resize(v as usize / 64 + 1, 0) }
+            put(&mut seen, v, true);
+        }
+        let roots: Vec<u32> = bits(&seen).collect();
         // By the first region of each.
         let mut first: Vec<(u32, u32)> = roots.iter().enumerate().map(|(i, v)| (self.regions_of(self.held_by(*v).0)[0], i as u32)).collect();
         first.sort_unstable();

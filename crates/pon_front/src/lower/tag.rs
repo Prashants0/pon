@@ -222,19 +222,10 @@ impl Lower<'_, '_, '_> {
         let v = self.plain(BinOp::Xor, bits, v, old);
         self.store(to, bits, v);
     }
-    /// The number that says that nothing is there, and the variant for that, if it is one: it owns nothing, or what it has is to
-    /// say so too.
-    pub(super) fn gone_way(&self, shape: &Shape) -> (u64, Option<u32>) {
-        let free = |w: &(u32, u32)| !(w.0..w.0 + w.1).any(|i| self.tt.owns(&self.c.vars, shape.parts[i as usize].ty));
-        let way = match shape.coding { Coding::One(way) => Some(way), _ => shape.ways.iter().position(free).map(|w| w as u32) };
-        if let (Coding::Tag { gone: Some(n) } | Coding::Niche { gone: Some(n), .. }, None) = (shape.coding, way) { return (n, None) }
-        // Otherwise one that has nothing in it.
-        let way = way.unwrap_or(match shape.coding { Coding::Niche { data, .. } => data, _ => 0 });
-        (shape.number(way).unwrap_or(0), Some(way))
-    }
     /// The enum at `p`, or the like, has been moved away. Let it be a variant that owns nothing, or none at all.
     pub(super) fn forget_way(&mut self, p: Place, t: Tv, shape: &Shape) {
-        let (number, way) = self.gone_way(shape);
+        // Of what cannot say it there is a flag, or nobody looks.
+        let Some((number, way)) = self.tt.says_gone(&self.c.vars, shape) else { return };
         if shape.tag != Ty::Unit { self.store_tag(p, shape, number) }
         for i in way.and_then(|w| shape.ways.get(w as usize)).map_or(0..0, |w| w.0..w.0 + w.1) {
             let (p, t) = self.field(p, t, i);

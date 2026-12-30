@@ -1035,20 +1035,6 @@ impl<'s> Types<'s> {
         let l = self.layout(&self.vars, t);
         self.size_in_rust(t, 0) == Some((l.size, l.align as u64))
     }
-    /// Does a `#[repr(align(..))]` say of a part of it where it stands? Here it may stand elsewhere.
-    pub fn asks_for_place(&self, t: Tv, seen: &mut Vec<Tv>) -> bool {
-        let t = self.vars.settle(t);
-        if let Some(s) = self.as_struct(t) {
-            if s.object || seen.contains(&t) { return false }
-            seen.push(t);
-            return matches!(self.sigs.signature(s.sym), Some(Sig::Struct(d)) if d.laid & 8 != 0) || self.fields_of(s).iter().any(|f| self.asks_for_place(f.ty, seen));
-        }
-        match self.get(t) {
-            Some(d) if d.kind.is_compound() => self.parts_of(d).iter().any(|p| self.asks_for_place(*p, seen)),
-            Some(d) if matches!(d.kind, Kind::Array | Kind::Slice) => self.asks_for_place(d.elem, seen),
-            _ => false,
-        }
-    }
     /// These, if that is certain.
     fn size_in_rust(&self, t: Tv, depth: u32) -> Option<(u64, u64)> {
         if depth > 20 { return None }
@@ -1080,7 +1066,7 @@ impl<'s> Types<'s> {
             }
             let Some(Sig::Struct(sig)) = self.sigs.signature(s.sym) else { return None };
             let fields: Vec<Tv> = self.fields_of(s).iter().map(|f| f.ty).collect();
-            let Some(variants) = &sig.variants else { return if sig.laid & 8 != 0 { None } else { all(&fields, sig.laid & crate::item::C != 0).filter(|l| l.0 > 0 || !s.marked()) } };
+            let Some(variants) = &sig.variants else { return if sig.laid & crate::item::ALIGN != 0 { None } else { all(&fields, sig.laid & crate::item::C != 0).filter(|l| l.0 > 0 || !s.marked()) } };
             let plain = fields.is_empty() && variants.iter().all(|v| v.number.is_none()) && (2..=256).contains(&variants.len());
             return match sig.laid { 0 if plain => Some((1, 1)), 16 if plain => { let ty = machine(sig.numbers as Tv); Some((ty.size() as u64, ty.size() as u64)) } _ => None }
         }
@@ -1326,20 +1312,35 @@ impl<'s> Types<'s> {
     pub fn is_silent(&self, vars: &Vars, t: Tv) -> bool {
         self.has_droppers() && self.is_mute(vars, t)
     }
+    /// The number that says that nothing is in such a value any more, and the variant for that, if it is one: it owns
+    /// nothing, or what it has can say so too. None if there is neither: all numbers are taken, or there is none.
+    pub(crate) fn says_gone(&self, vars: &Vars, shape: &Shape) -> Option<(u64, Option<u32>)> {
+        let parts = |w: u32| { let (first, count) = shape.ways[w as usize]; shape.parts[first as usize..(first + count) as usize].iter() };
+        let as_way = |w: u32| Some((shape.number(w).unwrap_or(0), Some(w)));
+        let says = |w: &u32| !parts(*w).any(|p| self.is_mute(vars, p.ty));
+        if let Coding::One(way) = shape.coding { return if shape.parts.iter().any(|p| self.is_mute(vars, p.ty)) { None } else { as_way(way) } }
+        let ways = 0..shape.ways.len() as u32;
+        if let Some(w) = ways.clone().find(|w| !parts(*w).any(|p| self.owns(vars, p.ty))) { return as_way(w) }
+        match shape.coding {
+            Coding::Tag { gone: Some(n) } | Coding::Niche { gone: Some(n), .. } => Some((n, None)),
+            Coding::Niche { data, .. } if says(&data) => as_way(data),
+            _ => ways.into_iter().find(says).and_then(as_way),
+        }
+    }
     /// The same, whatever is known of the program so far.
     pub(crate) fn is_mute(&self, vars: &Vars, t: Tv) -> bool {
         let t = vars.settle(t);
-        // Of several variants one can say it, unless there is only one that a value can be.
-        let only = |coding: &Coding| matches!(coding, Coding::One(_));
+        // Of several variants one can say it, or a number that is none of them.
+        let silent = |s: &Shape| self.says_gone(vars, s).is_none();
         if let Some(s) = self.as_struct(t) {
             if s.object || self.never_drops(s) { return false }
             if s.custom & Known::Drop.bit() != 0 { return !is_std(s.sym) }
-            return !is_box(s.sym) && self.fields_of(s).iter().any(|f| self.is_mute(vars, f.ty)) && (s.variants.is_none() || only(&self.shape_of(vars, s).coding));
+            return !is_box(s.sym) && self.fields_of(s).iter().any(|f| self.is_mute(vars, f.ty)) && (s.variants.is_none() || silent(&self.shape_of(vars, s)));
         }
         self.get(t).is_some_and(|d| match d.kind {
             Kind::Array => d.len > 0 && self.is_mute(vars, d.elem),
             Kind::Tuple => self.parts_of(d).iter().any(|p| self.is_mute(vars, *p)),
-            Kind::Result => self.parts_of(d).iter().any(|p| self.is_mute(vars, *p)) && self.compound_shape(vars, t, d).is_some_and(|s| only(&s.coding)),
+            Kind::Result => self.parts_of(d).iter().any(|p| self.is_mute(vars, *p)) && self.compound_shape(vars, t, d).is_some_and(|s| silent(&s)),
             _ => false,
         })
     }

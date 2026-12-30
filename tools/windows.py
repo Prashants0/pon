@@ -65,7 +65,9 @@ def run(folder):
     def panic(err):
         m = re.search(r'panicked at ([^\n]*?):(\d+:\d+):\r?\n(.*)', err, re.S)
         # Where in its library a program stops is not the same line in rustc's and in Pon's.
-        return m and ('library' if re.search(r'(^|[/\\])library[/\\]', m[1]) else m[2], re.sub(r'(?m)^note: .*$', '', m[3]).strip())
+        # After a panic that is caught others may follow; the number of a thread is another one each time.
+        rest = re.sub(r"(?m)^(thread '.*?') \(\d+\)", r'\1', re.sub(r'(?m)^note: .*\n?', '', m[3])) if m else ''
+        return m and ('library' if re.search(r'(^|[/\\])library[/\\]', m[1]) else m[2], rest.strip())
     def one(name):
         args, stdin = json.load(open(f'{folder}/{name}.json'))
         for mode, _, theirs in MODES:

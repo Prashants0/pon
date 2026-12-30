@@ -1875,7 +1875,7 @@ impl Lower<'_, '_, '_> {
             return NO_VALUE;
         }
         let (from, value) = self.field(p, t, 0);
-        let moved = self.let_go(p, t, value, is_place);
+        let (from, moved) = self.let_go_first(p, t, (from, value), is_place);
         self.hand(from, value, to, moved)
     }
 

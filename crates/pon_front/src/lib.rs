@@ -308,6 +308,8 @@ pub struct Sigs {
     values: u32,
     /// How many of the items are traits or `impl Trait for Type`.
     impls: u32,
+    /// And how many are types with a `#[repr(align(..))]`.
+    placed: u32,
     /// What was found out about the lifetimes of declared types: many functions ask for the same.
     facts: std::sync::Mutex<flow::AllFacts>,
     /// And what they lead to, see `leads_to`.
@@ -364,7 +366,7 @@ impl Sigs {
         s
     }
     /// An empty table in which the numbers start at 0.
-    fn for_library() -> Self { Sigs { marked: false, syms: vec![], quiet: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, facts: Default::default(), leads: Default::default(), imports: vec![], library: true, check_only: false, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0, all_tests: false } }
+    fn for_library() -> Self { Sigs { marked: false, syms: vec![], quiet: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, placed: 0, facts: Default::default(), leads: Default::default(), imports: vec![], library: true, check_only: false, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0, all_tests: false } }
 
     /// Id for `name`, allocated on first use.
     pub fn intern(&mut self, name: &str) -> SymId {
@@ -409,6 +411,8 @@ impl Sigs {
         let s = &mut self.syms[sym.0 as usize];
         self.impls -= matches!(s.sig, Some(Sig::Impl(_) | Sig::Trait(_))) as u32;
         self.impls += matches!(sig, Some(Sig::Impl(_) | Sig::Trait(_))) as u32;
+        let placed = |s: &Option<Sig>| matches!(s, Some(Sig::Struct(s)) if s.laid & item::ALIGN != 0) as u32;
+        self.placed = self.placed - placed(&s.sig) + placed(&sig);
         // Keep import lookup in symbol order when the daemon replaces an item.
         let import = matches!(sig, Some(Sig::Use(_)));
         if import != matches!(s.sig, Some(Sig::Use(_))) {
@@ -534,6 +538,8 @@ impl Sigs {
 
     fn any_consts(&self) -> bool { self.consts > 0 }
     fn any_values(&self) -> bool { self.values > 0 }
+    /// Does a `#[repr(align(..))]` of the program ask for a place that a value may not get here?
+    fn asks_for_place(&self) -> bool { self.placed > 0 }
     /// Is there a trait or an `impl Trait for Type`?
     fn has_impls(&self) -> bool { self.impls > 0 }
 
@@ -1047,6 +1053,22 @@ fn of_text(sym: SymId, text: &str, sigs: &Sigs) -> Option<Lowered> {
         function(p, types::Types::new(sigs), what, sym, line - 1, Mode::Plain).ok().map(|l| l.0)
     })
 }
+/// Why a program that asks for places which its values may not get here cannot look at them.
+const ELSEWHERE: &str = "a type of this program has a `#[repr(align(..))]`, and its values may have another place and size here, so making a number of a pointer or another type of what it leads to is not supported in this program";
+/// Does this function of the library say where something is, or lead to its bytes?
+#[cold]
+fn tells_place(name: &str) -> bool {
+    let (of, what) = name.rsplit_once("::").unwrap_or(("", name));
+    match what {
+        "fmt_pointer" => true,
+        "addr" | "expose_provenance" | "is_aligned" | "cast" | "byte_add" | "byte_sub" | "byte_offset" => matches!(of, "RawConst" | "RawMut" | "NonNull"),
+        "hash" => ["<RawConst<", "<RawMut<", "<NonNull<"].iter().any(|p| of.starts_with(p)),
+        _ => false,
+    }
+}
+/// Is there such a type? What was made with another answer is worth nothing.
+pub fn asks_for_place(items: &[Item]) -> bool { items.iter().any(|i| matches!(&i.sig, Sig::Struct(s) if s.laid & item::ALIGN != 0)) }
+
 /// The function `of` for these types. None if there is something wrong with it, which it reports itself.
 fn copy(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Lowered> {
     copied(sym, of, args, sigs)?.map_err(|why| if let Some(d) = why.first() { instance::not_made(sym, d) }).ok()
@@ -1055,6 +1077,7 @@ fn copied(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Result<Lo
 fn copied_once(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Result<Lowered, Vec<Diag>>> {
     let sig = sigs.signature(of)?;
     let Sig::Fn(f @ FnSig { body: Some(body), .. }) = sig else { return None };
+    if sigs.asks_for_place() && is_std(of) && tells_place(sigs.name(of)) { return Some(Err(vec![diag("unsupported", 0, 0, ELSEWHERE.into())])) }
     let plan = sigs.plan(of)?;
     let name = if is_std(of) { format!("::{}", sigs.name(of)) } else { sigs.name(of).to_string() };
     let built = body.text.strip_suffix(';').filter(|_| is_std(of) && !f.is_constant()).map(|head| format!("{head}{}", instance::built(sigs.name(of))));

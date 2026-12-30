@@ -245,6 +245,8 @@ fn located(code: &CompiledFn) -> impl Iterator<Item = SymId> {
 
 pub struct Engine<S: Stages> {
     pub cleanup_request: pon_ir::Cleanup,
+    /// Is there a `#[repr(align(..))]`?
+    placed: bool,
     cleanup: pon_ir::Cleanup,
     last_request: pon_ir::Cleanup,
     stages: S,
@@ -337,7 +339,7 @@ impl<S: Stages> Engine<S> {
     pub fn new(stages: S) -> Self {
         let sigs = stages.new_sigs();
         Engine {
-            cleanup_request: pon_ir::Cleanup::Off, cleanup: pon_ir::Cleanup::Off, last_request: pon_ir::Cleanup::Off,
+            cleanup_request: pon_ir::Cleanup::Off, placed: false, cleanup: pon_ir::Cleanup::Off, last_request: pon_ir::Cleanup::Off,
             stages, sigs, src: None, expansion: None, map: None, items: vec![], fns: vec![], index: HashMap::default(),
             broken: None, generation: 0, pending: vec![], for_tests: None, outside: Default::default(),
             release: false, testing: false, strips: false, apart: false, written: None,
@@ -440,7 +442,8 @@ impl<S: Stages> Engine<S> {
             pon_ir::Cleanup::Observable { release } => pon_front::panic_policy(&src, &items, release),
             other => other,
         };
-        if cleanup != self.cleanup {
+        let placed = pon_front::asks_for_place(&items);
+        if cleanup != self.cleanup || placed != self.placed {
             // Even unchanged callers and provided functions need new frames.
             self.sigs = self.stages.new_sigs();
             self.src = None;
@@ -448,7 +451,7 @@ impl<S: Stages> Engine<S> {
             self.fns.clear();
             self.index.clear();
             self.pending.clear();
-            self.cleanup = cleanup;
+            (self.cleanup, self.placed) = (cleanup, placed);
         }
         self.last_request = self.cleanup_request;
         cleanup.select();

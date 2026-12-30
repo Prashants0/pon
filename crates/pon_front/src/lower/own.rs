@@ -804,7 +804,7 @@ impl Lower<'_, '_, '_> {
             let shape = self.shape(t);
             let mut parts = 0..shape.parts.len();
             if shape.tag != Ty::Unit && self.tt.has_droppers() && shape.parts.iter().any(|f| self.tt.is_silent(&self.c.vars, f.ty)) {
-                let (number, way) = self.gone_way(&shape);
+                let Some((number, way)) = self.tt.says_gone(&self.c.vars, &shape) else { return };
                 out.push((off + shape.tag_at.0, Some((number, shape.tag))));
                 parts = way.map_or(0..0, |w| { let (first, count) = shape.ways[w as usize]; first as usize..(first + count) as usize });
             }

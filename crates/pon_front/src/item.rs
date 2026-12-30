@@ -83,6 +83,7 @@ const HINTS: [&[u8]; 4] = [b"C", b"Rust", b"transparent", b"align"];
 pub const C: u8 = 1;
 pub const RUST: u8 = 2;
 const CLEAR: u8 = 4;
+pub const ALIGN: u8 = 8;
 /// From where something can be seen: only its own module, everywhere, everywhere in the file, or the module around.
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
 pub enum Open { #[default] No, All, File, Above }
