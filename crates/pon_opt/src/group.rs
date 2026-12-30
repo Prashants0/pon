@@ -95,6 +95,16 @@ fn reduction(f: &Func, b: &Block, c: &Count) -> bool {
     true
 }
 
+/// Two results of all items, as in a checksum, each of which takes so few steps that counting the turns takes as long.
+fn two_results(f: &Func, b: &Block) -> bool {
+    use BinOp::*;
+    b.nodes.len() <= 10 && b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::Load { .. })) && b.nodes.iter().all(|&v| match f.node(v).op {
+        Op::Load { .. } | Op::Cast(_) | Op::Cmp { .. } | Op::Select { .. } => true,
+        Op::Bin { op: Add | Sub | And | Or | Xor | Shl | Shr, trap: false, .. } => f.ty(v).is_int(),
+        _ => false,
+    })
+}
+
 fn local(b: &Block, v: Value) -> bool { b.params.contains(&v) || b.nodes.contains(&v) }
 
 struct Build<'a> { f: &'a mut Func, at: usize, loc: Loc }
@@ -323,7 +333,6 @@ pub fn group(f: &mut Func, pairs: bool) -> bool {
         }
         if b.nodes.len() > 20 || b.params.len() > 3 { continue }
         let iterator_loop = then.to.0 as usize != h;
-        if !iterator_loop && b.params.len() > 2 { continue }
         let pair;
         let (b, c, vector) = if !iterator_loop {
             let Some(c) = counted(f, h, preds.get_or_insert_with(|| Preds::new(f))) else { continue };
@@ -339,10 +348,12 @@ pub fn group(f: &mut Func, pairs: bool) -> bool {
         if c.zip.is_some() && vector.is_none() { continue }
         let sum = vector.is_none() && reduction(f, b, &c);
         if iterator_loop && vector.is_none() && !sum { continue }
-        if vector.is_none() && (!sum && !b.nodes.iter().any(|&v| f.ty(v).is_float() && matches!(f.node(v).op, Op::Bin { op: BinOp::Add, .. }))
+        let two = !iterator_loop && b.params.len() == 3 && two_results(f, b);
+        if !iterator_loop && b.params.len() > 2 && !two { continue }
+        if vector.is_none() && !two && (!sum && !b.nodes.iter().any(|&v| f.ty(v).is_float() && matches!(f.node(v).op, Op::Bin { op: BinOp::Add, .. }))
             || !b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::Load { .. }))
             || !b.nodes.iter().all(|&v| matches!(f.node(v).op, Op::Load { .. } | Op::Bin { trap: false, .. } | Op::Bounds { .. } | Op::Cmp { .. } | Op::Select { .. }))) { continue }
-        let width = if let Some(p) = &vector { p.width(f, b, &c, pairs) } else if b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::Bounds { .. })) { 4 } else { 8 };
+        let width = if let Some(p) = &vector { p.width(f, b, &c, pairs) } else if two || b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::Bounds { .. })) { 4 } else { 8 };
         // Forming the increasing index vector takes several instructions.
         // Use twice as many lanes after the first group if enough remain.
         // A peeled first iteration leaves a counter starting at one.
@@ -780,6 +791,77 @@ fn chunks(f: &mut Func, h: usize, preds: &Preds, budget: &mut usize) -> Option<(
     let cond = g.lt(args[slot], least);
     g.f.blocks[g.at].term = Term::Branch { cond, then: Edge { to: tail, args: args.clone() }, els: Edge { to: run, args } };
     Some(())
+}
+
+/// In the rounds of a hash function most variables only take the value of the next one, and each turn moves them all. Do so
+/// many turns at once that each has a new value after them, if the number of turns is known and a multiple of that.
+pub fn rounds(f: &mut Func) -> bool {
+    const MOST: usize = 240;
+    let mut any = false;
+    for h in 1..f.blocks.len() {
+        let b = &f.blocks[h];
+        let Term::Branch { cond, then, .. } = &b.term else { continue };
+        if then.to.0 as usize != h || b.params.len() < 4 || b.nodes.len() > MOST / 2 { continue }
+        let Op::Cmp { op: CmpOp::Lt, a: step, b: end } = f.node(*cond).op else { continue };
+        let Op::Bin { op: BinOp::Add, a: index, b: one, trap: false, .. } = f.node(step).op else { continue };
+        let (Op::Const(end), Op::Const(1), Some(slot)) = (f.node(end).op, f.node(one).op, b.params.iter().position(|&v| v == index)) else { continue };
+        if f.ty(index) != Ty::Usize || then.args[slot] != step { continue }
+        // How many turns a value goes from one to the next
+        let from = |v: Value| b.params.iter().position(|&p| p == v);
+        let way = |mut v: Value| { let mut n = 0; while n < 8 && let Some(k) = from(v) { v = then.args[k]; n += 1 } n };
+        let moved = then.args.iter().filter(|&&v| from(v).is_some()).count();
+        let longest = then.args.iter().map(|&v| way(v)).max().unwrap_or(0);
+        if moved < 3 || longest == 8 { continue }
+        let preds = Preds::new(f);
+        let &[x, y] = preds.of(h) else { continue };
+        let Op::Const(start) = f.node(edge(f, if x as usize / 2 == h { y } else { x }).args[slot]).op else { continue };
+        let Some(count) = end.checked_sub(start) else { continue };
+        let Some(n) = (longest + 1..=8).find(|&n| count % n as u64 == 0) else { continue };
+        if count < 2 * n as u64 || n * b.nodes.len() > MOST { continue }
+
+        let b = b.clone();
+        let stride = strides(f, &b, index);
+        f.blocks[h].nodes.clear();
+        let mut now: Vec<_> = b.params.iter().map(|&v| (v, v)).collect();
+        let mut first = vec![];
+        for turn in 0..n {
+            for &v in &b.nodes {
+                let Node { ty, mut op } = *f.node(v);
+                own_args(&mut op, &mut f.pool);
+                let old = op;
+                map_operands(&mut op, &mut f.pool, |x| now.iter().find(|p| p.0 == x).map_or(x, |p| p.1));
+                // The same address and a larger offset
+                if let Op::Load { addr, off } | Op::Store { addr, off, .. } = old
+                    && let (Some(&(_, d)), Some(&(_, base))) = (stride.iter().find(|p| p.0 == addr), first.iter().find(|p: &&(Value, Value)| p.0 == addr))
+                    && let Ok(to) = i32::try_from(off as i128 + d as i128 * turn as i128) {
+                    match &mut op { Op::Load { addr, off } | Op::Store { addr, off, .. } => (*addr, *off) = (base, to), _ => {} }
+                }
+                // Those of the last turn are the ones that others know.
+                let new = if turn + 1 < n { f.nodes.push(Node { ty, op }); Value(f.nodes.len() as u32 - 1) } else { f.nodes[v.0 as usize].op = op; v };
+                f.blocks[h].nodes.push(new);
+                now.push((v, new));
+            }
+            if turn == 0 { first = now.clone() }
+            if turn + 1 < n {
+                let Term::Branch { then, .. } = &b.term else { unreachable!() };
+                let next: Vec<_> = b.params.iter().zip(&then.args).map(|(&p, a)| (p, now.iter().find(|x| x.0 == *a).map_or(*a, |x| x.1))).collect();
+                now = next;
+            }
+        }
+        // So are its variables.
+        now.truncate(b.params.len());
+        let last = |v: Value| now.iter().find(|p| p.0 == v).map_or(v, |p| p.1);
+        let Func { blocks, nodes, pool, .. } = &mut *f;
+        for (k, o) in blocks.iter_mut().enumerate() {
+            if k != h { for &v in &o.nodes { map_operands(&mut nodes[v.0 as usize].op, pool, last) } }
+            map_term(&mut o.term, last);
+        }
+        let Op::Bin { op, trap, loc, .. } = f.node(step).op else { unreachable!() };
+        let turns = Build { f, at: h, loc }.constant(n as u64);
+        f.nodes[step.0 as usize].op = Op::Bin { op, a: index, b: turns, trap, loc };
+        any = true;
+    }
+    any
 }
 
 /// Version a small counted loop over rows. The slow path retains every

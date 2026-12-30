@@ -482,6 +482,48 @@ fn zipped_slices_stop_at_the_shorter_input() {
     }
 }
 
+/// Variables that take the value of the next one, as in a hash function, and are used after the loop.
+#[test]
+fn rounds_at_once() {
+    let opts = Options { overflow_checks: false, ..Options::default() };
+    let inputs = [[0, 1], [7, u32::MAX as u64], [u32::MAX as u64 / 3, 99]].map(|i| i.to_vec());
+    for (body, turns, yes) in [
+        ("let t = d ^ a.rotate_left(5) ^ (b & c); d = c; c = b; b = a; a = t.wrapping_add(w[i] * k[i & 7]);", 64, true),
+        ("let t = (d ^ (a & b)).wrapping_add(w[i]); d = c; c = b; b = a; a = t; w[i] = t ^ c;", 48, true),
+        ("let t = (e ^ (a & b)).wrapping_add(w[i]); e = d; d = c.rotate_left(30); c = b; b = a; a = t; s = s ^ d;", 20, true),
+        ("let t = d ^ a.rotate_left(5) ^ (b & c); d = c; c = b; b = a; a = t.wrapping_add(w[i]);", 61, false),
+    ] {
+        let fs = front(&format!("fn f(x: u32, y: u32) -> u64 {{
+            let mut w = [0u32; 64]; let mut k = [3u32; 8];
+            for i in 0..64 {{ w[i] = (i as u32 * x) ^ y; k[i & 7] = y + i as u32; }}
+            let mut a = x; let mut b = y; let mut c = 5u32; let mut d = 77u32; let mut e = 1u32; let mut s = 0u32;
+            for i in 0..{turns} {{ {body} }}
+            let mut all = (a ^ s) as u64;
+            for v in [b, c, d, e, w[0], w[17], w[47], w[63]] {{ all = all.wrapping_mul(31) ^ v as u64; }}
+            all
+        }}"));
+        compare(&fs, fs[0].sym, &inputs, opts, 60_000).unwrap();
+        assert_eq!(stages(&fs[0], &fs, opts).unwrap().iter().any(|s| s.0 == "rounds"), yes, "{body}");
+    }
+}
+
+#[test]
+fn two_results_of_one_loop() {
+    let opts = Options { overflow_checks: false, ..Options::default() };
+    let inputs = (0..=11).chain([15, 16, 17, 40]).flat_map(|n| [1, u64::MAX / 7].map(|m| vec![n, m])).collect::<Vec<_>>();
+    for body in ["x += *b as u32; y += x;", "x ^= *b as u32; y = y.wrapping_add(x >> 3);", "x += *b as u32; if *b as u32 > y { y = *b as u32; }"] {
+        let fs = front(&format!("fn f(n: usize, m: u64) -> u64 {{
+            let mut a = [0u8; 40];
+            for i in 0..40 {{ a[i] = (m >> (i % 50)) as u8; }}
+            let mut x = 1u32; let mut y = m as u32 & 255;
+            for b in &a[..n] {{ {body} }}
+            x as u64 * 5 + y as u64
+        }}"));
+        compare(&fs, fs[0].sym, &inputs, opts, 30_000).unwrap();
+        assert!(stages(&fs[0], &fs, opts).unwrap().iter().any(|s| s.0 == "group"), "{body}");
+    }
+}
+
 /// A list grows by the items from one place on: where they are read and where they are written, two counters say.
 #[test]
 fn lists_filled_from_anywhere() {

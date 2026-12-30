@@ -247,6 +247,11 @@ fn run<'a>(
         }
         if hoist::hoist(&mut func, &lent, &ranges, &mut again, &mut layout, hoist_room, hoist_calls) { trace("hoist", &func) }
     }
+    if on(pass::UNROLL) && !o.overflow_checks && group::rounds(&mut func) {
+        trace("rounds", &func);
+        // One round has in common with the next what it finds of the variables that both see.
+        simplify(&mut func, &mut ranges, trace);
+    }
     if (on(pass::DIVISION) || on(pass::STRENGTH)) && lower::lower(&mut func, &ranges, on(pass::DIVISION), on(pass::STRENGTH)) { trace("lower", &func) }
     if on(pass::GROUP) && !o.overflow_checks && group::rows(&mut func) { layout = None; trace("rows", &func) }
     if on(pass::THREAD) && thread::tails(&mut func) { layout = None; trace("tails", &func) }
