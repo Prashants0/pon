@@ -3146,7 +3146,7 @@ impl<A: Step> Iterator for Range<A> {
     fn size_hint(&self) -> (usize, Option<usize>) { let n = if self.start < self.end { self.start.steps_to(&self.end) } else { 0 }; (n, Some(n)) }
     fn fold<B, F: FnMut(B, A) -> B>(self, first: B, mut f: F) -> B {
         let (mut all, mut i) = (first, self.start);
-        while i < self.end { let x = i; i = x.up(); all = f(all, x) }
+        while i < self.end { all = f(all, i.clone()); i = i.up() }
         all
     }
 }
@@ -3181,7 +3181,7 @@ impl<A: Step> Iterator for RangeInclusive<A> {
     fn fold<B, F: FnMut(B, A) -> B>(self, first: B, mut f: F) -> B {
         let (mut all, mut i) = (first, self.start);
         if self.done || !(i <= self.end) { return all }
-        while i < self.end { let x = i; i = x.up(); all = f(all, x) }
+        while i < self.end { all = f(all, i.clone()); i = i.up() }
         f(all, i)
     }
 }
@@ -4416,20 +4416,26 @@ impl<T> FromIterator<T> for Vec<T> {
         let mut from = from.into_iter();
         if kind_of::<I::IntoIter>() & 262144 != 0 && kind_of::<(I::IntoIter, T)>() & 64 == 0 && weight::<T>() > 0 {
             let mut all = Vec::with_capacity(from.size_hint().0);
-            all.put_all(from);
-            return all;
+            let at = address(&all[..]);
+            let n = from.fold(0usize, |n, x| { write(at + n * step::<T>(), x); n + 1 });
+            store_usize(address(&all) + 16, n);
+            all
+        } else if kind_of::<I::IntoIter>() & 16 != 0 && (kind_of::<I::IntoIter>() & 1 != 0 && kind_of::<(I::IntoIter, T)>() & 64 == 0 || kind_of::<(I::IntoIter, T)>() & 128 != 0) {
+            let mut all = Vec::with_capacity(from.size_hint().0);
+            from.for_each(|x| all.push(x));
+            all
+        } else {
+            let Some(first) = from.next() else { return Vec::new() };
+            let n = from.size_hint().0.saturating_add(1);
+            let few = if elem_size::<T>() == 1 { 8 } else if elem_size::<T>() <= 1024 { 4 } else { 1 };
+            let mut all = Vec::with_capacity(if kind_of::<I::IntoIter>() & 1 != 0 || n > few { n } else { few });
+            all.push(first);
+            while let Some(x) = from.next() {
+                if kind_of::<I::IntoIter>() & 1 == 0 && all.is_full() { all.reserve(from.size_hint().0.saturating_add(1)) }
+                all.push(x)
+            }
+            all
         }
-        if kind_of::<I::IntoIter>() & 16 != 0 && (kind_of::<I::IntoIter>() & 1 != 0 && kind_of::<(I::IntoIter, T)>() & 64 == 0 || kind_of::<(I::IntoIter, T)>() & 128 != 0) { let mut all = Vec::with_capacity(from.size_hint().0); from.for_each(|x| all.push(x)); return all }
-        let Some(first) = from.next() else { return Vec::new() };
-        let n = from.size_hint().0.saturating_add(1);
-        let few = if elem_size::<T>() == 1 { 8 } else if elem_size::<T>() <= 1024 { 4 } else { 1 };
-        let mut all = Vec::with_capacity(if kind_of::<I::IntoIter>() & 1 != 0 || n > few { n } else { few });
-        all.push(first);
-        while let Some(x) = from.next() {
-            if kind_of::<I::IntoIter>() & 1 == 0 && all.is_full() { all.reserve(from.size_hint().0.saturating_add(1)) }
-            all.push(x)
-        }
-        all
     }
 }
 impl<T> Extend<T> for Vec<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, more: I) { self.take_in(more.into_iter()) } }
@@ -4450,18 +4456,19 @@ fn fits_in_memory(len: usize, cap: usize, more: usize, size: usize) -> Result<()
 impl<T> Vec<T> {
     fn take_in<I: Iterator<Item = T>>(&mut self, mut more: I) {
         if kind_of::<I>() & 1 != 0 { self.reserve(more.size_hint().0) }
-        if kind_of::<I>() & 262144 != 0 && weight::<T>() > 0 { return self.put_all(more) }
-        if kind_of::<I>() & 17 == 17 { return more.for_each(|x| self.push(x)) }
-        while let Some(x) = more.next() {
-            if kind_of::<I>() & 1 == 0 && self.is_full() { self.reserve(more.size_hint().0.saturating_add(1)) }
-            self.push(x)
+        if kind_of::<I>() & 262144 != 0 && weight::<T>() > 0 {
+            // There is room for all of them: `size_hint` was right about how many there are.
+            let at = address(&self[..]);
+            let n = more.fold(self.len(), |n, x| { write(at + n * step::<T>(), x); n + 1 });
+            store_usize(address(self) + 16, n)
+        } else if kind_of::<I>() & 17 == 17 {
+            more.for_each(|x| self.push(x))
+        } else {
+            while let Some(x) = more.next() {
+                if kind_of::<I>() & 1 == 0 && self.is_full() { self.reserve(more.size_hint().0.saturating_add(1)) }
+                self.push(x)
+            }
         }
-    }
-    /// There is room for all of them: `size_hint` was right about how many there are.
-    fn put_all<I: Iterator<Item = T>>(&mut self, more: I) {
-        let at = address(&self[..]);
-        let n = more.fold(self.len(), |n, x| { write(at + n * step::<T>(), x); n + 1 });
-        store_usize(address(self) + 16, n);
     }
     fn is_full(&self) -> bool { weight::<T>() > 0 && self.len() == load_usize(address(self) + 8) }
     pub fn reserve(&mut self, more: usize) { lib::widen(address(self), more, weight::<T>()) }

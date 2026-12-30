@@ -374,7 +374,9 @@ pub fn group(f: &mut Func, pairs: bool) -> bool {
         let entry = edges_mut(&mut f.blocks[c.entry as usize / 2].term).nth(c.entry as usize % 2).unwrap();
         entry.to = BlockId(guard as u32);
         entry.args.clear();
-        let blocks = if wide { 6 } else if runs { 5 } else { 2 };
+        // A short loop goes to its own turns after one test, before it is asked if the two places overlap.
+        let apart = !wide && !runs && vector.as_ref().is_some_and(Plan::overlaps) && !matches!(f.node(c.end).op, Op::Const(_));
+        let blocks = if wide { 6 } else if runs { 5 } else { 2 + apart as usize };
         for _ in 0..blocks { f.blocks.push(Block { params: vec![], nodes: vec![], term: Term::Unreachable, loop_depth: 0 }) }
         let mut g = Build { f, at: guard, loc: c.loc };
         let mut end = c.end;
@@ -400,14 +402,18 @@ pub fn group(f: &mut Func, pairs: bool) -> bool {
             vector.as_ref().unwrap().in_runs(&mut g, &b, &c, end, start, tail_edge);
             continue
         }
-        let body = BlockId(guard as u32 + 1);
+        let body = BlockId((guard + 1 + apart as usize) as u32);
         let step = g.constant(width as u64);
         // A group and a turn for the tail, in the form that `pon_emit` expects.
         let least = g.constant(start + width as u64 + 1);
         let cond = g.put(Ty::Bool, Op::Cmp { op: CmpOp::Ge, a: end, b: least });
-        let cond = if let Some(p) = &vector { p.guard(&mut g, cond) } else { cond };
+        if apart {
+            g.f.blocks[guard].term = Term::Branch { cond, then: Edge { to: BlockId(guard as u32 + 1), args: vec![] }, els: tail_edge(c.initial.clone()) };
+            g.at += 1;
+        }
+        let cond = if let Some(p) = &vector { p.guard(&mut g, (!apart).then_some(cond)).unwrap_or(cond) } else { cond };
         let stop = g.bin(BinOp::Sub, end, step);
-        g.f.blocks[guard].term = Term::Branch { cond, then: Edge { to: body, args: c.initial.clone() }, els: tail_edge(c.initial.clone()) };
+        g.f.blocks[g.at].term = Term::Branch { cond, then: Edge { to: body, args: c.initial.clone() }, els: tail_edge(c.initial.clone()) };
         g.at += 1;
         let args: Vec<_> = b.params.iter().map(|&v| g.put(g.f.ty(v), Op::Param)).collect();
         let i = args[c.slot];
@@ -591,18 +597,21 @@ impl Plan {
         else if pairs && matches!(self.kind, Packet::Count(_)) && self.lane.bits() == 32 { two } else { lanes }
     }
 
-    fn guard(&self, g: &mut Build, mut cond: Value) -> Value {
+    /// The places that are read, other than the one that is written
+    fn sources(&self) -> impl Iterator<Item = Value> {
+        let (base, e) = (self.base, self.expr);
+        [(pon_ssa::Lane::B, self.other), (pon_ssa::Lane::C, self.right)].into_iter().filter(move |(token, _)| e.is_none_or(|e| e.0.contains(token))).filter_map(|s| s.1).filter(move |&s| s != base)
+    }
+    fn overlaps(&self) -> bool { self.kind == Packet::Copy && self.sources().next().is_some() }
+    fn guard(&self, g: &mut Build, mut cond: Option<Value>) -> Option<Value> {
         // Only a write reaching a later read in this group can change the
         // result. Unsigned subtraction also accepts a destination below the source.
         if self.kind == Packet::Copy {
             let bytes = g.constant(16);
-            for (token, src) in [(pon_ssa::Lane::B, self.other), (pon_ssa::Lane::C, self.right)] {
-                let Some(src) = src else { continue };
-                if let Some(e) = self.expr && !e.0.contains(&token) { continue }
-                if src == self.base { continue }
+            for src in self.sources() {
                 let delta = g.bin(BinOp::Sub, self.base, src);
                 let ok = g.put(Ty::Bool, Op::Cmp { op: CmpOp::Ge, a: delta, b: bytes });
-                cond = g.bin(BinOp::And, cond, ok);
+                cond = Some(if let Some(cond) = cond { g.bin(BinOp::And, cond, ok) } else { ok });
             }
         }
         cond
