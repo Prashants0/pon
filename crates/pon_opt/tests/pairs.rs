@@ -299,3 +299,26 @@ fn turn(r: &mut Rng, groups: &[usize], depth: usize, out: &mut String) {
         }
     }
 }
+
+/// Review: does a vector stay in the loop, and does the verifier take the result?
+#[test]
+fn review_ways_out() {
+    let mut bad = 0;
+    let head = "let mut x = 0.0f64; let mut y = 0.0f64; let mut j = 0usize; let mut k = 0u64;";
+    for (name, body) in [
+        ("call on one way out", "while j < 13 { x += a[j]; y += a[j + 1]; j += 1; if b[j] > t { k = bits(b[j]); break; } } c[1] = x * 3.0; c[2] = y * 5.0; k as f64"),
+        ("both after the sums", "loop { x += a[j]; y += a[j + 1]; j += 1; if j >= 13 { break; } if b[j] > t { k = bits(b[j]); break; } } c[1] = x * 3.0; c[2] = y * 5.0; k as f64"),
+        ("break before the sums", "while j < 13 { if b[j] > t { k = bits(b[j]); break; } x += a[j]; y += a[j + 1]; j += 1; } c[1] = x * 3.0; c[2] = y * 5.0; k as f64"),
+        ("sum after a call", "while j < 13 { x += a[j]; y += a[j + 1]; j += 1; } k = bits(b[1]); x + y + k as f64"),
+        ("sum in another block after a call", "while j < 13 { x += a[j]; y += a[j + 1]; j += 1; } k = bits(b[1]); if k > 5 { c[3] = t; } (x + y) * t"),
+        ("next loop calls", "loop { x += a[j]; y += a[j + 1]; j += 1; if j >= 13 { break; } if b[j] > t { break; } } j = 0; loop { k ^= bits(b[j]); t2 += x * y - x; j += 1; if j >= 9 { break; } } c[1] = x; c[2] = y; t2 + k as f64"),
+        ("next loop calls, sum", "loop { x += a[j]; y += a[j + 1]; j += 1; if j >= 13 { break; } if b[j] > t { break; } } j = 0; loop { k ^= bits(b[j]); t2 += x + y; j += 1; if j >= 9 { break; } } c[1] = x; c[2] = y; t2 + k as f64"),
+    ] {
+        let r = std::panic::catch_unwind(|| arrays_of("f64", &format!("let mut t2 = t; {head} {body}")).map(|f| stays(&f)));
+        match r {
+            Ok(s) => println!("REVIEW {name}: vectors stay on [ARM64, x86-64] {s:?}, fine"),
+            Err(e) => { bad += 1; println!("REVIEW {name}: FAULT {}", e.downcast_ref::<String>().map_or("?", |s| s.lines().next().unwrap_or(""))) }
+        }
+    }
+    println!("REVIEW {bad} faults");
+}

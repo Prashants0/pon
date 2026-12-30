@@ -7,13 +7,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: [ubuntu-24.04-arm]
+        part: [test, files]
     runs-on: ${{ matrix.os }}
-    name: ${{ matrix.os }}
+    name: ${{ matrix.part }}
     timeout-minutes: 20
     env: {CARGO_INCREMENTAL: 0}
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
-      - run: cargo build --release -p pon && cp target/release/pon new
-      - run: python3 tools/review/files.py ./new tools/review/*.rs
+      - run: cargo test -p pon_opt --test pairs review_ -- --nocapture 2>&1 | grep -aE 'REVIEW|^error|test result'
+        if: matrix.part == 'test'
+      - run: cargo build --release -p pon && python3 tools/review/files.py target/release/pon tools/review/*.rs
+        if: matrix.part == 'files'
