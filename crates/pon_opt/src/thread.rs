@@ -5,15 +5,21 @@
 //! needs no branch. In a loop, `while let Some(x) = at { .. at = next(x) }`, it goes straight to the next
 //! turn or out of the loop. As that block no longer stands before what follows, values made in it can
 //! come from several places afterwards, which `repair` sorts out.
+//!
+//! A way may also know the number from a branch that it has behind it: after `match (state, c)` the arms for the rest
+//! look at the state once more, and the way out of a failed test of `c` comes from where the state is known.
 use crate::cfg::*;
 use pon_ir::{CmpOp, Ty};
 use crate::clean::join;
 use crate::peel::repair;
+use crate::walk::{Range, decide, invert};
 use pon_ssa::{Block, BlockId, Func, Op, Term, Value, interp};
 
 /// Nodes in a block that is copied, and nodes and blocks that all copies in one round may have.
 const MAX_NODES: usize = 12;
 const MAX_ALL: usize = 256;
+/// Blocks that a way looks back at.
+const MAX_BACK: usize = 8;
 /// Nodes in the end of a loop that is copied, and how often it may be.
 const MAX_TAIL: usize = 4;
 const MAX_ARMS: usize = 16;
@@ -40,6 +46,33 @@ fn known(f: &Func, b: &Block, args: &[Value], v: Value) -> Option<u64> {
         Op::Bits(a) => of(a),
         _ => None,
     }
+}
+
+/// The same for a number compared with a constant, from the branches that lie behind edge `e`, up to where ways meet.
+fn behind(f: &Func, preds: &Preds, b: &Block, mut e: u32, cond: Value) -> Option<u64> {
+    let test = |c: Value| match f.node(c).op {
+        Op::Cmp { op, a, b } if !f.ty(a).is_float() && let Op::Const(k) = f.node(b).op => Some((op, a, interp::wide(f.ty(a), k))),
+        _ => None,
+    };
+    let (op, mut v, k) = test(cond)?;
+    if b.nodes.contains(&v) { return None }
+    if let Some(i) = b.params.iter().position(|p| *p == v) { v = edge(f, e).args[i] }
+    let mut range = Range::of(f.ty(v));
+    for _ in 0..MAX_BACK {
+        let p = e as usize / 2;
+        if let Term::Branch { cond, .. } = f.blocks[p].term && let Some((now, a, c)) = test(cond) && a == v {
+            let now = if e % 2 == 0 { now } else { invert(now) };
+            // A hole in the range.
+            if now == CmpOp::Ne && c == k && matches!(op, CmpOp::Eq | CmpOp::Ne) { return Some((op == CmpOp::Ne) as u64) }
+            range = range.that(now, c);
+        }
+        let [up] = *preds.of(p) else { break };
+        if let Some(i) = f.blocks[p].params.iter().position(|p| *p == v) { v = edge(f, up).args[i] }
+        e = up;
+    }
+    // Nothing at all: nobody comes this way.
+    if range.lo > range.hi { return None }
+    decide(op, range, Range::one(k)).map(|yes| yes as u64)
 }
 
 /// Lead an edge into a block through a copy of that block, which ends as `term` says.
@@ -138,9 +171,10 @@ pub fn thread(f: &mut Func) -> bool {
     for t in 1..n {
         let bl = &f.blocks[t];
         let Term::Branch { cond, .. } = bl.term else { continue };
-        if bl.nodes.len() > MAX_NODES || bl.params.is_empty() || !bl.params.contains(&cond) && !bl.nodes.contains(&cond) { continue }
+        if bl.nodes.len() > MAX_NODES || !bl.params.contains(&cond) && !bl.nodes.contains(&cond) { continue }
         let size = bl.nodes.len() + 1;
         let preds = preds.get_or_insert_with(|| Preds::new(f));
+        if bl.params.is_empty() && preds.of(t).len() < 2 { continue }
         if preds.of(t).iter().any(|e| *e as usize / 2 >= t) {
             // Once a block is copied, the old predecessor list can miss an edge.
             if f.blocks.len() > n || !turns(f, preds, t, cond, left / size) { continue }
@@ -148,7 +182,8 @@ pub fn thread(f: &mut Func) -> bool {
         }
         if f.blocks.len() == n && signs(f, t, preds.of(t), cond) { changed = true; continue }
         for &e in preds.of(t) {
-            let Some(c) = known(f, &f.blocks[t], &edge(f, e).args, cond) else { continue };
+            let bl = &f.blocks[t];
+            let Some(c) = known(f, bl, &edge(f, e).args, cond).or_else(|| if std::env::var_os("PON_NO_BACK").is_some() { None } else { behind(f, preds, bl, e, cond) }) else { continue };
             if left < size { break }
             left -= size;
             detour(f, e, &mut twins, |old| match old {
