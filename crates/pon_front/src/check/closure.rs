@@ -187,6 +187,16 @@ impl Checker<'_, '_, '_> {
         self.select();
         let at = self.span(n.a);
         let mut t = self.single(n.a);
+        // AssertUnwindSafe implements FnOnce by taking its public field.
+        if let Some(s) = self.tt.as_struct(t)
+            && instance::is_std(s.sym) && self.sigs.name(s.sym) == "AssertUnwindSafe"
+            && !self.is_reference(self.res(self.c.tys[n.a as usize]))
+        {
+            t = self.res(s.args[0]);
+            self.wrap(n.a, K::Field, t);
+            self.p.nodes[n.a as usize].b = 0;
+            self.c.needs_flow = true;
+        }
         // What is called once is moved, and with it the `Box`.
         while let Some(to) = self.tt.boxed(t).filter(|to| self.tt.object_calls(*to) != Some(Calls::Once)).or_else(|| self.shared_target(t)) {
             if self.is_reference(self.res(self.c.tys[n.a as usize])) { self.star(n.a) }

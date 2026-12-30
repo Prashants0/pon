@@ -2333,7 +2333,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             return t;
         }
         if t == REF_STR { return STR }
-        if let Some(target) = self.shared_target(t) {
+        if let Some(target) = self.shared_target(t).or_else(|| {
+            // Unlike the transparent owners, this wrapper also exposes .0.
+            self.tt.as_struct(t).filter(|s| instance::is_std(s.sym) && self.sigs.name(s.sym) == "AssertUnwindSafe")
+                .map(|s| self.res(s.args[0]))
+        }) {
             self.shared_deref(id, n.a, t, target);
             return target;
         }
@@ -3425,18 +3429,24 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             }
             return ERR;
         };
-        // A direct AssertUnwindSafe constructor passes its field to FnOnce.
-        // Replace the obligations from the ordinary signature with those
-        // of the wrapper before checking its argument.
-        let callee = if crate::is_std(callee.sym) && self.sigs.name(callee.sym) == "catch_unwind" && n.c == 1 && typed[1] == 0
-            && let arg = self.node(self.p.extra[n.b as usize]) && arg.kind == K::Call
-            && self.real(self.name_before(arg.b)).1.as_ref() == b"AssertUnwindSafe"
-            && let Some((sym, _)) = instance::std_item("catch_asserted")
-            && let Some(f) = self.sigs.function(sym)
+        // A wrapper can come from a variable, projection or another function.
+        // Resolve it by type before selecting FnOnce. Check its expression once.
+        if crate::is_std(callee.sym) && self.sigs.name(callee.sym) == "catch_unwind"
+            && self.planned(id).is_none() && n.c == 1 && typed[1] == 0
+            && let arg = self.p.extra[n.b as usize] && self.node(arg).kind != K::Closure
         {
             self.tt.wants.truncate(before);
-            self.fresh(sym, f, vec![], typed, (name[2], name[3]))
-        } else { callee };
+            let got = self.expr(arg, Exp::None);
+            let asserted = self.tt.as_struct(self.res(got)).is_some_and(|s|
+                crate::is_std(s.sym) && self.sigs.name(s.sym) == "AssertUnwindSafe");
+            let sym = if asserted { instance::std_item("catch_asserted").unwrap().0 } else { callee.sym };
+            let at = (name[2], name[3]);
+            let c = self.fresh(sym, self.sigs.function(sym).unwrap(), vec![], typed, at);
+            let (params, ret) = self.signature(&c, at);
+            self.coerce(arg, got, params[0]);
+            self.c.calls.push(call::Called { node: id, key: self.key_of(id), sym, env: c.env, stars: 0, borrow: None });
+            return ret;
+        }
         if callee.f.is_constant() {
             self.report("not-a-function", (n.start, name[3]), format!("`{}` is a constant, not a function", self.text((n.start, name[3]))), None);
             return ERR;
