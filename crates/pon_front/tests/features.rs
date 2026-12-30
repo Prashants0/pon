@@ -91,6 +91,7 @@ const FILES: &[(&str, &str)] = &[
     ("left_early", include_str!("features/left_early.txt")),
     ("never_ends", include_str!("features/never_ends.txt")),
     ("guard_bindings", include_str!("features/guard_bindings.txt")),
+    ("guard_places", include_str!("features/guard_places.txt")),
     ("trait_lives", include_str!("features/trait_lives.txt")),
     ("dyn_lives", include_str!("features/dyn_lives.txt")),
     ("names", include_str!("features/names.txt")),
@@ -166,6 +167,7 @@ const FILES: &[(&str, &str)] = &[
     ("macros_in_blocks", include_str!("features/macros_in_blocks.txt")),
     ("always_fails_parts", include_str!("features/always_fails_parts.txt")),
     ("always_fails_sizes", include_str!("features/always_fails_sizes.txt")),
+    ("always_fails_layout", include_str!("features/always_fails_layout.txt")),
 ];
 
 #[test]

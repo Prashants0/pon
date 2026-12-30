@@ -20,6 +20,8 @@ pub(super) const NOBODY: u32 = u32::MAX - 1;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum How {
     Read,
+    /// Look at the length of a slice.
+    Length,
     /// The start of a two-phase borrow.
     Reserve,
     /// Borrowed as `&mut`.
@@ -198,7 +200,9 @@ impl Loans {
     fn forbids(&self, l: &Loan, a: &Access, begun: bool) -> bool {
         if !self.overlap(l, a.root, a.steps) { return false }
         match a.how {
-            How::Read => l.mutable && (begun || !l.waits),
+            // It stands beside the address, so nobody who has borrowed an element minds.
+            How::Length if l.steps.1 - l.steps.0 > a.steps.1 - a.steps.0 => false,
+            How::Read | How::Length => l.mutable && (begun || !l.waits),
             How::Reserve => l.mutable,
             How::Take => true,
             How::Move => !l.shallow,
@@ -582,7 +586,7 @@ impl Flow<'_, '_, '_> {
         let later = match next {
             _ if returned => "and may be returned".to_string(),
             Some((r, _)) if self.l.owner[r as usize] == LOOP => format!("by the loop on line {} until it ends", self.line(self.span_of_loop(r).0)),
-            Some((_, u)) if u.0 <= at.0 && u.1 >= at.1 => "by the call, macro or operator around it".to_string(),
+            Some((_, u)) if u.0 <= at.0 && u.1 >= at.1 => "by the call, macro, operator or `match` around it".to_string(),
             Some((r, u)) => {
                 let holder = self.c.decls.get(self.l.owner[r as usize] as usize).map_or(String::new(), |d| format!(" through `{}`", self.text((d.start, d.end))));
                 format!("and used again{holder} on line {}", self.line(u.0))

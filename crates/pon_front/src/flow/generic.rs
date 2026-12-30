@@ -212,6 +212,9 @@ impl<'s> Flow<'_, '_, 's> {
     pub(super) fn late_in(&mut self, t: Tv, v: Val, around: &mut Vec<Tv>) -> Vec<u32> {
         let t = self.tt.vars.settle(t);
         if v.n == 0 || !self.ends_late(t) { return vec![] }
+        // A list or `Box` has just the lifetimes of what is in it.
+        let inner = self.tt.boxed(t).or_else(|| self.tt.get(t).filter(|d| matches!(d.kind, T::Vec | T::Array)).map(|d| self.tt.vars.settle(d.elem)));
+        if let Some(i) = inner && self.slots(i) == v.n as usize { return self.late_in(i, v, around) }
         let all = self.regions_of(v).to_vec();
         let parts = if let Some(s) = self.tt.as_struct(t) { if is_std(s.sym) || s.object || s.closure.is_some() || s.marked() { 0 } else { self.tt.fields_of(s).len() } }
             else { self.tt.get(t).filter(|d| d.kind.is_compound()).map_or(0, |d| self.tt.parts_of(d).len()) };

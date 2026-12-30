@@ -1107,10 +1107,15 @@ fn item_done(f: usize, start: usize) {
     if !is_pretty(f) { return; }
     let out = load_usize(f);
     say(out, ",\n");
+    indent(out, start);
+}
+// Move the lines from `start` on further in. The last one may not have an end yet.
+fn indent(out: usize, start: usize) {
     let len = text_len(out);
-    let mut lines = 0;
+    if len <= start { return; }
+    let mut lines = 1;
     let mut i = start;
-    while i < len { if load_u8(load_usize(out) + i) == 10 { lines += 1; } i += 1; }
+    while i < len - 1 { if load_u8(load_usize(out) + i) == 10 { lines += 1; } i += 1; }
     room(out, 4 * lines);
     // From the end on, so that everything moves only once.
     let at = load_usize(out);

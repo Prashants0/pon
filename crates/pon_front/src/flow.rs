@@ -23,8 +23,10 @@ use pon_ir::{Diag, Fix, SymId};
 use regions::{Anon, EVER, Facts, NO, Names, Val, Way};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 mod capture;
+mod deciding;
 mod formed;
 pub(crate) const ONLY_SOMETIMES: &str = "a temporary value that is only made in some cases cannot be kept by a reference; put it into a variable first, with `let`";
 mod generic;
@@ -196,7 +198,7 @@ struct Flow<'p, 'a, 's> {
     /// What was found for `projected`: the regions of the type with this name in a trait.
     projections: HashMap<(generic::Bounds, Box<str>), Vec<u32>>,
     /// What is known of the lifetimes of declared types.
-    known: Vec<(SymId, Rc<Facts>)>,
+    known: Vec<(SymId, Arc<Facts>)>,
     /// How many lifetimes that are new ones for each call have a number.
     /// While a bound is looked at: the lifetimes that it declares with `for`, which stand for all if the flag is set, and else for one.
     declared_here: Option<(bool, Vec<(Lt, u32)>)>,
@@ -223,6 +225,8 @@ struct Flow<'p, 'a, 's> {
     guarded: Vec<u32>,
     /// The references among them that the arm goes on with.
     bound: Vec<u32>,
+    /// The part of each `|` in a pattern that is bound, if that is known.
+    chosen: Vec<(u32, u32)>,
     /// The line of the file that the function's text starts on.
     first_line: u32,
 }
@@ -259,9 +263,11 @@ fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (
         checked_bounds: HashSet::new(),
         projections: HashMap::new(),
         calls: listed.0, says: listed.1,
-        sure, temp: c.decls.len() as u32, late: vec![], last: vec![], made: vec![], keeps: vec![], scope: vec![], lasting: vec![], guarded: vec![], bound: vec![], first_line,
+        sure, temp: c.decls.len() as u32, late: vec![], last: vec![], made: vec![], keeps: vec![], scope: vec![], lasting: vec![], guarded: vec![], bound: vec![], chosen: vec![], first_line,
     }
 }
+/// What is known of the lifetimes of the types of a file, for all of its functions.
+pub(crate) type AllFacts = HashMap<SymId, Arc<Facts>>;
 /// What every walk of a function looks things up in: `Flow::calls` and `Flow::says`.
 type Listed = (Rc<HashMap<u32, usize>>, Rc<Vec<(u32, u32, u32)>>);
 fn listed(c: &Checked) -> Listed {
@@ -806,9 +812,8 @@ impl Flow<'_, '_, '_> {
     fn access(&mut self, how: Access, p: &Place, at: (u32, u32)) {
         if !self.full {
             self.clash |= !self.dead && self.borrows.iter().any(|b| match b.kind {
-                Kind::Shallow => matches!(how, Access::Write | Access::Borrow),
                 Kind::Mut => true,
-                Kind::Shared | Kind::Waiting => how != Access::Read,
+                Kind::Shared | Kind::Waiting | Kind::Shallow => how != Access::Read,
             } && overlap(&b.place, p));
             return;
         }

@@ -34,7 +34,7 @@ borrow-conflict | struct L { v: i32, next: Option<Box<L>> } fn f(mut l: &mut Opt
 ok | fn f(v: &mut (String, Option<String>)) -> &mut String { let (a, b) = v; match b { Some(s) if s.len() > a.len() => s, _ => a } } fn main() { f(&mut (String::new(), None)); }
 ok | fn f(v: &mut Option<String>) -> Option<&mut String> { let c = || 1; match v { Some(s) if (|| s.len() == c())() => Some(s), _ => None } } fn main() { f(&mut None); }
 ok | fn f(v: &mut Option<String>) { let mut g = || match v { Some(s) if s.len() == 1 => { s.push('a'); 1 } _ => 0 }; g(); g(); } fn main() { f(&mut None); }
-rust borrow-conflict | fn f(v: &mut [String]) -> Option<&mut String> { match v { [a, .., b] if a.len() < b.len() => Some(b), [a, ..] if a.is_empty() => Some(a), _ => None } } fn main() { f(&mut []); }
+ok | fn f(v: &mut [String]) -> Option<&mut String> { match v { [a, .., b] if a.len() < b.len() => Some(b), [a, ..] if a.is_empty() => Some(a), _ => None } } fn main() { f(&mut []); }
 ok | fn f(v: &mut Option<String>) -> Option<&mut String> { match *v { Some(ref mut s) if s.len() == 1 => Some(s), _ => None } } fn main() { f(&mut None); }
 assign-while-borrowed | fn f(mut v: Option<String>) { let r; match &mut v { Some(s) if s.len() == 1 => r = s, _ => return } v = None; r.push('a'); } fn main() { f(None); }
 assign-while-borrowed | fn f(mut v: Option<String>) { match &mut v { Some(s) if { v = None; true } => { s.push('a') } _ => {} } } fn main() { f(None); }
