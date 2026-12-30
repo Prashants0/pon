@@ -152,8 +152,6 @@ struct Flow<'p, 'a, 's> {
     order: Vec<u32>,
     dead: bool,
     borrows: Vec<Borrow>,
-    /// A scoped thread keeps its captures even after its handle is dropped.
-    scoped: Vec<(Val, (u32, u32))>,
     loops: Vec<Turn>,
     /// Every move: the variable, where it stands, and whether it could be cloned.
     moves: Vec<(u32, (u32, u32), bool)>,
@@ -258,7 +256,7 @@ fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (
     let sure = if is_constant(tt, sym) { p.nodes.iter().filter_map(|n| divides(p, n)).min().unwrap_or(u32::MAX) } else { 0 };
     Flow {
         p, c, body, tt, diags: vec![], paths: vec![], path_of: vec![], events: vec![], blocks: vec![], order: vec![],
-        dead: true, borrows: vec![], scoped: vec![], loops: vec![], told: vec![], moves: vec![],
+        dead: true, borrows: vec![], loops: vec![], told: vec![], moves: vec![],
         full, clash: false, l: Loans::default(), held: vec![], sym, lives: vec![], rigid: vec![], ret: (NO, ret), hides: vec![], in_body: false, early: vec![], only_kept: false, strict: false, only_ever: false, promises: vec![], left_out: None, known: vec![], each: 0, declared_here: None, within,
         checked_bounds: HashSet::new(),
         projections: HashMap::new(),
@@ -354,12 +352,6 @@ impl Flow<'_, '_, '_> {
     }
     fn end(&mut self, to: [u32; 2]) {
         if self.dead { return }
-        if to == [NONE; 2] {
-            for i in 0..self.scoped.len() {
-                let (v, at) = self.scoped[i];
-                self.uses(v, at);
-            }
-        }
         for t in to { if t != NONE { self.blocks[t as usize].used = true } }
         if let Some(&b) = self.order.last() {
             let b = &mut self.blocks[b as usize];
@@ -1702,11 +1694,6 @@ impl Flow<'_, '_, '_> {
     /// The arguments from `base` on become the parameters of a function. Gives its result.
     fn called(&mut self, id: u32, sym: SymId, env: &[Tv], base: usize, at: (u32, u32)) -> Val {
         let Some(Sig::Fn(f)) = self.tt.sigs.signature(sym) else { self.unknown(at); return NO };
-        if crate::is_std(sym) && matches!(self.tt.sigs.name(sym), "Scope::spawn" | "Builder::spawn_scoped")
-            && let Some(b) = self.borrows.get(base + f.params.len() - 1) && b.val != NO
-        {
-            self.scoped.push((b.val, at));
-        }
         let g = f.generics.as_deref();
         let named: Vec<u32> = (0..g.map_or(0, |g| g.lives.len())).map(|_| self.l.region(NONE)).collect();
         let types: Vec<Vec<u32>> = env.iter().map(|t| self.new_run(*t)).collect();

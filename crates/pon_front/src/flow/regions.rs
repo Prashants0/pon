@@ -410,7 +410,9 @@ impl Flow<'_, '_, '_> {
                 // Some of the library do not say in their fields what is in them. Shared access permits writing T through either cell.
                 if is_std(sym) {
                     let name = self.tt.sigs.name(sym);
-                    (new.lives, new.types) = ([!0, 0], [!0, matches!(name, "Cell" | "RefCell" | "UnsafeCell" | "RawMut" | "AtomicPtr" | "OnceLock" | "Mutex" | "RwLock" | "LazyLock" | "Scope") as u64]);
+                    (new.lives, new.types) = ([!0, 0], [!0, matches!(name, "Cell" | "RefCell" | "UnsafeCell" | "RawMut" | "AtomicPtr" | "OnceLock" | "Mutex" | "RwLock" | "LazyLock") as u64]);
+                    // Neither lifetime of a Scope can be shortened to a single spawn.
+                    if name == "Scope" { new.lives = [!0; 2]; }
                     if FIXED.contains(&name) { (new.lives, new.types) = ([!0; 2], [!0; 2]) }
                 }
                 if let Some(g) = &s.generics {
