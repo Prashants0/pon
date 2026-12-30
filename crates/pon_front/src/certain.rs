@@ -28,15 +28,15 @@ pub fn wrong(p: &Parser, checked: &Checked, tt: &Types, body: u32, params: usize
     if p.allows_always(TOO_LARGE | PANICS) { return vec![] }
     let c = Typed { tys: &checked.tys, vars: &tt.vars, tt, wraps: None };
     // Nearly always this finds nothing. It takes every variable for one that rustc follows.
-    let mut known = Known { p, c, count: checked.decls.len(), of: vec![], vars: Default::default(), was: vec![], follows: Follows::All };
+    let mut known = Known { p, c, checked, count: checked.decls.len(), of: vec![], vars: Default::default(), was: vec![], follows: Follows::All };
     if known.fails().is_empty() { return vec![] }
     report(known, checked, body, params)
 }
 #[cold]
 fn report(all: Known, checked: &Checked, body: u32, params: usize) -> Vec<Diag> {
     let (p, c, count) = (all.p, all.c, all.count);
-    let without = Known { p, c, count, of: vec![], vars: Default::default(), was: vec![], follows: Follows::None }.fails();
-    let mut known = Known { p, c, count, of: vec![], vars: Default::default(), was: vec![], follows: Follows::Some(Followed::new(&all, checked)) };
+    let without = Known { p, c, checked, count, of: vec![], vars: Default::default(), was: vec![], follows: Follows::None }.fails();
+    let mut known = Known { p, c, checked, count, of: vec![], vars: Default::default(), was: vec![], follows: Follows::Some(Followed::new(&all, checked)) };
     let found = known.fails();
     let targets: Vec<u32> = found.iter().map(|f| f.0).collect();
     let mut w = Walk { known: &known, checked, given: Given::new(p, checked, params), met: vec![None; targets.len()], left: targets.len(), targets, now: State::Runs, loops: vec![], endless: Default::default(), truths: Default::default() };
@@ -186,7 +186,7 @@ impl Followed {
         if self.around(p, at(here), true) != self.around(p, self.decls[of as usize], true) { return false }
         // What may panic goes elsewhere too, so only the simplest things can stand between.
         once && !self.forgets(known, self.decls[of as usize], at(here)) || self.around(p, at(here), false) == self.around(p, at(from), false)
-            && p.nodes.get(from as usize + 1..here as usize).is_some_and(|b| b.iter().zip(from + 1..).all(|(n, i)| is_in(n.kind, GOES_ON) && self.forks.binary_search(&i).is_err()))
+            && p.nodes.get(from as usize + 1..here as usize).is_some_and(|b| b.iter().zip(from + 1..).all(|(n, i)| goes_on(n) && self.forks.binary_search(&i).is_err()))
     }
     /// Is there a way between two places out of the block of what is declared at the first?
     fn leaves(&self, decl: u32, to: u32) -> bool { self.exits[self.exits.partition_point(|e| e.0 < decl)..].iter().take_while(|e| e.0 < to).any(|e| e.1 <= to && (e.2.0 <= decl || to < e.2.1)) }
@@ -233,6 +233,8 @@ const WRITTEN: u64 = set(&[K::Lit, K::Const, K::Bool, K::Char, K::Float]);
 const MADE: u64 = set(&[K::Tuple, K::Array, K::Struct]);
 /// Behind these the program always goes on.
 const GOES_ON: u64 = WRITTEN | MADE | set(&[K::Field, K::Path, K::Let, K::Assign, K::Cast, K::Not, K::Block]);
+/// Also behind a pattern that fits everything.
+fn goes_on(n: &Node) -> bool { is_in(n.kind, GOES_ON) || n.kind == K::Bind && n.c == NONE }
 
 /// What a variable has got at the node `at`: the value of the node `is`, with `PARTS` only the parts of that, or with `IN_LIST` a place in `Known::of`. NONE if that is not known.
 #[derive(Clone, Copy)]
@@ -240,7 +242,7 @@ struct Var { at: u32, is: u32 }
 reused!(Var);
 const IN_LIST: u32 = 1 << 31;
 const PARTS: u32 = 1 << 30;
-struct Known<'k, 'a, 's> { p: &'k Parser<'a>, c: Typed<'k, 's>, /** How many variables there are. */ count: usize, /** The values of nodes that are made of others, in order. */ of: Vec<(u32, u128)>, /** By declaration; empty as long as nothing is known. */ vars: List<Var>, /** What variables had before that. */ was: Vec<(u32, Var)>, follows: Follows }
+struct Known<'k, 'a, 's> { p: &'k Parser<'a>, c: Typed<'k, 's>, checked: &'k Checked, /** How many variables there are. */ count: usize, /** The values of nodes that are made of others, in order. */ of: Vec<(u32, u128)>, /** By declaration; empty as long as nothing is known. */ vars: List<Var>, /** What variables had before that. */ was: Vec<(u32, Var)>, follows: Follows }
 impl Known<'_, '_, '_> {
     /// The nodes that always fail, and why.
     fn fails(&mut self) -> Vec<(u32, String)> {
@@ -258,7 +260,7 @@ impl Known<'_, '_, '_> {
                 // What gets values in more than one place is known only up to the next place where the program may go elsewhere.
                 K::AssignOp if self.is_kept(n.a) && {
                     let v = &mut self.vars[p.nodes[n.a as usize].c as usize];
-                    let lost = p.nodes[v.at as usize + 1..id as usize].iter().any(|n| !is_in(n.kind, GOES_ON));
+                    let lost = p.nodes[v.at as usize + 1..id as usize].iter().any(|n| !goes_on(n));
                     if lost { v.is = NONE }
                     lost
                 } => self.may(n.b) && matches!(n.op, 3 | 4 | 8 | 9) && !small(n.b),
@@ -277,7 +279,7 @@ impl Known<'_, '_, '_> {
                     self.loses(n.a, id);
                     false
                 }
-                K::Bind => { if n.b != NONE && self.may(self.end(n.b)) { for (d, i) in self.pairs(*n) { let v = self.part(n.b, i); self.keep(d, v, id) } } false }
+                K::Bind => { if n.b != NONE && self.may(self.end(n.b)) { let whole = self.moves(p.extra[n.a as usize], self.c.ty(n.b)); for (d, i) in self.pairs(*n) { let v = self.part_of(n.b, i, whole); self.keep(d, v, id) } } false }
                 _ => false,
             };
             if !looks { continue }
@@ -302,6 +304,24 @@ impl Known<'_, '_, '_> {
         if n.b == NONE || !matches!(q.kind, P::Tuple | P::Struct | P::List) || self.is_behind(n.b) { return vec![] }
         children(p, self.c.tt, &q, self.c.ty(n.b)).into_iter().filter_map(|(i, q)| (i < BACK && p.pats[q as usize].kind == P::Bind && only_looks(p, q)).then(|| (p.pats[q as usize].b, i))).collect()
     }
+    /// Does this pattern take everything out of a value of type `t` that must go away?
+    fn moves(&self, q: u32, t: Tv) -> bool {
+        let (tt, vars, t) = (self.c.tt, self.c.vars, self.c.vars.settle(t));
+        if !tt.needs_drop(vars, t) { return true }
+        let q = &self.p.pats[q as usize];
+        let parts: Vec<Tv> = match q.kind {
+            P::Bind => return q.flags & (BY_REFERENCE | IMPLICIT) == 0,
+            P::Tuple if tt.kind(t) == Some(Kind::Tuple) => tt.get(t).map_or(vec![], |d| tt.parts_of(d).to_vec()),
+            P::Struct if q.c == NONE => match tt.as_struct(t) {
+                // With a `drop` of its own, it goes away as a whole.
+                Some(s) if !s.marked() => tt.fields_of(s).iter().map(|f| f.ty).collect(),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let taken = children(self.p, tt, q, t);
+        parts.iter().enumerate().all(|(i, t)| !tt.needs_drop(vars, *t) || taken.iter().any(|(k, q)| *k == i as u32 && self.moves(*q, *t)))
+    }
     /// What a block gives in the end.
     #[inline]
     fn end(&self, mut id: u32) -> u32 {
@@ -310,11 +330,13 @@ impl Known<'_, '_, '_> {
     /// Is this a reference or the like, so that what is in it stands elsewhere?
     fn is_behind(&self, id: u32) -> bool { let t = self.c.ty(id); self.c.tt.is_ref(t) || self.c.tt.boxed(t).is_some() }
     /// Does rustc follow variables of this type? They must be small, nothing happens when they go away, and it knows how large they are.
-    fn is_followed(&self, t: Tv) -> bool {
+    fn is_followed(&self, t: Tv) -> bool { (t < PRIMS || !self.c.tt.needs_drop(self.c.vars, t)) && self.is_flat(t) }
+    /// The same, if nothing is left in it that must go away.
+    fn is_flat(&self, t: Tv) -> bool {
         let (tt, vars) = (self.c.tt, self.c.vars);
         let t = vars.settle(t);
         t < PRIMS || (tt.as_struct(t).is_some_and(|s| s.variants.is_none() && s.closure.is_none() && !s.object) || matches!(tt.kind(t), Some(Kind::Tuple | Kind::Array)))
-            && !tt.needs_drop(vars, t) && self.size(t).is_some_and(|s| s.0 < 1024)
+            && self.size(t).is_some_and(|s| s.0 < 1024)
     }
     /// Not less than the size and alignment that this has for rustc, whose way to lay things out is not repeated here.
     /// None if that is not known.
@@ -339,24 +361,35 @@ impl Known<'_, '_, '_> {
                 Kind::Option | Kind::Result => all(&mut tt.parts_of(d).iter().copied(), TAG),
                 Kind::Array if !is_open(d.len) => self.size(d.elem).map(|e| (e.0.saturating_mul(d.len), e.1)),
                 Kind::Ref | Kind::RefMut | Kind::RefStr => Some((16, 8)),
+                Kind::Vec | Kind::String => Some((24, 8)),
                 _ => None,
             }
         }
         if let Some(s) = tt.as_struct(t) {
             if tt.is_pointer(t) { return Some((8, 8)) }
+            // What these lead to stands elsewhere, and may have one of them in it again.
+            if tt.owner(t).is_some() { return Some((16, 8)) }
             let plain = !s.object && s.closure.is_none() && !is_std(s.sym) && matches!(tt.sigs.signature(s.sym), Some(Sig::Struct(d)) if !d.repr);
+            let first = if s.variants.is_some() { TAG } else { (0, 1) };
+            // Those of the library and closures may be made of something else in Rust, but not of so much more.
+            if !s.object && (s.closure.is_some() || is_std(s.sym)) {
+                if tt.any(vars, t, &is_param) && (s.closure.is_some() || tt.sigs.name(s.sym) != "PhantomData") { return None }
+                return all(&mut tt.fields_of(s).iter().map(|f| f.ty), first).map(|(size, align)| if size == 0 { (0, 1) } else { (size.saturating_mul(2).saturating_add(64), align.max(16)) })
+            }
             // Those of all variants together.
-            return if plain { all(&mut tt.fields_of(s).iter().map(|f| f.ty), if s.variants.is_some() { TAG } else { (0, 1) }) } else { None }
+            return if plain { all(&mut tt.fields_of(s).iter().map(|f| f.ty), first) } else { None }
         }
         let l = tt.layout(vars, t);
         Some((l.size, l.align as u64))
     }
     /// The value of a part of this.
-    fn part(&self, id: u32, i: u32) -> Option<u128> {
+    fn part(&self, id: u32, i: u32) -> Option<u128> { self.part_of(id, i, false) }
+    /// `whole`: all that must go away leaves it at once, so that nothing is left to do for what is written here.
+    fn part_of(&self, id: u32, i: u32, whole: bool) -> Option<u128> {
         let (p, id) = (self.p, self.end(id));
         let n = p.nodes[id as usize];
         // It is made as a whole, also where only a part of it is used.
-        if is_in(n.kind, MADE) && (!self.is_followed(self.c.ty(id)) || !self.c.tt.params.is_empty() && self.has_params(id, n)) { return None }
+        if is_in(n.kind, MADE) && (!(if whole { self.is_flat(self.c.ty(id)) } else { self.is_followed(self.c.ty(id)) }) || !self.c.tt.params.is_empty() && self.has_params(id, n)) { return None }
         match n.kind {
             K::Tuple | K::Array if n.kind == K::Tuple || n.op != VEC => if i < n.b { self.get(p.extra[(n.a + i) as usize]) } else { None },
             K::Struct if n.c == NONE => {
@@ -372,7 +405,13 @@ impl Known<'_, '_, '_> {
         let p = self.p;
         let (first, step) = if n.kind == K::Struct { (n.a as usize + NAME + 3, 4) } else { (n.a as usize, 1) };
         n.kind != K::Tuple && self.c.tt.any(self.c.vars, self.c.ty(id), &is_param)
-            || (0..n.b as usize).any(|i| matches!(p.nodes[p.extra[first + i * step] as usize].kind, K::Number | K::Long))
+            || (0..n.b as usize).any(|i| match p.nodes[p.extra[first + i * step] as usize] {
+                Node { kind: K::Number | K::Long, .. } => true,
+                // The name of a function, for types that are parameters here.
+                Node { kind: K::Closure, c, .. } => self.checked.inner.get(c as usize).is_some_and(|l| l.named
+                    && self.checked.calls.iter().filter(|c| c.node == l.body).flat_map(|c| &c.env).chain([&self.c.ty(l.body)]).any(|t| self.c.tt.any(self.c.vars, *t, &is_param))),
+                _ => false,
+            })
     }
     /// What is known of a variable at the node `here`.
     fn var(&self, of: u32, here: u32) -> Option<Var> {

@@ -203,7 +203,7 @@ impl Flow<'_, '_, '_> {
             // Only what the text names can be kept for itself.
             let named = |n: usize| n == 0 || nodes.iter().any(|(id, r, s)| *r == root && (s[..] == steps[..n] || steps[n - 1] == DEREF && s[..] == steps[..n - 1] && (self.is_ref(*id) || self.c.ty(*id) == REF_STR)));
             let n = (0..=steps.len()).rev().find(|n| named(*n)).unwrap_or(0);
-            let how = match how { How::Read | How::Dead => Hold::Ref, How::Reserve | How::Take | How::Write => Hold::Mut, How::Move => Hold::Value };
+            let how = match how { How::Read | How::Length | How::Dead => Hold::Ref, How::Reserve | How::Take | How::Write => Hold::Mut, How::Move => Hold::Value };
             // rustc takes just the field that a pattern is about, but all of an enum or array.
             if n < steps.len() && steps[n] != DEREF {
                 let t = types_at(self.c, self.tt, root, &steps[..n])[n];

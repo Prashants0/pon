@@ -212,20 +212,16 @@ fn unsupported_refusals_give_help() {
         ("fn f() { let _ = include_str!(\"a.txt\"); }", "use a string literal or `std::fs::read_to_string` instead"),
         ("fn f() { let _ = cfg!(test); }", "for the rest there is"),
         ("fn f() { let _ = const { 1 + 2 }; }", "declare a `const NAME: T = ..;` item"),
-        ("fn f() -> ! { panic!() }", "return `()` or the expected type"),
+        ("fn f() -> Option<!> { None }", "elsewhere use `()` or the expected type"),
         ("fn f(v: &[i32]) -> impl Iterator<Item = impl Copy> { v.iter().copied() }", "use a concrete type"),
         ("fn f() { println!(\"{:x?}\", 1); }", "use `{:?}`"),
         ("use std::collections::HashMap; fn f(m: &HashMap<i32, i32>) -> usize { m.capacity() }", "leave it out"),
-        ("fn f() { let _ = Option::<i32>::None; }", "write `None` directly"),
         ("use std::ops::Deref; struct W(Box<W>); impl Deref for W { type Target = W; fn deref(&self) -> &W { &self.0 } } fn f(w: W) { w.f() }", "import `std::ops::Deref` or `DerefMut` and call `.deref().f(..)` or `.deref_mut().f(..)` instead"),
         ("enum E {}", "no direct replacement"),
-        ("struct P<T = i32>(T);", "remove `= ..` and write the type arguments"),
         ("trait T { type Item<X>; }", "put the parameter on the trait or method instead"),
         ("mod a { pub(in crate::a) fn f() {} }", "use `pub`, `pub(crate)`, `pub(super)`, or leave it private"),
         ("fn f(a:i32,b:i32,c:i32,d:i32,e:i32,g:i32,h:i32,i:i32,j:i32) {}", "group some parameters in a struct or tuple"),
-        ("struct S<T>(T); impl S<i32> { fn f(&self) {} } impl S<u64> { fn f(&self) {} }", "give them different names or define a trait"),
         ("trait X { fn y(&self); } impl<'a> X for fn(&'a i32) -> i32 { fn y(&self) {} }", "wrap the function pointer in a tuple struct"),
-        ("const A: [i32; 2] = [1, 2]; fn f(x: [i32; 2]) { match x { A => {}, _ => {} } }", "bind a variable and compare in a guard"),
     ] {
         let d = compile(src).err().unwrap_or_else(|| panic!("accepted {src}"));
         assert!(

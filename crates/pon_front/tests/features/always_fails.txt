@@ -215,7 +215,7 @@ ok | fn f() { let c = |x: i32| -> i32 { return 1; x / 0 }; } fn main() {}
 always-fails | use std::cell::Cell; fn f(c: &Cell<i32>) { c.set(1 / 0); } fn main() {}
 always-fails | fn f(o: Option<i32>) -> Option<i32> { let x = o?; Some(x / 0) } fn main() {}
 always-fails | fn f(o: Option<i32>) -> Option<i32> { None?; Some(1 / 0) } fn main() {}
-unsupported | const F: fn(i32) -> i32 = |x| x / 0; fn main() {}
+always-fails | const F: fn(i32) -> i32 = |x| x / 0; fn main() {}
 ok | static F: i32 = { if false { 1 / 0 } else { 2 } }; fn main() {}
 ok | trait T { const B: i32 = if false { 1 / 0 } else { 2 }; } fn main() {}
 always-fails | trait T { const A: i32; const B: i32 = if Self::A > 0 { 1 / 0 } else { 2 }; } fn main() {}

@@ -1,0 +1,36 @@
+// What stands right of an operator has its type only from what the left side can be added to and so on.
+ok | use std::ops::*; fn f<U: Copy + Add<Output = U> + From<u8>>(a: U, c: u8) -> U { a + c.into() } fn main() { println!("{}", f(1i32, 2)); }
+ok | use std::ops::*; trait Num: Copy + Add<Output = Self> + Mul<Output = Self> {} impl Num for i32 {} fn f<U: Num + From<u8>>(a: U, x: U, c: u8) -> U { a * x + c.into() } fn main() { println!("{}", f(1i32, 2, 3)); }
+ok | use std::ops::*; trait Num: Copy + Add<Output = Self> + Mul<Output = Self> { const Z: Self; } impl Num for i32 { const Z: i32 = 0; } fn f<U: Num + From<u8>>(x: U, v: &[u8]) -> U { v.iter().fold(U::Z, |a, &c| a * x + c.into()) } fn main() { println!("{}", f(2i32, &[1, 2, 3])); }
+ok | use std::ops::*; #[derive(Debug, Clone, Copy)] struct Q(i32); impl Add for Q { type Output = Q; fn add(self, o: Q) -> Q { Q(self.0 + o.0) } } impl From<i32> for Q { fn from(n: i32) -> Q { Q(n) } } fn main() { println!("{:?}", Q(1) + 2.into()); }
+ok | use std::ops::*; #[derive(Debug, Clone, Copy)] struct Q(i32); impl Add for Q { type Output = Q; fn add(self, o: Q) -> Q { Q(self.0 + o.0) } } impl From<i32> for Q { fn from(n: i32) -> Q { Q(n) } } fn main() { let q = [1, 2].iter().fold(Q(0), |a, &c| a + c.into()); println!("{:?}", q); }
+unknown-type | use std::ops::*; #[derive(Debug, Clone, Copy)] struct Q(i32); impl Add for Q { type Output = Q; fn add(self, o: Q) -> Q { Q(self.0 + o.0) } } impl Add<i64> for Q { type Output = Q; fn add(self, o: i64) -> Q { Q(self.0 + o as i32) } } impl From<i32> for Q { fn from(n: i32) -> Q { Q(n) } } fn main() { println!("{:?}", Q(1) + 2.into()); }
+missing-trait | use std::ops::*; fn f<U: Copy + Add<Output = U> + From<u8>>(a: U) -> U { a + Default::default() } fn main() { println!("{}", f(1i32)); }
+ok | use std::ops::*; fn f<U: Copy + Add<Output = U> + std::str::FromStr>(a: U, s: &str) -> Option<U> { Some(a + s.parse().ok()?) } fn main() { println!("{:?}", f(1i32, "4")); }
+unknown-type | use std::ops::*; fn f<U: Copy + Add<Output = U> + Add<u8, Output = U> + From<u8>>(a: U, c: u8) -> U { a + c.into() } fn main() { }
+ok | use std::ops::*; fn f<U: Copy + AddAssign + From<u8>>(mut a: U, c: u8) -> U { a += c.into(); a } fn main() { println!("{}", f(1i32, 2)); }
+ok | fn f<U: PartialOrd + From<u8>>(a: U, c: u8) -> bool { a < c.into() } fn main() { println!("{}", f(1i32, 2)); }
+ok | fn f<U: PartialEq + From<u8>>(a: U, c: u8) -> bool { a == c.into() } fn main() { println!("{}", f(1i32, 2)); }
+ok | use std::ops::*; fn f<U: Copy + Shl<u32, Output = U> + From<u8>>(a: U, c: u32) -> U { a << c.into() } fn main() { println!("{}", f(1i32, 2)); }
+ok | use std::ops::*; fn f<U>(a: &U, c: u8) -> U where for<'a> &'a U: Add<&'a U, Output = U>, U: From<u8> { a + &c.into() } fn main() { println!("{}", f(&1i32, 2)); }
+unknown-type | fn main() { let a = 1.5f64; let c = 2f32; println!("{}", a + c.into()); }
+unknown-type | fn main() { let a = 1i64; let c = 2i32; println!("{}", a * c.into()); }
+unknown-type | fn main() { let a = 1i64; let c = 2i32; let b: i64 = a * i64::from(c) + c.into(); println!("{b}"); }
+unknown-type | fn main() { let mut a = 1i64; let c = 2i32; a += i64::from(c); a += c.into(); println!("{a}"); }
+ok | fn main() { let s = String::from("a") + "b".into(); println!("{s}"); }
+ok | use std::ops::Mul; fn sq<T: Mul>(a: T, b: T) -> T::Output { a * b } fn main() { println!("{}", sq(2, 3)); }
+ok | use std::ops::*; fn dot<T: Copy + Mul<Output = T> + Add<Output = T> + Default>(a: &[T], b: &[T]) -> T { a.iter().zip(b).fold(T::default(), |s, (&x, &y)| s + x * y) } fn main() { println!("{}", dot(&[1, 2], &[3, 4])); }
+ok | use std::ops::*; fn lerp<T: Copy + Mul<f32, Output = T> + Add<Output = T> + Sub<Output = T>>(a: T, b: T, t: f32) -> T { a + (b - a) * t } fn main() { println!("{}", lerp(1.0, 3.0, 0.5)); }
+ok | use std::ops::*; fn avg<T: Copy + std::iter::Sum + Div<Output = T> + From<u16>>(v: &[T]) -> T { v.iter().copied().sum::<T>() / (v.len() as u16).into() } fn main() { println!("{}", avg(&[1.0f64, 2.0])); }
+ok | use std::ops::*; fn avg<T: Copy + std::iter::Sum<T> + Div<f64, Output = f64>>(v: &[T]) -> f64 { v.iter().copied().sum::<T>() / (v.len() as f32).into() } fn main() { println!("{}", avg(&[1.0f64, 2.0])); }
+ok | use std::ops::*; fn f<U: Copy + Add<Output = U> + std::str::FromStr>(a: U, s: &str) -> Option<U> { let b = s.parse().ok()?; Some(a + b) } fn main() { println!("{:?}", f(1i32, "4")); }
+ok | use std::ops::*; fn f<U: Copy + AddAssign + std::str::FromStr>(mut a: U, s: &str) -> Option<U> { a += s.parse().ok()?; let b = s.parse().ok()?; a += b; Some(a) } fn main() { println!("{:?} {:?}", f(1i32, "4"), f(1.5f32, "2")); }
+ok | fn f<U: PartialOrd + std::str::FromStr>(a: U, s: &str) -> Option<bool> { let b = s.parse().ok()?; Some(a < b) } fn main() { println!("{:?}", f(1i32, "4")); }
+ok | fn f<U: PartialEq + std::str::FromStr>(a: &U, s: &str) -> bool { s.parse().is_ok_and(|b| *a == b) } fn main() { println!("{:?}", f(&4i32, "4")); }
+ok | fn f<U: PartialEq + std::str::FromStr>(a: &U, s: &str) -> bool { match s.parse() { Ok(b) => a == &b, Err(_) => false } } fn main() { println!("{:?} {}", f(&4i32, "4"), f(&'x', "y")); }
+ok | use std::ops::*; #[derive(Debug, Clone, Copy)] struct Q(i32); impl Add for Q { type Output = Q; fn add(self, o: Q) -> Q { Q(self.0 + o.0) } } impl std::str::FromStr for Q { type Err = (); fn from_str(s: &str) -> Result<Q, ()> { s.parse().map(Q).map_err(drop) } } fn f(a: Q, s: &str) -> Option<Q> { Some(a + s.parse().ok()?) } fn main() { println!("{:?}", f(Q(1), "4")); }
+no-value | use std::ops::*; fn f<U: Add<Output = U>>(a: U) -> U { a + return a } fn main() { println!("{}", f(1)); }
+rust no-value | use std::ops::*; fn f<U: Copy + Add<Output = U>>(a: U) -> U { a + panic!("x") } fn main() { println!("{}", 1); }
+no-value | fn f(s: &str) -> Option<i32> { let a = 3; Some(a + s.parse().ok()?) } fn main() { println!("{:?}", f("4")); }
+no-value | fn f(s: &str) -> Option<i64> { let a = 3i64; Some(a * s.parse::<i64>().ok()? - s.parse().ok()?) } fn main() { println!("{:?}", f("4")); }
+no-value | fn f(s: &str) -> Option<i64> { let mut a = 3i64; a += s.parse().ok()?; Some(a) } fn main() { println!("{:?}", f("4")); }

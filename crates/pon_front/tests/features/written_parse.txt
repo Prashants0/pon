@@ -1,0 +1,32 @@
+// The type that is written in str::parse::<T>
+unknown-type | fn main() { let a = str::parse::<U>("1"); }
+ok | fn main() { let a = str::parse::<u8>("300"); println!("{}", a.is_err()); }
+unknown-type | fn main() { let f = str::parse::<U>; }
+ok | fn main() { let f = str::parse::<u8>; println!("{}", f("300").is_err()); }
+missing-trait | fn main() { let w: Result<Vec<i32>, _> = "1 2".split(' ').map(str::parse::<u8>).collect(); }
+ok | fn main() { let w: Result<Vec<i32>, _> = "1 2".split(' ').map(str::parse::<i32>).collect(); println!("{w:?}"); }
+ok | fn main() { let w: Vec<_> = "1 2".split(' ').map(str::parse::<f64>).map(Result::unwrap).collect(); println!("{w:?}"); }
+ok | fn main() { let w: Vec<i32> = "1 2".split(' ').map(str::parse).map(Result::unwrap).collect(); println!("{w:?}"); }
+ok | fn main() { let w: Vec<i32> = "1 2".split(' ').flat_map(str::parse).collect(); println!("{w:?}"); let x: Vec<i64> = "1 b 2".split(' ').filter_map(|s| s.parse().ok()).collect(); println!("{x:?}"); }
+wrong-count | fn main() { let w = str::parse::<i32, i32>; }
+wrong-count | fn main() { let w = str::parse::<i32, i32>("1"); }
+ok | fn main() { let w = str::parse::<_>("1") == Ok(1u8); println!("{w}"); let f = str::parse::<_>; let g: Result<u16, _> = f("7"); println!("{g:?}"); }
+wrong-count | fn main() { let w = str::len::<i32>("1"); }
+wrong-count | fn main() { let w = str::len::<i32>; }
+wrong-count | fn main() { let w = "a".len::<i32>(); }
+wrong-count | fn main() { let w = i32::abs::<i32>; let v = i32::pow::<U>; }
+wrong-count | fn main() { let v: Vec<usize> = ["a"].iter().map(|s| str::len::<U>(s)).collect(); }
+ok | struct P(i32); impl std::str::FromStr for P { type Err = std::num::ParseIntError; fn from_str(s: &str) -> Result<P, Self::Err> { s.parse().map(P) } } fn main() { let w: Result<Vec<_>, _> = "1 2".split(' ').map(str::parse::<P>).collect(); println!("{}", w.unwrap().iter().map(|p| p.0).sum::<i32>()); }
+missing-trait | struct P(i32); fn main() { let w: Result<Vec<_>, _> = "1 2".split(' ').map(str::parse::<P>).collect::<Result<Vec<_>, _>>(); }
+wrong-count | fn main() { let f = i32::from_str_radix::<U>; }
+unknown-type | fn main() { let f = Vec::<U>::new; let g = Vec::<u8>::new; let v: Vec<u8> = g(); println!("{}", v.len()); }
+type-mismatch | fn main() { let f = Vec::<u8>::with_capacity; let v: Vec<i32> = f(3); }
+unknown-type | fn main() { let f = Vec::<U>::len; }
+type-mismatch | fn main() { let f = Vec::<u8>::len; println!("{}", f(&vec![1])); let g = Option::<u8>::is_some; println!("{}", g(&Some(1i32))); }
+wrong-count | fn main() { let f = String::from::<&str>; let g = Option::unwrap_or::<i32>; }
+ok | fn main() { let f = Option::<&str>::map::<usize, fn(&str) -> usize>; println!("{:?}", f(Some("ab"), str::len)); }
+unknown-type | fn main() { let a = "1".parse::<i32, i32>(); }
+ok | fn f<T: std::str::FromStr>(s: &str) -> Option<T> { s.split(',').map(str::parse::<T>).find_map(|r| r.ok()) } fn main() { println!("{:?} {:?}", f::<i32>("a,4"), f::<f32>("b,.5")); }
+type-mismatch | fn main() { let a: Result<i32, _> = str::parse::<u8>("3"); }
+ok | fn main() { let a = ["1", "x"].map(str::parse::<i32>); println!("{:?}", a); let b = Some("4").map(str::parse::<u8>).transpose().unwrap(); println!("{b:?}"); let c = Some("4").and_then(|s| str::parse::<char>(s).ok()); println!("{c:?}"); }
+ok | use std::str::FromStr; fn main() { let a = i32::from_str("3").unwrap() + "4".parse::<i32>().unwrap(); let b = ["5"].iter().map(|s| s.parse::<i32>()).map(Result::unwrap).sum::<i32>(); let c: Vec<_> = "7 8".split(' ').map(i32::from_str).collect(); println!("{a}{b}{c:?}"); }

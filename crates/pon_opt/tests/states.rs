@@ -502,3 +502,99 @@ fn indexed_sums_use_full_and_half_groups() {
         }
     }
 }
+
+/// Loops of `while let` over places that the turn before found, in each other, with everything that can leave them.
+struct Walks { r: Rng, loops: usize, room: usize }
+impl Walks {
+    fn cond(&mut self, p: &str) -> String {
+        let k = self.r.below(9);
+        [format!("{p}.0 % 3 == 1"), format!("{p}.0 > {}", self.r.below(64)), "n.b & 4 == 0".into(), "at0.is_none()".into(), "at1.is_some()".into(),
+            format!("v[{p}.0 as usize % 5] > 1"), format!("next({p}, 1, 0).is_some()"), "n.a % 5 == 2".into(), "go".into()][k].clone()
+    }
+    fn place(&mut self, p: &str) -> String {
+        let d = |r: &mut Rng| r.below(5) as i32 - 2;
+        match self.r.below(12) {
+            0..7 => format!("next({p}, {}, {})", d(&mut self.r), d(&mut self.r)),
+            7 => "None".into(),
+            8 => format!("Some({p})"),
+            9 => "at1".into(),
+            10 => { let c = self.cond(p); let a = self.place(p); format!("if {c} {{ {a} }} else {{ None }}") }
+            _ => { let c = self.cond(p); let (a, b) = (self.place(p), self.place(p)); format!("if {c} {{ {a} }} else {{ {b} }}") }
+        }
+    }
+    fn line(&mut self, p: &str, open: &mut Vec<usize>) -> String {
+        self.room = self.room.saturating_sub(1);
+        match self.r.below(if self.room == 0 { 11 } else { 14 }) {
+            0..4 => { let (i, v) = (self.r.below(3), self.place(p)); format!("at{i} = {v};") }
+            4 => format!("n.b = n.b * 31 + {p}.0 as u64;"),
+            5 => "n.b ^= n.b >> 7; go = !go;".into(),
+            // Both may panic.
+            6 => format!("n.b = n.b.wrapping_add(v[{p}.0 as usize % 6] as u64);"),
+            7 => "n.c -= 1;".into(),
+            8 | 9 if !open.is_empty() => {
+                let c = self.cond(p);
+                let l = open[self.r.below(open.len())];
+                let how = if self.r.one_in(2) { "continue" } else { "break" };
+                let a = if self.r.one_in(2) { let v = self.place(p); format!("at{l} = {v}; ") } else { String::new() };
+                format!("if {c} {{ {a}{how} 'l{l}; }}")
+            }
+            10 => { let c = self.cond(p); format!("if {c} {{ return n.b ^ 5; }}") }
+            11 => { let c = self.cond(p); let (a, b) = (self.line(p, open), self.line(p, open)); format!("if {c} {{ {a} }} else {{ {b} }}") }
+            _ if self.loops < 3 => {
+                let i = self.loops;
+                self.loops += 1;
+                open.push(i);
+                let own = format!("p{i}");
+                let lines: Vec<String> = (0..self.r.below(4) + 1).map(|_| self.line(&own, open)).collect();
+                open.pop();
+                let last = if self.r.one_in(5) { String::new() } else { let v = self.place(&own); format!("at{i} = {v};") };
+                let head = match self.r.below(6) { 0 => format!("while let (Some({own}), true) = (at{i}, go)"), 1 => format!("while let Some({own}) = at{i} && n.b % 7 != 3"), _ => format!("while let Some({own}) = at{i}") };
+                format!("\n'l{i}: {head} {{ n.a += 1; if n.a > 60 {{ return n.b; }} {} {last} }}\n", lines.join(" "))
+            }
+            _ => format!("n.a += {p}.0 as u32 & 1;"),
+        }
+    }
+    fn program(&mut self) -> String {
+        let mut body = String::new();
+        while self.loops < 1 || self.r.one_in(2) && self.room > 0 { let l = self.line("q", &mut vec![]); body += &l; body.push(' ') }
+        format!("#[derive(Clone, Copy)] struct P(u8);\nstruct N {{ a: u32, b: u64, c: u32 }}
+fn next(p: P, dx: i8, dy: i8) -> Option<P> {{ let x = (p.0 & 7) as i8 + dx; let y = (p.0 >> 3) as i8 + dy; if x >= 0 && x < 8 && y >= 0 && y < 8 {{ Some(P((y * 8 + x) as u8)) }} else {{ None }} }}
+fn f(a: u64, b: u64) -> u64 {{
+    let v = [a as u8, b as u8, 3, 1, 0]; let q = P(a as u8 & 63); let mut n = N {{ a: 0, b: b >> 8 & 15, c: a as u32 & 7 }}; let mut go = b & 1 == 1;
+    let mut at0 = Some(q); let mut at1 = next(q, 1, 0); let mut at2 = if go {{ None }} else {{ Some(P(9)) }};
+    {body}
+    n.b * 8 + at0.is_some() as u64 + at1.is_some() as u64 * 2 + at2.is_some() as u64 * 4 + n.a as u64 * 1000 + n.c as u64
+}}\n")
+    }
+}
+#[test]
+fn random_walks() {
+    let number = |name: &str, default: u64| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (cases, first) = (number("PON_CASES", if cfg!(debug_assertions) { 200 } else { 4000 }), number("PON_SEED", 1));
+    let (mut returned, mut threaded) = (0, 0);
+    for seed in first..first + cases {
+        let mut g = Walks { r: Rng(seed ^ 0x5A5A), loops: 0, room: 9 };
+        let src = g.program();
+        let fns = front(&src);
+        let inputs: Vec<Vec<u64>> = (0..6).map(|_| vec![g.r.next() >> 7, g.r.next() >> 9]).collect();
+        for passes in [u32::MAX, g.r.next() as u32 | pass::THREAD | pass::PROMOTE, !pass::SELECT] {
+            for overflow_checks in [true, false] {
+                compare(&fns, fns[0].sym, &inputs, Options { overflow_checks, passes }, 20_000).unwrap_or_else(|e| panic!("seed {seed} passes {passes:#x} checks {overflow_checks}\n{src}\n{e}"));
+            }
+        }
+        returned += inputs.iter().filter(|a| matches!(run_ir(&fns, fns[0].sym, a, true, 20_000).1, End::Value(_))).count() as u64;
+        threaded += stages(&fns[0], &fns, Options::default()).unwrap().iter().any(|s| s.0 == "thread") as u64;
+    }
+    eprintln!("{cases} programs, {returned} of {} runs return, {threaded} threaded", cases * 6);
+    assert!(threaded > cases / 2 && returned > cases && returned < cases * 6);
+}
+
+/// The turn before knows whether there is another: a place is one number, and no turn asks for the variant again.
+#[test]
+fn a_walk_goes_straight_to_the_next_turn() {
+    let (fns, f) = best("struct P(u8);\nfn next(p: P, d: u8) -> Option<P> { let x = (p.0 & 7) + d; if x < 8 { Some(P(p.0 & 56 | x)) } else { None } }
+fn f(a: u64, d: u64) -> u64 { let mut n = 0; let mut at = next(P(a as u8), 1); while let Some(p) = at { if p.0 as u64 == d { return n + 100; } n += p.0 as u64; at = next(p, 1 + d as u8 % 2); } n }");
+    check(&fns, &[vec![0, 200], vec![9, 12], vec![7, 1], vec![200, 3]]);
+    assert_eq!(in_loops(&f, |o| matches!(o, Op::Select { .. })), 0, "{}", pon_opt::print(&f));
+    assert_eq!(f.blocks.iter().filter(|b| b.loop_depth > 0 && matches!(b.term, T::Branch { .. })).count(), 2, "{}", pon_opt::print(&f));
+}

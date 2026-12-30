@@ -63,7 +63,7 @@ ok | fn main() { let c = 'x'; 'x: loop { if c == 'x' { break 'x } } println!("{c
 ok | fn main() { let f = |n: i32| 'a: { if n > 1 { break 'a "big"; } "small" }; println!("{}{}", f(1), f(2)); }
 syntax | fn main() { 'a: loop { break 'a: loop { break; }; } }
 ok | fn main() { let x = 'a: { let y = 'b: loop { if 1 < 2 { break 'a 1u8; } break 'b 300; }; y as u8 }; println!("{x}"); }
-rust unsupported | fn never() -> ! { 'a: loop { loop { continue 'a; } } } fn f(b: bool) -> i32 { if b { never() } 3 } fn main() { println!("{}", f(false)); }
+ok | fn never() -> ! { 'a: loop { loop { continue 'a; } } } fn f(b: bool) -> i32 { if b { never() } 3 } fn main() { println!("{}", f(false)); }
 ok | fn f(x: i32) -> i32 { match x { 1 => 'a: { break 'a 4 } _ => 5 } } fn main() { println!("{} {}", f(1), f(2)); }
 ok | fn f(x: i32) -> i32 { match x { 1 => 'a: { break 'a 4 }, 2 => 'b: loop { break 'b 6 }, _ => 5 } } fn main() { println!("{} {} {}", f(1), f(2), f(3)); }
 ok | fn f(x: i32) -> i32 { match x { 1 => 'b: loop { break 'b 6 } _ => 5 } } fn main() { println!("{} {}", f(1), f(2)); }

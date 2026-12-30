@@ -1365,6 +1365,8 @@ fn random_edits_of_names_in_modules() { random_places(2, 13, 60) }
 fn random_edits_of_names_of_values_and_for_tests() { random_places(3, 13, 300) }
 #[test]
 fn random_edits_of_names_that_hide_others() { random_places(4, 13, 150) }
+#[test]
+fn random_edits_of_functions_in_constants() { random_places(5, 13, 150) }
 
 /// A new name in a file with modules: only what uses it is looked at again, also when it hides one of the library.
 #[test]

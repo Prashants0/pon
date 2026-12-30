@@ -5,7 +5,7 @@ use super::*;
 use crate::builtin::{Arg, Gives, HOLDER, Needs};
 use crate::types::Kind as T;
 use crate::instance::is_std;
-use crate::written::{ANON, BOUND, FIRST, LINK, Lt, STATIC, TraitRef};
+use crate::written::{NEW_LIFE, ANON, BOUND, FIRST, LINK, Lt, STATIC, TraitRef};
 use std::sync::Arc;
 
 /// The regions of a value: `n` of them in `Loans::pool`, from `at` on.
@@ -318,7 +318,8 @@ impl Flow<'_, '_, '_> {
                 for (i, p) in of.parts().enumerate() { self.annotate(p, part(self, i), Names { calls: false, own: true, anon: Anon::Own, ..n }, out) }
                 nobodys(&mut out[from..])
             }
-            Type::Dyn(of) => { let r = self.named(of.1, n); self.object_run(&of.0, r, as_, n, out) }
+            // One that is not written is found out, and is not new for each call.
+            Type::Dyn(of) => { let r = if of.1 == ANON && matches!(n.anon, Anon::Each) && !of.2.iter().any(|m| **m == *NEW_LIFE) { ALWAYS } else { self.named(of.1, n) }; self.object_run(&of.0, r, as_, n, out) }
             Type::Assoc(a) => {
                 if self.strict && n.sound {
                     let (this, mut run) = (self.in_place(&a.0, n), vec![]);
@@ -381,6 +382,7 @@ impl Flow<'_, '_, '_> {
         let types = |f: &mut Self| written.iter().zip(are).enumerate().map(|(i, (a, is))| {
             if *is != ERR { return *is }
             let Some(number) = numbers.and_then(|g| g.type_of(i)) else { return f.in_place(a, n) };
+            // One that is a number has no lifetimes.
             f.tt.inside(n.of, n.env.to_vec(), |tt| tt.argument(a, Some(number), "", crate::types::At::Fn)).unwrap_or_else(|_| { f.told_elsewhere(n.at); ERR })
         }).collect::<Vec<Tv>>();
         let named: Vec<u32> = (0..count).map(|i| self.named(given.get(i).copied().unwrap_or(ANON), n)).collect();

@@ -177,7 +177,7 @@ not-constant | const fn f(x: &[i32]) { let y = x.windows(2); } fn main() { print
 unknown-method | const fn f(x: &[i32]) { let y = x.as_slice(); } fn main() { println!("{:?}", [3,1,2][..].as_slice()); }
 not-constant | const fn f(x: &[i32]) { let y = x.binary_search(&1); } fn main() { println!("{:?}", [3,1,2][..].binary_search(&1)); }
 not-constant | const fn f(x: [i32; 3]) { let y = x.iter(); } fn main() { println!("{:?}", [3,1,2].iter()); }
-unsupported | const fn f(x: [i32; 3]) { let y = x.map(|x|x); } fn main() { println!("{:?}", [3,1,2].map(|x|x)); }
+not-constant | const fn f(x: [i32; 3]) { let y = x.map(|x|x); } fn main() { println!("{:?}", [3,1,2].map(|x|x)); }
 not-constant | const fn f(x: [i32; 3]) { let y = x.contains(&1); } fn main() { println!("{:?}", [3,1,2].contains(&1)); }
 not-constant | const fn f(x: [i32; 3]) { let y = x.clone(); } fn main() { println!("{:?}", [3,1,2].clone()); }
 not-constant | const fn f() -> [i32; 3] { let mut x = [3, 1, 2]; x.fill(3); x } fn main() { println!("{:?}", f()); }
@@ -185,19 +185,19 @@ not-constant | const fn f() -> [i32; 3] { let mut x = [3, 1, 2]; x.sort(); x } f
 not-constant | const fn f() -> [i32; 3] { let mut x = [3, 1, 2]; x.get_mut(1); x } fn main() { println!("{:?}", f()); }
 not-constant | const fn f() -> [i32; 3] { let mut x = [3, 1, 2]; x.iter_mut(); x } fn main() { println!("{:?}", f()); }
 not-constant | const fn f() -> [i32; 3] { let mut x = [3, 1, 2]; x.sort_unstable(); x } fn main() { println!("{:?}", f()); }
-unsupported | const fn f() -> [i32; 3] { let mut x = [3, 1, 2]; x.copy_within(0..1, 1); x } fn main() { println!("{:?}", f()); }
+not-constant | const fn f() -> [i32; 3] { let mut x = [3, 1, 2]; x.copy_within(0..1, 1); x } fn main() { println!("{:?}", f()); }
 not-constant | const fn f(x: Option<i32>) { let y = x.unwrap_or(1); } fn main() { println!("{:?}", Some(3).unwrap_or(1)); }
 not-constant | const fn f(x: Option<i32>) { let y = x.unwrap_or_default(); } fn main() { println!("{:?}", Some(3).unwrap_or_default()); }
 not-constant | const fn f(x: Option<i32>) { let y = x.ok_or(3); } fn main() { println!("{:?}", Some(3).ok_or(3)); }
 not-constant | const fn f(x: Option<i32>) { let y = x.or(None); } fn main() { println!("{:?}", Some(3).or(None)); }
 not-constant | const fn f(x: Option<i32>) { let y = x.xor(None); } fn main() { println!("{:?}", Some(3).xor(None)); }
 not-constant | const fn f(x: Option<i32>) { let y = x.and(Some(1)); } fn main() { println!("{:?}", Some(3).and(Some(1))); }
-unsupported | const fn f(x: Option<i32>) { let y = x.map(|x|x+1); } fn main() { println!("{:?}", Some(3).map(|x|x+1)); }
-unsupported | const fn f(x: Option<i32>) { let y = x.is_some_and(|x|x>1); } fn main() { println!("{:?}", Some(3).is_some_and(|x|x>1)); }
+not-constant | const fn f(x: Option<i32>) { let y = x.map(|x|x+1); } fn main() { println!("{:?}", Some(3).map(|x|x+1)); }
+not-constant | const fn f(x: Option<i32>) { let y = x.is_some_and(|x|x>1); } fn main() { println!("{:?}", Some(3).is_some_and(|x|x>1)); }
 not-constant | const fn f(x: Option<i32>) { let y = x.iter(); } fn main() { println!("{:?}", Some(3).iter()); }
 not-constant | const fn f(x: Option<i32>) { let y = x.zip(Some(1)); } fn main() { println!("{:?}", Some(3).zip(Some(1))); }
-unsupported | const fn f(x: Option<i32>) { let y = x.unwrap_or_else(||1); } fn main() { println!("{:?}", Some(3).unwrap_or_else(||1)); }
-unsupported | const fn f(x: Option<i32>) { let y = x.filter(|x|*x>1); } fn main() { println!("{:?}", Some(3).filter(|x|*x>1)); }
+not-constant | const fn f(x: Option<i32>) { let y = x.unwrap_or_else(||1); } fn main() { println!("{:?}", Some(3).unwrap_or_else(||1)); }
+not-constant | const fn f(x: Option<i32>) { let y = x.filter(|x|*x>1); } fn main() { println!("{:?}", Some(3).filter(|x|*x>1)); }
 not-constant | const fn f(x: Option<&i32>) { let y = x.cloned(); } fn main() { println!("{:?}", Some(&3).cloned()); }
 not-constant | const fn f(x: Result<i32, i32>) { let y = x.unwrap(); } fn main() { println!("{:?}", Ok::<i32,i32>(3).unwrap()); }
 not-constant | const fn f(x: Result<i32, i32>) { let y = x.expect("e"); } fn main() { println!("{:?}", Ok::<i32,i32>(3).expect("e")); }
@@ -205,7 +205,7 @@ not-constant | const fn f(x: Result<i32, i32>) { let y = x.unwrap_or(1); } fn ma
 not-constant | const fn f(x: Result<i32, i32>) { let y = x.ok(); } fn main() { println!("{:?}", Ok::<i32,i32>(3).ok()); }
 not-constant | const fn f(x: Result<i32, i32>) { let y = x.err(); } fn main() { println!("{:?}", Ok::<i32,i32>(3).err()); }
 not-constant | const fn f(x: Result<i32, i32>) { let y = x.unwrap_or_default(); } fn main() { println!("{:?}", Ok::<i32,i32>(3).unwrap_or_default()); }
-unsupported | const fn f(x: Result<i32, i32>) { let y = x.map(|x|x+1); } fn main() { println!("{:?}", Ok::<i32,i32>(3).map(|x|x+1)); }
+not-constant | const fn f(x: Result<i32, i32>) { let y = x.map(|x|x+1); } fn main() { println!("{:?}", Ok::<i32,i32>(3).map(|x|x+1)); }
 not-constant | const fn f(x: Result<i32, i32>) { let y = x.unwrap_err(); } fn main() { println!("{:?}", Ok::<i32,i32>(3).unwrap_err()); }
 not-constant | const fn f(x: Result<i32, i32>) { let y = x.expect_err("x"); } fn main() { println!("{:?}", Ok::<i32,i32>(3).expect_err("x")); }
 unknown-type | const fn f(x: Result<i32, i32>) { let y = x.or(Ok(1)); } fn main() { println!("{:?}", Ok::<i32,i32>(3).or(Ok(1))); }
@@ -236,7 +236,7 @@ not-constant | const fn f() { let mut x = 1; std::mem::take(&mut x); } fn main()
 unsupported | const fn f() { let x = 1; assert!(x == 1, "msg {}", x); } fn main() { f(); }
 not-constant | const fn f() { let x = 1; assert_eq!(x, 1); } fn main() { f(); }
 not-constant | const fn f() { let x = 1; println!("{x}"); } fn main() { f(); }
-unsupported | const fn f() { let c = |x: i32| x + 1; c(1); } fn main() { f(); }
+not-constant | const fn f() { let c = |x: i32| x + 1; c(1); } fn main() { f(); }
 not-constant | const fn f() { let v = vec![1]; } fn main() { f(); }
 not-constant | const fn f() { let x = Box::new(1); } fn main() { f(); }
 not-constant | const fn f() { let mut s = 0; for i in 0..3 { s += i; } } fn main() { f(); }
@@ -256,7 +256,7 @@ ok | const fn f() { let y = std::cmp::Ordering::Less.is_ne(); } fn main() { prin
 ok | const fn f() { let y = std::cmp::Ordering::Less.is_ge(); } fn main() { println!("{:?}", std::cmp::Ordering::Less.is_ge()); }
 ok | const fn f() { let y = std::cmp::Ordering::Less.is_gt(); } fn main() { println!("{:?}", std::cmp::Ordering::Less.is_gt()); }
 ok | const fn f() { let y = std::cmp::Ordering::Less.is_le(); } fn main() { println!("{:?}", std::cmp::Ordering::Less.is_le()); }
-unsupported | const fn f() { let y = std::cmp::Ordering::Less.then_with(|| std::cmp::Ordering::Less); } fn main() { println!("{:?}", std::cmp::Ordering::Less.then_with(|| std::cmp::Ordering::Less)); }
+not-constant | const fn f() { let y = std::cmp::Ordering::Less.then_with(|| std::cmp::Ordering::Less); } fn main() { println!("{:?}", std::cmp::Ordering::Less.then_with(|| std::cmp::Ordering::Less)); }
 ok | const fn f() { let y = [1, 2, 3].rotate_right(1); } fn main() { println!("{:?}", [1, 2, 3].rotate_right(1)); }
 ok | const fn f() { let y = [1, 2, 3].as_mut_slice().len(); } fn main() { println!("{:?}", [1, 2, 3].as_mut_slice().len()); }
 ok | const fn f() { let y = std::cell::Cell::new(3).replace(4); } fn main() { println!("{:?}", std::cell::Cell::new(3).replace(4)); }
@@ -279,18 +279,18 @@ not-constant | const fn f() { let y = 'a'.to_uppercase(); } fn main() { println!
 not-constant | const fn f() { let y = "ab".to_lowercase(); } fn main() { println!("{:?}", "ab".to_lowercase()); }
 not-constant | const fn f() { let y = "ab".to_ascii_uppercase(); } fn main() { println!("{:?}", "ab".to_ascii_uppercase()); }
 not-constant | const fn f() { let y = b"ab".to_ascii_uppercase(); } fn main() { println!("{:?}", b"ab".to_ascii_uppercase()); }
-unsupported | const fn f() { let y = Some(1).get_or_insert_with(|| 3); } fn main() { println!("{:?}", Some(1).get_or_insert_with(|| 3)); }
+not-constant | const fn f() { let y = Some(1).get_or_insert_with(|| 3); } fn main() { println!("{:?}", Some(1).get_or_insert_with(|| 3)); }
 ok | const fn f() { let y = Some(Some(1)).flatten(); } fn main() { println!("{:?}", Some(Some(1)).flatten()); }
 ok | const fn f() { let y = Some(Ok::<i32, i32>(1)).transpose(); } fn main() { println!("{:?}", Some(Ok::<i32, i32>(1)).transpose()); }
 ok | const fn f() { let y = Some(&mut 3).copied(); } fn main() { println!("{:?}", Some(&mut 3).copied()); }
 not-constant | const fn f() { let y = [3, 1].is_sorted(); } fn main() { println!("{:?}", [3, 1].is_sorted()); }
-unsupported | const fn f() { let y = [1, 2, 3, 4].copy_within(0..2, 1); } fn main() { println!("{:?}", [1, 2, 3, 4].copy_within(0..2, 1)); }
+not-constant | const fn f() { let y = [1, 2, 3, 4].copy_within(0..2, 1); } fn main() { println!("{:?}", [1, 2, 3, 4].copy_within(0..2, 1)); }
 ok | const fn f() { let y = [[1, 2], [3, 4]].as_flattened(); } fn main() { println!("{:?}", [[1, 2], [3, 4]].as_flattened()); }
 ok | const fn f() { let y = [1, 2].each_ref(); } fn main() { println!("{:?}", [1, 2].each_ref()); }
 not-constant | const fn f() { let y = "a".parse::<i32>().is_ok(); } fn main() { println!("{:?}", "a".parse::<i32>().is_ok()); }
 not-constant | const fn f() { let y = Some("a").as_deref(); } fn main() { println!("{:?}", Some("a").as_deref()); }
 ok | const fn f() { let y = Some(1).as_slice(); } fn main() { println!("{:?}", Some(1).as_slice()); }
-unsupported | const fn f() { let y = std::array::from_fn::<i32, 3, _>(|i| 1); } fn main() { println!("{:?}", std::array::from_fn::<i32, 3, _>(|i| 1)); }
+not-constant | const fn f() { let y = std::array::from_fn::<i32, 3, _>(|i| 1); } fn main() { println!("{:?}", std::array::from_fn::<i32, 3, _>(|i| 1)); }
 ok | const fn f() { let y = std::slice::from_ref(&3); } fn main() { println!("{:?}", std::slice::from_ref(&3)); }
 ok | const fn f() { let y = [1, 2, 3].as_chunks::<2>(); } fn main() { println!("{:?}", [1, 2, 3].as_chunks::<2>()); }
 ok | const fn f() { let y = (1, 2).0; } fn main() { println!("{:?}", (1, 2).0); }
@@ -363,7 +363,7 @@ unsupported | struct W<T>(T); impl<T> W<T> { const fn into(self) -> T { self.0 }
 ok | struct W<T>(T); impl<T: Copy> W<T> { const fn into(self) -> T { self.0 } } const fn f(x: i32) -> i32 { W(x).into() } fn main() { println!("{}", f(3)); }
 ok | const fn f(x: i32) -> i32 { if x < 0 { return 0 } x + f(x - 9) } fn main() { println!("{}", f(3)); }
 ok | const fn g(x: &mut i32) { *x += 1 } const fn f(mut x: i32) -> i32 { g(&mut x); x } fn main() { println!("{}", f(3)); }
-rust unsupported | const fn g(x: fn(i32) -> i32) -> i32 { 3 } const fn f(x: i32) -> i32 { g(f) } fn main() { println!("{}", f(3)); }
+ok | const fn g(x: fn(i32) -> i32) -> i32 { 3 } const fn f(x: i32) -> i32 { g(f) } fn main() { println!("{}", f(3)); }
 ok | const fn f(x: i32) -> i32 { match Some(x) { Some(v) if v > 3 => v, Some(..=1) => 1, _ => 2 } } fn main() { println!("{}", f(3)); }
 ok | const fn f(x: i32) -> i32 { let Some(v) = Some(x) else { return 3 }; v } fn main() { println!("{}", f(3)); }
 ok | const fn f(x: i32) -> i32 { 'a: loop { loop { break 'a x } } } fn main() { println!("{}", f(3)); }

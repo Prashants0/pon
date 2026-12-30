@@ -1,0 +1,145 @@
+// Operators whose types are only known later, what a slice of a place is given, and what the library has for references and boxes.
+ok | fn neg(u: i16) -> bool { u < 0 } fn f() -> Option<bool> { let mut y = None?; y <<= 0i64; Some(neg(y)) } fn main() { println!("{:?}", f()); }
+ok | fn neg(u: i16) -> bool { u < 0 } fn f() -> Option<bool> { let mut y = None?; y += 1; Some(neg(y)) } fn main() { println!("{:?}", f()); }
+ok | fn neg(u: i16) -> bool { u < 0 } fn f() -> Option<bool> { let mut y = Default::default(); y <<= 0i64; Some(neg(y)) } fn main() { println!("{:?}", f()); }
+ok | fn neg(u: i16) -> bool { u < 0 } fn f() -> Option<bool> { let mut y = Default::default(); y += 1; Some(neg(y)) } fn main() { println!("{:?}", f()); }
+ok | fn neg(u: i16) -> bool { u < 0 } fn f() -> Option<bool> { let mut y = Default::default(); y += 1i16; Some(neg(y)) } fn main() { println!("{:?}", f()); }
+no-value | fn neg(u: i16) -> bool { u < 0 } fn f() -> Option<bool> { let y = None?; Some(neg(y << 1)) } fn main() { println!("{:?}", f()); }
+ok | fn neg(u: i16) -> bool { u < 0 } fn f() -> Option<bool> { let y = None?; let z = y + 1; Some(neg(y) || neg(z)) } fn main() { println!("{:?}", f()); }
+ok | fn neg(u: i16) -> bool { u < 0 } fn f() -> Option<bool> { let y = None?; let z = y == 1; Some(neg(y) || z) } fn main() { println!("{:?}", f()); }
+ok | fn neg(u: i16) -> bool { u < 0 } fn f() -> Option<bool> { let y = Default::default(); let z = y == 1i16; Some(neg(y) || z) } fn main() { println!("{:?}", f()); }
+ok | fn neg(u: i16) -> bool { u < 0 } fn f() -> Option<bool> { let y = Default::default(); let z = 1i16 == y; Some(neg(y) || z) } fn main() { println!("{:?}", f()); }
+ok | fn neg(u: i16) -> bool { u < 0 } fn f() -> Option<bool> { let mut y = None?; y <<= 1; Some(neg(y)) } fn main() { println!("{:?}", f()); }
+ok | fn neg(u: i16) -> bool { u < 0 } fn f() -> Option<bool> { let mut y = None?; y = 3; y <<= 1; Some(neg(y)) } fn main() { println!("{:?}", f()); }
+no-value | fn f() -> Option<bool> { let mut y = None?; y <<= 1; Some(true) } fn main() { println!("{:?}", f()); }
+ok | fn neg(u: i16) -> bool { u < 0 } fn f() -> Option<bool> { let mut y = return None; y <<= 0i64; Some(neg(y)) } fn main() { println!("{:?}", f()); }
+ok | fn neg(u: i16) -> bool { u < 0 } fn f() -> Option<bool> { let mut y = None?; y %= 5; y -= 2; y *= 3; y &= 4; Some(neg(y)) } fn main() { println!("{:?}", f()); }
+ok | fn neg(u: String) -> bool { u == "a" } fn f() -> Option<bool> { let mut y = None?; y += "a"; Some(neg(y)) } fn main() { println!("{:?}", f()); }
+ok | fn neg(u: &i16) -> bool { *u < 0 } fn f() -> Option<bool> { let mut y = Default::default(); y -= 3; Some(neg(&y)) } fn main() { println!("{:?}", f()); }
+ok | fn main() { let mut y = "5".parse().unwrap(); y += 1; let z: i64 = y; println!("{z}"); }
+ok | fn main() { let mut y = "5".parse().unwrap(); y <<= 1; let z: i64 = y; println!("{z}"); }
+ok | fn main() { let mut y = "5".parse().unwrap(); y <<= 1u8; let z: i64 = y; println!("{z}"); }
+ok | fn main() { let mut v = Vec::new(); let same = v == { let e: Vec<bool> = Vec::new(); e }; v.push(true); println!("{same} {v:?}"); }
+ok | fn main() { let mut v = Vec::new(); let same = v == vec![1u8]; v.push(3); println!("{same} {v:?}"); }
+ok | fn main() { let mut v = Vec::new(); let same = v == vec![1]; v.push(3u8); println!("{same} {v:?}"); }
+ok | fn main() { let mut v = Vec::new(); let same = v == [1u8, 2]; v.push(3); println!("{same} {v:?}"); }
+ok | fn main() { let mut v = Vec::new(); let same = v == [1, 2]; v.push(3u8); println!("{same} {v:?}"); }
+ok | fn main() { let mut v = Vec::new(); let same = v == ["a"]; v.push("b"); println!("{same} {v:?}"); }
+ok | fn main() { let mut v = Vec::new(); let same = v != Vec::<i64>::new(); v.push(3); println!("{same} {v:?}"); }
+ok | fn main() { let mut v = Vec::new(); let e: Vec<u8> = vec![4]; let same = v == e; v.push(3); println!("{same} {v:?}"); }
+ok | fn main() { let mut v = Vec::new(); let e: Vec<u8> = vec![4]; let same = e == v; v.push(3); println!("{same} {v:?}"); }
+ok | fn main() { let mut v = Vec::new(); let e: Vec<u8> = vec![4]; let same = e == v; println!("{same}"); v.push(3u8); }
+unknown-type | fn main() { let v = Vec::new(); let e: Vec<u8> = vec![4]; let same = v == e; println!("{same}"); }
+ok | fn main() { let v = Vec::new(); let e: Vec<u8> = vec![4]; let same = e == v; println!("{same}"); }
+ok | fn main() { let e: Vec<u8> = vec![4]; println!("{} {}", e == Vec::new(), e == vec![]); }
+unknown-type | fn main() { let e: Vec<u8> = vec![4]; println!("{} {}", Vec::new() == e, vec![] == e); }
+ok | fn main() { let e: Vec<u8> = vec![4]; println!("{}", e == []); }
+ok | fn main() { let e: Vec<u8> = vec![4]; assert_eq!(e, vec![4]); assert_ne!(e, vec![]); println!("a"); }
+ok | fn main() { let e: Vec<String> = vec![]; assert_eq!(e, Vec::<String>::new()); assert!(e == Vec::<&str>::new()); println!("a"); }
+ok | fn main() { let mut v = Vec::new(); let e = vec![String::from("a")]; let same = v == e; v.push("b"); println!("{same} {v:?}"); }
+ok | fn main() { let mut v = Vec::new(); let e = vec![String::from("a")]; let same = v == e; v.push(String::from("b")); println!("{same} {v:?}"); }
+ok | fn main() { let mut v = None; let same = v == Some(3u8); v = Some(4); println!("{same} {v:?}"); }
+ok | fn main() { let mut v = None; let same = v == { let e: Option<u8> = None; e }; v = Some(4); println!("{same} {v:?}"); }
+ok | fn main() { let v = None; let e: Option<u8> = Some(1); println!("{} {}", v == e, e == v); }
+ok | fn main() { let mut v = Vec::new(); let same = (v, 1) == (vec![2u8], 1); println!("{same}"); v = vec![]; }
+ok | fn main() { let mut v = Vec::new(); let same = Some(&v) == Some(&vec![2u8]); v.push(1); println!("{same}"); }
+ok | fn main() { let mut v = Vec::new(); let same = &v == &vec![2u8]; v.push(1); println!("{same}"); }
+ok | fn main() { let mut v = Vec::new(); let same = &v[..] == &[2u8][..]; v.push(1); println!("{same}"); }
+ok | fn main() { let mut v = Vec::new(); let same = v.as_slice() == [2u8]; v.push(1); println!("{same}"); }
+ok | fn main() { let mut v = Vec::new(); let same = v < vec![2u8]; v.push(1); println!("{same}"); }
+ok | fn main() { let mut v = std::collections::HashMap::new(); let e: std::collections::HashMap<u8, u8> = std::collections::HashMap::new(); let same = v == e; v.insert(1, 2); println!("{same}"); }
+ok | fn main() { let mut v = std::collections::VecDeque::new(); let e: std::collections::VecDeque<u8> = [1].into(); let same = v == e; v.push_back(1); println!("{same}"); }
+ok | fn n(x: &mut [bool]) -> usize { x.len() } fn main() { let mut v = Vec::new(); let same = v == { let e: Vec<bool> = Vec::new(); e }; println!("{} {same}", n(&mut v)); }
+ok | fn main() { let mut v = Vec::new(); if v == vec!["x".to_string()] { println!("s"); } v.push("x".to_string()); if v == vec!["x".to_string()] { println!("t"); } }
+unknown-type | fn main() { let v = Vec::new(); println!("{}", v == vec![1u8]); }
+ok | fn main() { let mut v = Vec::new(); let mut w = Vec::new(); println!("{}", v == w); v.push(1u8); w.push(2); }
+rust type-mismatch | fn main() { let mut v = Vec::new(); let mut w = Vec::new(); println!("{}", v == w); v.push("a"); w.push(String::from("a")); }
+unknown-type | fn main() { let mut v = vec![]; let c = [vec![1u8]]; println!("{}", v == c); v.push(vec![]); }
+ok | fn main() { let mut v = vec![vec![]]; let c = [vec![1u8]]; println!("{}", v == c); v[0].push(1); println!("{}", v == c); }
+no-value | fn f() -> Option<i32> { let y = None?; let z = y; Some(5 + z) } fn main() { println!("{:?}", f()); }
+no-value | fn f() -> Option<i32> { let y = None?; Some(5i32 + y) } fn main() { println!("{:?}", f()); }
+no-value | fn f() -> Option<i32> { let y = None?; Some(y + 5i32) } fn main() { println!("{:?}", f()); }
+no-value | fn f() -> Option<i32> { let y = None?; let a = y + 5; let b: i32 = a; Some(b) } fn main() { println!("{:?}", f()); }
+no-value | fn f() -> i32 { let y = return 4; y + 5 } fn main() { println!("{:?}", f()); }
+no-value | fn f() -> i32 { let y = return 4; let z = y + 5i32; z } fn main() { println!("{:?}", f()); }
+no-value | fn f() -> i32 { let y = return 4; let z = 5i32 - y; z } fn main() { println!("{:?}", f()); }
+no-value | fn f() -> i32 { let y = return 4; if y == 5 { 1 } else { 2 } } fn main() { println!("{:?}", f()); }
+ok | fn f() -> i32 { let y = loop {}; if y < 5 { 1 } else { y } } fn main() { println!("a"); }
+ok | fn f() -> String { let y = return String::new(); String::from("a") + y } fn main() { println!("{:?}", f()); }
+no-value | fn f() -> String { let y = return String::new(); y + "a" } fn main() { println!("{:?}", f()); }
+no-value | fn f(c: bool) -> i32 { let y = if c { return 1 } else { return 2 }; -y } fn main() { println!("{:?}", f(true)); }
+no-value | fn f(c: bool) -> i32 { let y = if c { return 1 } else { return 2 }; y * 2 } fn main() { println!("{:?}", f(true)); }
+ok | fn f(c: bool) -> i32 { let mut y = if c { return 1 } else { return 2 }; y *= 2; y } fn main() { println!("{:?}", f(true)); }
+unknown-type | fn f() -> Option<u8> { let v = None?; let mut w = Vec::new(); w.push(v); let b = w == [3]; Some(w[0] + b as u8) } fn main() { println!("{:?}", f()); }
+ok | fn f(a: &mut [Result<&'static str, &'static str>; 1]) { a[..].fill(Ok("")); } fn main() { let mut a = [Err("x")]; f(&mut a); println!("{a:?}"); }
+ok | fn f(a: &mut [Result<&'static str, u8>; 1]) { a[..].fill(Ok("")); } fn main() { let mut a = [Err(1)]; f(&mut a); println!("{a:?}"); }
+ok | fn f(a: &mut [Option<&'static str>; 1]) { a[..].fill(Some("")); } fn main() { let mut a = [None]; f(&mut a); println!("{a:?}"); }
+ok | fn f(a: &mut [Option<&'static str>]) { a.fill(Some("")); } fn main() { let mut a = [None]; f(&mut a); println!("{a:?}"); }
+ok | fn f(a: &mut [Result<&'static str, &'static str>]) { a.fill(Ok("")); } fn main() { let mut a = [Err("x")]; f(&mut a); println!("{a:?}"); }
+ok | fn f(a: &mut [&'static str; 1]) { a[..].fill(""); } fn main() { let mut a = ["x"]; f(&mut a); println!("{a:?}"); }
+ok | fn f(a: &mut [(&'static str, &'static str); 1]) { a[..].fill(("", "")); } fn main() { let mut a = [("x", "")]; f(&mut a); println!("{a:?}"); }
+ok | fn f<'a>(a: &mut [Result<&'a str, &'a str>; 1], s: &'a str) { a[..].fill(Ok(s)); } fn main() { let mut a = [Err("x")]; f(&mut a, "y"); println!("{a:?}"); }
+ok | fn f<'a>(a: &mut [Result<&'a str, &'a str>], s: &'a str) { a[..].fill(Ok(s)); } fn main() { let mut a = [Err("x")]; f(&mut a, "y"); println!("{a:?}"); }
+wrong-lifetime | fn f<'a, 'b>(a: &mut [Result<&'a str, &'a str>], s: &'b str) { a.fill(Ok(s)); } fn main() { let mut a = [Err("x")]; f(&mut a, "y"); println!("{a:?}"); }
+ok | fn f<'a, 'b>(a: &mut [Result<&'a str, &'b str>], s: &'b str) { a.fill(Err(s)); } fn main() { let mut a = [Err("x")]; f(&mut a, "y"); println!("{a:?}"); }
+wrong-lifetime | fn f<'a, 'b>(a: &mut [Result<&'a str, &'b str>], s: &'b str) { a.fill(Ok(s)); } fn main() { let mut a = [Err("x")]; f(&mut a, "y"); println!("{a:?}"); }
+ok | fn f(a: &mut Vec<Result<&'static str, &'static str>>) { a.resize(3, Ok("")); a[1..].fill(Err("q")); } fn main() { let mut a = vec![Err("x")]; f(&mut a); println!("{a:?}"); }
+ok | fn main() { let s = String::from("k"); let mut a = [Err("x"), Ok("t")]; a[..1].fill(Ok(s.as_str())); println!("{a:?}"); a.fill(Err(&s)); println!("{a:?}"); }
+borrowed-too-short | fn main() { let mut a: [Result<&str, &str>; 2] = [Err("x"), Ok("t")]; { let s = String::from("k"); a[..1].fill(Ok(s.as_str())); } println!("{a:?}"); }
+ok | fn f(a: &mut [Result<&'static str, &'static str>; 1]) { a[..].clone_from_slice(&[Ok("")]); a[0..].copy_from_slice(&[Err("z")]); a[..].swap(0, 0); a[..].reverse(); } fn main() { let mut a = [Err("x")]; f(&mut a); println!("{a:?}"); }
+ok | fn f(a: &mut [Result<&'static str, &'static str>; 1]) -> Vec<Result<&'static str, &'static str>> { a[..].to_vec() } fn main() { let mut a = [Err("x")]; println!("{:?}", f(&mut a)); }
+ok | fn f(a: &mut [Result<&'static str, &'static str>; 2]) { a[..].sort(); a[..].rotate_left(1); } fn main() { let mut a = [Err("x"), Ok("a")]; f(&mut a); println!("{a:?}"); }
+ok | use std::collections::HashMap; fn f(a: &mut [HashMap<&'static str, &'static str>; 1]) { let e = HashMap::from([("a", "b")]); a[..].fill(e); } fn main() { let mut a = [HashMap::new()]; f(&mut a); println!("{a:?}"); }
+ok | #[derive(Clone, Debug)] struct P<'a, 'b> { a: &'a str, b: &'b str } fn f<'a>(a: &mut [P<'a, 'static>; 1], s: &'a str) { a[..].fill(P { a: s, b: "c" }); } fn main() { let mut a = [P { a: "x", b: "y" }]; f(&mut a, "q"); println!("{a:?}"); }
+borrowed-too-short | #[derive(Clone, Debug)] struct P<'a, 'b> { a: &'a str, b: &'b str } fn f<'a>(a: &mut [P<'a, 'static>; 1], s: &'a str) { a[..].fill(P { a: s, b: s }); } fn main() { let mut a = [P { a: "x", b: "y" }]; f(&mut a, "q"); println!("{a:?}"); }
+borrowed-too-short | #[derive(Clone, Copy, Debug)] struct P<'a, 'b> { a: &'a str, b: &'b str } fn f<'a>(a: &mut [P<'a, 'static>; 1], s: &'a str) { a[..].copy_from_slice(&[P { a: s, b: s }]); } fn main() { let mut a = [P { a: "x", b: "y" }]; f(&mut a, "q"); println!("{a:?}"); }
+ok | #[derive(Clone, Copy, Debug)] struct P<'a, 'b> { a: &'a str, b: &'b str } fn f<'a>(a: &mut [P<'a, 'static>; 1], s: &'a str) { a[..].copy_from_slice(&[P { a: s, b: "" }]); } fn main() { let mut a = [P { a: "x", b: "y" }]; f(&mut a, "q"); println!("{a:?}"); }
+borrowed-too-short | #[derive(Clone, Copy, Debug)] struct P<'a> { a: &'a str } fn main() { let mut a = [P { a: "x" }]; { let s = String::from("k"); a[..].fill(P { a: &s }); } println!("{a:?}"); }
+ok | #[derive(Clone, Copy, Debug)] struct P<'a> { a: &'a str } fn main() { let mut a = [P { a: "x" }]; { let s = String::from("k"); a[..].fill(P { a: &s }); println!("{a:?}"); } }
+ok | fn main() { let mut a = vec![("x", "y"), ("z", "")]; let r = a[..].first_mut().unwrap(); r.0 = "q"; let l = a[1..].last().unwrap(); println!("{l:?} {:?}", a[..1].iter().map(|p| p.0).collect::<Vec<_>>()); }
+ok | fn f<'a>(a: &'a [(&'static str, &'a str)]) -> &'static str { a[1..].first().unwrap().0 } fn main() { println!("{}", f(&[("a", "b"), ("c", "d")])); }
+wrong-lifetime | fn f<'a>(a: &'a [(&'static str, &'a str)]) -> &'static str { a[1..].first().unwrap().1 } fn main() { println!("{}", f(&[("a", "b"), ("c", "d")])); }
+ok | fn f<'a>(a: &'a [(&'static str, &'a str)]) -> &'static str { a[1..][0].0 } fn main() { println!("{}", f(&[("a", "b"), ("c", "d")])); }
+wrong-lifetime | fn f<'a>(a: &'a [(&'static str, &'a str)]) -> &'static str { a[1..][0].1 } fn main() { println!("{}", f(&[("a", "b"), ("c", "d")])); }
+ok | fn f<'a>(a: &'a [Option<&'static str>]) -> &'static str { a[1..].get(0).unwrap().unwrap() } fn main() { println!("{}", f(&[None, Some("c")])); }
+ok | fn f(a: &mut Vec<(String, u8)>) { a[..].sort_by(|x, y| x.0.cmp(&y.0)); a[1..].swap(0, 1); for p in a[..2].iter_mut() { p.1 += 1; } } fn main() { let mut a = vec![("b".to_string(), 1), ("a".to_string(), 2), ("c".to_string(), 3)]; f(&mut a); println!("{a:?}"); }
+ok | fn f(s: &str) -> &str { s[1..].trim()[..1].split(',').next().unwrap() } fn main() { println!("{}", f("a bcd")); }
+ok | fn main() { let mut a = [[Some("a"), None], [None, None]]; a[..][1].fill(Some("b")); a[1][..1].fill(Some("c")); a[..1].fill([None, None]); println!("{a:?}"); }
+borrowed-too-short | fn main() { let mut a = [[Some("a"), None], [None, None]]; { let s = String::from("k"); a[1][..1].fill(Some(&s)); } println!("{a:?}"); }
+ok | use std::ops::Deref; fn f<D: Deref<Target = str>>(d: D) -> usize { d.len() } fn main() { println!("{} {} {}", f("abc"), f(String::from("ab")), f(Box::<str>::from("a"))); }
+ok | use std::ops::Deref; fn f<D: Deref<Target = i32>>(d: D) -> i32 { *d + 1 } fn main() { let mut x = 4; println!("{} {} {}", f(&5), f(Box::new(7)), f(&mut x)); }
+ok | use std::ops::Deref; fn f<D: Deref<Target = i32>>(d: &D) -> i32 { **d + 1 } fn main() { println!("{} {}", f(&&5), f(&std::rc::Rc::new(7))); }
+ok | use std::ops::{Deref, DerefMut}; fn f<D: DerefMut<Target = Vec<i32>>>(mut d: D) -> usize { d.push(1); d.len() } fn main() { let mut v = vec![1]; println!("{} {} {}", f(&mut v), f(Box::new(vec![])), v.len()); }
+ok | use std::ops::Deref; struct S { n: i32 } impl S { fn m(&self) -> i32 { self.n } } fn f<D: Deref<Target = S>>(d: D) -> i32 { d.m() + d.n } fn main() { println!("{}", f(&S { n: 3 })); }
+ok | use std::ops::Deref; struct S(i32); impl Deref for S { type Target = i32; fn deref(&self) -> &i32 { &self.0 } } fn f<D: Deref>(d: D) -> D::Target where D::Target: Copy { *d } fn main() { println!("{} {}", f(S(3)), f(&4)); }
+ok | use std::ops::Deref; fn main() { let s = String::from("abc"); let r = &s; println!("{} {}", r.deref(), (&r).deref().len()); let q: &str = s.deref(); println!("{q}"); }
+ok | use std::ops::Deref; fn main() { let v = vec![Some(String::from("a")), None]; for x in &v { println!("{:?} {}", x.as_deref(), x.as_ref().map(|s| s.deref()).unwrap_or("-")); } }
+ok | use std::ops::Deref; fn main() { let v = vec![Box::new(3), Box::new(4)]; println!("{:?}", v.iter().map(|b| b.deref()).collect::<Vec<&i32>>()); }
+conflicting-impls | struct S; impl std::ops::Deref for &S { type Target = i32; fn deref(&self) -> &i32 { &1 } } fn main() {}
+conflicting-impls | struct S<T>(T); impl<T> std::ops::Deref for &S<T> { type Target = T; fn deref(&self) -> &T { &self.0 } } fn main() {}
+conflicting-impls | struct S; impl std::ops::Deref for S { type Target = i32; fn deref(&self) -> &i32 { &1 } } impl std::ops::DerefMut for &mut S { fn deref_mut(&mut self) -> &mut S { self } } fn main() {}
+ok | fn f<A: AsRef<str>>(a: A) -> usize { a.as_ref().len() } fn main() { println!("{}", f(Box::<str>::from("abc"))); }
+ok | fn f<A: AsRef<[i32]>>(a: A) -> usize { a.as_ref().len() } fn main() { println!("{}", f(vec![1, 2].into_boxed_slice())); }
+ok | struct S(i32); fn f<A: AsRef<S>>(a: A) -> i32 { a.as_ref().0 } fn main() { println!("{}", f(Box::new(S(4)))); }
+ok | struct S(i32); fn main() { let b = Box::new(S(4)); let r: &S = b.as_ref(); println!("{}", r.0); }
+ok | fn main() { let b = Box::new(5); let r: &i32 = b.as_ref(); println!("{}", r); }
+ok | fn main() { let b: Box<str> = "ab".into(); let r: &str = b.as_ref(); println!("{}", r); }
+ok | trait T { fn n(&self) -> i32; } impl T for i32 { fn n(&self) -> i32 { *self } } fn main() { let b: Box<dyn T> = Box::new(5); println!("{}", b.as_ref().n()); }
+ok | trait T { fn n(&self) -> i32; } impl T for i32 { fn n(&self) -> i32 { *self } } fn g(t: &dyn T) -> i32 { t.n() } fn main() { let v: Vec<Box<dyn T>> = vec![Box::new(5), Box::new(6)]; println!("{}", v.iter().map(|b| g(b.as_ref())).sum::<i32>()); }
+ok | #[derive(Debug)] struct N { v: i32, next: Option<Box<N>> } fn main() { let n = N { v: 1, next: Some(Box::new(N { v: 2, next: None })) }; let mut c = Some(&n); let mut s = 0; while let Some(x) = c { s += x.v; c = x.next.as_ref().map(|b| b.as_ref()); } println!("{s}"); }
+conflicting-impls | struct S; impl AsRef<S> for Box<S> { fn as_ref(&self) -> &S { self } } fn main() {}
+ok | struct S; impl AsRef<i32> for Box<S> { fn as_ref(&self) -> &i32 { &3 } } fn main() { let b = Box::new(S); let r: &i32 = b.as_ref(); println!("{r}"); }
+ok | fn main() { let b = Box::new(vec![1, 2]); println!("{}", b.as_ref().len()); }
+ok | fn main() { let b = Box::new(String::from("ab")); println!("{}", b.as_ref()); }
+ok | fn main() { let b = Box::new([1, 2, 3]); let s: &[i32] = b.as_ref(); println!("{}", s.len()); }
+ok | use std::rc::Rc; fn main() { let b = Rc::new(5); let r: &i32 = b.as_ref(); println!("{}", r); }
+ok | use std::rc::Rc; fn f<A: AsRef<str>>(a: A) -> usize { a.as_ref().len() } fn main() { println!("{}", f(Rc::<str>::from("abc"))); }
+ok | use std::borrow::Cow; fn f<A: AsRef<str>>(a: A) -> usize { a.as_ref().len() } fn main() { println!("{}", f(Cow::Borrowed("abc"))); }
+rust unsupported | fn f<'a>(s: &'a str) where for<'b> &'b str: PartialEq<&'a str> {} fn main() { f(""); println!("a"); }
+rust unsupported | fn f<'a>(s: &'a str) where &'a str: PartialEq<&'a str> {} fn main() { f(""); println!("a"); }
+rust unsupported | fn f<'a>(s: &'a str) -> bool where for<'b> &'b str: PartialEq<&'a str> { s == "a" } fn main() { println!("{}", f("")); }
+unsupported | fn f<'a>(s: &'a str) -> bool where &'a str: PartialEq<&'a str> { let k = String::from("a"); s == k.as_str() } fn main() { println!("{}", f("")); }
+rust unsupported | fn f<'a>(s: &'a str) -> bool where for<'b> &'b str: PartialEq<&'a str> { let k = String::from("a"); k.as_str() == s } fn main() { println!("{}", f("")); }
+unsupported | fn f<'a>(s: &'a str) -> bool where for<'b> &'b str: PartialEq<&'a str> { let k = String::from("a"); s == k.as_str() } fn main() { println!("{}", f("")); }
+unsupported | fn f<'a>(s: &'a str) where for<'b> &'b str: PartialEq<&'a u8> {} fn main() { f(""); }
+rust unsupported | trait T { fn f<'a>(s: &'a str) where &'a str: Clone; } fn main() {}

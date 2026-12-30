@@ -38,7 +38,7 @@ ok | trait U { fn b(self) -> i32 where Self: Sized { 1 } } impl U for [i32] { } 
 missing-trait | fn f() where i32: Iterator {} fn main() {}
 missing-trait | use std::fmt::Debug; struct S; fn f() where S: Debug {} fn main() {}
 ok | use std::fmt::Debug; struct S; fn f() where i32: Debug { println!("x") } fn main() { f() }
-rust missing-trait | use std::fmt::Debug; fn f<'a>(x: &'a str) where &'a str: Debug { println!("{:?}", x) } fn main() { f("a") }
+rust unsupported | use std::fmt::Debug; fn f<'a>(x: &'a str) where &'a str: Debug { println!("{:?}", x) } fn main() { f("a") }
 ok | use std::fmt::Debug; struct S; impl S { fn f(&self) where i32: Debug { println!("x") } } fn main() { S.f() }
 missing-trait | use std::fmt::Debug; struct S; impl S { fn f(&self) where S: Debug { println!("x") } } fn main() { S.f() }
 missing-trait | use std::fmt::Debug; struct S; impl S where S: Debug { fn f(&self) { println!("x") } } fn main() { S.f() }

@@ -201,9 +201,9 @@ ok | C{x:1,y:1}.add(1);
 rust unsupported | C{x:1,y:1}.x = 5;
 missing-mut | let x = C{x:1,y:1}; x.add(1);
 unknown-method | let x = N{x:1,y:1}; x.clone();
-rust unknown-method | fn t(r: &N) { r.clone(); }
-unknown-method | fn t(r: &N) -> N { r.clone() }
-unknown-method | fn t(r: &mut N) -> N { r.clone() }
+rust unsupported | fn t(r: &N) { r.clone(); }
+unsupported | fn t(r: &N) -> N { r.clone() }
+unsupported | fn t(r: &mut N) -> N { r.clone() }
 ok | fn t(r: &N2) -> N2 { r.clone() }
 ok | fn t(r: &mut N2) -> N2 { r.clone() }
 ok | fn t(r: &i32) -> i32 { r.clone() }
@@ -290,7 +290,7 @@ expected-item | struct A { f: i32 }; fn t() { }
 missing-lifetime | struct A { f: &i32 } fn t() { }
 ok | struct A { pub f: i32, /// doc\N g: i32 } fn t() { }
 doc-comment | struct A { f: i32, /// doc\N } fn t() { }
-rust unsupported | struct A { f: i32 } impl A { fn f(self: Self) {} } fn t() { }
+ok | struct A { f: i32 } impl A { fn f(self: Self) {} } fn t() { }
 ok | struct A { f: i32 } impl A { fn clone(&self) -> i32 { 5 } } fn t() { let a: i32 = A { f: 1 }.clone(); }
 ok | #[derive(Clone)] struct A { f: i32 } impl A { fn clone(&self) -> i32 { 5 } } fn t() { let a: i32 = A { f: 1 }.clone(); }
 wrong-argument-count | #[derive(Clone)] struct A { f: i32 } impl A { fn clone(self, x: i32) -> i32 { 5 } } fn t() { let a: A = A { f: 1 }.clone(); }

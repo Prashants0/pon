@@ -68,13 +68,13 @@ ok | fn get(op: &str) -> Option<fn(i64, i64) -> i64> { match op { "+" => Some(|a
 ok | fn get(op: char) -> Result<fn(i64, i64) -> i64, String> { let f: fn(i64, i64) -> i64 = match op { '+' => |a, b| a + b, '-' => |a, b| a - b, c => return Err(format!("bad {c}")) }; Ok(f) }\Nfn main() { println!("{}", get('+').unwrap()(1, 2)); println!("{:?}", get('?').map(|f| f(1, 1))); }
 ok | fn a() {}\Nfn b() {}\Nfn main() { let c = std::env::args().count() > 5; let f = if c { a } else { b }; f(); println!("x"); }
 rust type-mismatch | fn a() {}\Nfn main() { let f: fn() = a; println!("{:?}", f == a); }
-rust unsupported | #[derive(Debug, Clone)]\Nstruct S { f: fn() }\Nfn main() {}
+ok | #[derive(Debug, Clone)]\Nstruct S { f: fn() }\Nfn main() {}
 ok | #[derive(Clone)]\Nstruct S { n: i32, f: fn(i32) -> i32 }\Nfn main() { let s = S { n: 1, f: |x| x }; let t = s.clone(); println!("{}", (t.f)(t.n) + (s.f)(1)); }
 unknown-method | struct S { f: fn(i32) -> i32 }\Nfn main() { let s = S { f: |x| x }; println!("{}", s.f(1)); }
 rust unsupported | fn main() { let f: fn(i32, i32, i32, i32, i32, i32, i32) -> i32 = |a, b, c, d, e, f, g| a + b + c + d + e + f + g; println!("{}", f(1, 2, 3, 4, 5, 6, 7)); }
 ok | fn main() { let f: fn(&str, &str, &str, &str) -> usize = |a, b, c, d| a.len() + b.len() + c.len() + d.len(); println!("{}", f("a", "b", "c", "d")); }
-rust unsupported | const T: [(&str, fn(i32) -> i32); 2] = [("a", |x| x), ("b", dbl)];\Nfn dbl(x: i32) -> i32 { 2 * x }\Nfn main() { for (n, f) in T { println!("{n} {}", f(4)); } }
-rust unsupported | static F: fn(i32) -> i32 = dbl;\Nfn dbl(x: i32) -> i32 { 2 * x }\Nfn main() { println!("{}", F(4)); }
+ok | const T: [(&str, fn(i32) -> i32); 2] = [("a", |x| x), ("b", dbl)];\Nfn dbl(x: i32) -> i32 { 2 * x }\Nfn main() { for (n, f) in T { println!("{n} {}", f(4)); } }
+ok | static F: fn(i32) -> i32 = dbl;\Nfn dbl(x: i32) -> i32 { 2 * x }\Nfn main() { println!("{}", F(4)); }
 rust unsupported | fn main() { let f: fn(x: i32, _: u8) -> i32 = |x, _| x; println!("{}", f(1, 2)); let g: unsafe fn(i32) -> i32 = |x| x; }
 rust unsupported | fn main() { let f: extern "C" fn(i32) -> i32; }
 ok | use std::collections::BTreeMap;\Ntype Cmd = fn(&mut Vec<i64>, &[&str]) -> Result<(), String>;\Nfn push(s: &mut Vec<i64>, a: &[&str]) -> Result<(), String> { let x = a.first().ok_or("no arg")?.parse::<i64>().map_err(|e| e.to_string())?; s.push(x); Ok(()) }\Nfn sum(s: &mut Vec<i64>, _: &[&str]) -> Result<(), String> { if s.is_empty() { return Err("empty".to_string()); } let t = s.iter().sum(); s.clear(); s.push(t); Ok(()) }\Nfn main() { let mut cmds: BTreeMap<String, Cmd> = BTreeMap::new(); cmds.insert("push".into(), push); cmds.insert("sum".into(), sum); let mut s = vec![]; for l in ["sum", "push 1", "push x", "push 41", "push", "sum", "what"] { let p: Vec<&str> = l.split_whitespace().collect(); match cmds.get(p[0]) { Some(c) => match c(&mut s, &p[1..]) { Ok(()) => println!("{l}: {s:?}"), Err(e) => println!("{l}: error {e}") }, None => println!("{l}: unknown") } } }

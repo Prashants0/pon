@@ -29,7 +29,8 @@ appear after a fix. A program is one file.
   (`impl Add for ..`), `impl Display`, `impl Iterator for ..`, `impl From<..>`, `dyn Trait` behind `&`, `&mut` and `Box`.
 - Constants anywhere: `const N: usize = 4;`, tables, in traits and `impl` (`T::NAME`, `Self::MAX`), `static` for a table that is used in
   many places, `const _: () = assert!(N > 0);`. Their values can call `const fn`, with `while`, `if`, `match`, recursion and arrays; no `for`,
-  `?`, closures or text that is made there, as in Rust. A constant can have no `String`, `Vec`, function or value with a `drop` in it.
+  `?`, closures or text that is made there, as in Rust. A `String` or
+  `Vec` in a constant or `static` is empty (`Vec::new()`), and a constant with something to drop is a new value at each use, as in Rust.
 - Modules in the file: `mod shapes { .. }` with `pub`, `pub(crate)`, `pub(super)`, `use` of them with `*`, `as`, `crate::`, `self::`, `super::`, and
   `#[cfg(test)] mod tests { use super::*; .. }`. What is private stays private, as in Rust.
 - Closures, `Fn`, `FnMut`, `FnOnce`, `Box<dyn Fn(i32) -> i32>`, function pointers.

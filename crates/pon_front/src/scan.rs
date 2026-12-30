@@ -4,7 +4,7 @@ use crate::lex::{self, Lexer, T};
 use crate::marks::{self, Group};
 use crate::names::{self, Import};
 use crate::written::{Around, Bound, FIRST, Scope, TraitRef, bounds, generics, trait_ref, ty, where_clauses};
-use crate::modules::{self, BLOCKS, Draft, Modules, PUBLIC, SEP, Space, explain};
+use crate::modules::{self, BLOCKS, Draft, IN, Modules, PUBLIC, SEP, Space, explain};
 use crate::{AssocSig, Body, Fixed, FnSig, ImplSig, Item, MethodSig, Prim, Sig, TraitSig, Type, diag, diag_fix};
 use pon_ir::{Diag, Fix};
 use std::cell::Cell;
@@ -315,7 +315,7 @@ pub fn scan_made(src: &str, library: bool, made: bool) -> Result<Vec<Item>, Vec<
     let apart = clashes.get();
     if apart { first = read(src, (library, made), None, true, &clashes, true) }
     let mut s = first?;
-    if !s.has_table() { return Ok(s.items) }
+    if !s.has_table() { crate::defaults::fill_items(&mut s.items, src)?; return Ok(s.items) }
     let mut diags = vec![];
     let mut mods = std::mem::take(&mut s.draft).build(&s.items, src, &mut diags);
     if !diags.is_empty() { return Err(explain(diags)) }
@@ -359,6 +359,7 @@ pub fn scan_made(src: &str, library: bool, made: bool) -> Result<Vec<Item>, Vec<
     asked.dedup_by_key(|a| a.2);
     if !asked.is_empty() { return Err(asked.iter().map(|a| modules::private(crate::written::last(&a.1), a.2)).collect()) }
     items.push(Item { name: modules::ITEM.into(), sig: Sig::Modules(Arc::new(mods)), start: 0, end: 0, line: 1, col: 0, is_test: false, expects: Default::default(), testing: false, within: None, allows: 0 });
+    crate::defaults::fill_items(&mut items, src)?;
     Ok(items)
 }
 /// Read the file. `mods`: what is known of its modules. `all`: look at each `use` in a function too, which only a table needs.
@@ -387,7 +388,10 @@ fn read<'a>(src: &'a str, (library, made): (bool, bool), mods: Option<&'a Module
         s.diags.push(diag("unsupported", i.start, i.start + 6, "a `static` is not supported in a program that compares addresses with `ptr::eq`; use a local variable or compare values instead".into()));
     }
     if !s.only.is_empty() && mods.is_none() { s.known_to_tests() }
-    if mods.is_none() && !s.mixed && s.draft.modules.len() == 1 && !s.imports.is_empty() { s.mixed = s.splits() }
+    if mods.is_none() && !s.mixed && s.draft.modules.len() == 1 {
+        // The types know `Result` with two arguments themselves, unless the table says that it is another name here.
+        s.mixed = !s.imports.is_empty() && (s.splits() || s.imports.iter().any(|i| *i.0.name == *"Result")) || !library && s.names.find(&s.items, b"Result", lex::hash(b"Result")).is_ok();
+    }
     if s.passed && s.has_table() { return read(src, (library, made), mods, true, clashes, apart) }
     if mods.is_none() && s.has_table() {
         if s.draft.modules.len() == 1 { s.keep_names() }
@@ -597,8 +601,8 @@ impl<'a> Scanner<'a> {
                     Some((at, hash, Sig::Fn(sig)))
                 }
                 Start::Struct | Start::Enum => {
-                    let (mut name, mods) = ((0, 0), self.at());
-                    item::struct_decl(&mut self.lx, &mut self.diags, kind == Start::Enum, &attrs, mods, &mut name, &mut vec![]).map(|mut s| {
+                    let (mut name, mods, before) = ((0, 0), self.at(), if self.mods.is_some() { self.whole("") } else { String::new() });
+                    item::struct_decl(&mut self.lx, &mut self.diags, kind == Start::Enum, &attrs, mods, &before, &mut name, &mut vec![]).map(|mut s| {
                         if let Some((nl, col)) = attrs.clone_at { s.clone_at = (line.saturating_sub(nl + 1), col) }
                         (name, 0, Sig::Struct(s))
                     })
@@ -741,6 +745,8 @@ impl<'a> Scanner<'a> {
             // The function itself deals with them.
             if !self.all { self.passed = true; self.inner.clear(); if self.has_table() { self.lx.stop() } return }
         }
+        // Something is wrong before the body of this one, so that there is none.
+        if self.body < place.0 && !self.diags.is_empty() { self.inner.clear(); return }
         let name = self.items.last().map_or(String::new(), |i| i.name.clone());
         let (found, open) = (std::mem::take(&mut self.inner), self.body);
         let after = self.lx.clone();
@@ -840,7 +846,7 @@ impl<'a> Scanner<'a> {
         lx.next();
         if fragment && lx.tok == T::Close { lx.next() }
         let bare = h.params.is_empty() && h.scope.gen_.is_empty();
-        let plain = bare && matches!(&h.ret, Type::Prim(Prim::Unit) | Type::Named(_) | Type::Of(_) | Type::Result(_));
+        let plain = bare && matches!(&h.ret, Type::Prim(Prim::Unit | Prim::Never) | Type::Named(_) | Type::Of(_) | Type::Result(_));
         let (name, at) = (&self.src[h.name.0 as usize..h.name.1 as usize], h.name);
         let mut bad = |code, m: &str| self.diags.push(diag(code, at.0, at.1, m.into()));
         if owner.is_some() {
@@ -959,14 +965,23 @@ impl<'a> Scanner<'a> {
         let mut scope = Scope { mods, counted: true, ..Scope::default() };
         if lx.tok == T::Lt && !generics(lx, diags, &mut scope) { return false }
         let mut at = (lx.start, lx.end);
+        crate::written::no_defaults(diags, &mut scope, at);
         // Is it `impl Trait for`?
         let mut look = lx.clone();
-        let mut depth = 0;
+        let (mut depth, mut own) = (0, false);
         while !matches!(look.tok, T::LBrace | T::Eof | T::Bad) && look.src[look.start as usize..look.end as usize] != *b"where" && !(matches!(look.tok, T::For | T::Semi) && depth == 0) {
-            match look.tok { T::Lt | T::LParen => depth += 1, T::Gt | T::RParen => depth -= 1, T::Shl => depth += 2, T::Shr => depth -= 2, _ => {} }
+            match look.tok { T::Lt | T::LParen => depth += 1, T::Gt | T::RParen => depth -= 1, T::Shl => depth += 2, T::Shr => depth -= 2, T::SelfType => own = true, _ => {} }
             look.next();
         }
+        let mut first_named = (0, 0);
         let of = if look.tok == T::For {
+            // `impl Add<&Self> for Type`: the type comes later, but has to be known first.
+            if own {
+                look.next();
+                first_named = (look.start, look.end);
+                let Some(this) = ty(&mut look, diags, true, &mut scope, 0) else { return false };
+                scope.this = Some(this);
+            }
             let Some(of) = trait_ref(lx, diags, &mut scope, 0) else { return false };
             if lx.tok != T::For { diags.push(item::unexpected(lx, "`for`")); return false }
             at.1 = lx.prev_end;
@@ -977,8 +992,12 @@ impl<'a> Scanner<'a> {
             None
         };
         // The library adds to types that have no name, as in `impl<T> [T]`.
-        let named = (lx.start, lx.end);
-        let Some(this) = ty(lx, diags, true, &mut scope, 0) else { return false };
+        let (named, this) = if let Some(this) = &scope.this { *lx = look; (first_named, this.clone()) } else {
+            let named = (lx.start, lx.end);
+            let Some(this) = ty(lx, diags, true, &mut scope, 0) else { return false };
+            scope.this = Some(this.clone());
+            (named, this)
+        };
         scope.counted = false;
         if !where_clauses(lx, diags, &mut scope) { return false }
         if lx.tok != T::LBrace { diags.push(item::unexpected(lx, "`{`")); return false }
@@ -1038,6 +1057,7 @@ impl<'a> Scanner<'a> {
         let short = &self.src[at.0 as usize..at.1 as usize];
         // There may be any number of constants named `_`, and nothing refers to them.
         let name = match owner { Some(o) => format!("{o}::{short}"), None if short == "_" => self.whole(&format!("_#{}", self.items.len())), None => self.whole(short) };
+        let name = if owner.is_some_and(|o| !o.starts_with('<')) { self.numbered(name, &sig) } else { name };
         if let Some(o) = owner && !o.starts_with('<') && let Some(m) = self.mods {
             // An `impl` may stand in another module than its type.
             if m.home_of(o) != self.home { self.homes.push((name[..].into(), self.home)) }
@@ -1047,6 +1067,20 @@ impl<'a> Scanner<'a> {
         // Only plain functions and constants come with the hash of their full name.
         let hash = if name.len() == short.len() { hash } else { 0 };
         self.put(name, at, hash, sig, place, line, is_test);
+    }
+    /// The name of a function in a block like `impl S<i32>`, if one like `impl S<u8>` before it has one of the same name: then
+    /// the later one is `S::f‹1`, and `twins` finds them. Whether both blocks can be for one type is asked where it is checked.
+    fn numbered(&self, name: String, sig: &Sig) -> String {
+        let around = |s: &Sig| match s { Sig::Fn(f) => f.generics.as_ref().and_then(|g| g.around.clone()), _ => None };
+        let Some(own) = around(sig) else { return name };
+        let mut this = name.clone();
+        for n in 1..modules::MAX_TWINS {
+            let Ok(i) = self.names.find(&self.items, this.as_bytes(), lex::hash(this.as_bytes())) else { return this };
+            let old = &self.items[i];
+            if old.within != self.within.filter(|_| !self.apart).map(|w| Box::new(vec![w])) || around(&old.sig).is_none_or(|a| a.this == own.this) { return this }
+            this = format!("{name}{IN}{n}");
+        }
+        name
     }
     /// Add an item. `at`: where its name stands. `hash`: that of the name, or 0.
     fn put(&mut self, name: String, at: (u32, u32), hash: u32, mut sig: Sig, (start, end): (u32, u32), line: u32, is_test: bool) {
@@ -1087,6 +1121,12 @@ impl<'a> Scanner<'a> {
         let col = before + crate::columns::count(gap);
         if let Sig::Fn(f) = &mut sig && f.generics.as_ref().is_some_and(|g| !g.types.is_empty() || !g.opaque.is_empty()) {
             f.body = Some(Arc::new(Body { text: self.src[start as usize..end as usize].into(), col }));
+        }
+        if let Sig::Const(c) = &mut sig && c.at.1 > start {
+            let src = self.src.as_bytes();
+            let before = &src[start as usize..c.at.1 as usize];
+            let lines = src[c.at.0 as usize..c.at.1 as usize].iter().filter(|&&c| c == b'\n').count() as u32;
+            c.at = (lines, before.iter().rposition(|&c| c == b'\n').map_or_else(|| col + crate::columns::count(before), |i| crate::columns::count(&before[i + 1..])));
         }
         self.seen.push(self.open);
         if let Some(b) = self.block { self.stands.push((name.clone(), b)) }
@@ -1147,7 +1187,7 @@ impl<'a> Scanner<'a> {
                 if of.testing && !testing { self.diags.push(modules::only_for_tests(of, (s, e))) }
                 let has = d.generics.as_ref().map_or([0; 2], |g| [g.lives.len(), g.types.len()]);
                 for (k, what) in ["lifetime", "type"].into_iter().enumerate() {
-                    if given[k] == has[k] { continue }
+                    if given[k] == has[k] || k == 1 && given[1] < has[1] && d.generics.as_ref().is_some_and(|g| g.defaults.len() >= has[1] - given[1]) { continue }
                     let fix = (given == [0; 2] && has[1] == 0).then(|| insert(e, &format!("<{}>", vec!["'_"; has[0]].join(", ")), "leave the lifetimes open"));
                     let m = format!("`{name}` has {} {what} parameter{}, but this gives {}", has[k], if has[k] == 1 { "" } else { "s" }, given[k]);
                     self.diags.push(crate::diag_fix(if given[k] == 0 { ["missing-lifetime", "missing-type"][k] } else { "wrong-count" }, s, e, m, fix));

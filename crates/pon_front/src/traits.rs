@@ -530,14 +530,16 @@ impl<'s> Types<'s> {
     }
     /// Rust can look through this type, but only by calling Deref::deref.
     pub fn custom_deref(&mut self, t: Tv) -> bool {
-        if self.as_struct(t).is_none() || self.boxed(t).is_some() { return false }
+        if self.as_struct(t).is_none() && !self.may_lead_on(t) || self.boxed(t).is_some() { return false }
         let Some((of, _)) = instance::std_item("Deref") else { return false };
         self.used(of);
         self.attempt(|tt| matches!(tt.ask(&Trait { of, args: vec![t] }, 0), Answer::Yes(_)))
     }
 
-    /// Is it a type of the program, and is there a `Deref` for any of them? Most programs have none, and then this is quick.
+    /// Is it a type of the program, and is there a `Deref` for any of them? Or a parameter that has it by a bound?
+    /// Most programs have none, and then this is quick.
     pub fn may_lead_on(&self, t: Tv) -> bool {
+        if is_param(t) { return !self.givens.is_empty() && instance::std_item("Deref").is_some_and(|d| self.givens.iter().any(|g| g.of == d.0 && self.same(g.args[0], t))) }
         self.sigs.has_impls() && self.as_struct(t).is_some_and(|s| s.closure.is_none() && !instance::is_std(s.sym))
             && instance::std_item("Deref").is_some_and(|d| self.sigs.has_own_impl(d.0, self.tests))
     }
@@ -654,6 +656,26 @@ impl<'s> Types<'s> {
     }
     /// Make two types equal if they can be, and otherwise change nothing.
     pub fn fits_type(&mut self, a: Tv, b: Tv) -> bool { self.trial(|tt| tt.unify(a, b).then_some(())).is_some() }
+    /// What the parameters of a block may stand for, and for which type it then is.
+    pub fn opened(&mut self, sym: SymId, around: &crate::written::Around) -> Option<(Vec<Tv>, Tv)> {
+        let env: Vec<Tv> = around.gen_.types.iter().map(|_| self.new_var()).collect();
+        let this = self.inside(sym, env.clone(), |tt| tt.resolve_unsized(&around.this)).ok()?;
+        Some((env, this))
+    }
+    /// Why this function cannot be there: another one of its name is for the same type.
+    pub fn has_twin(&mut self, sym: SymId) -> Option<String> {
+        let sigs = self.sigs;
+        let name = sigs.name(sym);
+        let (of, _) = name.rsplit_once(crate::modules::IN)?;
+        let around = |s: SymId| sigs.signature(s).and_then(crate::block_of);
+        let own = around(sym)?;
+        let first = sigs.lookup(of)?.0;
+        for (s, a) in around(first).map(|a| (first, a)).into_iter().chain(sigs.twins(of)).take_while(|t| t.0 != sym) {
+            let same = self.attempt(|tt| match (tt.opened(sym, own), tt.opened(s, a)) { (Some(x), Some(y)) => tt.unify(x.1, y.1), _ => false });
+            if same { return Some(format!("`{of}` is defined more than once: this block and one before it can be for the same type")) }
+        }
+        None
+    }
     /// Do something that leaves no trace in the types if it fails.
     fn trial<R>(&mut self, f: impl FnOnce(&mut Self) -> Option<R>) -> Option<R> {
         let mut old = crate::list::List::with_room(self.vars.0.len());
@@ -685,7 +707,7 @@ impl<'s> Types<'s> {
 
     /// Has a type this trait by an `impl` whose bounds say more than `T: Clone`? `has` does not know that.
     pub fn finds(&mut self, t: Tv, k: Known) -> bool {
-        if self.has(&self.vars, t, k) { return true }
+        if self.has(&self.vars, t, k) || self.has_after_all(t, k, 0) { return true }
         if let Some(d) = self.get(t) {
             let parts = match d.kind { Kind::Vec | Kind::Array => vec![d.elem], d if d.is_compound() => self.parts(t, d).to_vec(), _ => return false };
             return !matches!(k, Known::Copy | Known::Display) && parts.into_iter().all(|p| self.finds(p, k));
@@ -693,12 +715,32 @@ impl<'s> Types<'s> {
         let args = vec![t; 1 + matches!(k, Known::PartialEq | Known::PartialOrd) as usize];
         self.attempt(|tt| matches!(tt.ask(&Trait { of: instance::known_sym(k as usize), args }, 0), Answer::Yes(_)))
     }
+    /// The same for what has it if its parts do. What is found of them is in `found` then, where `has` sees it.
+    fn has_after_all(&mut self, t: Tv, k: Known, depth: u32) -> bool {
+        let is = |p: Tv| Trait { of: instance::known_sym(k as usize), args: vec![p; 1 + matches!(k, Known::PartialEq | Known::PartialOrd) as usize] };
+        // A bound may say it of the whole, as in `where Vec<T>: Debug`.
+        if self.givens.iter().any(|g| self.all_same(g, &is(t))) { return true }
+        let list = std::cell::RefCell::new(vec![]);
+        self.any(&self.vars, t, &|p| { if self.as_struct(p).is_some_and(|s| s.special & k.bit() != 0) { list.borrow_mut().push(p) } false });
+        let mut list = list.into_inner();
+        if list.is_empty() { return false }
+        // The inner ones first, for the others may ask for them.
+        list.reverse();
+        for p in list {
+            if self.same(p, t) && depth > 0 || self.has(&self.vars, p, k) { continue }
+            if !self.attempt(|tt| matches!(tt.ask(&is(p), depth + 1), Answer::Yes(_))) { return false }
+            // This time it stays in `found`.
+            self.ask(&is(p), depth + 1);
+        }
+        self.has(&self.vars, t, k)
+    }
     /// Has a type this trait? If only one way fits, what that says of the open types is taken over.
     pub fn ask(&mut self, is: &Trait, depth: u32) -> Answer {
         if depth > MAX_DEPTH { self.goes_on(Over::Trait) }
         if self.is_over() { return Answer::No }
         let this = self.find(is.args[0]);
-        if is.args.iter().any(|a| self.find(*a) == ERR) { return Answer::Yes(Reason::Built) }
+        let wrong = |t: Tv| { let mut t = self.find(t); while t >= DEF && self.is_ref(t) && let Some(d) = self.get(t) { t = self.find(d.elem) } t == ERR };
+        if is.args.iter().any(|a| wrong(*a)) { return Answer::Yes(Reason::Built) }
         // Bounds win over implementations.
         if self.givens.iter().any(|g| self.all_same(g, is)) { return Answer::Yes(Reason::Given) }
         if self.is_unknown(this) { return Answer::Wait }
@@ -710,7 +752,9 @@ impl<'s> Types<'s> {
         // The library asks `kind_of` before it does what only types with a size can.
         if instance::is_sized(is.of) { return if self.is_unsized(this) && !(self.frame.std && is_param(this)) { Answer::No } else { Answer::Yes(Reason::Built) } }
         let fitting: Vec<Trait> = self.givens.iter().filter(|g| g.of == is.of && self.same(g.args[0], this)).cloned().collect();
-        let fitting: Vec<Trait> = fitting.into_iter().filter(|g| self.attempt(|tt| g.args.iter().zip(&is.args).all(|(a, b)| tt.unify(*a, *b)))).collect();
+        let mut fitting: Vec<Trait> = fitting.into_iter().filter(|g| self.attempt(|tt| g.args.iter().zip(&is.args).all(|(a, b)| tt.unify(*a, *b)))).collect();
+        // Two calls of one function that hides its result can turn out to give the same type, which then has all of it twice.
+        if fitting.len() > 1 { let mut i = 0; while i < fitting.len() { if fitting[..i].iter().any(|g| self.all_same(g, &fitting[i])) { fitting.remove(i); } else { i += 1 } } }
         match &fitting[..] {
             [] => {}
             [g] => { for (a, b) in g.args.iter().zip(&is.args) { self.unify(*a, *b); } return Answer::Yes(Reason::Given) }
@@ -754,10 +798,11 @@ impl<'s> Types<'s> {
             && ![this, is.args[1]].iter().any(|t| self.any(&self.vars, *t, &|t| self.is_unknown(t))) && self.fits_type(this, is.args[1]) { self.unify(this, is.args[1]); }
         if several && self.is_unknown(self.find(is.args[1])) { return Answer::Wait }
         if let Some(k) = known && (is.args.len() == 1 || self.same(this, is.args[1])) {
-            if self.is_open(this) { return Answer::Wait }
+            // Its `impl` may be for one type only.
+            if self.is_open(this) && self.as_struct(this).is_none_or(|s| is_std(s.sym) || self.derives(s, k)) { return Answer::Wait }
             if k == Known::Default && this < STRUCT { return Answer::Yes(Reason::Built) }
             let derived = self.as_struct(this).map_or(!self.is_ref(this) || !self.sigs.has_ref_impl(k, self.tests) || !self.written(&self.vars, this, k), |s| self.derives(s, k) || matches!(k, Known::Copy | Known::Clone) && self.is_pointer(this));
-            if derived { return if if k == Known::Default { self.is_default(&self.vars, this) } else { self.has(&self.vars, this, k) } { Answer::Yes(Reason::Built) } else { Answer::No } }
+            if derived { return if if k == Known::Default { self.is_default(&self.vars, this) } else { self.has(&self.vars, this, k) || self.has_after_all(this, k, depth + 1) } { Answer::Yes(Reason::Built) } else { Answer::No } }
         }
         if let Some(Known::PartialEq | Known::PartialOrd) = known && self.as_struct(this).is_none() && self.compares(this, is.args[1]) {
             return Answer::Yes(Reason::Built);
@@ -929,7 +974,7 @@ impl<'s> Types<'s> {
         self.any(&self.vars, t, &|t| self.as_struct(t).is_some_and(|s| s.closure.is_some_and(|c| self.closures[c as usize].kind.is_none()) || s.args.iter().any(|a| self.has_new_closure(*a))))
     }
     /// Is a struct's trait the derived one, or missing, so that no `impl` says more?
-    fn derives(&self, s: &Struct, k: Known) -> bool {
+    pub(crate) fn derives(&self, s: &Struct, k: Known) -> bool {
         if instance::is_made(s.sym) || s.sym == instance::pointer_sym() && matches!(k, Known::Clone | Known::Copy) { return true }
         matches!(self.sigs.signature(s.sym), Some(Sig::Struct(d)) if d.derives & k.bit() != 0)
     }
@@ -940,13 +985,27 @@ impl<'s> Types<'s> {
         let (of, env) = self.choice(of, env)?;
         self.made_for(of, &env)
     }
+    /// For a function of a trait whose result hides something, that of the `impl` if the type is known: rustc knows then what
+    /// this one says.
+    pub fn direct(&mut self, of: SymId, env: &[Tv]) -> Option<(SymId, Vec<Tv>)> {
+        if self.generics_of(of).is_none_or(|g| g.opaque.is_empty()) { return None }
+        let this = self.find(self.trait_of(of, env)?.0.args[0]);
+        if is_var(this) || is_param(this) { return None }
+        let (f, env) = self.choice(of, env)?;
+        if f == of { return None }
+        self.used(of);
+        self.used(f);
+        Some((f, env))
+    }
     /// The function itself, and what its type parameters stand for.
     pub fn choice(&mut self, of: SymId, env: &[Tv]) -> Option<(SymId, Vec<Tv>)> {
         let (mut of, mut env) = (of, env.to_vec());
         if let Some((is, method)) = self.trait_of(of, &env) {
             let own = env.split_off(is.args.len());
+            // What is still asked around here has nothing to do with this.
+            let before = self.wants.len();
             let why = match self.ask(&is, 0) { Answer::Yes(why) => why, _ => return None };
-            while let Some(w) = self.wants.pop() { if let Answer::No = self.satisfy(&w, 0) { return None } }
+            while self.wants.len() > before && let Some(w) = self.wants.pop() { if let Answer::No = self.satisfy(&w, 0) { return None } }
             match why {
                 Reason::Impl(sym, around) => {
                     if let Some((f, _)) = self.sigs.look(&format!("{}{}::{method}", if is_std(sym) { "::" } else { "" }, self.sigs.name(sym)), false) {
@@ -1073,6 +1132,8 @@ impl<'s> Types<'s> {
         let t = vars.find(t);
         self.tried.set(self.tried.get() + 1);
         if depth > MAX_DEPTH || self.tried.get() > MAX_TRIED { self.goes_on(Over::Trait) }
+        // An `impl` whose bounds are not that simple may have been looked for before.
+        if self.found.iter().chain(&vars.1).any(|(f, _)| f.of == of && f.args.iter().all(|a| self.same(*a, t))) { return true }
         !self.is_over() && self.sigs.impls_for(of, self.tests, self.impl_owner(t), [self.head(t), instance::ANY_HEAD]).find(|&i| {
             let Some(sig) = self.impl_sig(i) else { return false };
             let g = &sig.around.gen_;

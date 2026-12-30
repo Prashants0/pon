@@ -447,6 +447,7 @@ impl<'a> Interp<'a> {
                     }
                     Op::Cast(a) if (f.ty(a), node.ty) == (Ty::Usize, Ty::Usize) => promised(g(a)),
                     Op::Cast(a) => cast(f.ty(a), node.ty, g(a)),
+                    Op::Bits(a) => g(a),
                     Op::Float { op, a } => float(op, node.ty, g(a)),
                     Op::Fma { a, b, c } => fma(node.ty, g(a), g(b), g(c)),
                     Op::Bit { op, a } => bit(op, f.ty(a), g(a)),

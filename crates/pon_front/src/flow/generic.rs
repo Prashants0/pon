@@ -192,6 +192,8 @@ impl<'s> Flow<'_, '_, 's> {
         let t = self.tt.vars.settle(t);
         if is_param(t) { return self.tt.is_opaque(t) && !self.tt.is_copy(&self.tt.vars, t) }
         if self.tt.is_object(t) { return true }
+        // It has nothing that could be gone.
+        if self.slots(t) == 0 { return false }
         if let Some(s) = self.tt.as_struct(t) { return if s.closure.is_some() { self.tt.fields_of(s).iter().any(|f| self.uses_late(f.ty, seen)) } else {
             if s.lives == 0 && s.args.is_empty() || seen.contains(&t) { return false }
             if s.marked() { return true }
@@ -205,6 +207,23 @@ impl<'s> Flow<'_, '_, 's> {
         } }
         let Some(d) = self.tt.get(t).filter(|_| !self.tt.is_ref(t)) else { return false };
         if d.kind.is_compound() { self.tt.parts_of(d).iter().any(|p| self.uses_late(*p, seen)) } else { self.uses_late(d.elem, seen) }
+    }
+    /// Those lifetimes of `v`, a value of type `t`, that its end uses: of a tuple or a struct only what the parts use that have such an end.
+    pub(super) fn late_in(&mut self, t: Tv, v: Val, around: &mut Vec<Tv>) -> Vec<u32> {
+        let t = self.tt.vars.settle(t);
+        if v.n == 0 || !self.ends_late(t) { return vec![] }
+        // A list or `Box` has just the lifetimes of what is in it.
+        let inner = self.tt.boxed(t).or_else(|| self.tt.get(t).filter(|d| matches!(d.kind, T::Vec | T::Array)).map(|d| self.tt.vars.settle(d.elem)));
+        if let Some(i) = inner && self.slots(i) == v.n as usize { return self.late_in(i, v, around) }
+        let all = self.regions_of(v).to_vec();
+        let parts = if let Some(s) = self.tt.as_struct(t) { if is_std(s.sym) || s.object || s.closure.is_some() || s.marked() { 0 } else { self.tt.fields_of(s).len() } }
+            else { self.tt.get(t).filter(|d| d.kind.is_compound()).map_or(0, |d| self.tt.parts_of(d).len()) };
+        if parts == 0 || all.len() == 1 || around.contains(&t) { return all }
+        around.push(t);
+        let mut used = vec![];
+        for i in 0..parts as u32 { let part = self.part_val(t, i, v); used.extend(self.late_in(self.part_type(t, i), part, around)) }
+        around.pop();
+        all.into_iter().filter(|r| used.contains(r)).collect()
     }
     /// The regions `run` of a type have what its type parameters stand for, also where no value says so.
     pub(super) fn tie(&mut self, t: Tv, run: &[u32], at: (u32, u32)) {
@@ -887,13 +906,15 @@ impl<'s> Flow<'_, '_, 's> {
     pub(super) fn objected(&mut self, id: u32, n: Node, v: Val) -> Val {
         let (from, t, at) = (self.c.ty(n.a), self.c.ty(id), self.span(id));
         // An array that becomes a slice keeps all that is in it.
-        if self.tt.owner(t).is_some_and(|o| !self.tt.is_object(o.1)) { return v }
+        if self.tt.owner(t).is_some_and(|o| self.tt.object_in(o.1).is_none()) { return v }
         let to = self.fresh(t, NONE);
         self.defines(to);
         self.uses(v, at);
         let [mut has, mut want] = [v, to].map(|v| self.regions_of(v).to_vec());
         let inner = |f: &Self, t: Tv| f.tt.vars.settle(f.tt.owner(t).map_or_else(|| f.behind_type(t), |o| o.1));
-        let (x, o) = (inner(self, from), inner(self, t));
+        let (mut x, mut o) = (inner(self, from), inner(self, t));
+        // A cell has no lifetimes of its own.
+        if !self.tt.is_object(o) && let (Some(a), Some(b)) = (self.tt.in_cell(x), self.tt.in_cell(o)) { (x, o) = (self.tt.vars.settle(a), self.tt.vars.settle(b)) }
         if self.tt.is_ref(t) {
             self.l.flow(has[0], want[0], at);
             (has, want) = (has.split_off(1), want.split_off(1));

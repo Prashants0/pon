@@ -26,6 +26,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod capture;
+mod deciding;
 mod formed;
 pub(crate) const ONLY_SOMETIMES: &str = "a temporary value that is only made in some cases cannot be kept by a reference; put it into a variable first, with `let`";
 mod generic;
@@ -222,6 +223,10 @@ struct Flow<'p, 'a, 's> {
     lasting: Vec<u32>,
     /// What the pattern before the current guard binds.
     guarded: Vec<u32>,
+    /// The references among them that the arm goes on with.
+    bound: Vec<u32>,
+    /// The part of each `|` in a pattern that is bound, if that is known.
+    chosen: Vec<(u32, u32)>,
     /// The line of the file that the function's text starts on.
     first_line: u32,
 }
@@ -250,7 +255,7 @@ pub fn check(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, body: 
 
 #[allow(clippy::too_many_arguments)]
 fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (sym, ret): (SymId, Tv), body: u32, first_line: u32, full: bool, within: Option<Within>, listed: Listed) -> Flow<'p, 'a, 's> {
-    let sure = if is_constant(tt, sym) { p.nodes.iter().filter_map(|n| divides(p, n)).min().unwrap_or(u32::MAX) } else { 0 };
+    let sure = if within.is_none() && is_constant(tt, sym) { p.nodes.iter().filter_map(|n| divides(p, n)).min().unwrap_or(u32::MAX) } else { 0 };
     Flow {
         p, c, body, tt, diags: vec![], paths: vec![], path_of: vec![], events: vec![], blocks: vec![], order: vec![],
         dead: true, borrows: vec![], loops: vec![], told: vec![], moves: vec![],
@@ -258,7 +263,7 @@ fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (
         checked_bounds: HashSet::new(),
         projections: HashMap::new(),
         calls: listed.0, says: listed.1,
-        sure, temp: c.decls.len() as u32, late: vec![], last: vec![], made: vec![], keeps: vec![], scope: vec![], lasting: vec![], guarded: vec![], first_line,
+        sure, temp: c.decls.len() as u32, late: vec![], last: vec![], made: vec![], keeps: vec![], scope: vec![], lasting: vec![], guarded: vec![], bound: vec![], chosen: vec![], first_line,
     }
 }
 /// What is known of the lifetimes of the types of a file, for all of its functions.
@@ -333,7 +338,7 @@ fn walk<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, he
     let value = f.value(body);
     if f.within.is_some() { f.made_itself(value) }
     // All references in the value of a constant last for ever.
-    if full && head.0 == crate::instance::NOBODY { for r in f.regions_of(value).to_vec() { f.l.flow(r, ALWAYS, f.span(f.tail(body))) } }
+    if full && head.0 == crate::instance::NOBODY && f.within.is_none() { for r in f.regions_of(value).to_vec() { f.l.flow(r, ALWAYS, f.span(f.tail(body))) } }
     f.leave(value, f.span(f.tail(body)));
     f.dead = false;
     if f.clash || f.within.as_ref().is_some_and(|w| w.record) { return f }
@@ -464,6 +469,8 @@ impl Flow<'_, '_, '_> {
     fn is_empty(&self, id: u32) -> bool { self.tt.get(self.c.ty(id)).is_some_and(|d| d.kind == crate::types::Kind::Array && d.len == 0) }
     /// Does rustc make this value last for ever if that is needed?
     fn lasts_anyway(&self, id: u32, sure: u32) -> bool {
+        // There is nothing in a closure that keeps nothing.
+        if let n @ Node { kind: K::Closure, c, .. } = self.node(id) { return self.c.inner.get(c as usize).is_some_and(|i| i.keeps.is_empty()) && !crate::consts::formats(self.p, n) }
         let types = crate::consts::Typed { tys: &self.c.tys, vars: &self.tt.vars, tt: self.tt, wraps: None };
         crate::consts::lasts(self.p, types, id, sure)
     }
@@ -498,6 +505,7 @@ impl Flow<'_, '_, '_> {
                 if self.l.is_quiet(from) { self.l.hush(to) }
                 self.l.flow(from, to, at)
             }
+            let own = if is_decl { let used = self.late_in(self.c.decls[v as usize].ty, own, &mut vec![]); self.pooled(&used) } else { own };
             self.last.push((v, own));
             own
         };
@@ -512,7 +520,7 @@ impl Flow<'_, '_, '_> {
         for i in (base..self.borrows.len()).rev() {
             let b = &self.borrows[i];
             let (val, ty) = (b.val, b.ty);
-            if b.by.is_none() && val.n > 0 && ty != ERR && (b.kind == Kind::Mut || self.ends_late(ty)) { self.uses(val, at) }
+            if b.by.is_none() && val.n > 0 && ty != ERR { let used = if b.kind == Kind::Mut { val } else { let used = self.late_in(ty, val, &mut vec![]); self.pooled(&used) }; self.uses(used, at) }
         }
     }
     /// The program panics or stops here. Then too everything goes away.
@@ -525,14 +533,13 @@ impl Flow<'_, '_, '_> {
                 if t != ERR && self.tt.owns(&self.tt.vars, t) { let a = self.l.access(v, &[], How::Dead, (0, 0)); self.event(Event::Check(a)) }
                 if held != NO && (t == ERR || self.ends_late(t)) { self.ends(held, v) }
             }
-            // Nothing is used from here on, so this is about what a lifetime from outside has been given.
-            for i in (0..self.scope.len()).rev() { let a = self.l.access(self.scope[i], &[], How::Dead, (0, 0)); self.event(Event::Check(a)) }
         }
         self.end([NONE; 2]);
     }
     /// In a loop that may have no end, something can still panic.
     fn may_stop(&mut self, at: (u32, u32)) {
-        if !self.full || self.dead || self.scope.is_empty() { return }
+        let late = |v: &u32| if let Some(d) = self.c.decls.get(*v as usize) { self.held[*v as usize] != NO && self.ends_late(d.ty) } else { self.late.iter().any(|t| t.0 == *v) };
+        if !self.full || self.dead || !self.scope.iter().any(late) { return }
         let (on, out) = (self.label(), self.label());
         self.end([on, out]);
         self.place(out);
@@ -669,6 +676,8 @@ impl Flow<'_, '_, '_> {
                 // Even `let _ = a[0];` looks at `a`.
                 if !early { self.need(&p, self.span(n.a)); self.touch(&p, self.span(n.a)) }
                 self.into_element(&mut p);
+                // Of `a[i..j]` that was the step to all of its elements.
+                if n.kind == K::Part { p.ty = self.behind_type(self.c.ty(id)) }
                 p
             }
             K::Ref if !self.full => {
@@ -807,9 +816,8 @@ impl Flow<'_, '_, '_> {
     fn access(&mut self, how: Access, p: &Place, at: (u32, u32)) {
         if !self.full {
             self.clash |= !self.dead && self.borrows.iter().any(|b| match b.kind {
-                Kind::Shallow => matches!(how, Access::Write | Access::Borrow),
                 Kind::Mut => true,
-                Kind::Shared | Kind::Waiting => how != Access::Read,
+                Kind::Shared | Kind::Waiting | Kind::Shallow => how != Access::Read,
             } && overlap(&b.place, p));
             return;
         }
@@ -890,6 +898,7 @@ impl Flow<'_, '_, '_> {
     fn value(&mut self, id: u32) -> Val {
         if self.dead { return NO }
         let v = self.evaluate(id);
+        if matches!(self.p.nodes[id as usize].kind, K::Call | K::Method | K::Invoke) && self.tt.vars.find(self.c.tys[id as usize]) == NEVER { self.stop(self.span(id)) }
         let v = self.shorter(id, v);
         if !self.full || self.dead || self.node(id).kind == K::Call || self.says_of(id).is_empty() || self.constant(id).is_some() { return v }
         let (t, at) = (self.c.ty(id), self.span(id));
@@ -1192,7 +1201,9 @@ impl Flow<'_, '_, '_> {
         self.relate(p.val, r.inner(), p.ty, !matches!(kind, Kind::Shared | Kind::Shallow), at);
         let mut loan = NONE;
         if p.root != NONE && !p.shared {
-            loan = self.l.loan(to, p, kind, at);
+            // The condition of an arm has only a `&` of a `&mut` that the pattern binds.
+            let looks = self.guarded.contains(&p.root) && self.tt.kind(self.tt.vars.settle(self.c.decls[p.root as usize].ty)) == Some(crate::types::Kind::RefMut);
+            loan = if looks { self.l.loan(to, &Place { within: Some((ERR, u32::MAX)), ..p.clone() }, kind, at) } else { self.l.loan(to, p, kind, at) };
             self.event(Event::Issue(loan));
         }
         self.touch(p, at);
@@ -1602,7 +1613,7 @@ impl Flow<'_, '_, '_> {
     fn arguments(&mut self, id: u32, n: Node, base: usize) -> Val {
         // ptr::eq converts each operand to a raw pointer before evaluating
         // the next. Its body only compares the two addresses and metadata.
-        if n.kind == K::Call && self.calls.get(&id).is_some_and(|i| crate::instance::std_item("ptr_eq").is_some_and(|p| self.c.calls[*i].sym == p.0)) {
+        if n.kind == K::Call && self.calls.get(&id).is_some_and(|i| { let sym = self.c.calls[*i].sym; crate::instance::is_std(sym) && self.tt.sigs.name(sym) == "ptr_eq" }) {
             for i in 0..n.c {
                 let a = self.p.extra[(n.b + i) as usize];
                 self.operands(Node { b: n.b + i, c: 1, ..n }, &[]);

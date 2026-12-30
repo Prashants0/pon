@@ -1,0 +1,53 @@
+// What cannot be indexed; what format_args! borrows; a value after return
+borrowed-too-short | fn main() { let v = vec![format_args!("{}", 1 + 1)]; println!("{}", v.len()); }
+ok | fn main() { let v = vec![format_args!("{}", 1 + 1)]; }
+ok | fn main() { let v = vec![format_args!("{}", 5)]; println!("{}", v.len()); }
+ok | fn main() { let v = vec![format_args!("a")]; println!("{} {:?}", v.len(), v); }
+ok | fn main() { let v = vec![format_args!("{}", "a")]; println!("{} {:?}", v.len(), v); }
+ok | fn main() { let v = [format_args!("{}", 1 + 1)]; println!("{}", v.len()); }
+ok | fn main() { let v = Some(format_args!("{}", 1 + 1)); println!("{}", v.unwrap()); }
+ok | fn main() { let v = format_args!("{}", 1 + 1); println!("{}", v); }
+ok | fn main() { let v = format_args!("{:?}", 1.5); println!("{}", v); }
+ok | fn main() { let x = 3; let v = format_args!("{x}"); println!("{}", v); }
+borrowed-too-short | fn main() { let x = 3; let v = vec![format_args!("{x}")]; println!("{}", v[0]); }
+borrowed-too-short | fn main() { let v; v = format_args!("{}", 1 + 1); println!("{}", v); }
+ok | fn main() { let v; v = format_args!("{}", 5); println!("{}", v); }
+ok | fn main() { let v; v = format_args!("{}", "z"); println!("{}", v); }
+ok | fn main() { let v; v = format_args!("z"); println!("{}", v); }
+ok | use std::fmt::Arguments; fn f() -> Arguments<'static> { format_args!("a") } fn main() { println!("{}", f()); }
+ok | use std::fmt::Arguments; fn f() -> Arguments<'static> { format_args!("{}", 5) } fn main() { println!("{}", f()); }
+returns-local-reference | use std::fmt::Arguments; fn f() -> Arguments<'static> { format_args!("{}", 1 + 5) } fn main() { println!("{}", f()); }
+returns-local-reference | use std::fmt::Arguments; const K: i32 = 4; fn f() -> Arguments<'static> { format_args!("{}", K) } fn main() { println!("{}", f()); }
+returns-local-reference | use std::fmt::Arguments; fn f() -> Arguments<'static> { format_args!("{:?}", ()) } fn main() { println!("{}", f()); }
+ok | use std::fmt::Arguments; fn g(a: Arguments) -> String { a.to_string() } fn main() { println!("{}", g(format_args!("{:>4}", 1 + 5))); }
+ok | fn f() -> &'static dyn Fn(i32) -> i32 { &|x| x + 1 } fn main() { println!("{}", f()(1)); }
+ok | fn main() { let v = vec![&|x: i32| x + 1]; println!("{}", v[0](1)); }
+bad-operator | fn main() { (1, 2)[1]; }
+bad-operator | fn main() { let x = (1, 2)[1]; }
+bad-operator | fn main() { let t = (1, 2); let i = 1; let x = t[i]; }
+bad-operator | fn main() { let t = (); t[0]; }
+bad-operator | fn main() { let t = &(1, 2); let x = t[0]; }
+bad-operator | struct A; fn main() { let t = A; let x = t[0]; }
+bad-operator | fn main() { let t = 5; let x = t[0]; }
+bad-operator | fn main() { let t = |x: i32| x; let x = t[0]; }
+bad-operator | fn main() { let t: fn() = main; let x = t[0]; }
+bad-operator | fn main() { let x = 1..3; let y = x[0]; }
+bad-operator | enum E { A } fn main() { let x = E::A; let y = x[0]; }
+bad-operator | fn main() { let x = Some([1]); let y = x[0]; }
+ok | fn main() { let x = Box::new([1, 2]); let y = x[0]; println!("{y}"); }
+bad-operator | fn main() { let x = 'a'; let y = x[0]; }
+bad-operator | fn main() { let x = &mut (1, 2); x[0] = 5; }
+bad-operator | fn f<T>(t: T) { t[0]; } fn main() { f(1); }
+syntax | fn main() { return _ = () }
+syntax | fn main() { loop { break _ = () } }
+syntax | fn main() { return _ }
+syntax | fn main() { loop { break _ } }
+ok | fn main() { let f = || _ = 5; f(); }
+syntax | fn main() { let x = return _ = 5; }
+rust unsupported | fn f() -> i32 { return const { 5 } } fn main() { println!("{}", f()); }
+ok | fn f() -> i32 { return -5 } fn main() { println!("{}", f()); }
+syntax | fn main() { let x = 'a: loop { break 'a _ = 5 }; }
+unsupported | fn main() { let r = .._; }
+unsupported | fn main() { let r = 1.._; }
+unsupported | fn main() { let r = .. _ = 5; }
+unsupported | fn f() -> i32 { return #[allow(unused)] 5 } fn main() { println!("{}", f()); }

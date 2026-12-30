@@ -1,0 +1,66 @@
+// Defaults for the parameters of types and traits.
+ok | #[derive(Debug)] struct S<T = i32> { x: T } fn f(s: S) -> i32 { s.x } fn main() { println!("{} {:?}", f(S { x: 3 }), S { x: "a" }); }
+ok | type Res<T = ()> = Result<T, String>; fn f(n: i32) -> Res { if n > 0 { Ok(()) } else { Err("low".to_string()) } } fn g(n: i32) -> Res<i32> { f(n)?; Ok(n * 2) } fn main() { println!("{:?} {:?}", g(1), g(0)); }
+ok | #[derive(Debug, PartialEq)] enum E { A } type R<T, X = E> = std::result::Result<T, X>; fn f(b: bool) -> R<u8> { if b { Ok(1) } else { Err(E::A) } } fn g() -> R<u8, String> { Err("s".into()) } fn main() { println!("{:?} {:?} {:?}", f(true), f(false), g()); }
+ok | struct S<T = i32>(T); impl S { fn new() -> Self { S(7) } fn get(&self) -> i32 { self.0 } } fn main() { let s = S::new(); println!("{}", s.get()); }
+unknown-method | struct S<T = i32>(T); impl S { fn get(&self) -> i32 { self.0 } } fn main() { println!("{}", S("a").get()); }
+ok | struct S<T = i32>(T); impl<T: Default> S<T> { fn new() -> Self { S(T::default()) } } fn main() { let s: S = S::new(); println!("{}", s.0); }
+unknown-type | struct S<T = i32>(T); impl<T: Default> S<T> { fn new() -> Self { S(T::default()) } } fn main() { let s = S::new(); println!("{}", s.0); }
+ok | struct S<T = i32>(T); impl<T: Default> S<T> { fn new() -> Self { S(T::default()) } } fn main() { let s = <S>::new(); println!("{}", s.0); }
+ok | struct S<A, B = A>(A, B); fn f(s: S<u8>) -> u8 { s.0 + s.1 } fn main() { println!("{}", f(S(1, 2))); let t: S<&str> = S("a", "b"); println!("{}{}", t.0, t.1); }
+ok | struct S<A, B = Vec<A>> { a: A, b: B } fn main() { let s: S<u8> = S { a: 1, b: vec![2, 3] }; println!("{} {:?}", s.a, s.b); }
+unknown-type | struct S<A = B, B = u8>(A, B); fn main() {}
+syntax | struct S<A = u8, B>(A, B); fn main() {}
+unknown-type | struct S<A = A>(A); fn main() {}
+syntax | fn f<T = i32>(t: T) {} fn main() { f(1); }
+syntax | struct S<T>(T); impl<T = i32> S<T> { fn f(&self) {} } fn main() {}
+ok | trait Scale<K = f64> { fn scale(&self, k: K) -> Self; } #[derive(Debug)] struct V(f64); impl Scale for V { fn scale(&self, k: f64) -> V { V(self.0 * k) } } impl Scale<i32> for V { fn scale(&self, k: i32) -> V { V(self.0 * k as f64) } } fn dbl<T: Scale>(t: &T) -> T { t.scale(2.0) } fn main() { println!("{:?} {:?}", dbl(&V(1.5)), V(2.0).scale(3)); }
+ok | trait Join<Other = Self> { fn join(self, o: Other) -> String; } impl Join for String { fn join(self, o: String) -> String { self + &o } } impl Join<char> for String { fn join(self, o: char) -> String { format!("{self}{o}") } } fn main() { println!("{} {}", Join::join("a".to_string(), "b".to_string()), Join::join("a".to_string(), 'c')); }
+ok | trait Join<Other = Self> { fn join(&self, o: Other) -> i32; } impl Join for i32 { fn join(&self, o: i32) -> i32 { self + o } } fn f<T: Join + Copy>(a: T, b: T) -> i32 { a.join(b) } fn main() { println!("{}", f(1, 2)); }
+ok | trait Handler<E = String> { fn handle(&self, e: &E) -> usize; } struct L; impl Handler for L { fn handle(&self, e: &String) -> usize { e.len() } } fn main() { let v: Vec<Box<dyn Handler>> = vec![Box::new(L)]; println!("{}", v[0].handle(&"abc".to_string())); }
+missing-type | trait Join<Other = Self> { fn join(&self, o: &Other) -> i32; } fn main() { let v: Vec<Box<dyn Join>> = vec![]; }
+ok | struct Buf<T = u8, const N: usize = 4> { d: [T; N] } impl<T: Copy + Default, const N: usize> Buf<T, N> { fn new() -> Self { Buf { d: [T::default(); N] } } } fn main() { let b: Buf = Buf::new(); let c: Buf<i64> = Buf::new(); let d: Buf<u8, 2> = Buf::new(); println!("{} {} {}", b.d.len(), c.d.len(), d.d.len()); }
+ok | struct M<const R: usize, const C: usize = R>([[i32; C]; R]); fn f(m: &M<2>) -> i32 { m.0[1][1] } fn main() { println!("{}", f(&M([[1, 2], [3, 4]]))); }
+ok | use std::marker::PhantomData; #[derive(Clone, Copy, Debug)] struct Meters; #[derive(Clone, Copy, Debug)] struct Len<U = Meters> { v: f64, u: PhantomData<U> } impl<U> Len<U> { fn new(v: f64) -> Self { Len { v, u: PhantomData } } } fn main() { let l: Len = Len::new(2.0); println!("{:?}", l.v); }
+ok | struct Node<T = i32> { v: T, next: Option<Box<Node<T>>> } fn sum(n: &Node) -> i32 { n.v + n.next.as_deref().map_or(0, sum) } fn main() { println!("{}", sum(&Node { v: 1, next: Some(Box::new(Node { v: 2, next: None })) })); }
+missing-trait | struct S<T: Copy = String>(T); fn main() {}
+ok | struct S<T: Clone = String>(T); fn main() { let s: S = S("a".to_string()); println!("{}", s.0); }
+ok | struct S<T: Into<U>, U = String>(T, U); fn main() { let s: S<&str> = S("a", "b".into()); println!("{}{}", s.0, s.1); }
+ok | struct S<'a, T = &'a str> { t: T, s: &'a str } fn f<'a>(s: &'a str) -> S<'a> { S { t: s, s } } fn main() { let s = f("q"); println!("{}{}", s.t, s.s); }
+wrong-lifetime | struct S<'a, T = &'a str> { t: T, s: &'a str } fn f<'a, 'b>(s: &'a str, t: &'b str) -> S<'a> { S { t, s } } fn main() { }
+ok | struct Outer<T = Inner> { i: T } struct Inner<T = u16> { x: T } fn main() { let o: Outer = Outer { i: Inner { x: 9 } }; println!("{}", o.i.x + 65000); }
+recursive-type | struct S<T = S>(T); fn main() { }
+recursive-type | struct S<T = S>(Box<T>); fn f(s: S) {} fn main() { }
+ok | type P<T = f32> = (T, T); fn len(p: P) -> f32 { (p.0 * p.0 + p.1 * p.1).sqrt() } fn main() { println!("{} {:?}", len((3.0, 4.0)), P::<i32>::default()); }
+ok | type P<T = f32> = (T, T); fn main() { let v: Vec<P> = vec![(1.0, 2.0)]; let w = [(1, 2)].iter().copied().collect::<Vec<P<u8>>>(); println!("{v:?} {w:?}"); }
+ok | struct S<T = u8>(T); trait N { fn n() -> &'static str; } impl N for S { fn n() -> &'static str { "u8" } } impl N for S<u16> { fn n() -> &'static str { "u16" } } fn main() { println!("{} {}", <S as N>::n(), S::<u16>::n()); }
+conflicting-impls | struct S<T = u8>(T); trait N { fn n() -> &'static str; } impl N for S { fn n() -> &'static str { "u8" } } impl N for S<u8> { fn n() -> &'static str { "u16" } } fn main() { }
+ok | struct S<T = u8>(T); impl S { fn a(&self) -> u8 { self.0 } } impl S<u16> { fn b(&self) -> u16 { self.0 } } impl<T> S<T> { fn c(self) -> T { self.0 } } fn main() { println!("{} {} {}", S(1).a(), S(2u16).b(), S('c').c()); }
+ok | struct Calc<F = fn(i32) -> i32> { f: F } fn twice(x: i32) -> i32 { x * 2 } fn main() { let c: Calc = Calc { f: twice }; println!("{}", (c.f)(4)); }
+ok | struct Calc<F: Fn(i32) -> i32 = fn(i32) -> i32> { f: F } impl<F: Fn(i32) -> i32> Calc<F> { fn run(&self, x: i32) -> i32 { (self.f)(x) } } fn main() { println!("{}", Calc { f: |x| x + 1 }.run(4)); }
+ok | trait Shape<U = f64> { type Out; fn area(&self) -> Self::Out; } struct Q; impl Shape for Q { type Out = f64; fn area(&self) -> f64 { 2.0 } } fn f(s: &impl Shape<Out = f64>) -> f64 { s.area() } fn main() { println!("{}", f(&Q)); }
+ok | trait Shape<U = f64> { fn area(&self) -> U; } struct Q; impl Shape for Q { fn area(&self) -> f64 { 2.5 } } fn f() -> impl Shape { Q } fn g(s: &dyn Shape) -> f64 { s.area() } fn main() { println!("{} {}", f().area(), g(&Q)); }
+ok | enum Tree<K = String, V = i32> { Leaf, Node(Box<Tree<K, V>>, K, V, Box<Tree<K, V>>) } impl<K: Ord, V> Tree<K, V> { fn insert(self, k: K, v: V) -> Self { match self { Tree::Leaf => Tree::Node(Box::new(Tree::Leaf), k, v, Box::new(Tree::Leaf)), Tree::Node(l, a, b, r) => if k < a { Tree::Node(Box::new(l.insert(k, v)), a, b, r) } else { Tree::Node(l, a, b, Box::new(r.insert(k, v))) } } } } fn sum(t: &Tree) -> i32 { match t { Tree::Leaf => 0, Tree::Node(l, _, v, r) => sum(l) + v + sum(r) } } fn main() { let t = Tree::Leaf.insert("b".to_string(), 1).insert("a".to_string(), 2); println!("{}", sum(&t)); }
+ok | mod m { pub struct S<T = i32>(pub T); pub type R<T = ()> = Result<T, super::E>; } #[derive(Debug)] pub struct E; use m::{R, S}; fn f(s: S) -> R { if s.0 > 1 { Ok(()) } else { Err(E) } } fn main() { println!("{:?} {:?}", f(S(2)), f(m::S(1))); }
+ok | struct S<T = i32>(T); static X: S = S(4); const Y: S<u8> = S(5); fn main() { println!("{} {}", X.0, Y.0); }
+ok | struct S<T = i32>(T); impl From<i32> for S { fn from(x: i32) -> S { S(x) } } fn main() { let s: S = 5.into(); println!("{}", s.0 + S::from(1).0); }
+type-mismatch | struct S<T = i32>(T); fn main() { let s: S = S("a"); }
+ok | struct S<T = i32>(T); fn f() -> S<> { S(1) } fn main() { println!("{}", f().0); let v = |s: S| s.0; println!("{}", v(S(2))); }
+missing-type | struct S<A, B = i32>(A, B); fn main() { let s: S = S(1, 2); }
+ok | struct S<A, B = i32>(A, B); impl<A: Default, B: Default> S<A, B> { fn new() -> Self { S(A::default(), B::default()) } } fn main() { let s = S::<u8>::new(); println!("{} {}", s.0, s.1); }
+ok | struct S<A, B = i32>(A, B); fn main() { let s = S::<u8>(1, 2); println!("{} {}", s.0, s.1); }
+ok | struct S<A, B = i32> { a: A, b: B } fn main() { let s = S::<u8> { a: 1, b: 2 }; println!("{} {}", s.a, s.b); }
+type-mismatch | struct S<A, B = i32>(A, B); fn main() { let s = S::<u8>(1, "a"); }
+ok | use std::collections::HashMap; struct Cache<K, V, F = fn(&K) -> V> { m: HashMap<K, V>, f: F } impl<K: std::hash::Hash + Eq + Clone, V: Clone, F: Fn(&K) -> V> Cache<K, V, F> { fn new(f: F) -> Self { Cache { m: HashMap::new(), f } } fn get(&mut self, k: K) -> V { if let Some(v) = self.m.get(&k) { return v.clone() } let v = (self.f)(&k); self.m.insert(k, v.clone()); v } } fn main() { let mut c = Cache::new(|s: &String| s.len()); println!("{} {}", c.get("abc".into()), c.get("abc".into())); }
+ok | use std::ops::Add; #[derive(Clone, Copy, Debug)] struct P<T = i32> { x: T, y: T } impl<T: Add<Output = T>> Add for P<T> { type Output = P<T>; fn add(self, o: Self) -> Self { P { x: self.x + o.x, y: self.y + o.y } } } fn main() { let p: P = P { x: 1, y: 2 }; println!("{:?}", p + p); }
+ok | trait Visitor<R = ()> { fn visit(&mut self, n: i32) -> R; } struct C(i32); impl Visitor for C { fn visit(&mut self, n: i32) { self.0 += n; } } fn walk<V: Visitor>(v: &mut V) { for i in 0..4 { v.visit(i); } } fn main() { let mut c = C(0); walk(&mut c); println!("{}", c.0); }
+ok | trait A<T = i32> { fn a(&self) -> T; } trait B: A { fn b(&self) -> i32 { self.a() + 1 } } struct S; impl A for S { fn a(&self) -> i32 { 4 } } impl B for S {} fn main() { println!("{}", S.b()); }
+wrong-signature | trait A<T = i32> { fn a(&self) -> T; } struct S; impl A for S { fn a(&self) -> u8 { 4 } } fn main() {}
+missing-trait | trait A<T = i32> { fn a(&self) -> T; } struct S; impl A<u8> for S { fn a(&self) -> u8 { 4 } } fn f<X: A>(x: X) {} fn main() { f(S); }
+missing-trait | trait A<T: Copy = String> { fn a(&self) -> T; } fn main() {}
+ok | trait A<T: Clone = String> { fn a(&self) -> T; } struct S; impl A for S { fn a(&self) -> String { "k".into() } } fn main() { println!("{}", S.a()); }
+ok | struct S<A, B: PartialEq<A> = i32>(A, B); fn main() { let s: S<i32> = S(1, 2); println!("{}", s.1 == s.0); }
+missing-trait | struct S<A, B: PartialEq<A> = i32>(A, B); fn main() { let s: S<u8> = S(1, 2); }
+ok | struct S<A, B = Vec<A>>(A, B); fn main() { let s = S::<u8>(1, Vec::new()); println!("{} {:?}", s.0, s.1); }
+literal-out-of-range | struct S<A, B = Vec<A>>(A, B); fn main() { let s = S::<u8>(1, vec![300]); println!("{:?}", s.1); }
+ok | trait T<K = i32> { fn k(&self) -> K; } impl<X: Clone> T<X> for Vec<X> { fn k(&self) -> X { self[0].clone() } } fn f(t: &dyn T) -> i32 { t.k() } fn g(t: impl T<&'static str>) -> &'static str { t.k() } fn main() { println!("{} {}", f(&vec![1]), g(vec!["a"])); }

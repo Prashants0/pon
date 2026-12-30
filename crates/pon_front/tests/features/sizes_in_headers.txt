@@ -48,7 +48,7 @@ unsized-value | use std::fmt::Debug; trait T { const X: &'static [dyn Debug]; } 
 ok | trait T { type A: ?Sized; fn f(x: Self::A); fn g() -> Self::A; const X: Self::A; } fn main() { }
 ok | trait T<B: ?Sized> { fn f(x: B); fn g() -> B; fn h(x: &B); } fn main() { }
 unsized-value | trait T<B: ?Sized> { fn f(x: Option<B>); } fn main() { }
-rust unsupported | trait T { fn f(x: Self, y: Self) -> Self; fn g(self); fn h(self: Self) -> Self; } impl T for i32 { fn f(x: i32, y: i32) -> i32 { x + y } fn g(self) {} fn h(self) -> i32 { self } } fn main() { println!("{}", i32::f(1, 2)); }
+ok | trait T { fn f(x: Self, y: Self) -> Self; fn g(self); fn h(self: Self) -> Self; } impl T for i32 { fn f(x: i32, y: i32) -> i32 { x + y } fn g(self) {} fn h(self) -> i32 { self } } fn main() { println!("{}", i32::f(1, 2)); }
 unsized-value | trait T { fn f(x: Result<Self, i32>); } fn main() { }
 unsized-value | trait T { fn f() -> Result<Self, String>; } fn main() { }
 ok | trait T { fn f() -> Result<Self, String> where Self: Sized; } impl T for i32 { fn f() -> Result<i32, String> { Ok(1) } } fn main() { println!("{:?}", i32::f()); }

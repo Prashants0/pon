@@ -1010,7 +1010,7 @@ impl<'a> Parser<'a> {
                 let rhs = self.expr(1);
                 let end = self.nodes[rhs as usize].end;
                 self.joins(start, end, &[left, op_start, self.right(rhs)]);
-                if t == T::Eq && matches!(self.nodes[lhs as usize].kind, K::Tuple | K::Array) { lhs = self.assign_parts(lhs, rhs); continue }
+                if t == T::Eq && self.is_taken_apart(lhs) { lhs = self.assign_parts(lhs, rhs); continue }
                 if !matches!(self.nodes[lhs as usize].kind, K::Path | K::Field | K::Index | K::Part | K::Deref) {
                     if self.nodes[lhs as usize].kind != K::Err {
                         let e = self.nodes[lhs as usize].end;
@@ -1133,11 +1133,22 @@ impl<'a> Parser<'a> {
     }
 
     /// Unary operators, `return` and `break`, then a postfix expression.
+    // Most operands are simple names or numbers. Keep their path through
+    // the precedence parser independent of the larger recursive productions.
+    #[inline]
     fn prefix(&mut self) -> u32 {
+        let e = match self.lx.tok {
+            T::Ident | T::SelfValue => self.name(),
+            T::Int => self.integer(),
+            _ => return self.other_prefix(),
+        };
+        self.postfix(e)
+    }
+
+    fn other_prefix(&mut self) -> u32 {
         let start = self.lx.start;
         let t = self.lx.tok;
         match t {
-            T::Ident | T::SelfValue | T::Int => { let e = self.primary(); self.postfix(e) }
             T::Minus | T::Not | T::And | T::AndAnd | T::Star => {
                 self.nest += 1;
                 if self.nest > MAX_NEST { return self.too_deep(start) }
@@ -1211,7 +1222,7 @@ impl<'a> Parser<'a> {
     fn can_begin_value(&self) -> bool {
         matches!(
             self.lx.tok,
-            T::Ident | T::SelfValue | T::SelfType | T::Up | T::Const | T::Underscore | T::Int | T::Float | T::Str | T::Char | T::Lifetime | T::Bad | T::Break
+            T::Ident | T::SelfValue | T::SelfType | T::Up | T::Const | T::Int | T::Float | T::Str | T::Char | T::Lifetime | T::Bad | T::Break
                 | T::Continue | T::Return | T::False | T::True | T::For | T::If | T::Loop | T::Match | T::While
                 | T::OtherKw | T::LParen | T::LBrace | T::LBracket | T::DotDot | T::PathSep | T::Not | T::AndAnd
                 | T::OrOr | T::Minus | T::Star | T::And | T::Or | T::Lt | T::Shl | T::LArrow | T::Hash | T::Open
@@ -1219,7 +1230,15 @@ impl<'a> Parser<'a> {
     }
 
     /// Fields, method calls and indexing.
-    fn postfix(&mut self, mut e: u32) -> u32 {
+    #[inline]
+    fn postfix(&mut self, e: u32) -> u32 {
+        match self.lx.tok {
+            T::Dot | T::Question | T::LParen | T::LBracket => self.postfixes(e),
+            _ => e,
+        }
+    }
+
+    fn postfixes(&mut self, mut e: u32) -> u32 {
         loop {
             match self.lx.tok {
                 T::Dot => {
@@ -1468,11 +1487,7 @@ impl<'a> Parser<'a> {
         }
         match self.lx.tok {
             T::Ident | T::SelfValue | T::SelfType | T::Up => self.name(),
-            T::Int => {
-                let s = self.src(start, end);
-                self.lx.next();
-                self.int(s, start, end)
-            }
+            T::Int => self.integer(),
             T::True | T::False => {
                 let v = (self.lx.tok == T::True) as u32;
                 self.lx.next();
@@ -1594,8 +1609,9 @@ impl<'a> Parser<'a> {
                 let next_eq = self.lx.ahead();
                 let fix = (next_eq.starts_with(b"=") && !next_eq.starts_with(b"=="))
                     .then(|| insert(start, "let ", "use `let`"));
-                let d = diag_fix("unsupported", start, end, d, fix);
-                self.stop(d)
+                if fix.is_some() { return self.stop(diag_fix("unsupported", start, end, d, fix)) }
+                self.lx.next();
+                self.blank("unsupported", start, end, d)
             }
             T::Lt | T::Shl => self.qualified(start, end, leaf),
             T::Open => self.group(),
@@ -1657,6 +1673,17 @@ impl<'a> Parser<'a> {
             [v as u32, (v >> 32) as u32, self.big.len() as u32]
         }
     }
+    #[inline]
+    fn integer(&mut self) -> u32 {
+        let (start, end) = (self.lx.start, self.lx.end);
+        let s = self.src(start, end);
+        self.lx.next();
+        if let [digit @ b'0'..=b'9'] = s {
+            return self.mk(K::Lit, NO_TY, start, end, [(digit - b'0') as u32, 0, 0], Up { flags: 0, depth: 0 });
+        }
+        self.int(s, start, end)
+    }
+
     fn int(&mut self, s: &[u8], start: u32, end: u32) -> u32 {
         let (v, suffix) = match lex::parse_int(s) {
             Ok(x) => x,
@@ -1843,10 +1870,18 @@ impl<'a> Parser<'a> {
     /// An identifier: variable, call, macro, struct literal or path.
     fn name(&mut self) -> u32 { self.name_in(false) }
     /// `whole`: it is a path from a macro, which does not go on after its group.
+    #[inline]
     fn name_in(&mut self, whole: bool) -> u32 {
-        let (start, mut end, mut hash) = (self.lx.start, self.lx.end, self.lx.hash);
+        let (start, end, hash) = (self.lx.start, self.lx.end, self.lx.hash);
         let first = self.lx.tok;
         self.lx.next();
+        if !whole && first != T::Up && !matches!(self.lx.tok, T::PathSep | T::LParen | T::Not | T::LBrace) {
+            return self.mk(K::Path, 0, start, end, [start, end, hash], Up { flags: 0, depth: 0 });
+        }
+        self.rest_of_name(whole, first, start, end, hash)
+    }
+
+    fn rest_of_name(&mut self, whole: bool, first: T, start: u32, mut end: u32, mut hash: u32) -> u32 {
         let mut name = [0, 0, start, end, hash];
         let mut typed = [0; 2];
         if self.lx.tok == T::PathSep {
@@ -1950,8 +1985,9 @@ impl<'a> Parser<'a> {
         let mut rest = NONE;
         while self.lx.tok != T::RBrace && !self.fatal {
             if self.lx.tok == T::DotDot {
+                let from = self.lx.start;
                 self.lx.next();
-                rest = self.expr(0);
+                rest = if self.lx.tok == T::RBrace { self.blank("syntax", from, self.lx.prev_end, "expected an expression".into()) } else { self.expr(0) };
                 self.join(&mut up, rest);
                 if self.lx.tok != T::RBrace {
                     // The enclosing list must never see field offsets as node ids.

@@ -58,7 +58,7 @@ ok | fn main(){let a=[[1,2],[3,4],[5,6]];let mut i=a.iter().flatten();i.next();i
 ok | fn main() { println!("{:?} {:?}", u8::try_from(300), u8::try_from(-1)); }
 ok | fn main(){let a=u8::try_from(-1i32).unwrap_err();let b=u8::try_from(256i32).unwrap_err();println!("{} {} {}",a,b,a==b);}
 ok | fn main() {     let v = vec![1u32, 2, 3];     let s: u32 = v.iter().copied()         .filter(|x| *x > 0).filter(|x| *x > 0).filter(|x| *x > 0).filter(|x| *x > 0).filter(|x| *x > 0).filter(|x| *x > 0).filter(|x| *x > 0).filter(|x| *x > 0)         .filter(|x| *x > 0).filter(|x| *x > 0).filter(|x| *x > 0).filter(|x| *x > 0).filter(|x| *x > 0).filter(|x| *x > 0).filter(|x| *x > 0).filter(|x| *x > 0).sum();     println!("{s}"); }
-rust unsupported | struct S<T>(T); impl S<i32> { fn f(&self) -> i32 { 1 } } impl S<String> { fn f(&self) -> i32 { 2 } } fn main() { println!("{} {}", S(1).f(), S(String::new()).f()); }
+ok | struct S<T>(T); impl S<i32> { fn f(&self) -> i32 { 1 } } impl S<String> { fn f(&self) -> i32 { 2 } } fn main() { println!("{} {}", S(1).f(), S(String::new()).f()); }
 ok | fn same(a:&[i32],b:&[i32])->bool{a==b} fn main(){let a=[7;15];let b=[a,a];let i=1usize;let c=||same(&b[i],&a);println!("{:?} {} {} {}",&b[i],a==b[0],&a==&b[i],c());}
 ok | fn same(a:&[i32],b:&[i32])->bool{a==b} fn main(){let a=[7;16];let b=[a,a];let i=1usize;let c=||same(&b[i],&a);println!("{:?} {} {} {}",&b[i],a==b[0],&a==&b[i],c());}
 ok | fn same(a:&[i32],b:&[i32])->bool{a==b} fn main(){let a=[7;17];let b=[a,a];let i=1usize;let c=||same(&b[i],&a);println!("{:?} {} {} {}",&b[i],a==b[0],&a==&b[i],c());}

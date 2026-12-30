@@ -67,7 +67,6 @@ impl Checker<'_, '_, '_> {
         match m.needs {
             Needs::ShowError if parts.len() == 1 => {}
             Needs::ShowError => self.require(op, at, error),
-            Needs::NoRef => for p in parts { self.require(op, at, p) },
             Needs::Show | Needs::Default => self.require(op, at, value),
             // A method that all values have.
             _ if op == CLONE => self.require(op, at, t),

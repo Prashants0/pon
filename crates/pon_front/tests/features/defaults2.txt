@@ -1,0 +1,27 @@
+// Defaults that name what is not there, or do not fit.
+only-for-tests | #[cfg(test)] struct S; trait Q<T = S> { } fn main() {}
+only-for-tests | #[cfg(test)] struct S; struct Q<T = S>(T); fn main() {}
+only-for-tests | #[cfg(test)] struct S; type Q<T = S> = Vec<T>; fn main() {}
+only-for-tests | #[cfg(test)] trait B {} struct Q<T = Box<dyn B>>(T); fn main() {}
+unknown-type | trait Q<T = Nope> { } fn main() {}
+unknown-type | struct Q<T = Nope>(T); fn main() {}
+unknown-type | type Q<T = Nope> = Vec<T>; fn main() {}
+missing-lifetime | struct Q<T = &u8>(T); fn main() {}
+ok | struct Q<'a, T = &'a u8>(T, &'a u8); fn main() { let q: Q = Q(&1, &2); println!("{}", q.0 + q.1); }
+missing-trait | struct Q<T = dyn Fn()>(Box<T>); fn main() {}
+ok | struct Q<T: ?Sized = dyn Fn()>(Box<T>); fn main() { let q: Q = Q(Box::new(|| println!("x"))); (q.0)(); }
+missing-trait | struct Q<T = [u8]>(T); fn main() {}
+missing-trait | struct B<T: Copy>(T); struct Q<T = B<String>>(T); fn main() {}
+rust missing-trait | struct B<T: Copy>(T); type Q<T = B<String>> = Vec<T>; fn main() {}
+missing-trait | struct B<T: Copy>(T); trait Q<T = B<String>> {} fn main() {}
+wrong-argument | struct Q<const N: usize = MAX>([u8; N]); fn main() {}
+ok | const MAX: usize = 3; struct Q<const N: usize = MAX>([u8; N]); fn main() { let q: Q = Q([1; 3]); println!("{}", q.0.len()); }
+ok | struct Q<const N: usize = { 2 + 2 }>([u8; N]); fn main() { let q: Q = Q([1; 4]); println!("{}", q.0.len()); }
+type-mismatch | struct Q<const N: bool = 3>; fn main() {}
+missing-trait | struct Q<T: Copy = String>(T); fn main() {}
+missing-type | struct Q<T = Vec>(T); fn main() {}
+ok | trait Q<T = Self> { fn f(&self, t: T); } trait R<T = Vec<Self>> where Self: Sized { fn g(&self) -> T; } impl R for u8 { fn g(&self) -> Vec<u8> { vec![*self] } } impl Q for u8 { fn f(&self, t: u8) { println!("{}", t + self); } } fn main() { 3u8.f(4); println!("{:?}", 2u8.g()); }
+ok | trait R<T = Vec<Self>> { } fn main() {}
+ok | trait R<T = Self> { } fn main() {}
+ok | mod m { struct P; pub struct Q<T = P>(pub T); } fn main() { let q = m::Q(1); println!("{}", q.0); }
+ok | struct Q<T = std::rc::Rc<Q<u8>>>(Option<T>); fn main() { let q: Q = Q(None); println!("{}", q.0.is_none()); }

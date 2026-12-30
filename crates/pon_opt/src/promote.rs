@@ -11,7 +11,7 @@
 //! variant it is. Then the bytes are one cell with a number without a sign (`Words`), of which loads take a part and
 //! where stores put one. `walk` finds out where a bool still is nothing but that. If there is an address or a length
 //! among them, the cell is a Usize, and the function is told that the others are no longer apart from those
-//! (`Func::mixes`). Decimals never take part.
+//! (`Func::mixes`). Of a decimal, the number with its bits takes part (`Op::Bits`).
 //!
 //! Copies between slots carry cells from one to the other, so the two sides
 //! get the same cells first. Then what cannot be promoted is found, passed on
@@ -107,10 +107,12 @@ impl Words {
         words
     }
 }
+/// The number that a decimal is by its bits.
+fn bits(ty: Ty) -> Ty { if ty == Ty::F32 { Ty::U32 } else { Ty::U64 } }
 /// May two uses that overlap be of one number? Bytes that are put together to one are left to `bytes`.
 fn is_part(a: (u32, Ty), b: (u32, Ty)) -> bool {
     let (part, all) = if a.1.size() < b.1.size() { (a, b) } else { (b, a) };
-    [a.1, b.1].iter().all(|t| !t.is_float()) && (part.0 == all.0 || part.1.size() * 2 == all.1.size())
+    part.0 == all.0 || part.1.size() * 2 == all.1.size()
 }
 impl Cells {
     /// The cell at a place, made if needed.
@@ -394,6 +396,10 @@ impl<'f> Rename<'f> {
     /// The number of type `ty` that begins at a bit of `a`.
     fn take_part(&mut self, out: &mut Vec<Value>, a: Value, at: u32, ty: Ty) -> Value {
         let a = if at > 0 { self.bin(out, BinOp::Shr, a, at as u64) } else { a };
+        if ty.is_float() {
+            let a = if self.f.ty(a).size() == ty.size() { a } else { self.add(out, Op::Cast(a), bits(ty)) };
+            return self.add(out, Op::Bits(a), ty);
+        }
         if ty != Ty::Bool { return self.add(out, Op::Cast(a), ty) }
         let a = if self.f.ty(a) == Ty::U8 { a } else { self.add(out, Op::Cast(a), Ty::U8) };
         let zero = self.add(out, Op::Const(0), Ty::U8);
@@ -402,6 +408,7 @@ impl<'f> Rename<'f> {
     /// The number `old` of type `ty`, but with `a` from a bit on.
     fn put_part(&mut self, out: &mut Vec<Value>, a: Value, at: u32, ty: Ty, old: Option<Value>) -> Value {
         let size = self.f.ty(a).size();
+        let a = if self.f.ty(a).is_float() { let plain = if size == ty.size() { ty } else { bits(self.f.ty(a)) }; self.add(out, Op::Bits(a), plain) } else { a };
         // What is above the number must be zero.
         let plain = match self.f.ty(a) { Ty::I8 => Some(Ty::U8), Ty::I16 => Some(Ty::U16), Ty::I32 => Some(Ty::U32), _ => None };
         let a = if let Some(plain) = plain && plain != ty { self.add(out, Op::Cast(a), plain) } else { a };

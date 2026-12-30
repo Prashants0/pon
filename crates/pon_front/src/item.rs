@@ -3,7 +3,7 @@
 use crate::certain::{CUT, FORBIDS, PANICS, TOO_LARGE, UNSAFE};
 use crate::lex::{self, Lexer, T};
 use crate::marks;
-use crate::modules::{Modules, SEP};
+use crate::modules::Modules;
 use crate::types::{BOOL, Tv, is_int_ty, limit};
 use crate::written::{ANON, FIRST, Of, Scope, generics, ty, where_clauses};
 use crate::{AliasSig, ConstSig, ConstValue, FieldSig, FnSig, Form, Known, Prim, StructSig, Type, VariantSig, diag, diag_fix};
@@ -16,7 +16,7 @@ const PRIMS: [(&str, Prim); 17] = [
     ("isize", Prim::Isize), ("char", Prim::Char), ("f32", Prim::F32), ("i128", Prim::I128), ("u128", Prim::U128),
 ];
 /// Name of a primitive type given its number.
-pub fn prim_name(t: Tv) -> &'static str { PRIMS[t as usize].0 }
+pub fn prim_name(t: Tv) -> &'static str { PRIMS.get(t as usize).map_or("!", |p| p.0) }
 pub fn prim_of(t: Tv) -> Option<Prim> { PRIMS.get(t as usize).map(|p| p.1) }
 
 pub fn prim(s: &[u8]) -> Option<Prim> {
@@ -40,7 +40,7 @@ pub struct Param {
 }
 #[derive(Default)]
 pub struct Header<'a> {
-    pub name: (u32, u32), pub hash: u32, pub params: Vec<Param>, pub ret: Type, pub ret_at: (u32, u32), pub has_self: bool,
+    pub name: (u32, u32), pub hash: u32, pub params: Vec<Param>, pub ret: Type, pub ret_at: (u32, u32), pub has_self: bool, pub typed: bool,
     /// The lifetimes and type parameters, to begin with those of what is around it.
     pub scope: Scope<'a>,
     /// It is in a trait, where a `;` can stand instead of the body.
@@ -318,6 +318,7 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
     lx.next();
     h.scope.declare = h.name.1;
     if lx.tok == T::Lt && !generics(lx, diags, &mut h.scope) { return }
+    crate::written::no_defaults(diags, &mut h.scope, h.name);
     if lx.tok != T::LParen { return diags.push(unexpected(lx, "`(`")) }
     lx.next();
     h.scope.hidden = 1;
@@ -340,13 +341,20 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
             };
             if !h.params.is_empty() { return diags.push(diag("syntax", lx.start, lx.end, "`self` must be the first parameter".into())) }
             let this = Box::new(this);
+            let own = this.clone();
             p.ty = if !by_ref { *this } else if p.mutable { Type::RefMut(lt, this) } else { Type::Ref(lt, this) };
             p.mutable &= !by_ref;
             p.ty_at = (start, lx.end);
             h.has_self = true;
             lx.next();
             if lx.tok == T::Colon {
-                return diags.push(diag("unsupported", lx.start, lx.end, "a type for `self` is not supported; write `self`, `&self` or `&mut self`".into()));
+                if by_ref { return diags.push(unexpected(lx, "`,` or `)`")) }
+                lx.next();
+                let start = lx.start;
+                let Some(t) = ty(lx, diags, true, &mut h.scope, 0) else { return };
+                p.ty_at = (start, lx.prev_end);
+                let Some(n) = holders(&t, &own) else { return diags.push(odd_self(p.ty_at)) };
+                (h.typed, p.ty) = (n > 0, t);
             }
         } else {
             let next = lx.ahead();
@@ -396,7 +404,7 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
         lx.next();
         let start = lx.start;
         h.scope.hidden = 2;
-        if let Some(t) = ty(lx, diags, true, &mut h.scope, 0) { h.ret = t }
+        if lx.tok == T::Not { lx.next(); h.ret = Type::Prim(Prim::Never) } else if let Some(t) = ty(lx, diags, true, &mut h.scope, 0) { h.ret = t }
         h.ret_at = (start, lx.prev_end);
     }
     h.scope.hidden = 0;
@@ -408,10 +416,23 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
     }
 }
 
+/// In how many `Box` and `Rc` the type `t` of a `self` has a `this`, perhaps all of it behind a reference.
+pub fn holders(t: &Type, this: &Type) -> Option<usize> {
+    if t == this { return Some(0) }
+    let mut t = match t { Type::Ref(_, t) | Type::RefMut(_, t) => &**t, t => t };
+    let mut n = 0;
+    while t != this {
+        match t { Type::Of(o) if o.args.len() == 1 && o.lives.is_empty() && matches!(crate::written::last(&o.name), "Box" | "Rc") => (t, n) = (&o.args[0], n + 1), _ => return None }
+    }
+    Some(n)
+}
+#[cold]
+pub fn odd_self(at: (u32, u32)) -> Diag { diag("unsupported", at.0, at.1, "`self` can only be a `Self`, a `Box<Self>` or an `Rc<Self>`, or a reference to one of these".into()) }
+
 impl Header<'_> {
     pub fn sig(&self) -> FnSig {
         let generics = if self.scope.gen_.is_empty() { None } else { Some(Arc::new(self.scope.gen_.clone())) };
-        FnSig { params: self.params.iter().map(|p| p.ty.clone()).collect(), ret: self.ret.clone(), has_self: self.has_self, generics, body: None, fixed: None }
+        FnSig { params: self.params.iter().map(|p| p.ty.clone()).collect(), ret: self.ret.clone(), has_self: self.has_self, typed: self.typed, generics, body: None, fixed: None }
     }
 }
 
@@ -449,14 +470,14 @@ pub struct FieldAt { pub name: (u32, u32), pub ty: (u32, u32) }
 
 /// The rest of a struct or enum after the keyword, which ends just after its `}`.
 /// None after an error that left the lexer somewhere inside. The name's place
-/// goes into `name`, and those of the fields and variants into `at`.
-pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attrs: &Attrs, mods: Option<(&'a Modules, u16)>, name: &mut (u32, u32), at: &mut Vec<FieldAt>) -> Option<StructSig> {
+/// goes into `name`, and those of the fields and variants into `at`. `before`: what comes before it in the name of the item.
+pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attrs: &Attrs, mods: Option<(&'a Modules, u16)>, before: &str, name: &mut (u32, u32), at: &mut Vec<FieldAt>) -> Option<StructSig> {
     if lx.tok != T::Ident { diags.push(unexpected(lx, if choice { "an enum name" } else { "a struct name" })); return None }
     *name = (lx.start, lx.end);
     if prim(text(lx)).is_some() || matches!(text(lx), b"str" | b"String" | b"Vec" | b"Option" | b"Result" | b"std" | b"core") {
         diags.push(diag("reserved-name", lx.start, lx.end, format!("`{}` is the name of a built-in type", shown(text(lx)))));
     }
-    let own = in_module(mods, &shown(text(lx)));
+    let own = format!("{before}{}", shown(text(lx)));
     let mut scope = Scope { mods, owner: Some(&own), strict: true, declare: lx.end, ..Scope::default() };
     lx.next();
     if lx.tok == T::Lt {
@@ -765,10 +786,6 @@ fn documented(lx: &mut Lexer, diags: &mut Vec<Diag>, what: &str, close: T, mark:
 }
 
 /// The fields in `{ x: i32 }` or `(i32)`, up to just after what closes them.
-/// The name of an item with the modules around it.
-pub fn in_module(mods: Option<(&Modules, u16)>, name: &str) -> String {
-    match mods { Some((m, at)) if m.module(at) != 0 => format!("{}{SEP}{name}", m.list[m.module(at) as usize].path), _ => name.into() }
-}
 fn fields(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, close: T, at: &mut Vec<FieldAt>) -> Option<Vec<FieldSig>> {
     lx.next();
     let mut fields: Vec<FieldSig> = Vec::new();
@@ -850,6 +867,7 @@ pub fn const_value(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Option<(u32, u32)> 
             T::Semi if depth == 0 => break,
             T::LParen | T::LBracket | T::LBrace => depth += 1,
             T::RParen | T::RBracket | T::RBrace if depth > 0 => depth -= 1,
+            T::Fn if lx.src.get(lx.pos..).is_some_and(|s| s.trim_ascii_start().starts_with(b"(")) => {}
             T::Fn if depth > 0 => { diags.push(diag("unsupported", lx.start, lx.end, "a function in the value of a constant is not supported; put it before the constant".into())); return None }
             T::Eof | T::Bad | T::RBrace | T::Fn => { diags.push(unexpected(lx, "`;`")); return None }
             _ => {}
@@ -887,7 +905,9 @@ pub fn const_decl(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, at: 
     let ty = ty?;
     let expr = marks::bare(&lx.src[at.expr.0 as usize..at.expr.1 as usize]);
     let known = match ty { Type::Prim(p) => simple_const(p as Tv, expr), _ => None };
-    Some(ConstSig { ty, value: known.map_or_else(|| ConstValue::Text(shown(expr).into()), ConstValue::Bits), place })
+    // `Scanner::put` makes a line and column of it.
+    let begins = if expr.contains(&b'|') { (at.name.0, at.expr.0) } else { (0, 0) };
+    Some(ConstSig { ty, value: known.map_or_else(|| ConstValue::Text(shown(expr).into()), ConstValue::Bits), place, at: begins })
 }
 
 /// The rest of `type Name<T> = ..;` after `type`, which ends just after its `;`.
