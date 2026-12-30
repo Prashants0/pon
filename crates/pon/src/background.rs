@@ -23,6 +23,12 @@ pub fn ask(req: &Request, file: &File) -> Result<Done, String> {
     drop(cwd);
 
     match proto::read_answer(|b| sys::read_fd(sock.as_raw_fd(), b)) {
+        Err(Cut::Asking) if req.variables.is_none() => {
+            // It has moved our read position.
+            io::Seek::rewind(&mut &*file).map_err(|e| format!("cannot read the file again: {e}"))?;
+            ask(&Request { variables: Some(proto::variables()), ..req.clone() }, file)
+        }
+        Err(Cut::Asking) => Err("it did not understand the variables of the environment".into()),
         Ok(done) => Ok(done),
         Err(Cut::Before) => Err("it gave no answer".into()),
         Err(Cut::Testing) => Ok(exec::tests_interrupted(req)),

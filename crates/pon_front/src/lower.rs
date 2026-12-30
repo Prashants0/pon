@@ -655,10 +655,19 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let (value, ok) = self.field(at, t, 0);
         self.report_outcome(value, ok);
     }
+    /// End here with the text `strs[msg]`.
+    fn panic(&mut self, msg: u32, pos: Pos) {
+        let text = &self.p.strs[msg as usize];
+        if !text.contains('\0') { return self.end(Term::Panic { msg, pos }) }
+        let len = text.len() as u64;
+        let (addr, len) = (self.emit(Inst::StrAddr(msg)), self.constant(Ty::Usize, len));
+        self.emit(Inst::PanicBytes { addr, len, pos });
+        self.end(Term::Unreachable)
+    }
     /// The code of a block that was put off.
     fn remaining(&mut self, rest: Rest) {
         match rest {
-            Rest::Panic(msg, pos) => self.end(Term::Panic { msg, pos }),
+            Rest::Panic(msg, pos) => self.panic(msg, pos),
             Rest::Free(what, next) => { self.free(what); self.forget_cuts(); self.jump(next) }
             Rest::Message(f, args, pos) => {
                 let out = self.new_slot(STRING);
@@ -970,7 +979,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             K::AssertCmp => { self.assert_cmp(id, n); NO_VALUE }
             K::Panic => {
                 let pos = self.pos_of(n);
-                self.end(Term::Panic { msg: n.c, pos });
+                self.panic(n.c, pos);
                 return NO_VALUE;
             }
         };
@@ -2473,6 +2482,7 @@ fn tracks_sym(sigs: &Sigs, callee: SymId) -> bool {
         _ => callee,
     };
     if is_std(sym) { return tracks(sigs.name(sym)) }
+    if let Some(Sig::Fn(f)) = sigs.signature(sym) && (f.tracked || !f.has_self) { return f.tracked }
     // User implementations of `std::ops::Index` and `IndexMut` inherit `#[track_caller]`.
     let name = sigs.name(sym);
     let Some((owner, method)) = name.rsplit_once("::") else { return false };

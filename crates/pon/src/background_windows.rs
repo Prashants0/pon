@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 /// Have the background process do it. Err says why it could not; nothing has been printed in that case, and no test started. Only tests run
 /// there: a program is started here, where its console is.
-pub fn ask(req: &Request, file: &File) -> Result<Done, String> {
+pub fn ask(req: &Request, mut file: &File) -> Result<Done, String> {
     let place = Place::find()?;
     let source = crate::files::source(req.file.as_ref(), file).map_err(|e| format!("cannot read the file: {e}"))?;
     if source.len() > MAX_SOURCE { return Err("the file is too large".into()) }
@@ -32,6 +32,10 @@ pub fn ask(req: &Request, file: &File) -> Result<Done, String> {
     let pipe = connect(&place)?;
     (&pipe).write_all(&message).map_err(|e| format!("it hung up: {e}"))?;
     match proto::read_answer(|b| (&pipe).read(b)) {
+        Err(Cut::Asking) if req.variables.is_none() => {
+            io::Seek::rewind(&mut file).map_err(|e| format!("cannot read the file again: {e}"))?;
+            ask(&Request { variables: Some(proto::variables()), ..req.clone() }, file)
+        }
         Err(Cut::Testing) => Ok(exec::tests_interrupted(req)),
         answer => answer.map_err(|_| "it gave no answer".into()),
     }

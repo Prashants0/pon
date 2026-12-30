@@ -190,12 +190,13 @@ impl Daemon {
             c.gone = true; sys::alarm(0); return;
         };
         let mut spare = None;
-        let Kept { engine, disk } = match &path {
+        let Kept { engine, disk, made } = match &path {
             Some(p) => self.files.of(p),
             None => spare.insert(Kept::default()),
         };
         // Nothing is there if we cannot say where the caller is, who does the work then.
         let base = sys::fd_path(cwd.as_raw_fd()).unwrap_or("/dev/null".into()).join(Path::new(&req.file).parent().unwrap_or(Path::new("")));
+        engine.outside = proto::outside(&mut req, Some(base.clone()));
         let io = [stdin.as_raw_fd(), stdout.as_raw_fd(), stderr.as_raw_fd()];
         // Tests run here even if some limits of the caller cannot be had here.
         let limits = pon_link::prepare_limits(&mut req.process);
@@ -204,12 +205,16 @@ impl Daemon {
             pool: &mut self.pool, standby: &mut self.standby, io, cwd: cwd.as_raw_fd(),
         });
         disk.begin();
-        let step = exec::execute(engine, &req, source, &mut Stands { file: &req.file, base, files: disk, helps: true }, t.elapsed(), run_target);
+        let step = exec::execute(engine, &req, source, &mut Stands { file: &req.file, base, files: disk, made, helps: true }, t.elapsed(), run_target);
         disk.end();
         sys::alarm(0);
-
         match step {
             Step::Leave => c.gone = true,
+            Step::Asks => {
+                proto::frame(&mut c.out, proto::ASKING, &[]);
+                c.job = Job::Answered;
+                c.flush(&self.queue);
+            }
             Step::Done(d) => c.answer(d, &self.queue),
             Step::Test(run) => {
                 self.standby = None;

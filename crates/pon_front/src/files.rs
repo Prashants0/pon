@@ -8,8 +8,10 @@ use pon_ir::Diag;
 /// of the name, and a file. `wrong`: why there is none for a name, or what is wrong with that file. Both go by the place of
 /// the name. With an empty `list` it is one file, and all of the text.
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct Parts { pub list: Vec<(u32, u32)>, pub mods: Vec<(u32, u32)>, pub wrong: Vec<(u32, Diag)> }
+pub struct Parts { pub list: Vec<(u32, u32)>, pub mods: Vec<(u32, u32)>, pub wrong: Vec<(u32, Diag)>, /** Of each file, whether macros made something in it; empty if they made nothing. */ pub made: Vec<bool> }
 impl Parts {
+    /// All of a text is one file.
+    pub const ONE: Parts = Parts { list: vec![], mods: vec![], wrong: vec![], made: vec![] };
     /// The file that a position stands in.
     pub fn file(&self, at: u32) -> usize { self.list.partition_point(|p| p.0 <= at).saturating_sub(1) }
     /// Where that begins.
@@ -105,7 +107,7 @@ mod tests {
     }
     #[test]
     fn places() {
-        let p = Parts { list: vec![(0, 10), (11, 11), (12, 20)], mods: vec![(4, 2), (12, 1)], wrong: vec![] };
+        let p = Parts { list: vec![(0, 10), (11, 11), (12, 20)], mods: vec![(4, 2), (12, 1)], ..Parts::ONE };
         assert_eq!([0, 10, 11, 12, 20, 99].map(|a| p.file(a)), [0, 0, 1, 2, 2, 2]);
         assert_eq!((Parts::default().file(7), Parts::default().start(0)), (0, 0));
     }

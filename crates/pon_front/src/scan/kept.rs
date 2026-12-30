@@ -34,7 +34,7 @@ impl Around<'_> {
 }
 /// `mod name;`, with the number of the module that it stands in, and from where it is seen.
 #[derive(Clone, PartialEq)]
-pub(super) struct Child { pub at: u32, pub path: String, pub up: u16, pub seen: u16, pub name: String, pub testing: bool, pub allows: u8 }
+pub(super) struct Child { pub at: u32, pub path: String, pub up: u16, pub seen: u16, pub name: String, pub testing: bool, pub allows: u16 }
 
 #[derive(Default)]
 struct First {
@@ -58,7 +58,9 @@ struct File {
     path: String,
     /// What the attributes at its `mod name;` and those around that say: only for tests, and what is allowed.
     testing: bool,
-    allows: u8,
+    allows: u16,
+    /// Can there be marks of macros in it?
+    made: bool,
     wrong: Vec<(u32, Diag)>,
     first: First,
     /// Present if it was read with the table that is kept.
@@ -86,13 +88,13 @@ struct Table {
 }
 
 impl First {
-    fn read(text: &str, around: &Around, testing: bool) -> First {
+    fn read(text: &str, around: &Around, (testing, made): (bool, bool)) -> First {
         let clashes = Cell::new(false);
-        let first = First::read_as(text, around, testing, &clashes, false);
-        if clashes.get() { First::read_as(text, around, testing, &clashes, true) } else { first }
+        let first = First::read_as(text, around, (testing, made), &clashes, false);
+        if clashes.get() { First::read_as(text, around, (testing, made), &clashes, true) } else { first }
     }
-    fn read_as(text: &str, around: &Around, testing: bool, clashes: &Cell<bool>, apart: bool) -> First {
-        let mut s = Scanner::new(text, (false, false), None, true, clashes, apart);
+    fn read_as(text: &str, around: &Around, (testing, made): (bool, bool), clashes: &Cell<bool>, apart: bool) -> First {
+        let mut s = Scanner::new(text, (false, made), None, true, clashes, apart);
         s.draft.modules.push((around.path.into(), 0, PUBLIC, String::new()));
         (s.file, s.testing) = (Some(around.clone()), testing);
         if testing { s.tested.push((0, text.len() as u32)) }
@@ -114,11 +116,11 @@ impl First {
     }
 }
 impl Second {
-    fn read(text: &str, around: Around, (testing, allows, apart): (bool, u8, bool), mods: &Modules) -> Result<Second, Vec<Diag>> {
+    fn read(text: &str, around: Around, (testing, allows, apart, made): (bool, u16, bool, bool), mods: &Modules) -> Result<Second, Vec<Diag>> {
         modules::ASKED.with_borrow_mut(Vec::clear);
         let (base, blocks) = (around.base, mods.blocks + around.before);
         let clashes = Cell::new(false);
-        let mut s = Scanner::new(text, (false, false), Some(mods), true, &clashes, apart);
+        let mut s = Scanner::new(text, (false, made), Some(mods), true, &clashes, apart);
         s.draft.modules.push((around.path.into(), 0, PUBLIC, String::new()));
         (s.file, s.testing, s.allows) = (Some(around), testing, allows);
         s.items(None, false);
@@ -158,7 +160,7 @@ pub fn scan(src: &str, parts: &Parts, kept: &mut Kept) -> Result<Vec<Item>, Vec<
 
 fn read(src: &str, parts: &Parts, old: &mut Map<String, File>, files: &mut Vec<(u32, File)>, table: &mut Option<Table>) -> Result<Vec<Item>, Vec<Diag>> {
     // For each file the path of its module, and whether it is only for tests, and what is allowed in it. The first is given, and then each tells it of others.
-    let mut known: Vec<Option<(String, bool, u8)>> = vec![None; parts.list.len()];
+    let mut known: Vec<Option<(String, bool, u16)>> = vec![None; parts.list.len()];
     known[0] = Some((String::new(), false, 0));
     let in_file = |all: std::ops::Range<usize>, at: u32| all.contains(&(at as usize));
     // The number of each file among `files`, and for each of those the file that asks for it and which of its `children` it is.
@@ -173,13 +175,14 @@ fn read(src: &str, parts: &Parts, old: &mut Map<String, File>, files: &mut Vec<(
         let mods = &parts.mods[near(&parts.mods)];
         let wrong: Vec<(u32, Diag)> = parts.wrong.iter().filter(|w| in_file(all.clone(), w.0)).map(|w| (w.0 - base, moved(&w.1, 0u32.wrapping_sub(base)))).collect();
         let was = old.remove(&path);
+        let made = parts.made.get(k).is_some_and(|m| *m);
         let file = match was {
-            Some(f) if *f.text == *text && (f.testing, f.allows) == (testing, allows) && f.wrong == wrong => f,
+            Some(f) if *f.text == *text && (f.testing, f.allows, f.made) == (testing, allows, made) && f.wrong == wrong => f,
             was => {
                 let asked: Vec<u32> = mods.iter().map(|m| m.0 - base).collect();
-                let first = First::read(text, &Around { path: &path, wrong: &wrong, asked: &asked, base: 0, before: 0 }, testing);
+                let first = First::read(text, &Around { path: &path, wrong: &wrong, asked: &asked, base: 0, before: 0 }, (testing, made));
                 if let Some(t) = table { t.stale |= was.is_none_or(|w| !w.first.is_like(&first)) }
-                File { text: text.into(), path, testing, allows, wrong, first, second: None, stand: Map::default() }
+                File { text: text.into(), path, testing, allows, made, wrong, first, second: None, stand: Map::default() }
             }
         };
         if k > 0 { asked_by.push(from[k]) }
@@ -266,7 +269,7 @@ fn read(src: &str, parts: &Parts, old: &mut Map<String, File>, files: &mut Vec<(
     for ((at, f), n) in files.iter_mut().zip(&numbers) {
         if f.second.is_some() || diags.len() >= crate::MAX_DIAGS { continue }
         let asked: Vec<u32> = f.first.children.iter().map(|c| c.at).collect();
-        match Second::read(&f.text, Around { path: &f.path, wrong: &[], asked: &asked, base: n.base, before: n.before }, (f.testing, f.allows, f.first.apart), &mods) {
+        match Second::read(&f.text, Around { path: &f.path, wrong: &[], asked: &asked, base: n.base, before: n.before }, (f.testing, f.allows, f.first.apart, f.made), &mods) {
             Ok(s) => f.second = Some(s),
             Err(ds) => diags.extend(ds.iter().map(|d| moved(d, *at))),
         }

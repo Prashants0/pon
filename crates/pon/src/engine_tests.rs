@@ -26,7 +26,7 @@ impl Stages for &Fake {
         SymId(i as u32)
     }
     fn set(&self, s: &mut FakeSigs, sym: SymId, sig: Option<Sig>) { s.sigs[sym.0 as usize] = sig; }
-    fn scan(&self, src: &str, _: &Parts, _: bool, _: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> {
+    fn scan(&self, src: &str, _: &Parts, _: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> {
         self.scans.fetch_add(1, Relaxed);
         let (mut items, mut at, mut test_at) = (vec![], 0u32, None);
         for (n, line) in src.split('\n').enumerate() {
@@ -393,7 +393,7 @@ impl Stages for &Front {
     fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId { Real::HOST.intern(sigs, name) }
     fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>) { Real::HOST.set(sigs, sym, sig) }
     fn set_order(&self, sigs: &mut Self::Sigs, sym: SymId, order: u32) { Real::HOST.set_order(sigs, sym, order) }
-    fn scan(&self, src: &str, parts: &Parts, made: bool, kept: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> { Real::HOST.scan(src, parts, made, kept) }
+    fn scan(&self, src: &str, parts: &Parts, kept: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> { Real::HOST.scan(src, parts, kept) }
     fn lower(&self, text: &str, item: &Item, sigs: &Self::Sigs) -> Result<Lowered, Vec<Diag>> {
         self.redone.lock().unwrap().push(item.name.clone());
         let mut low = Real::HOST.lower(text, item, sigs)?;
@@ -728,8 +728,14 @@ impl crate::files::Files for Made {
 /// How many functions of the library were made again for this text, whose program must be that of a build from nothing.
 fn closure_step(e: &mut Engine<Real>, src: &str) -> usize { program_step(e, src, &mut Made::default()) }
 fn program_step(e: &mut Engine<Real>, src: &str, files: &mut Made) -> usize {
+    kept_step(e, src, files, &mut Default::default())
+}
+/// The same with what is kept of the macros in `made`, as the background process does.
+fn kept_step(e: &mut Engine<Real>, src: &str, files: &mut Made, made: &mut crate::files::Made) -> usize {
     let mut fresh = Engine::new(Real::HOST);
-    for e in [&mut *e, &mut fresh] { e.update_program(src.into(), true, &mut Place { file: "main.rs", base: "".into(), files, helps: false }); }
+    e.update_program(src.into(), true, &mut Place { file: "main.rs", base: "".into(), files, made, helps: false });
+    fresh.update_program(src.into(), true, &mut Place { file: "main.rs", base: "".into(), files, made: &mut Default::default(), helps: false });
+    assert_eq!(format!("{:?}", e.diags()), format!("{:?}", fresh.diags()), "after {src}");
     for release in [false, true] { assert!(built(e, release) == built(&mut fresh, release), "release: {release}, after {src}") }
     let copy = |f: &&FnState| e.stages.is_provided(f.sym, &e.sigs) && e.stages.closure_in(f.sym, &e.sigs).is_none();
     e.fns[e.items.len()..].iter().filter(copy).filter(|f| f.version == e.generation).count()
@@ -1539,6 +1545,89 @@ fn random_edits_of_files_more() {
     let seeds = std::env::var("SEEDS").unwrap_or("100..110".into());
     let (from, to) = seeds.split_once("..").unwrap();
     for seed in from.parse().unwrap()..to.parse().unwrap() { println!("seed {seed}"); random_files(seed, 20 + seed as usize % 5 * 10, 60) }
+}
+/// Files with macros in several of them, where each has one of several texts or is not there. What is kept of each file
+/// must never be used when a macro that it sees became another one, came, went or changed its place.
+fn random_macros(mut seed: u64, steps: usize) {
+    let mut rnd = |n: usize| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as usize % n };
+    // The first text of each is a program without errors, together with the first ones of the others.
+    let files: [(&str, &[&str]); 8] = [
+        ("main.rs", &[
+            "#[macro_use] mod a;\nmod b;\nmod c;\nfn main() { println!(\"{} {} {}\", b::f(1), c::g(), one!(5)); }\n",
+            "#[macro_use] mod a;\nmod c;\nmod b;\nfn main() { println!(\"{} {} {}\", b::f(2), c::g(), one!(5)); }\n",
+            "#[macro_use] mod a;\nmacro_rules! one { ($x:expr) => { $x * 1000 } }\nmod b;\nmod c;\nfn main() { println!(\"{} {} {}\", b::f(1), c::g(), one!(5)); }\n",
+            "mod b;\n#[macro_use] mod a;\nmod c;\nfn main() { println!(\"{} {}\", b::f(1), c::g()); }\n",
+            "mod a;\nmod b;\nmod c;\nfn main() { println!(\"{} {}\", b::f(1), c::g()); }\n",
+            "macro_rules! two { ($x:expr) => { $x + 7 } }\n#[macro_use] mod a;\nmod b;\nmod c;\nfn main() { println!(\"{} {} {}\", b::f(1), c::g(), one!(5)); }\n",
+            "#[macro_use] mod a;\nmake!(made, 3);\nmod b;\nmod c;\nfn main() { println!(\"{} {} {}\", b::f(1), c::g(), made()); }\n",
+        ]),
+        ("a.rs", &[
+            "#[macro_use] mod deep;\nmacro_rules! one { ($x:expr) => { $x + 1 } }\nmacro_rules! make { ($n:ident, $v:expr) => { pub fn $n() -> i32 { $v } } }\n",
+            "#[macro_use] mod deep;\nmacro_rules! one { ($x:expr) => { two!($x) + 1 } }\nmacro_rules! make { ($n:ident, $v:expr) => { pub fn $n() -> i32 { $v } } }\n",
+            "macro_rules! one { ($x:expr) => { two!($x) - 1 } }\n#[macro_use] mod deep;\nmacro_rules! make { ($n:ident, $v:expr) => { pub fn $n() -> i32 { $v + 1 } } }\n",
+            "mod deep;\nmacro_rules! one { ($x:expr) => { $x + 1 } }\nmacro_rules! make { ($n:ident, $v:expr) => { pub fn $n() -> i32 { $v } } }\n",
+            "\n\n// One line lower.\n#[macro_use] mod deep;\nmacro_rules! one { ($x:expr) => { $x + 1 } }\nmacro_rules! make { ($n:ident, $v:expr) => { pub fn $n() -> i32 { $v } } }\n",
+        ]),
+        ("a/deep.rs", &[
+            "macro_rules! two { ($x:expr) => { $x * 2 } }\n",
+            "macro_rules! two { ($x:expr) => { $x * 3 } }\n",
+            "macro_rules! two { ($x:expr) => { { let v = $x; v + v / 0 } } }\n",
+            "#[macro_export] macro_rules! two { ($x:expr) => { $x * 2 } }\n",
+            "macro_rules! two { ($x:expr) => { $crate::b::h($x) } }\n",
+            "macro_rules! other { () => { 1 } }\n",
+        ]),
+        ("b.rs", &[
+            "pub fn f(x: i32) -> i32 { one!(x) + two!(x) }\npub fn h(x: i32) -> i32 { x }\n",
+            "pub fn f(x: i32) -> i32 { one!(x) }\npub fn h(x: i32) -> i32 { x + 50 }\n",
+            "macro_rules! one { ($x:expr) => { $x + 100 } }\npub fn f(x: i32) -> i32 { one!(x) + two!(x) }\npub fn h(x: i32) -> i32 { x }\n",
+            "pub fn f(x: i32) -> i32 { x }\npub fn h(x: i32) -> i32 { x }\n",
+            "use crate::two;\npub fn f(x: i32) -> i32 { two!(x) }\npub fn h(x: i32) -> i32 { x }\n",
+            "make!(f0, 12);\npub fn f(x: i32) -> i32 { f0() + x }\npub fn h(x: i32) -> i32 { x }\n",
+        ]),
+        ("c.rs", &[
+            "mod inner;\nmake!(own, 4);\npub fn g() -> i32 { inner::k() + own() }\n",
+            "mod inner;\nmake!(own, line!() as i32);\npub fn g() -> i32 { inner::k() + own() }\n",
+            "mod inner;\npub fn g() -> i32 { inner::k() + one!(one!(1)) }\n",
+            "macro_rules! two { ($x:expr) => { $x - 9 } }\nmod inner;\npub fn g() -> i32 { inner::k() }\n",
+            "mod inner;\nmacro_rules! two { ($x:expr) => { $x - 9 } }\npub fn g() -> i32 { inner::k() + two!(1) }\n",
+        ]),
+        ("c/inner.rs", &[
+            "pub fn k() -> i32 { two!(3) }\n",
+            "\n\npub fn k() -> i32 { two!(3) }\n",
+            "pub fn k() -> i32 { println!(\"{} {}\", module_path!(), line!()); one!(3) }\n",
+            "pub fn k() -> i32 { let _x = 5; two!(_x) }\n",
+            "pub fn k() -> i32 { 3 }\n",
+            "pub fn k() -> i32 { two!(\"no\") }\n",
+        ]),
+        ("a/deep/mod.rs", &["", "macro_rules! two { ($x:expr) => { $x } }\n"]),
+        ("c/inner/mod.rs", &["", "pub fn k() -> i32 { one!(9) }\n"]),
+    ];
+    let (mut e, mut made) = (Engine::new(Real::HOST), Default::default());
+    let (mut now, mut last, mut good) = ([0; 8], [0; 8], 0);
+    for step in 0..=steps {
+        let there: HashMap<_, _> = files.iter().zip(now).skip(1).filter(|(f, i)| *i < f.1.len() && !f.1[*i].is_empty()).map(|(f, i)| (f.0.into(), f.1[i].into())).collect();
+        if std::env::var_os("SHOW").is_some() { println!("//### {step} {now:?}") }
+        kept_step(&mut e, files[0].1[now[0]], &mut Made(there), &mut made);
+        if e.diags().is_empty() { (last, good) = (now, good + 1) } else if rnd(3) > 0 { now = last }
+        for _ in 0..[1, 1, 1, 2, 3][rnd(5)] {
+            let i = rnd(files.len()).min(rnd(files.len() + 2));
+            // One more than there are texts: the file is gone.
+            let count = files[i].1.len() + (i > 0 && rnd(8) == 0) as usize;
+            now[i] = if rnd(3) == 0 { 0 } else { rnd(count) };
+        }
+    }
+    assert!(good > steps / 8, "only {good} of these were programs without errors");
+}
+#[test]
+fn random_edits_of_macros_in_files_1() { for seed in 0..5 { random_macros(seed, 60) } }
+#[test]
+fn random_edits_of_macros_in_files_2() { for seed in 5..10 { random_macros(seed, 60) } }
+#[test]
+#[ignore]
+fn random_edits_of_macros_in_files_more() {
+    let seeds = std::env::var("SEEDS").unwrap_or("100..110".into());
+    let (from, to) = seeds.split_once("..").unwrap();
+    for seed in from.parse().unwrap()..to.parse().unwrap() { println!("seed {seed}"); random_macros(seed, 120) }
 }
 #[test]
 fn random_edits_of_files_1() { for seed in 0..5 { random_files(seed, 40, 60) } }

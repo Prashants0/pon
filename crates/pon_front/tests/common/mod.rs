@@ -39,13 +39,23 @@ pub fn compile(src: &str) -> Result<Program, Vec<Diag>> { compile_as(src, false)
 pub fn compile_for_tests(src: &str) -> Result<Program, Vec<Diag>> { compile_as(src, true) }
 
 fn compile_as(src: &str, tests: bool) -> Result<Program, Vec<Diag>> {
-    if let Some((text, map)) = pon_front::macros::expand(src)? {
+    // As the engine does it: attributes that nobody else knows are errors first.
+    compile_text(src, tests, false).or_else(|ds| match pon_front::stripped(src, false, tests) {
+        Ok(None) if src.contains("macro_rules") => compile_text(src, tests, true),
+        Ok(None) => Err(ds),
+        Ok(Some((text, _))) => compile_text(&text, tests, true),
+        Err(d) => Err(pon_front::clearer(ds, d)),
+    })
+}
+fn compile_text(src: &str, tests: bool, strips: bool) -> Result<Program, Vec<Diag>> {
+    if let Some((mut text, map)) = pon_front::macros::expand(src)? {
+        if strips { match pon_front::stripped_made(&text, false, tests) { Ok(None) => {} Ok(Some((t, _))) => text = t, Err(d) => { let mut ds = vec![d]; map.report(&mut ds); return Err(ds) } } }
         return compile_expanded(&text, Some(&map), tests).map_err(|mut ds| { map.report(&mut ds); ds });
     }
     compile_expanded(src, None, tests)
 }
 
-fn compile_expanded(src: &str, map: Option<&pon_front::macros::Map>, tests: bool) -> Result<Program, Vec<Diag>> {
+fn compile_expanded(src: &str, map: Option<&pon_front::macros::Maps>, tests: bool) -> Result<Program, Vec<Diag>> {
     let made = map.is_some();
     let items = if made { pon_front::scan_made(src)? } else { scan(src)? };
     let mut sigs = Sigs::new();
@@ -217,7 +227,7 @@ pub fn verify(f: &IrFn, others: &[IrFn], name: &str) {
                     some(ret)
                 }
                 Inst::SlotAddr(s) => { assert!((s.0 as usize) < f.slots.len()); Some(Ty::Usize) }
-                Inst::StrAddr(s) => { str_ok(*s); Some(Ty::Usize) }
+                Inst::StrAddr(s) => { assert!((*s as usize) < f.strs.len(), "{name}"); Some(Ty::Usize) }
                 Inst::TableAddr(n) => { assert!((*n as usize) < f.tables.len()); Some(Ty::Usize) }
                 Inst::Load { ty, addr, off } => { assert!(*off >= 0 && *ty != Ty::Unit); use_(*addr, Ty::Usize); Some(*ty) }
                 Inst::Store { ty, addr, off, a } => { assert!(*off >= 0); use_(*addr, Ty::Usize); use_(*a, *ty); None }
@@ -258,7 +268,7 @@ pub fn run_all(p: &Program, main: &str, fuel: u64) -> (String, String, End) {
     let mut m = Interp::new(&p.fns, true, fuel);
     let end = match m.call(p.sigs.lookup(main).expect("no main").0, &[]) {
         Ok(_) => {
-            if !p.src.contains(".leak()") { assert_eq!(m.state.mem.leaks(), 0, "memory was not freed in\n{}", p.src) }
+            if !p.src.contains(".leak()") && !p.src.contains("::leak(") { assert_eq!(m.state.mem.leaks(), 0, "memory was not freed in\n{}", p.src) }
             End::Done
         }
         Err(Stop::Panic(m, at)) => match p.items.get(p.fns.iter().position(|f| f.sym == at.func).unwrap()) {

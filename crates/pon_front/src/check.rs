@@ -2979,7 +2979,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if name == b"clone" && self.tt.as_struct(t).is_some() && self.tt.is_clone(&self.tt.vars, t) { return Some(CLONE) }
         let mut op = builtin::find(name, self.groups(t));
         // Unsigned numbers have no `abs`.
-        if op == Some(builtin::INT_ABS) && is_int_ty(t) && !limit(t).1 { op = None }
+        if op == Some(builtin::INT_ABS) && is_unsigned(t) { op = None }
         match op {
             // These are also there for references, and then want one. Not to floats, which are not `Ord`.
             Some(op) if matches!(op, builtin::MIN | builtin::MAX) && self.tt.is_ref(whole) && !is_float_ty(t) => {
@@ -3051,7 +3051,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let known = |m: &&builtin::Method| m.on & groups != 0;
         let mut has: Vec<&str> = builtin::METHODS.iter().filter(known).map(|m| m.name).collect();
-        for (of, _) in self.kind_names(t) { if of.1 { has.extend(crate::instance::std_members(&of.0)) } }
+        for of in self.kind_names(t) { if of.std { has.extend(crate::instance::std_members(&of.name)) } }
         let sign = self.is_int(t) && shown == "abs";
         // What Rust has is no misspelling of something else.
         let near = if real || sign { None } else if has.contains(&"len") && matches!(name, b"length" | b"size" | b"count") { Some("len".into()) } else { suggest(name, has.iter().map(|n| n.as_bytes())) };
@@ -3068,8 +3068,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     }
     /// Has a type this method in Rust?
     fn in_rust(&mut self, t: Tv, name: &str) -> bool {
-        let of = self.kind_names(t);
-        crate::rust_names::of_all(name) || of.iter().any(|((n, std), _)| (*std || t < STRUCT) && crate::rust_names::method(n, name))
+        let mut of = self.kind_names(t);
+        crate::rust_names::of_all(name) || of.any(|n| (n.std || t < STRUCT) && crate::rust_names::method(&n.name, name))
             || crate::rust_names::method("Iterator", name) && self.tt.is_iterator(t)
     }
     /// rustc wants the receiver's type settled before a method call.
@@ -4436,7 +4436,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let m = format!("`{{:{}}}` is for numbers and what implements `std::fmt::{}`, and this is `{}`", f.radix as char, radix_trait(f.radix), self.show(t));
             return self.report("not-printable", at, m, None);
         }
-        if f.radix != 0 {
+        if f.radix != 0 && !f.debug {
             if self.is_int(t) || self.is_unknown(t) || !self.is_float(t) && self.operates(radix_trait(f.radix), "fmt", &[t]).is_some() { return }
             let m = format!("`{{:{}}}` is for integers and what implements `std::fmt::{}`, and this is `{}`", f.radix as char, radix_trait(f.radix), self.show(t));
             return self.report("not-printable", at, m, None);

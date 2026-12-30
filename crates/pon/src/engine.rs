@@ -1,8 +1,8 @@
 //! Incremental compilation of one program. After an edit, only functions are
 //! compiled again whose text changed, or a declaration that they depend on.
-use crate::files::{Place, Shown, Source, gather};
+use crate::files::{Gathered, Place, Shown, Source, Strip, gather};
 use pon_front::files::Parts;
-use pon_front::macros::Map;
+use pon_front::macros::{self, Maps};
 use pon_front::{Expects, Item, Kept, Lowered, Sig, Word};
 use pon_ir::{Code, CompiledFn, Diag, IrFn, Platform, Program, ProgramFn, Runtime, SymId};
 use pon_opt::{HOT, Use};
@@ -21,7 +21,7 @@ pub trait Stages: Sync {
     fn set_marks(&self, _sigs: &mut Self::Sigs, _sym: SymId, _item: &Item) {}
     /// Record an item's source position order in the current file.
     fn set_order(&self, _sigs: &mut Self::Sigs, _sym: SymId, _order: u32) {}
-    fn scan(&self, src: &str, parts: &Parts, made: bool, kept: &mut Kept) -> Result<Vec<Item>, Vec<Diag>>;
+    fn scan(&self, src: &str, parts: &Parts, kept: &mut Kept) -> Result<Vec<Item>, Vec<Diag>>;
     fn lower(&self, text: &str, item: &Item, sigs: &Self::Sigs) -> Result<Lowered, Vec<Diag>>;
     fn compile(&self, f: &IrFn) -> CompiledFn;
     /// Is this a function that the program uses without having written it?
@@ -88,7 +88,7 @@ impl Stages for Real {
     fn made(&self, sigs: &mut Self::Sigs, made: bool) { sigs.marked = made }
     fn set_marks(&self, sigs: &mut Self::Sigs, sym: SymId, item: &Item) { sigs.set_marks(sym, item) }
     fn set_order(&self, sigs: &mut Self::Sigs, sym: SymId, order: u32) { sigs.set_order(sym, order) }
-    fn scan(&self, src: &str, parts: &Parts, made: bool, kept: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> { if made { *kept = Kept::default(); pon_front::scan_made(src) } else { pon_front::scan_files(src, parts, kept) } }
+    fn scan(&self, src: &str, parts: &Parts, kept: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> { pon_front::scan_files(src, parts, kept) }
     fn lower(&self, text: &str, item: &Item, sigs: &Self::Sigs) -> Result<Lowered, Vec<Diag>> {
         pon_front::lower_fn(text, item, sigs)
     }
@@ -253,9 +253,11 @@ pub struct Engine<S: Stages> {
     kept: Kept,
     /// How the files of the newest source are called.
     shown: Shown,
-    expansion: Option<(String, Arc<Map>)>,
+    /// What was written, if macros or `#[cfg(..)]` make another text of it, and the way back from that. `src` and `broken` have the new one.
+    written: Option<Source>,
+    newest: Option<Arc<Maps>>,
     /// The way back for `src`, which is an older text while the file is broken.
-    map: Option<Arc<Map>>,
+    map: Option<Arc<Maps>>,
     items: Vec<Item>,
     fns: Vec<FnState>,
     index: HashMap<SymId, u32, Fast>,
@@ -266,6 +268,17 @@ pub struct Engine<S: Stages> {
     pending: Vec<SymId>,
     /// See the function of this name.
     pub for_tests: Option<Box<Engine<S>>>,
+    /// Where the file is, and the variables that its author sees, if that is known.
+    pub outside: pon_front::macros::Outside,
+    /// The way to build that `#[cfg(..)]` asks for: with `--release`, and `rustc --test`.
+    pub release: bool,
+    testing: bool,
+    /// Has the program `#[cfg(..)]` or the like that is only read by taking parts out? `apart`: other parts are there for tests.
+    strips: bool,
+    apart: bool,
+    strip: Strip,
+    /// Did `broken` not even come to the scanner?
+    early: bool,
 }
 
 /// `total` and `redone` count functions only.
@@ -300,9 +313,14 @@ impl Engine<Real> {
     /// Is there a trait or an `impl` that is there only for tests? Then ordinary functions can mean something else for
     /// `rustc --test`, or nothing, so `for_tests` runs the tests.
     pub fn needs_another(&mut self) -> bool {
-        if !self.sigs.has_some_for_tests() { self.for_tests = None }
-        self.sigs.has_some_for_tests()
+        let needs = self.apart || self.sigs.has_some_for_tests();
+        if !needs { self.for_tests = None }
+        needs
     }
+    /// Does the program name variables of `Outside` that nobody has given yet? Then nothing here is of the last text.
+    pub fn asks(&self) -> bool { self.outside.asked.load(Relaxed) }
+    /// Is another text checked for tests than for the program?
+    pub fn is_apart(&self) -> bool { self.apart }
     /// The engine that checks this file, which has no errors, as `rustc --test` does, and what it did.
     pub fn for_tests(&mut self, place: &mut Place) -> (&mut Self, Stats) {
         let (text, parts) = self.source();
@@ -311,8 +329,11 @@ impl Engine<Real> {
         let engine = self.for_tests.get_or_insert_with(|| {
             let mut engine = Self::new(Real::HOST);
             engine.sigs.see_tests();
+            engine.testing = true;
             Box::new(engine)
         });
+        engine.outside = self.outside.clone();
+        (engine.release, engine.strips) = (self.release, self.strips);
         let stats = engine.update_program(src, true, place);
         (engine, stats)
     }
@@ -322,8 +343,9 @@ impl<S: Stages> Engine<S> {
     pub fn new(stages: S) -> Self {
         let sigs = stages.new_sigs();
         Engine {
-            stages, sigs, src: None, kept: Kept::default(), shown: Shown { names: vec![], lacks: false }, expansion: None, map: None, items: vec![], fns: vec![], index: HashMap::default(),
-            broken: None, generation: 0, pending: vec![], for_tests: None,
+            stages, sigs, src: None, kept: Kept::default(), shown: Shown { names: vec![], lacks: false }, written: None, newest: None, map: None, items: vec![], fns: vec![], index: HashMap::default(),
+            broken: None, early: false, generation: 0, pending: vec![], for_tests: None, outside: Default::default(),
+            release: false, testing: false, strips: false, apart: false, strip: Strip::default(),
         }
     }
 
@@ -337,72 +359,157 @@ impl<S: Stages> Engine<S> {
     /// `compile_debug` is false (for `check` and `--release`).
     #[cfg(test)]
     pub fn update_owned(&mut self, src: String, compile_debug: bool) -> Stats {
-        self.update_program(src, compile_debug, &mut Place { file: "", base: Default::default(), files: &mut crate::files::Disk::default(), helps: false })
+        self.update_program(src, compile_debug, &mut Place { file: "", base: Default::default(), files: &mut crate::files::Disk::default(), made: &mut Default::default(), helps: false })
     }
     /// Bring everything up to date with a program whose first file has the text `src`.
     pub fn update_program(&mut self, src: String, compile_debug: bool, place: &mut Place) -> Stats {
-        self.expansion = None;
-        self.shown = Shown { names: vec![place.file.into()], lacks: false };
-        let src = match pon_front::macros::expand_file(&src, place.file) {
-            Ok(None) => src,
-            Ok(Some((expanded, map))) => {
-                self.expansion = Some((src, Arc::new(map)));
-                expanded
+        if self.strips { return self.update_stripped(src, compile_debug, place, None) }
+        self.apart = false;
+        let Ok(stats) = self.attempt(src, compile_debug, place, None) else { return Stats::default() };
+        if self.outside.asked.load(Relaxed) { return stats }
+        let fine = self.broken.is_none() && self.fns.iter().all(|f| f.diags.is_empty());
+        // What an attribute says that the rest of the compiler does not know is an error so far.
+        let (text, parts) = self.source();
+        if fine || !text.contains('#') && !text.contains("cfg!") { return stats }
+        let src = text[parts.range(0, text)].to_string();
+        self.update_stripped(src, compile_debug, place, Some(stats))
+    }
+    /// The same with `#[cfg(..)]` and the like taken out. `before`: what was done without that, which gave errors.
+    fn update_stripped(&mut self, src: String, compile_debug: bool, place: &mut Place, before: Option<Stats>) -> Stats {
+        // A macro may have made some.
+        let made = before.is_some() && self.newest.is_some();
+        let (why, new, shown) = match self.attempt(src.clone(), compile_debug, place, Some(made)) {
+            Ok(mut stats) => {
+                self.strips = true;
+                if let Some(b) = before { stats.redone = stats.redone.max(b.redone); stats.scan_ns += b.scan_ns; stats.compile_ns += b.compile_ns }
+                return stats
             }
-            Err(ds) => {
-                self.broken = Some((Source { text: src, parts: Parts::default() }, ds));
-                return Stats::default();
+            Err(e) => *e,
+        };
+        let before = match (before, &why) {
+            (None, None) => None,
+            (None, Some(d)) if d.code == "syntax" => None,
+            (None, _) => Some((Stats::default(), vec![])),
+            (Some(b), _) => Some((b, self.diags())),
+        };
+        self.strips &= before.is_some();
+        let Some((stats, said)) = before else { return self.update_program(src, compile_debug, place) };
+        // What was said before stays if it is clearer, or if there is nothing that could be taken out.
+        if let Some(d) = why && let all = pon_front::clearer(said.clone(), d) && (said.is_empty() || all != said) {
+            (self.newest, self.written, self.early, self.shown) = (None, None, true, shown);
+            self.broken = Some((new, all));
+        }
+        stats
+    }
+    /// The text that the scanner reads, with all calls of macros replaced. None after an error, which is in `broken` then.
+    fn prepare(&mut self, g: Gathered, strips: bool, kept: &mut macros::Expanded) -> Option<Source> {
+        (self.written, self.newest, self.apart, self.shown) = (None, None, g.apart, g.shown);
+        let Gathered { source, stripped, folders, .. } = g;
+        let text = stripped.as_ref().unwrap_or(&source.text);
+        // For each file what macros make of it, and the way back.
+        let made: Result<Vec<macros::Became>, (usize, Diag)> = if source.parts.list.is_empty() {
+            match macros::expand_file(text, &self.shown.names[0], &self.outside) {
+                Ok(None) => Ok(vec![]),
+                Ok(Some((text, map))) => Ok(vec![macros::Became { text: Some(text.into()), map: Some(Arc::new(map)) }]),
+                Err(mut ds) => Err((0, ds.swap_remove(0))),
+            }
+        } else {
+            let parts = &source.parts;
+            let files: Vec<macros::Given> = folders.into_iter().enumerate().map(|(n, folder)| {
+                let (all, from) = (parts.range(n, text), parts.start(n));
+                let asks = parts.mods.iter().filter(|m| all.contains(&(m.0 as usize))).map(|m| (m.0 - from, m.1 as usize)).collect();
+                macros::Given { text: &text[all], name: &self.shown.names[n], folder: Some(folder), asks }
+            }).collect();
+            macros::expand_files(&files, &self.outside, kept)
+        };
+        let mut made = match made {
+            Ok(made) => made,
+            Err((n, mut d)) => {
+                let from = source.parts.start(n);
+                (d.start, d.end, d.fix) = (d.start + from, d.end + from, None);
+                (self.broken, self.early) = (Some((source, vec![d])), true);
+                return None
             }
         };
+        if made.iter().all(|m| m.map.is_none()) {
+            let Some(text) = stripped else { return Some(source) };
+            let parts = source.parts.clone();
+            self.written = Some(source);
+            return Some(Source { text, parts })
+        }
+        if strips {
+            for (n, m) in made.iter_mut().enumerate() {
+                let Some(text) = m.text.as_ref().filter(|t| t.contains('#') || t.contains("cfg")) else { continue };
+                match pon_front::stripped_made(text, self.release, self.testing) {
+                    Ok(None) => {}
+                    Ok(Some((text, apart))) => { self.apart |= apart; m.text = Some(text.into()) }
+                    Err(mut d) => {
+                        let maps = Maps { list: vec![(0, source.parts.start(n), m.map.clone())] };
+                        maps.report(std::slice::from_mut(&mut d));
+                        (self.broken, self.early) = (Some((source, vec![d])), true);
+                        return None
+                    }
+                }
+            }
+        }
+        // All of it once more, with what was made.
+        let old = &source.parts;
+        let mut new = Source { text: String::with_capacity(text.len() * 2), parts: Parts { mods: vec![], wrong: vec![], list: Vec::with_capacity(old.list.len()), made: made.iter().map(|m| m.map.is_some()).collect() } };
+        let mut maps = Vec::with_capacity(made.len());
+        for (n, m) in made.into_iter().enumerate() {
+            if n > 0 { new.text.push('\n') }
+            let (all, was, from) = (old.range(n, text), old.start(n), new.text.len() as u32);
+            new.text.push_str(m.text.as_deref().unwrap_or(&text[all.clone()]));
+            maps.push((from, was, m.map));
+            if old.list.is_empty() { break }
+            new.parts.list.push((from, new.text.len() as u32));
+            // Where each `mod name;` is now. Macros make none.
+            let places = |text: &str| pon_front::files::asks(text).into_iter().map(|a| a.at.0).collect::<Vec<_>>();
+            let to = m.text.as_ref().map(|t| (places(&text[all.clone()]), places(t)));
+            let moved = |at: u32| from + to.as_ref().map_or(at - was, |(a, b)| a.iter().position(|a| *a == at - was).and_then(|i| b.get(i)).copied().unwrap_or(0));
+            new.parts.mods.extend(old.mods.iter().filter(|m| all.contains(&(m.0 as usize))).map(|m| (moved(m.0), m.1)));
+            new.parts.wrong.extend(old.wrong.iter().filter(|w| all.contains(&(w.0 as usize))).map(|w| { let at = moved(w.0); (at, Diag { start: at, end: at + w.1.end - w.1.start, ..w.1.clone() }) }));
+        }
+        (self.written, self.newest) = (Some(source), Some(Arc::new(Maps { list: maps })));
+        Some(new)
+    }
+    /// `strip`: take out what `#[cfg(..)]` says, also if only macros can have made some. Err if there is nothing to take out in what was
+    /// written, or if that cannot be done, with the reason; nothing has changed then.
+    fn attempt(&mut self, src: String, compile_debug: bool, place: &mut Place, strip: Option<bool>) -> Result<Stats, Box<(Option<Diag>, Source, Shown)>> {
         // In a program of one file, `mod name;` is an error. So its text is searched for that only after one.
         let mut several = self.broken.iter().map(|b| &b.0).chain(&self.src).any(|s| !s.parts.list.is_empty());
         let mut text = src;
+        self.strip.set(self.release, self.testing);
         let (src, map, items, read_ns, scan_ns) = loop {
             let t0 = std::time::Instant::now();
-            let (mut src, shown) = if several { gather(text, place) } else { (Source { text, parts: Parts::default() }, Shown { names: vec![place.file.into()], lacks: false }) };
-            let read_ns = if src.parts.list.is_empty() { 0 } else { t0.elapsed().as_nanos() as u64 };
-            self.shown = shown;
-            if !src.parts.list.is_empty() {
-                // Until macros are known across files.
-                let refused = |(start, end, name): (u32, u32, &str), from: u32| Diag {
-                    code: "unsupported", message: format!("`{name}!` is not supported here in a program of several files"), start: start + from, end: end + from, fix: None,
-                };
-                if let Some((original, map)) = self.expansion.take() {
-                    self.shown.names.truncate(1);
-                    self.broken = Some((Source { text: original, parts: Parts::default() }, vec![refused(map.first(), 0)]));
-                    return Stats::default();
-                }
-                for &(at, file) in &src.parts.mods {
-                    let (file, from) = (file as usize, src.parts.start(file as usize));
-                    let wrong = match pon_front::macros::expand_file(&src.text[src.parts.range(file, "")], &self.shown.names[file]) {
-                        Ok(None) => continue,
-                        Ok(Some((_, map))) => refused(map.first(), from),
-                        Err(mut ds) => { let mut d = ds.swap_remove(0); (d.start, d.end, d.fix) = (d.start + from, d.end + from, None); d }
-                    };
-                    src.parts.wrong.push((at, wrong));
-                }
-                src.parts.wrong.sort_by_key(|w| w.0);
-            }
-            if self.broken.as_ref().is_some_and(|(s, _)| *s == src) { return Stats::default(); }
-            let unchanged = Stats { total: self.items.iter().filter(|i| i.is_fn()).count(), read_ns, ..Stats::default() };
-            let map = self.expansion.as_ref().map(|e| e.1.clone());
-            if self.src.as_ref() == Some(&src) && !Map::differs(map.as_deref(), self.map.as_deref()) {
-                self.broken = None;
-                return unchanged;
-            }
+            let g = gather(text, several, place, if strip.is_some() { Some(&mut self.strip) } else { None });
+            let read_ns = if g.source.parts.list.is_empty() { 0 } else { t0.elapsed().as_nanos() as u64 };
             let t0 = std::time::Instant::now();
-            let scanned = self.stages.scan(&src.text, &src.parts, map.is_some(), &mut self.kept);
+            if g.wrong.is_some() || strip == Some(false) && g.stripped.is_none() { return Err(Box::new((g.wrong, g.source, g.shown))) }
+            let made = self.prepare(g, strip.is_some(), &mut place.made[self.testing as usize]);
+            // The same text comes again with the variables that it asks for.
+            if self.outside.asked.load(Relaxed) { return Ok(Stats::default()) }
+            let src = match made { Some(src) => src, None => return Ok(Stats { read_ns, ..Stats::default() }) };
+            let map = self.newest.clone();
+            if !self.early && self.broken.as_ref().is_some_and(|(s, _)| *s == src) { return Ok(Stats::default()) }
+            let unchanged = Stats { total: self.items.iter().filter(|i| i.is_fn()).count(), read_ns, ..Stats::default() };
+            if self.src.as_ref() == Some(&src) && !Maps::differs(map.as_deref(), self.map.as_deref()) {
+                self.broken = None;
+                return Ok(unchanged);
+            }
+            let scanned = self.stages.scan(&src.text, &src.parts, &mut self.kept);
             let scan_ns = t0.elapsed().as_nanos() as u64;
+            self.early = false;
             match scanned {
                 Ok(items) => {
                     debug_assert!(several || pon_front::files::asks(&src.text).is_empty());
                     break (src, map, items, read_ns, scan_ns);
                 }
-                Err(_) if !several && !pon_front::files::asks(&src.text).is_empty() => (several, text) = (true, src.text),
+                Err(_) if !several && !pon_front::files::asks(&src.text).is_empty() => (several, text) = (true, self.written.take().unwrap_or(src).text),
                 Err(diags) => {
                     let diags = if diags.is_empty() { internal("scan failed without an error") } else { diags };
                     self.broken = Some((src, diags));
-                    return Stats { read_ns, scan_ns, ..Stats::default() };
+                    return Ok(Stats { read_ns, scan_ns, ..Stats::default() });
                 }
             }
         };
@@ -462,7 +569,7 @@ impl<S: Stages> Engine<S> {
         let old_words: Vec<(String, Option<(SymId, String)>)> = old_words.into_iter().map(|(w, of)| (w.into(), of.map(|(s, n)| (s, n.into())))).collect();
 
         // Update signatures, noting every name that was added, removed or changed.
-        self.stages.made(&mut self.sigs, self.expansion.is_some());
+        self.stages.made(&mut self.sigs, map.is_some());
         let mut changed_sigs: HashSet<SymId, Fast> = HashSet::default();
         let mut changed_new: Vec<usize> = vec![];
         let mut redo = vec![];
@@ -492,7 +599,7 @@ impl<S: Stages> Engine<S> {
                     self.stages.set_marks(&mut self.sigs, state.sym, item);
                     if !is_table(item) { changed_sigs.insert(state.sym); changed_new.push(i) }
                 }
-                if !state.done || marks(old) != marks(item) || old.col != item.col || Map::moved(map.as_deref(), item, old_map.as_deref(), old) || old_src[old.start as usize..old.end as usize] != src[item.start as usize..item.end as usize] {
+                if !state.done || marks(old) != marks(item) || old.col != item.col || Maps::moved(map.as_deref(), item, old_map.as_deref(), old) || old_src[old.start as usize..old.end as usize] != src[item.start as usize..item.end as usize] {
                     redo.push(i);
                 }
             }
@@ -512,7 +619,7 @@ impl<S: Stages> Engine<S> {
                             self.stages.set_marks(&mut self.sigs, state.sym, item);
                             if !is_table(item) { changed_sigs.insert(state.sym); changed_new.push(i) }
                         }
-                        if !state.done || marks(old) != marks(item) || old.col != item.col || Map::moved(map.as_deref(), item, old_map.as_deref(), old) || (o != i && matches!(item.sig, Sig::Impl(_))) || old_src[old.start as usize..old.end as usize] != *text { redo.push(i); }
+                        if !state.done || marks(old) != marks(item) || old.col != item.col || Maps::moved(map.as_deref(), item, old_map.as_deref(), old) || (o != i && matches!(item.sig, Sig::Impl(_))) || old_src[old.start as usize..old.end as usize] != *text { redo.push(i); }
                         fns.push(state);
                     }
                     None => {
@@ -579,7 +686,7 @@ impl<S: Stages> Engine<S> {
             }
         }
 
-        let results = if let Some((_, map)) = &self.expansion {
+        let results = if let Some(map) = &map {
             // Only the expansion path needs a pass over positions before codegen.
             let mut results = compile_all(&self.stages, &self.sigs, src, &items, &fns, &redo, false);
             for (&i, result) in redo.iter().zip(&mut results) {
@@ -630,7 +737,7 @@ impl<S: Stages> Engine<S> {
         self.fns = fns;
         let redone = redo.iter().filter(|&&i| self.items[i].is_fn()).count();
         let total = self.items.iter().filter(|i| i.is_fn()).count();
-        Stats { total, redone, read_ns, scan_ns, compile_ns: t1.elapsed().as_nanos() as u64 }
+        Ok(Stats { total, redone, read_ns, scan_ns, compile_ns: t1.elapsed().as_nanos() as u64 })
     }
 
     /// Compile tier-1 machine code for any functions that were lowered without it
@@ -695,8 +802,8 @@ impl<S: Stages> Engine<S> {
             let made = fan_out(wanted.len(), wanted.len() >= 256, |i| {
                 if wanted[i].1.is_some() { return None }
                 let mut p = self.stages.provide(wanted[i].0, &self.sigs)?;
-                if let Some((src, map)) = &self.expansion && let Some((of, above)) = self.stages.origin_line(wanted[i].0, &self.sigs) && let Some(item) = self.index.get(&of).and_then(|&i| self.items.get(i as usize)) {
-                    let (src, ir) = (self.src.as_ref().map_or(&**src, |s| &s.text), Arc::make_mut(&mut p.ir));
+                if let Some(map) = &self.map && let Some((of, above)) = self.stages.origin_line(wanted[i].0, &self.sigs) && let Some(item) = self.index.get(&of).and_then(|&i| self.items.get(i as usize)) {
+                    let (src, ir) = (self.src.as_ref().map_or("", |s| &s.text), Arc::make_mut(&mut p.ir));
                     if self.stages.origin(wanted[i].0, &self.sigs).is_some() { map.positions(src, item, ir) } else { map.derived_positions(src, item, above, ir) }
                 }
                 let has_code = again.get(&wanted[i].0).is_some_and(|f| f.has_code(&p.ir));
@@ -907,7 +1014,7 @@ impl<S: Stages> Engine<S> {
     /// Every error in the current source, in file order, with positions in the file.
     pub fn diags(&self) -> Vec<Diag> {
         let mut ds = self.expanded_diags();
-        if let Some((_, map)) = &self.expansion { map.report(&mut ds) }
+        if let Some(map) = &self.newest { map.report(&mut ds) }
         ds
     }
     fn expanded_diags(&self) -> Vec<Diag> {
@@ -988,11 +1095,10 @@ impl<S: Stages> Engine<S> {
 
     pub fn generation(&self) -> u64 { self.generation }
 
-    /// The most recent source, also if it could not be scanned.
+    /// The most recent source as it was written, also if it could not be scanned.
     pub fn source(&self) -> (&str, &Parts) {
-        static ONE: Parts = Parts { list: vec![], mods: vec![], wrong: vec![] };
-        if let Some((s, _)) = &self.expansion { return (s, &ONE) }
-        self.broken.as_ref().map(|b| &b.0).or(self.src.as_ref()).map_or(("", &ONE), |s| (&s.text, &s.parts))
+        static ONE: Parts = Parts::ONE;
+        self.written.as_ref().or(self.broken.as_ref().map(|b| &b.0)).or(self.src.as_ref()).map_or(("", &ONE), |s| (&s.text, &s.parts))
     }
     /// The names of its files.
     pub fn shown(&self) -> &Shown { &self.shown }
@@ -1112,7 +1218,7 @@ impl<S: Stages> Engine<S> {
 type Compiled = Result<(Option<CompiledFn>, Lowered), Vec<Diag>>;
 
 /// What `Sigs::set_marks` keeps of an item.
-fn marks(i: &Item) -> (bool, bool, u8) { (i.is_test, i.testing, i.allows) }
+fn marks(i: &Item) -> (bool, bool, u16) { (i.is_test, i.testing, i.allows) }
 
 /// `fns` are what was known of the items.
 fn compile_all<S: Stages>(stages: &S, sigs: &S::Sigs, src: &str, items: &[Item], fns: &[FnState], redo: &[usize], compile_debug: bool) -> Vec<Compiled> {

@@ -3,7 +3,7 @@ ok | #[cfg(all(test))] fn f() {} fn main() {}
 ok | #[cfg(any(test))] mod t { #[test] fn a() {} } fn main() {}
 ok | #[cfg(all(test,))] mod t { } fn main() {}
 ok | #[cfg(all(any(test)))] mod t { } fn main() {}
-rust unsupported | #[cfg(not(test))] fn f() {} fn main() { f(); }
+ok | #[cfg(not(test))] fn f() {} fn main() { f(); }
 ok | #[cfg(not(not(test)))] fn f() {} fn main() { }
 ok | #[repr(transparent)] struct S(i32, [u8; 0]); fn main() { println!("{}", S(3, []).0); }
 rust unsupported | struct U; #[repr(transparent)] struct S(i32, U); fn main() { println!("{}", S(3, U).0); }

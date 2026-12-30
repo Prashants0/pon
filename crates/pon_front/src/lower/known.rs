@@ -15,7 +15,7 @@ impl Lower<'_, '_, '_> {
 
     /// The trait by which the program itself writes a `t` in this way.
     pub(super) fn own_way(&self, t: Tv, spec: &crate::parse::Spec) -> Option<&'static str> {
-        if spec.radix != 0 { return (!is_int_ty(t) && !is_float_ty(t)).then(|| crate::check::radix_trait(spec.radix)) }
+        if spec.radix != 0 && !spec.debug { return (!is_int_ty(t) && !is_float_ty(t)).then(|| crate::check::radix_trait(spec.radix)) }
         let k = if spec.debug { Known::Debug } else { Known::Display };
         self.has_own(t, k).then_some(Known::NAMES[k as usize])
     }

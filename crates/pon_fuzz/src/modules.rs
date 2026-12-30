@@ -1,7 +1,7 @@
 //! `modules`: random programs of many modules, and what an edit makes of them. What Pon accepts rustc must
 //! accept too, also when some of the modules stand in files of their own, and both programs must print the same. What only Pon refuses it must call unsupported.
 //! Which of several `*` in a circle counts depends in rare cases on the order in which rustc happens to read things: there Pon may say `ambiguous`, but
-//! only once in a thousand programs.
+//! only once in a thousand programs, and each of them is named, so that no other fault hides among them.
 use crate::fuzz::{Options, case_seed};
 use crate::trees::Tree;
 use crate::util::*;
@@ -32,6 +32,7 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
                 (true, Ok(_)) if said.matches("error[").count() == said.matches("error[ambiguous]").count() => {
                     let c = &mut *counts.lock().unwrap();
                     c[3] += 1;
+                    println!("ambiguous only for Pon: seed {seed}, step {step}, {label}: {}", said.lines().find(|l| l.contains("error[")).unwrap_or(""));
                     (c[3] > 2 + c.iter().sum::<usize>() / 1000).then(|| format!("Pon calls too much ambiguous that rustc accepts\n{}", clip(&said, 1500)))
                 }
                 (true, Ok(_)) => Some(format!("Pon refuses what rustc accepts\n{}", clip(&said, 1500))),

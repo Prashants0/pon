@@ -410,7 +410,13 @@ fn absolute(s: &str, (mods, home): (&Modules, u16), this: Option<&str>, at: (u32
                 // Nearly all of them are values, but there can be types in it too, as in `N as usize` or `size_of::<T>()`.
                 typed = types || ahead == T::Colon;
                 let spaces = if typed { [Space::Type, Space::Value] } else { [Space::Value, Space::Type] };
-                let is = mods.find(home, &name, spaces[0]).or_else(|e| mods.find(home, &name, spaces[1]).map_err(|_| e));
+                // A name can be both, one of them private, and where this is read nothing is. Only one that is nothing here is the other.
+                let is = match (mods.find(home, &name, spaces[0]), lx.tok) {
+                    (Err(e @ (Wrong::Unknown | Wrong::Later)), _) => mods.find(home, &name, spaces[1]).map_err(|_| e),
+                    // `Name { .. }` can be a value of the type, or a block after a value.
+                    (Ok(_), T::LBrace) if let Err(e @ (Wrong::Private(_) | Wrong::Vague(_))) = mods.find(home, &name, spaces[1]) => Err(e),
+                    (is, _) => is,
+                };
                 last = match is {
                     Err(Wrong::Private(n)) => return Err(("?private", n)),
                     Err(Wrong::Vague(n)) => return Err(("?vague", n)),
@@ -1083,7 +1089,7 @@ pub fn generics(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> boo
             } else if list.len() >= 32 {
                 diags.push(diag("unsupported", s, e, "more than 32 type parameters or lifetimes are not supported".into()));
                 return false;
-            } else if !life && (prim(name).is_some() || matches!(name, b"String" | b"Vec" | b"Option" | b"Result" | b"str")) {
+            } else if !life && (prim(name).is_some() || matches!(name, b"String" | b"Vec" | b"Option" | b"Result" | b"str" | b"std" | b"core")) {
                 diags.push(diag("reserved-name", s, e, format!("`{}` is the name of a built-in type", shown(name))));
             }
             list.push(shown(name).into());

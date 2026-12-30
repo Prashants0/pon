@@ -145,12 +145,19 @@ impl Daemon {
     fn work(&mut self, job: Job) {
         let Job { req, path, base, source, read, pipe, reply } = job;
         BUSY.store(now(), Relaxed);
-        let Kept { engine, disk } = self.files.of(&path);
+        let mut req = req;
+        let Kept { engine, disk, made } = self.files.of(&path);
+        engine.outside = proto::outside(&mut req, Some(base.clone()));
         disk.begin();
-        let step = exec::execute(engine, &req, source, &mut Stands { file: &req.file, base, files: disk, helps: true }, read, None);
+        let step = exec::execute(engine, &req, source, &mut Stands { file: &req.file, base, files: disk, made, helps: true }, read, None);
         disk.end();
         BUSY.store(0, Relaxed);
         match step {
+            Step::Asks => {
+                let mut out = vec![];
+                proto::frame(&mut out, proto::ASKING, &[]);
+                let _ = reply.send(out);
+            }
             Step::Done(d) => send(&reply, &d),
             Step::Test(run) => {
                 let mut text = vec![];

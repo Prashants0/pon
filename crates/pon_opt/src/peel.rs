@@ -151,7 +151,8 @@ fn turns(f: &Func, preds: &Preds, h: usize, body: &[u32]) -> Option<usize> {
         if constant(next) == Some(from + 1) && body.iter().any(|&b| {
             let Term::Branch { cond, .. } = f.blocks[b as usize].term else { return false };
             let Op::Cmp { op: CmpOp::Eq | CmpOp::Ne, a, b } = f.node(cond).op else { return false };
-            b == next && matches!(f.node(a).op, Op::Bin { op: BinOp::Add, a, b, .. } if a == p && constant(b) == Some(1))
+            // `i + 1 == 2` may have become `i == 0`.
+            a == p && constant(b) == Some(from) || b == next && matches!(f.node(a).op, Op::Bin { op: BinOp::Add, a, b, .. } if a == p && constant(b) == Some(1))
         }) { return Some(2) }
         let Op::Bin { op: BinOp::Add, a, b, .. } = f.node(next).op else { continue };
         let Some(step) = constant(b) else { continue };

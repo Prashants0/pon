@@ -30,6 +30,8 @@ pub struct Request {
     pub file: String,
     /// What the program or the tests find: arguments, environment and the like, as `pon_link` wants them.
     pub process: Vec<u8>,
+    /// The environment for `env!`, each variable with a NUL behind it. None until the background process asks for it.
+    pub variables: Option<Vec<u8>>,
 }
 
 /// A finished command: what the caller prints, writes and exits with.
@@ -44,6 +46,8 @@ pub enum Step {
     /// or loaded as an `Image` ready to spawn.
     Run(ProgramRun),
     Test(TestRun),
+    /// The program names a variable for `env!`, and nobody has said what is in those. Nothing was run.
+    Asks,
 }
 
 pub enum LaunchKind {
@@ -136,9 +140,11 @@ pub fn execute(
         }
     };
     let compile_debug = !req.release && req.cmd != Cmd::Check && !(req.cmd == Cmd::Test && engine.for_tests.is_some());
+    engine.release = req.release;
     let Stats { total, redone, read_ns, scan_ns, compile_ns } = engine.update_program(src, compile_debug, place);
     times.add("read", read_time + Duration::from_nanos(read_ns));
     if place.helps && engine.shown().lacks { return Step::Leave }
+    if engine.asks() { return Step::Asks }
     times.add("scan", Duration::from_nanos(scan_ns));
     times.add("compile", Duration::from_nanos(compile_ns));
     let _ = write!(times.text, " ({redone} of {total} functions)");
@@ -153,16 +159,19 @@ pub fn execute(
         let (text, parts) = engine.source();
         return Step::Done(errors(req, &diags, &Text { names: &engine.shown().names, text, parts }, times));
     }
-    if req.cmd == Cmd::Test && engine.needs_another() {
+    if req.cmd == Cmd::Test && engine.needs_another() || req.cmd == Cmd::Check && engine.is_apart() {
+        let apart = engine.is_apart();
         let (engine, Stats { total, redone, scan_ns, compile_ns, .. }) = engine.for_tests(place);
+        if engine.asks() { return Step::Asks }
         times.add("compile for tests", Duration::from_nanos(scan_ns + compile_ns));
         let _ = write!(times.text, " ({redone} of {total} functions)");
         let mut diags = engine.diags();
         if !diags.is_empty() {
-            for d in &mut diags { d.message.push_str(" (this is so only for `test`, where all code sees the traits and `impl` blocks with `#[cfg(test)]`)") }
+            for d in &mut diags { d.message.push_str(if apart { " (this is so only for `test`)" } else { " (this is so only for `test`, where all code sees the traits and `impl` blocks with `#[cfg(test)]`)" }) }
             let (text, parts) = engine.source();
             return Step::Done(errors(req, &diags, &Text { names: &engine.shown().names, text, parts }, times));
         }
+        if req.cmd == Cmd::Check { return checked(req, total, times) }
         engine.ensure_debug_code();
         return Step::Test(TestRun::new(engine, true, req, times));
     }
@@ -177,10 +186,7 @@ pub fn execute(
     }
     let t = Instant::now();
     match req.cmd {
-        Cmd::Check => {
-            let err = if req.json { String::new() } else { format!("ok: {total} function{} checked\n", plural(total)) };
-            Step::Done(Done { err: err + &times.finish(), ..Done::default() })
-        }
+        Cmd::Check => checked(req, total, times),
         Cmd::Test => Step::Test(TestRun::new(engine, false, req, times)),
         Cmd::Build => {
             let main = engine.main().expect("`main` was checked above");
@@ -236,6 +242,11 @@ pub fn execute(
             }
         }
     }
+}
+
+fn checked(req: &Request, total: usize, times: Times) -> Step {
+    let err = if req.json { String::new() } else { format!("ok: {total} function{} checked\n", plural(total)) };
+    Step::Done(Done { err: err + &times.finish(), ..Done::default() })
 }
 
 fn errors(req: &Request, diags: &[Diag], text: &Text, times: Times) -> Done {
@@ -629,9 +640,10 @@ impl Running {
 
 /// Do everything in this process, without the background process.
 pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
-    let mut place = Place { file: &req.file, base: Path::new(&req.file).parent().unwrap_or(Path::new("")).into(), files: &mut Disk::default(), helps: false };
+    let mut place = Place { file: &req.file, base: Path::new(&req.file).parent().unwrap_or(Path::new("")).into(), files: &mut Disk::default(), made: &mut Default::default(), helps: false };
     let stages = Real::for_platform(req.target);
     let mut engine = if req.cmd == Cmd::Check { Engine::one_shot_check(stages) } else { Engine::new(stages) };
+    engine.outside.folder = Path::new(&req.file).parent().map(Path::to_path_buf);
     match execute(&mut engine, req, source, &mut place, read_time, None) {
         Step::Leave => unreachable!("only the background process leaves work to others"),
         Step::Done(d) => {
@@ -639,6 +651,8 @@ pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
             std::mem::forget(engine);
             d
         }
+        // The variables here are those of this process.
+        Step::Asks => failed(req, "internal", "nobody knows the variables of the environment"),
         Step::Run(run) => {
             let done = run.local(req);
             std::mem::forget(engine);

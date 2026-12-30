@@ -34,6 +34,8 @@ pub trait Files {
     fn text(&mut self, path: &Path) -> Result<Arc<str>, Problem>;
 }
 
+/// What macros made of the files of a program, and what they made of them for tests.
+pub type Made = [pon_front::macros::Expanded; 2];
 /// Where a program stands, and who can read there.
 pub struct Place<'a> {
     /// Its first file as the user wrote it. The others are shown beside it, as rustc does.
@@ -41,6 +43,8 @@ pub struct Place<'a> {
     /// The folder of that file.
     pub base: PathBuf,
     pub files: &'a mut dyn Files,
+    /// From the last time.
+    pub made: &'a mut Made,
     /// Is this process one that others ask? What it cannot find or read is then for them to say.
     pub helps: bool,
 }
@@ -51,23 +55,65 @@ pub struct Source { pub text: String, pub parts: Parts }
 /// The names of its files as they are shown, and whether one could not be found or read. Another process may have more luck.
 pub struct Shown { pub names: Vec<String>, pub lacks: bool }
 
+/// All files of a program, as they were written.
+pub struct Gathered {
+    pub source: Source,
+    /// The text without what `#[cfg(..)]` takes out, where all else keeps its place, if there is such.
+    pub stripped: Option<String>,
+    pub shown: Shown,
+    /// The folder of each file.
+    pub folders: Vec<PathBuf>,
+    /// Are other parts taken out for tests?
+    pub apart: bool,
+    /// Why this cannot be said for one of them.
+    pub wrong: Option<Diag>,
+}
+/// How `#[cfg(..)]` is read, with what was said last time for each file: its text, and what `pon_front::stripped` had for it.
+#[derive(Default)]
+pub struct Strip { pub release: bool, pub testing: bool, kept: HashMap<String, (String, Result<Option<(String, bool)>, Diag>)> }
+impl Strip {
+    pub fn set(&mut self, release: bool, testing: bool) { if (self.release, self.testing) != (release, testing) { *self = Strip { release, testing, kept: HashMap::new() } } }
+    fn of(&mut self, name: &str, text: &str) -> &Result<Option<(String, bool)>, Diag> {
+        if self.kept.get(name).is_none_or(|k| k.0 != text) {
+            let is = if text.contains('#') || text.contains("cfg!") { pon_front::stripped(text, self.release, self.testing) } else { Ok(None) };
+            self.kept.insert(name.into(), (text.into(), is));
+        }
+        &self.kept[name].1
+    }
+}
+
 /// More than this around each other must be a link that leads back.
 const DEPTH: usize = 100;
 const MOST: usize = 10_000;
 
-/// Add the files that `text` asks for with `mod name;`, those that they ask for, and so on.
-pub fn gather(text: String, place: &mut Place) -> (Source, Shown) {
-    let (mut all, mut shown) = (Source { text, parts: Parts::default() }, Shown { names: vec![place.file.into()], lacks: false });
-    let mut wanted = asks(&all.text);
-    if wanted.is_empty() { return (all, shown) }
+/// `text`, and if it is one of `several` files, those that it asks for with `mod name;`, those that they ask for, and so on.
+pub fn gather(text: String, several: bool, place: &mut Place, mut strip: Option<&mut Strip>) -> Gathered {
+    let mut g = Gathered { source: Source { text, parts: Parts::default() }, stripped: None, shown: Shown { names: vec![place.file.into()], lacks: false }, folders: vec![place.base.clone()], apart: false, wrong: None };
+    // The part of a new file that is there, which is put at the end of the text.
+    let read = |g: &mut Gathered, strip: &mut Option<&mut Strip>, from: usize| {
+        let Some(strip) = strip else { return };
+        match strip.of(g.shown.names.last().unwrap(), &g.source.text[from..]) {
+            Ok(None) => if let Some(s) = &mut g.stripped { s.push_str(&g.source.text[s.len()..]) },
+            Ok(Some((text, apart))) => {
+                let s = g.stripped.get_or_insert_default();
+                s.push_str(&g.source.text[s.len()..from]);
+                s.push_str(text);
+                g.apart |= apart;
+            }
+            Err(d) => if g.wrong.is_none() { g.wrong = Some(Diag { start: d.start + from as u32, end: d.end + from as u32, fix: None, ..d.clone() }) },
+        }
+    };
+    read(&mut g, &mut strip, 0);
+    let mut wanted = if several { asks(g.stripped.as_ref().unwrap_or(&g.source.text)) } else { vec![] };
+    if wanted.is_empty() || g.wrong.is_some() { return g }
     // For each file: its path from the base, where the modules in it are looked for, and how many are around it.
     let mut files: Vec<(PathBuf, PathBuf, usize)> = vec![(Path::new(place.file).file_name().map(PathBuf::from).unwrap_or_default(), PathBuf::new(), 0)];
-    all.parts.list.push((0, all.text.len() as u32));
+    g.source.parts.list.push((0, g.source.text.len() as u32));
     let above = Path::new(place.file).parent().unwrap_or(Path::new("")).to_path_buf();
     let name = |p: &Path| above.join(p).to_string_lossy().into_owned();
     let mut n = 0;
     loop {
-        let start = all.parts.start(n);
+        let start = g.source.parts.start(n);
         for ask in std::mem::take(&mut wanted) {
             let (own, folder, depth) = &files[n];
             let (at, mut folder, depth) = ((start + ask.at.0, start + ask.at.1), folder.clone(), depth + 1);
@@ -79,7 +125,7 @@ pub fn gather(text: String, place: &mut Place) -> (Source, Shown) {
             let m = &ask.name;
             let found = match &may[..] {
                 [] => {
-                    shown.lacks = true;
+                    g.shown.lacks = true;
                     let f = |p: PathBuf| name(&folder.join(p));
                     Err(wrong("missing-file", format!("there is no file for the module `{m}`; create `{}` or `{}`, or write the module here: `mod {m} {{ .. }}`", f(format!("{m}.rs").into()), f(Path::new(&**m).join("mod.rs")))))
                 }
@@ -87,32 +133,35 @@ pub fn gather(text: String, place: &mut Place) -> (Source, Shown) {
                 [_] if depth > DEPTH || files.len() >= MOST => Err(wrong("too-deep", format!("the module `{m}` is one too many: there can be {DEPTH} files around each other, and {MOST} in all"))),
                 [path] => place.files.text(&place.base.join(path)).map_err(|p| {
                     let f = name(path);
-                    if !matches!(p, Problem::NotText(_)) { shown.lacks = true }
+                    if !matches!(p, Problem::NotText(_)) { g.shown.lacks = true }
                     match p {
                         Problem::Denied => wrong("cannot-read", format!("cannot read {f}: permission denied")),
                         Problem::NotText(n) => wrong("invalid-utf8", format!("the file `{f}` is not valid UTF-8 at byte {n}")),
                         Problem::Other(why) => wrong("cannot-read", format!("cannot read {f}: {why}")),
                     }
-                }).and_then(|t| if all.text.len() + t.len() < i32::MAX as usize { Ok(t) } else { Err(wrong("file-too-large", "a program of more than 2 GB is not supported".into())) }),
+                }).and_then(|t| if g.source.text.len() + t.len() < i32::MAX as usize { Ok(t) } else { Err(wrong("file-too-large", "a program of more than 2 GB is not supported".into())) }),
                 [a, b, ..] => Err(wrong("ambiguous-file", format!("both `{}` and `{}` can be the module `{m}`; delete or rename one of them", name(a), name(b)))),
             };
             match found {
-                Err(d) => all.parts.wrong.push((at.0, d)),
+                Err(d) => g.source.parts.wrong.push((at.0, d)),
                 Ok(text) => {
                     // Also an unfinished last line ends here.
+                    let all = &mut g.source;
                     all.text.push('\n');
-                    let from = all.text.len() as u32;
+                    let from = all.text.len();
                     all.text.push_str(&text);
                     all.parts.mods.push((at.0, files.len() as u32));
-                    all.parts.list.push((from, all.text.len() as u32));
-                    shown.names.push(name(&may[0]));
+                    all.parts.list.push((from as u32, all.text.len() as u32));
+                    g.shown.names.push(name(&may[0]));
+                    g.folders.push(place.base.join(may[0].parent().unwrap_or(Path::new(""))));
                     files.push((may.swap_remove(0), folder.join(&*ask.name), depth));
+                    read(&mut g, &mut strip, from);
                 }
             }
         }
         n += 1;
-        if n == files.len() { return (all, shown) }
-        wanted = asks(&all.text[all.parts.range(n, "")]);
+        if n == files.len() || g.wrong.is_some() { return g }
+        wanted = asks(&g.stripped.as_ref().unwrap_or(&g.source.text)[g.source.parts.range(n, "")]);
     }
 }
 
@@ -505,14 +554,14 @@ mod tests {
 
     /// Files that are only in here.
     #[derive(Default)]
-    struct Made(HashMap<PathBuf, Result<Arc<str>, Problem>>);
-    impl Files for Made {
+    struct There(HashMap<PathBuf, Result<Arc<str>, Problem>>);
+    impl Files for There {
         fn has(&mut self, path: &Path) -> bool { self.0.contains_key(path) }
         fn text(&mut self, path: &Path) -> Result<Arc<str>, Problem> { self.0[path].clone() }
     }
     fn gathered(file: &str, root: &str, files: &[(&str, &str)]) -> (Source, Shown) {
-        let mut made = Made(files.iter().map(|(p, t)| (Path::new("/b").join(p), if *t == "?" { Err(Problem::Denied) } else { Ok((*t).into()) })).collect());
-        gather(root.into(), &mut Place { file, base: "/b".into(), files: &mut made, helps: false })
+        let mut made = There(files.iter().map(|(p, t)| (Path::new("/b").join(p), if *t == "?" { Err(Problem::Denied) } else { Ok((*t).into()) })).collect());
+        { let g = gather(root.into(), true, &mut Place { file, base: "/b".into(), files: &mut made, made: &mut Default::default(), helps: false }, None); (g.source, g.shown) }
     }
 
     #[test]
@@ -547,7 +596,7 @@ mod tests {
             fn has(&mut self, path: &Path) -> bool { path.ends_with("a/mod.rs") }
             fn text(&mut self, _: &Path) -> Result<Arc<str>, Problem> { Ok("mod a;".into()) }
         }
-        let (s, shown) = gather("mod a;".into(), &mut Place { file: "m.rs", base: "/b".into(), files: &mut Loop, helps: false });
+        let Gathered { source: s, shown, .. } = gather("mod a;".into(), true, &mut Place { file: "m.rs", base: "/b".into(), files: &mut Loop, made: &mut Default::default(), helps: false }, None);
         assert_eq!((shown.names.len(), s.parts.wrong.len(), s.parts.wrong[0].1.code), (DEPTH + 1, 1, "too-deep"));
     }
 

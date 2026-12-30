@@ -1043,3 +1043,42 @@ fn a_bool_beside_a_byte_and_a_length() {
     }
     assert!(bad.is_empty(), "{} wrong: {}", bad.len(), bad[0]);
 }
+
+/// More decimals beside numbers at once than there are registers stay in memory; fewer, and any number one after another, do not.
+#[test]
+fn many_mixed_values_at_once() {
+    for (n, together) in [(12, true), (40, true), (40, false)] {
+        let mut f = Fun::new(0, &[Ty::Usize, Ty::U64], Ty::U64);
+        let slots: Vec<SlotId> = (0..n).map(|_| f.slot(8, 8)).collect();
+        let sum = f.local(Ty::U64);
+        for (k, part) in slots.chunks(if together { n } else { 1 }).enumerate() {
+            let i = f.local(Ty::Usize);
+            for &s in part { let (at, v) = (f.at(s), f.c(Ty::U64, 9)); f.store(Ty::U64, at, 0, v) }
+            let b = k as u32 * 3;
+            f.jump(b, b + 1);
+            f.head(i, |f| f.u(3), b + 2, b + 3);
+            for (j, &s) in part.iter().enumerate() {
+                let (at, v, by) = (f.at(s), f.get(sum), f.c(Ty::U64, j as u64 + 5));
+                let v = f.bin(BinOp::Xor, Ty::U64, v, by);
+                let v = f.i(Inst::Cast { from: Ty::U64, to: Ty::F64, a: v });
+                f.store(Ty::F64, at, 0, v);
+            }
+            f.next(i, b + 1);
+            for &s in part {
+                let at = f.at(s);
+                let (v, old, k) = (f.load(Ty::U64, at, 0), f.get(sum), f.c(Ty::U64, 31));
+                let pos = f.pos();
+                let old = f.i(Inst::Bin { op: BinOp::Mul, ty: Ty::U64, a: old, b: k, trap: false, pos });
+                let v = f.bin(BinOp::Xor, Ty::U64, old, v);
+                f.set(sum, v);
+            }
+        }
+        let v = f.get(sum);
+        let f = f.ret(Some(v));
+        compare(&[f.clone()], f.sym, &[vec![0, 0]], Options { overflow_checks: false, ..Options::default() }, 20_000).unwrap();
+        // Right after it was decided: later passes may still find that a loop needs fewer of them.
+        let mut stays = None;
+        pon_opt::optimize_traced(&f, &|_| None, Options { overflow_checks: false, ..Options::default() }, &mut |pass, f| if pass == "simplify" { stays.get_or_insert(count(f, false, |o| load(o) || store(o)) > 0); });
+        assert_eq!(stays, Some(n > 16 && together), "{n} {together}");
+    }
+}

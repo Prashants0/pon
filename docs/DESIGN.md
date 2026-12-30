@@ -472,12 +472,21 @@ from a constant, while the Rust and C files start from the number of arguments);
   eviction and copy hints. Allocation quality is the largest single gain.
 - **Left out until measurements ask for them:** vectorization beyond `group`, general unrolling,
   instruction scheduling, profile guidance.
+- **Jump tables:** a `match` of many numbers is a tree of comparisons for every pass before the last one. The code generators
+  replace a tree that does nothing but compare one number by one comparison and one jump through a table behind the code:
+  `pon_codegen/src/table.rs` finds it in `IrFn`, for debug, and `pon_emit/src/table.rs` once registers are known. LLVM does so
+  from 4 cases on. We measured from how many parts on it is faster (a Neoverse N2 was 28 % slower with 10 parts in release): 12 on
+  ARM64 and 8 on x86-64 in debug, 16 and 12 in release.
 - **Heap:** the parts of a vector stay in registers through loops where aliasing rules allow it (`Promise` in
   `pon_ir`); the first turn of a loop may be split off so that checks and loads can leave it (`peel`).
 - **Memory:** slots whose address does not escape become scalars, after inlining (`promote`),
   also where variants of an enum have whole numbers of different types at the same bytes (then those are one word; of a decimal, its bits: `Op::Bits`),
   and a place that a loop reads and writes is kept in a register (`carry`). Loads are
   shared and stores forwarded within what `Op::writes` allows.
+- **Known branches:** a way into a block that already knows its branch goes around it (`thread`); in `while let Some(p) = at { .. at = next(p) }`
+  each turn goes straight to the next or out, if all ways back know which.
+- **Late reads:** what is needed on one side of a branch only is read there (`clean::late`), if nothing writes in between; what is the same in
+  all turns of a loop stays where it is, for `hoist`.
 - **Decimals:** never reassociated, fused or approximated: results are bit for bit those of rustc.
 - **Effects:** a check is deleted only when a range or an identical dominating check
   proves it safe. Printing, calls and panics keep their order.
@@ -640,28 +649,27 @@ to say where something stands.
   also makes the table again. Searching the text for names whose meaning changed (`Names::places`) takes many bytes at a time.
 - **From where something is seen.** `Item`s have the number of a module. A field has a count (`FieldSig::open`): so many modules further out than
   its struct, which does not change when other modules come or go.
-
-Macros across files, for which these are only promised so far:
-
-```rust
-/// Macros: from a text to the text without them. The one part that others write (`macros.rs`).
-fn expand_file(text: &str, shown: &str, own: bool, before: &Macros) -> Result<Expanded, Vec<Diag>>;
-struct Expanded {
-    text: Option<(String, Map)>,    // None: nothing to do, the text is as it was
-    at_mods: Vec<(u32, Macros)>,    // for each `mod name;`: where it stands in the new text, and what can be called there
-    after: Macros,                  // what can be called at the end: for `#[macro_use] mod name;`
-}
-```
-
-What `Macros` must keep: it is cheap to clone and compares by content (a list of `Arc`s of definitions, the last one of a name counts), and
-empty by default. A definition carries its own text, `shown` and positions, so that `Map` can name a place in another file. If `before` is
-equal to that of the last time and the text too, nothing is read again; so a changed macro reads those files again that can call it, no others.
-A file without `!`-calls of own macros and without `macro_rules` costs no more than the search for these words. Until macros cross files, all
-callers pass `Macros::default()` and a `mod name;` after which a macro of this file could be called in the other one is `unsupported`.
-Paths to macros (`crate::m!`, `#[macro_export]`) come last, with the packages.
+- **Macros in several files** (`macros/several.rs`). A file is expanded where its `mod name;` stands, depth first: it is given the macros that are known there,
+  and with `#[macro_use]` they know its own after it. Those with a path (`#[macro_export]`, `use name;`) are in one table that goes along. The result of
+  a file is kept with all that it depends on: its text, what it was given, what was known after each of its own files, and whether something else
+  was declared with a certain name. If all that is as before, nothing of it is read. For that, a macro has the same number as long as its definition has the
+  same text. Two things are never kept: a file that asked for a variable or another file (`include_str!`), and anything after an error.
+  A file in which no name of a macro stands, and which asks for no other file, is not read here at all; without any macro in the program this costs a search
+  for these words in the files that changed. `Maps` has the way back from the new text for each file.
+- **A definition that a macro made** and that another file calls loses its contexts, which mean nothing there (`Def::abroad`). If it had parts with
+  several of them, a call in the other file is refused.
 
 The linker already has a file for each function: `ProgramFn::file` counts in `Program::files`, and `Target::FnLine` leads to the line and to
 the name of the file.
+
+## Conditional compilation
+
+`#[cfg(test)]` before an item is known to `scan`, `cfg!(debug_assertions)` in code is a value of the build. Everything else, and attributes that say nothing
+in places that the rest of the compiler does not know, is an error first. Only then `parse/strip.rs` walks over the file with the strict grammar
+(`parse/grammar.rs`, which also judges what a macro gets), and gives the text for one way to build it: what is not there and all attributes that say nothing are
+replaced by spaces, so every place, line and column stays. So a file without them pays nothing. The engine remembers that a file needs it, and asks anew for
+`--release` or not. A file in which something other than `#[cfg(test)]` depends on `test` has two texts, and `for_tests` checks the second.
+The conditions are in `cfg.rs`; a condition is a set of ways to build. Which attribute may stand where comes from asking rustc for each pair.
 
 ## Declarative macros
 
@@ -690,6 +698,8 @@ its own takes no other way than before: a search for `!` after certain words dec
   `path` or a `block` counts as made by the macro, also a whole fragment on the left; an `expr`, `literal` or `tt` on the right
   counts as what is in it. Without marks in the text nothing of this runs. `Map::positions` replaces the places in the IR and
   `Map::report` those of errors. The engine compares places as well as text before it uses old code again.
+
+rustc's limit of 128 macros in each other counts its own too (`builtins::levels`).
 
 Refused with a message: rules for attributes and `derive`, `${..}`, `$$`, `macro` 2.0, attributes before a call that change something,
 a macro that is only for tests and is called elsewhere, types and traits declared in a function by several expansions, names that Rust calls ambiguous, and too much or too deep expansion.

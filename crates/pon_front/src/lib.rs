@@ -11,6 +11,7 @@ use std::sync::Arc;
 mod block;
 mod builtin;
 mod certain;
+mod cfg;
 mod check;
 mod columns;
 mod consts;
@@ -39,6 +40,7 @@ mod traits;
 mod types;
 mod written;
 pub use instance::set_target;
+pub use parse::{clearer, stripped, stripped_made};
 use instance::is_std;
 pub use modules::{path as item_path, short as item_short};
 use list::List;
@@ -72,6 +74,8 @@ pub struct FnSig {
     /// It is a `const fn`, or no function but a constant of a trait or `impl`. Who needs its value while compiling
     /// needs its text.
     pub fixed: Option<Arc<Fixed>>,
+    /// `#[track_caller]`: what fails in it is reported where it is called.
+    pub tracked: bool,
 }
 impl FnSig {
     /// Is it a constant of a trait or `impl`?
@@ -192,7 +196,7 @@ pub struct Item {
     pub within: Option<Box<Vec<(u32, u32)>>>,
     /// What may stay though it is an error in Rust, because of `#[allow(..)]` before it or something around it:
     /// `certain::TOO_LARGE` and those after it. The upper half has what `forbid` says.
-    pub allows: u8,
+    pub allows: u16,
 }
 /// What `#[ignore]` and `#[should_panic]` say about a test.
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
@@ -323,7 +327,7 @@ pub struct Sigs {
     /// See `see_tests`.
     all_tests: bool,
 }
-struct Sym { start: u32, end: u32, hash: u32, order: u32, sig: Option<Sig>, is_test: bool, /** Is it known only to tests? */ testing: bool, allows: u8, helpers: Helpers }
+struct Sym { start: u32, end: u32, hash: u32, order: u32, sig: Option<Sig>, is_test: bool, /** Is it known only to tests? */ testing: bool, allows: u16, helpers: Helpers }
 
 /// Functions that a struct or enum brings along, in this order. Those that few need are made like
 /// copies.
@@ -467,7 +471,7 @@ impl Sigs {
     /// Is it there only for tests? See `Item::tests_only`.
     pub(crate) fn is_testing(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.testing) }
     /// See `Item::allows`.
-    pub(crate) fn allows(&self, sym: SymId) -> u8 { self.syms.get(sym.0 as usize).map_or(0, |s| s.allows) }
+    pub(crate) fn allows(&self, sym: SymId) -> u16 { self.syms.get(sym.0 as usize).map_or(0, |s| s.allows) }
 
     /// Only names that are currently declared.
     pub fn lookup(&self, name: &str) -> Option<(SymId, &Sig)> {
@@ -798,9 +802,9 @@ pub fn scan(src: &str) -> Result<Vec<Item>, Vec<Diag>> { scan::scan(src, false) 
 pub use scan::kept::Kept;
 /// The same for the text of several files, or one. `kept`: what is known since the last time.
 pub fn scan_files(src: &str, parts: &files::Parts, kept: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> {
-    if parts.list.is_empty() { *kept = Kept::default(); scan(src) } else { scan::kept::scan(src, parts, kept) }
+    if parts.list.is_empty() { *kept = Kept::default(); scan::scan_made(src, false, !parts.made.is_empty()) } else { scan::kept::scan(src, parts, kept) }
 }
-/// The same for what `macros::expand` made. `Sigs::marked` must say so too.
+/// The same for what `macros::expand` made, as `Parts::made` says it. `Sigs::marked` must say so too.
 pub fn scan_made(src: &str) -> Result<Vec<Item>, Vec<Diag>> { scan::scan_made(src, false, true) }
 
 #[derive(Clone, PartialEq, Eq, Debug)]

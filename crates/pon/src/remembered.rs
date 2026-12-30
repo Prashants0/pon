@@ -1,14 +1,14 @@
 //! What the background process remembers of the files it was asked about.
 use crate::engine::{Engine, Real};
 use crate::exec::TestRun;
-use crate::files::Disk;
+use crate::files::{Disk, Made};
 use std::path::{Path, PathBuf};
 
 const MAX_FILES: usize = 32;
 
-/// What is known of a program, and of its files.
-pub struct Kept { pub engine: Engine<Real>, pub disk: Disk }
-impl Default for Kept { fn default() -> Self { Kept { engine: Engine::new(Real::HOST), disk: Disk::default() } } }
+/// What is known of a program, of its files, and of what macros make of them, also for tests.
+pub struct Kept { pub engine: Engine<Real>, pub disk: Disk, pub made: Made }
+impl Default for Kept { fn default() -> Self { Kept { engine: Engine::new(Real::HOST), disk: Disk::default(), made: Made::default() } } }
 
 /// Most recently used last.
 #[derive(Default)]

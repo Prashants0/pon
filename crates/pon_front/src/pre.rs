@@ -348,7 +348,7 @@ codec_struct!(MethodSig { name, sig, default });
 codec_struct!(TraitSig { around, supers, assoc, methods });
 codec_struct!(ImplSig { around, of, assoc, methods });
 codec_struct!(AliasSig { generics, ty });
-codec_struct!(FnSig { params, ret, has_self, generics, body, fixed });
+codec_struct!(FnSig { params, ret, has_self, generics, body, fixed, tracked });
 codec_struct!(Keep { root, steps, how, at, node, decl });
 codec_struct!(Kept { params, ret, keeps, kind, fixed });
 codec_struct!(Planned { key, sym, env, stars, borrow });
@@ -913,7 +913,7 @@ mod tests {
             outlives: vec![(2, 1)], lasting: vec![(Type::Param(0), 2)], opaque: vec![vec![tr.clone()]], around: None,
         });
         let around = Arc::new(Around { gen_: (*gen_).clone(), this: Type::Param(0), of: Some(tr.clone()) });
-        let fnsig = FnSig { params: vec![Type::Param(0)], ret: Type::Prim(Prim::Bool), has_self: true, generics: Some(gen_.clone()), body: Some(Arc::new(Body { text: "fn f() {}".into(), col: 2 })), fixed: Some(Arc::new(Fixed { text: "const fn f() {}".into(), constant: true })) };
+        let fnsig = FnSig { params: vec![Type::Param(0)], ret: Type::Prim(Prim::Bool), has_self: true, generics: Some(gen_.clone()), body: Some(Arc::new(Body { text: "fn f() {}".into(), col: 2 })), fixed: Some(Arc::new(Fixed { text: "const fn f() {}".into(), constant: true })), tracked: true };
         for sig in [
             Sig::Fn(fnsig.clone()),
             Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), open: crate::OPEN, plain_prim: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, numbers: Prim::U8, repr: true, generics: Some(gen_.clone()), clone_at: (1, 10) }),

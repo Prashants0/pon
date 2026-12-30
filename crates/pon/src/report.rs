@@ -55,7 +55,7 @@ impl<'a> Lines<'a> {
 pub struct Text<'a> { pub names: &'a [String], pub text: &'a str, pub parts: &'a Parts }
 impl<'a> Text<'a> {
     pub fn one(name: &'a String, text: &'a str) -> Self {
-        static ONE: Parts = Parts { list: vec![], mods: vec![], wrong: vec![] };
+        static ONE: Parts = Parts::ONE;
         Text { names: std::slice::from_ref(name), text, parts: &ONE }
     }
 }
@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn several_files() {
-        let parts = Parts { list: vec![(0, 5), (6, 12), (13, 13)], mods: vec![], wrong: vec![] };
+        let parts = Parts { list: vec![(0, 5), (6, 12), (13, 13)], ..Parts::ONE };
         let names = ["a.rs", "b.rs", "c.rs"].map(String::from);
         let text = Text { names: &names, text: "a\nbcd\ne\nfgh\n\n", parts: &parts };
         let mut d = [diag(8, 10), diag(2, 3), diag(13, 13)];

@@ -186,6 +186,11 @@ pub fn shown(name: &str) -> Cow<'_, str> {
 pub fn whole(name: &str) -> Cow<'_, str> { all().find(|(_, _, flat)| *flat == name).map_or(name.into(), |(m, n, _)| format!("{m}::{n}").into()) }
 /// The names that everything in a path of the library means.
 pub fn inside(path: &str) -> Vec<&'static str> {
+    if let Some(of) = path.strip_prefix("core::").filter(|of| in_core(of)) {
+        let mut all = inside(&as_std(path));
+        all.retain(|n| in_core(&format!("{of}::{n}")));
+        return all;
+    }
     if path == "std::net" { crate::instance::load_net(); }
     if let Some(Sig::Struct(s)) = find(path).and_then(crate::instance::std_item).map(|f| f.1) { return s.variants.iter().flatten().map(|v| &*v.name).collect() }
     let mut all: Vec<_> = MODULES.iter().filter(|m| m.0 == path).flat_map(of_module).map(|(_, n, _)| n).collect();
@@ -198,15 +203,17 @@ pub fn inside(path: &str) -> Vec<&'static str> {
 }
 /// Can `path::{self}` be written for this one of the library?
 pub fn holds(path: &str) -> bool {
+    let path = &*as_std(path);
     is_module(path) || matches!(plain(path), "Option" | "Result") || matches!(find(path).and_then(crate::instance::std_item), Some((_, sig)) if sig.holds())
 }
 pub fn not_itself(path: &str) -> String { format!("`{{self}}` and `{{}}` can only stand after a module, an enum or a trait, and `{path}` is none; leave them out") }
 /// Is there something in the library with this path?
-pub fn exists(path: &str) -> bool { find(path).is_some() || is_module(path) || path.rsplit_once("::").is_some_and(|(of, name)| inside(of).contains(&name)) }
+pub fn exists(path: &str) -> bool { let path = &*as_std(path); find(path).is_some() || is_module(path) || path.rsplit_once("::").is_some_and(|(of, name)| inside(of).contains(&name)) }
 /// Is what has this path in the library known in this space? One that is not there counts as a type.
 pub fn is_in(path: &str, space: Space) -> bool { spaces(path)[space as usize] }
 /// The same for types and for values.
 pub fn spaces(path: &str) -> [bool; 2] {
+    let path = &*as_std(path);
     let made = |form: crate::Form| [true, form != crate::Form::Named];
     match find(path) {
         // Constants have no small letters, and functions no large ones.
@@ -261,15 +268,14 @@ pub fn import(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Option<Vec<Import>> {
         if is_library(&i.name) { diags.push(only_the_library(&i.name, i.at)); continue }
         let mut i = i;
         if i.path.split("::").next() == Some("core") {
-            let rest = i.path.strip_prefix("core::").unwrap_or("");
-            if matches!(rest, "" | "borrow" | "fmt" | "hash" | "net" | "time") {
-                diags.push(diag("unsupported", i.at.0, i.at.1, format!("`{0}` has not all that `std{1}` has, so it cannot be brought in as a whole; write `std{1}`", i.path, &i.path[4..])));
+            let Some(rest) = i.path.strip_prefix("core::") else {
+                diags.push(diag("unsupported", i.at.0, i.at.1, "`core` has not all that `std` has, so it cannot be brought in as a whole; write `std`".into()));
                 continue;
-            }
+            };
             if !in_core(rest) { diags.push(diag("unknown-path", i.at.0, i.at.1, format!("there is no `{}`; write `std::{rest}`", i.path))); continue }
-            i.path = format!("std::{rest}").into();
+            i.path = join("core", rest).into();
         }
-        let Some(path) = i.path.strip_prefix("std").filter(|r| r.is_empty() || r.starts_with("::")).map(|_| &*i.path) else {
+        let Some(path) = Some(&*i.path).filter(|p| in_library(p)) else {
             if of_crate {
                 let name = i.path.split("::").next().filter(|n| !n.is_empty()).unwrap_or("*");
                 diags.push(diag("unknown-path", i.at.0, i.at.1, format!("after `::` must stand the name of a crate, and `{name}` is none")));
@@ -280,7 +286,7 @@ pub fn import(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Option<Vec<Import>> {
         };
         if i.name.is_empty() {
             let before = list.len();
-            list.extend(inside(path).into_iter().map(|n| Import { name: n.into(), at: i.at, path: format!("{path}::{n}").into(), itself: false }));
+            list.extend(inside(path).into_iter().map(|n| Import { name: n.into(), at: i.at, path: join(path, n).into(), itself: false }));
             if list.len() > before { continue }
         } else if exists(path) && !(i.itself && !holds(path)) { list.push(i); continue }
         if i.itself && exists(path) { diags.push(diag("unknown-path", i.at.0, i.at.1, not_itself(path))); return None }
@@ -319,6 +325,18 @@ pub fn in_core(path: &str) -> bool {
         _ => true,
     }
 }
+/// Does this path begin with the library?
+pub fn in_library(path: &str) -> bool { cut(path).is_some_and(|p| is_library(p.0)) || path == "std" }
+/// These modules of `core` lack something that those of `std` have, so a name for one of them goes on with `core`.
+fn is_smaller(module: &str) -> bool { matches!(module, "borrow" | "fmt" | "hash" | "net" | "time") }
+/// What stands at `name` in `of`. All that `core` has is called as in `std`, but for those modules themselves, and
+/// what it lacks keeps a name that nothing has.
+pub fn join(of: &str, name: &str) -> String {
+    let path = format!("{of}::{name}");
+    match path.strip_prefix("core::") { Some(rest) if in_core(rest) && !is_smaller(rest) => format!("std::{rest}"), _ => path }
+}
+/// The same for a whole path, of those modules too.
+fn as_std(path: &str) -> Cow<'_, str> { path.strip_prefix("core::").filter(|r| in_core(r)).map_or(path.into(), |r| format!("std::{r}").into()) }
 fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Import>, nest: u32) -> Option<()> {
     let mut path = before.to_string();
     if nest > 20 { diags.push(diag("too-deep", lx.start, lx.end, "this is nested too deeply".into())); return None }

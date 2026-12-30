@@ -59,9 +59,17 @@ pub(crate) fn skip_scalar(s: &[u8], mut pos: usize, (mut depth, mut lines): (u32
 }
 
 /// Does this look like an item, or an attribute that may belong to one?
-#[inline]
+#[inline(always)]
 pub(crate) fn begins_item(s: &[u8]) -> bool {
-    // Two letters tell nearly every other statement apart.
+    // Two letters tell nearly every other statement apart. For each first one, the bits of those that may follow.
+    static SECOND: [u32; 256] = {
+        let (w, mut t, mut i) = (b"fnstcoenimtrtyuspumo#[", [0; 256], 0);
+        while i < w.len() { t[w[i] as usize] |= 1 << (w[i + 1] & 31); i += 2 }
+        t
+    };
+    matches!(s, [a, b, ..] if SECOND[*a as usize] >> (b & 31) & 1 != 0) && is_word_of_item(s)
+}
+fn is_word_of_item(s: &[u8]) -> bool {
     let words: &[&[u8]] = match s { [b'f', b'n', ..] => &[b"fn"], [b's', b't', ..] => &[b"struct", b"static"], [b'c', b'o', ..] => &[b"const"], [b'e', b'n', ..] => &[b"enum"],
         [b'i', b'm', ..] => &[b"impl"], [b't', b'r' | b'y', ..] => &[b"trait", b"type"], [b'u', b's', ..] => &[b"use"], [b'p', b'u', ..] => &[b"pub"], [b'm', b'o', ..] => &[b"mod"], [b'#', b'[', ..] => return true, _ => return false };
     words.iter().any(|w| s.starts_with(w) && s.get(w.len()).is_some_and(|&c| c <= b' ' || c == b'<' || c == b'('))
@@ -291,7 +299,7 @@ struct Scanner<'a> {
     marks: Vec<String>,
     marked: std::collections::HashMap<String, u32>,
     /// What the attributes before the current item and those around it allow.
-    allows: u8,
+    allows: u16,
     /// What the names in the file mean, when that is known.
     mods: Option<&'a Modules>,
     /// Is this one of several files? All numbers of modules and blocks are those in this file then; see `kept`.
@@ -591,7 +599,7 @@ impl<'a> Scanner<'a> {
     /// Remember where an item for tests stood, if one was just read.
     fn after_test(&mut self) { if !self.testing && let Some(from) = self.tested_from.take() { self.tested.push((from, self.lx.prev_end)) } }
     /// `testing`: whether something around them is only for tests. `allows`: what is allowed there.
-    fn items_in(&mut self, owner: Option<Owner>, one: bool, testing: bool, allows: u8) -> bool {
+    fn items_in(&mut self, owner: Option<Owner>, one: bool, testing: bool, allows: u16) -> bool {
         // A doc comment or attribute still waiting for its item.
         let mut waiting: Option<(u32, u32)> = None;
         let mut left = if one { 1 } else { usize::MAX };
@@ -646,8 +654,13 @@ impl<'a> Scanner<'a> {
                 (self.testing, self.tested_from) = (true, Some(start));
                 if owner.is_some_and(|o| o.block != Block::Own) { self.diags.push(diag("unsupported", start, start + 1, "`#[cfg(test)]` is not supported inside of traits and their `impl` blocks; put it before the whole block".into())) }
             }
-            if !matches!(kind, Start::Fn | Start::ConstFn) && (attrs.test || attrs.inline) {
+            // rustc only warns before a constant of a type or trait.
+            let bare = kind == Start::Const && owner.is_some();
+            if !matches!(kind, Start::Fn | Start::ConstFn) && (attrs.test || attrs.inline && !bare) {
                 self.diags.push(diag("bad-attribute", start, start + 1, "`#[test]` and `#[inline]` belong on functions".into()));
+            }
+            if attrs.tracked && !matches!(kind, Start::Fn | Start::ConstFn) {
+                self.diags.push(diag("bad-attribute", start, start + 1, "`#[track_caller]` belongs on functions".into()));
             }
             if let (false, Some((s, e))) = (matches!(kind, Start::Struct | Start::Enum), attrs.derive) {
                 self.diags.push(diag("bad-attribute", s, e, "only structs and enums can derive traits".into()));
@@ -669,6 +682,14 @@ impl<'a> Scanner<'a> {
                         continue;
                     };
                     let text = &self.src[at.0 as usize..at.1 as usize];
+                    if attrs.tracked {
+                        sig.tracked = true;
+                        if owner.is_some_and(|o| o.block != Block::Own) || attrs.test {
+                            self.diags.push(diag("unsupported", at.0, at.1, "`#[track_caller]` is not supported on tests and on functions of traits; leave it out, or put it on a function that this one calls".into()));
+                        } else if owner.is_none() && self.home == 0 && text == "main" {
+                            self.diags.push(diag("bad-main", at.0, at.1, "`main` cannot have `#[track_caller]`; nobody calls it".into()));
+                        }
+                    }
                     if kind == Start::ConstFn {
                         if owner.is_some_and(|o| o.block != Block::Own) || attrs.test || text == "main" { self.diags.push(diag("syntax", at.0, at.1, "functions of traits, tests and `main` cannot be `const`".into())) }
                         sig.fixed = Some(Arc::new(Fixed { text: self.src[start as usize..self.lx.prev_end as usize].into(), constant: false }));
@@ -1169,7 +1190,7 @@ impl<'a> Scanner<'a> {
                 let Some(Sig::Use(to)) = found.map(|i| &self.items[i].sig).filter(|_| !rest.is_empty()) else { break };
                 path = format!("{to}::{rest}");
             }
-            if path.starts_with("std") && names::exists(&path) { continue }
+            if names::in_library(&path) && names::exists(&path) { continue }
             let (first, rest) = path.split_once("::").map_or((&*path, ""), |(a, b)| (a, b));
             let found = self.names.find(&self.items, first.as_bytes(), lex::hash(first.as_bytes())).ok().map(|i| &self.items[i]);
             if let Some(d) = found.filter(|f| f.testing && !testing).map(|f| modules::only_for_tests(f, i.at)) { self.diags.push(d) }
@@ -1334,7 +1355,7 @@ pub(crate) fn inner_item(lx: &Lexer) -> Option<bool> {
 
 /// What attributes in a function say of the statements they stand before, as `Item::allows`: from where to where, the outer
 /// ones first. The first is about all of it. `begin` gives the lexer at one of the places `found`.
-fn allowed_in<'a>(s: &[u8], open: u32, allows: u8, found: &[(usize, u32)], begin: impl Fn((usize, u32)) -> Lexer<'a>) -> Vec<(u32, u32, u8)> {
+fn allowed_in<'a>(s: &[u8], open: u32, allows: u16, found: &[(usize, u32)], begin: impl Fn((usize, u32)) -> Lexer<'a>) -> Vec<(u32, u32, u16)> {
     let mut all = vec![];
     let mut lx = begin((open as usize + 1, 0));
     let mut first = None;
@@ -1348,7 +1369,7 @@ fn allowed_in<'a>(s: &[u8], open: u32, allows: u8, found: &[(usize, u32)], begin
         let mut lx = begin(*at);
         if inner_item(&lx).is_some() { continue }
         let start = lx.start;
-        let allows = all.iter().rfind(|a: &&(u32, u32, u8)| (a.0..a.1).contains(&start)).map_or(allows, |a| a.2);
+        let allows = all.iter().rfind(|a: &&(u32, u32, u16)| (a.0..a.1).contains(&start)).map_or(allows, |a| a.2);
         let mut attrs = Attrs { allows, ..Attrs::default() };
         while lx.tok == T::Hash && item::attribute(&mut lx, &mut vec![], &mut attrs) {}
         if attrs.allows != allows { all.push((start, statement_end(&mut lx), attrs.allows)) }

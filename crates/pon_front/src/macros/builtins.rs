@@ -1,9 +1,13 @@
 //! The macros of the library that say something about the source, and how source is shown.
 use super::*;
-pub(super) const NAMES: &[&str] = &["macro_rules", "line", "column", "file", "stringify", "concat", "dbg", "format_args"];
+pub(super) const NAMES: &[&str] = &["macro_rules", "line", "column", "file", "stringify", "concat", "dbg", "format_args", "module_path", "include_str", "include_bytes", "compile_error", "env", "option_env"];
 
-/// Would this text, as a format string, use a variable by its name: `{x}`, `{:w$}`?
+/// Would this text in quotes, as a format string, use a variable by its name: `{x}`, `{:w$}`?
 pub(super) fn takes_names(text: &str) -> bool {
+    if !text.contains('{') { return false }
+    // The braces of `\u{feff}` are none of the text.
+    let read = if text.contains("\\u{") { crate::parse::unquoted(text.as_bytes(), (0, text.len() as u32)).ok() } else { None };
+    let text = read.as_deref().unwrap_or(text);
     text.replace("{{", "").split('{').skip(1).any(|p| {
         let p = p.split('}').next().unwrap_or(p);
         p.contains('$') || p.trim_start().starts_with(|c: char| c == '_' || c.is_alphabetic())
@@ -41,48 +45,98 @@ impl Expander<'_> {
     pub(super) fn builtin(&mut self, name: &str, args: &[Tree], site: &Tree) -> Res<Vec<Tree>> {
         if name == "dbg" { return self.debug_values(args, site) }
         if name == "format_args" { return self.format_args(args, site) }
-        if !matches!(name, "stringify" | "concat") && !args.is_empty() { return Err("expected no arguments".into()) }
+        if name == "option_env" { return self.option_env(args, site) }
+        if !matches!(name, "env" | "stringify" | "concat" | "include_str" | "include_bytes" | "compile_error") && !args.is_empty() { return Err("expected no arguments".into()) }
         let (line, column) = self.place(site);
         let (kind, text) = match name {
             "line" => (T::Int, format!("{line}u32")),
             "column" => (T::Int, format!("{column}u32")),
             "file" => (T::Str, format!("{:?}", self.file)),
             "stringify" => (T::Str, format!("{:?}", stringify(args)?)),
-            _ => (T::Str, format!("{:?}", self.concat(args)?)),
+            "module_path" => (T::Str, format!("{:?}", self.module_path())),
+            "include_str" => match String::from_utf8(self.contents(args)?) {
+                Ok(text) => (T::Str, format!("{text:?}")),
+                Err(_) => return Err("this file is not valid UTF-8".into()),
+            },
+            "include_bytes" => (T::Str, format!("b\"{}\"", self.contents(args)?.escape_ascii())),
+            "env" => (T::Str, format!("{:?}", self.env(args)?)),
+            "compile_error" => return Err(self.only_text(args)?),
+            _ => (T::Str, format!("{:?}", self.concat(args, false)?)),
         };
         Ok(vec![Tree { kids: Rc::from([]), ..Tree { kind, text: text.into(), frag: None, ..site.clone() } }])
     }
+    /// The name of the program, which it has from its file, and the modules.
+    fn module_path(&self) -> String {
+        let name = std::path::Path::new(self.root).file_stem().map_or("main".into(), |n| n.to_string_lossy().replace('-', "_"));
+        std::iter::once(&*name).chain(self.module.iter().map(|m| m.split(crate::modules::BLOCK).next().unwrap_or(m))).collect::<Vec<_>>().join("::")
+    }
+    /// The one text that a macro gets.
+    fn only_text(&mut self, args: &[Tree]) -> Res<String> {
+        let args = match args { [rest @ .., t] if t.kind == T::Comma => rest, all => all };
+        if args.iter().any(|t| t.kind == T::Comma) || args.len() == 1 && args[0].kind != T::Str && args[0].kind != T::Open || args.is_empty() { return Err("expected one text in quotes".into()) }
+        self.concat(args, true)
+    }
+    /// What is in the file that is named from the folder of this one.
+    fn contents(&mut self, args: &[Tree]) -> Res<Vec<u8>> {
+        let name = self.only_text(args)?;
+        self.told.outside = true;
+        let Some(folder) = self.folder else { return Err("unsupported: nobody knows in which folder this file is".into()) };
+        std::fs::read(folder.join(&name)).map_err(|e| format!("cannot read `{name}`: {e}"))
+    }
+
+    /// The variable of the environment with this name, if there is one.
+    fn variable(&mut self, name: &[Tree]) -> Res<(String, Option<String>)> {
+        let name = self.only_text(name)?;
+        self.told.outside = true;
+        let value = self.outside.variable(&name).map_err(|_| format!("the environment variable `{name}` is not valid Unicode"))?;
+        Ok((name, value))
+    }
+    fn env(&mut self, args: &[Tree]) -> Res<String> {
+        let args = match args { [rest @ .., t] if t.kind == T::Comma => rest, all => all };
+        let (name, message) = match args.iter().position(|t| t.kind == T::Comma) { Some(i) => (&args[..i], Some(&args[i + 1..])), None => (args, None) };
+        if message.is_some_and(|m| m.iter().any(|t| t.kind == T::Comma)) { return Err("expected one or two texts in quotes".into()) }
+        let (name, value) = self.variable(name)?;
+        let message = match message { Some(m) => self.only_text(m)?, None => format!("the environment variable `{name}` is not defined where this is built") };
+        value.ok_or(message)
+    }
+    fn option_env(&mut self, args: &[Tree], site: &Tree) -> Res<Vec<Tree>> {
+        // In braces, since it is no pattern.
+        let code = match self.variable(args)?.1 { Some(v) => format!("{{ std::option::Option::Some({v:?}) }}"), None => "{ std::option::Option::None::<&'static str> }".into() };
+        self.filled(&code, vec![], site)
+    }
+
     /// Line and column of a call, both from 1.
     fn place(&self, site: &Tree) -> (usize, usize) {
         let before = &self.src[..site.at as usize];
         (before.matches('\n').count() + 1, before.rsplit('\n').next().unwrap_or("").chars().count() + 1)
     }
 
-    /// The literals between commas as one text. Calls among them are expanded first.
-    fn concat(&mut self, ts: &[Tree]) -> Res<String> {
+    /// The literals between commas as one text. Calls among them are expanded first. `texts`: only those in quotes are right.
+    fn concat(&mut self, ts: &[Tree], texts: bool) -> Res<String> {
         // One of them may lead back to here.
-        if self.deep > 128 { return Err("unsupported: macros in macros are nested too deeply".into()) }
+        if self.level + self.deep > LIMIT { return Err(TOO_DEEP.into()) }
         self.deep += 1;
-        let text = self.literals(ts);
+        let text = self.literals(ts, texts);
         self.deep -= 1;
         text
     }
-    fn literals(&mut self, ts: &[Tree]) -> Res<String> {
+    fn literals(&mut self, ts: &[Tree], texts: bool) -> Res<String> {
         let mut out = String::new();
         let mut args: Vec<&[Tree]> = ts.split(|t| t.kind == T::Comma).collect();
         if args.last().is_some_and(|a| a.is_empty()) { args.pop(); }
         for a in args {
             match a {
-                [t] if t.kind == T::Open => out += &self.concat(&t.kids)?,
+                [t] if t.kind == T::Open => out += &self.concat(&t.kids, texts)?,
+                [t] if texts && t.kind != T::Str => return Err("expected a text in quotes".into()),
                 [t] => out += &literal(t)?,
-                [minus, t] if minus.kind == T::Minus && matches!(t.kind, T::Int | T::Float) => { out.push('-'); out += &literal(t)? }
+                [minus, t] if !texts && minus.kind == T::Minus && matches!(t.kind, T::Int | T::Float) => { out.push('-'); out += &literal(t)? }
                 _ if let Some((n, _)) = call_at(a, 0) && n == a.len() && self.is_ours(a, 0, n) => {
                     let site = self.site(a, 0, n);
                     let known = self.within;
                     let before = self.expansions.len() as u32;
                     let body = self.expand(a, 0, n, &site)?;
                     if self.expansions.len() as u32 > before { self.within = before }
-                    let text = self.concat(&body);
+                    let text = self.concat(&body, texts);
                     self.within = known;
                     if body.is_empty() || body.iter().any(|t| t.kind == T::Comma) { return Err("expected a literal".into()) }
                     out += &text?;
@@ -114,7 +168,7 @@ impl Expander<'_> {
     }
     /// This code, with the values in turn where `__operand` stands.
     fn filled(&mut self, code: &str, values: Vec<Tree>, site: &Tree) -> Res<Vec<Tree>> {
-        let made = trees(&mut written(code), 0, "", 0, true).map_err(|d| d.message)?;
+        let made = trees(&mut written(code), 0, "", 0, Read::All).map_err(|d| d.message)?;
         let number = self.expansion(u32::MAX);
         let context = self.mark(number);
         fn fill(ts: &[Tree], values: &mut dyn Iterator<Item = Tree>, site: &Tree, context: u32) -> Rc<[Tree]> {
@@ -142,16 +196,17 @@ impl Expander<'_> {
             if i < args.len() { if !args.is_comma(i) { return Err("expected a comma".into()) } i += 1 }
         }
         fn alone(ts: &[Tree]) -> Option<&Tree> { match ts { [t] if t.kind == T::Open => alone(&t.kids), [t] => Some(t), _ => None } }
+        fn plain(ts: &[Tree]) -> Option<&Tree> { match ts { [t] if matches!(t.kind, T::Open | T::LParen) => plain(&t.kids), [t] => Some(t), [t, rest @ ..] if matches!(t.kind, T::And | T::AndAnd) => plain(rest), _ => None } }
         let format = list.remove(0).1;
         let format = match alone(&format) {
             Some(t) if t.kind == T::Str && !t.text.starts_with('b') => format[0].clone(),
             _ if matches!(call_at(&format, 0), Some((n, _)) if n == format.len()) => {
-                let text = self.concat(&format)?;
+                let text = self.concat(&format, true)?;
                 Tree { kids: Rc::from([]), ..Tree { kind: T::Str, text: format!("{text:?}").into(), frag: None, ..site.clone() } }
             }
             _ => return Err("the first argument must be a string literal".into()),
         };
-        let shown: Vec<_> = list.iter().map(|(name, v)| (name.as_ref().map(|n| n.text.clone()), alone(v).filter(|t| matches!(t.kind, T::Str | T::Int)).and_then(|t| literal(t).ok()))).collect();
+        let shown: Vec<_> = list.iter().map(|(name, v)| (name.as_ref().map(|n| n.text.clone()), plain(v).filter(|t| matches!(t.kind, T::Str | T::Int) && fits(t)).and_then(|t| literal(t).ok()))).collect();
         if let Some(text) = alone(std::slice::from_ref(&format)).and_then(|t| literal(t).ok()).and_then(|t| only_text(&t, &shown)) {
             return self.filled(&format!("__formed_text({text:?})"), vec![], site);
         }
@@ -170,6 +225,25 @@ impl Expander<'_> {
         values.push(format);
         values.extend(inside);
         self.filled(&format!("__formed(&({borrows}), &|__values, __to| write!(__to, __operand{uses}))"), values, site)
+    }
+}
+
+/// How many macros rustc goes through for one of its own, besides that one, and how many what it gets is in: the limit
+/// counts them too. Asked of rustc for each.
+pub(super) fn levels(name: &str, args: &[Tree]) -> (u32, u32) {
+    let count = args.split(|t| t.kind == T::Comma).filter(|a| !a.is_empty()).count();
+    let message = |before: usize| if count <= before { (0, 1) } else { (if count == before + 1 { 2 } else { 1 }, 2) };
+    match name.strip_prefix("debug_").unwrap_or(name) {
+        "println" | "eprintln" | "writeln" if count < 1 + (name == "writeln") as usize => (2, 2),
+        "print" | "println" | "eprint" | "eprintln" | "format" | "write" | "writeln" => (1, 2),
+        "assert" => { let (own, inside) = message(1); let d = (name != "assert") as u32; (own + d, inside + d) }
+        "assert_eq" | "assert_ne" => { let (own, inside) = if count <= 2 { (0, 1) } else { (1, 2) }; let d = name.starts_with("debug_") as u32; (own + d, inside + d) }
+        "panic" => if count == 1 { (2, 2) } else { (1, 2) },
+        "todo" | "unimplemented" => if count == 0 { (0, 0) } else { (4, 5) },
+        "unreachable" => if count == 0 { (1, 1) } else { (5, 6) },
+        "dbg" => if count > 1 { (4, 2) } else { (3, 1) },
+        "vec" | "matches" | "format_args" => (0, 1),
+        _ => (0, 0),
     }
 }
 
@@ -302,6 +376,12 @@ pub(super) fn one_line(kind: T, text: &str) -> Res<String> {
     Ok(if kind == T::Char { format!("{:?}", value.chars().next().unwrap_or(' ')) } else { format!("{value:?}") })
 }
 
+/// Is this a text, or a whole number that its type has room for? rustc makes only such a one a part of the text.
+fn fits(t: &Tree) -> bool {
+    let Ok((value, suffix)) = crate::lex::parse_int(t.text.as_bytes()) else { return t.kind == T::Str };
+    let bits = match suffix { b"" | b"i32" => 31, b"u8" => 8, b"i8" => 7, b"u16" => 16, b"i16" => 15, b"u32" => 32, b"i64" | b"isize" => 63, b"u64" | b"usize" => 64, b"i128" => 127, b"u128" => 128, _ => 0 };
+    bits > 0 && value.leading_zeros() >= 128 - bits
+}
 pub(super) fn literal(t: &Tree) -> Res<String> {
     let s = &*t.text;
     match t.kind {

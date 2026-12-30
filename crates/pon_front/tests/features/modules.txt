@@ -546,7 +546,7 @@ reserved-name | #[derive(Clone, Copy)] enum i32 { V } use i32::V; fn main(){ let
 ambiguous | #[derive(Clone)] struct S; trait T {} #[derive(Clone)] enum Box { V } fn main(){ use Box::V; let _=V; println!("ok") }
 ambiguous | #[derive()] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
 ok | #[cfg(all())] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
-unsupported | #[cfg_attr(all(), derive(Clone))] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
+ambiguous | #[cfg_attr(all(), derive(Clone))] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
 ambiguous | fn g(){} mod H { pub fn V() {} } fn main(){ #[derive(Clone, Copy)] enum H { V } use H::V; let _=V; println!("ok") }
 ambiguous | enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } { use H::V; let _=V; } println!("ok") }
 ok | enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } { enum H { V } use H::V; let _=V; } println!("ok") }
@@ -1279,8 +1279,22 @@ unknown-type | mod b { } fn f() -> core::vec::Vec<i32> { vec![] } fn main() { pr
 unknown-path | use core::collections::HashMap; fn main() { println!("{}", HashMap::<i32, i32>::new().len()); }
 unknown-path | mod b { } use core::{cmp::max, string::String as S}; fn main() { println!("{} {}", S::new(), max(1, 2)); }
 unknown-path | fn main() { use core::time::Instant; let _ = Instant::now(); }
-unsupported | use core::fmt; fn main() { println!("{}", fmt::format(format_args!("x"))); }
-rust unsupported | use core::fmt::{self, Display}; fn f(x: impl Display) -> impl fmt::Display { x } fn main() { println!("{}", f(1)); }
+ok | use core::fmt::{self, Display}; fn f(x: impl Display) -> impl fmt::Display { x } fn main() { println!("{}", f(1)); }
+// These modules of `core` are brought in with what they have there.
+ok | use core::fmt; struct A(i32); impl fmt::Display for A { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { fmt::Write::write_str(f, "a")?; write!(f, "{}", self.0) } } fn main() { println!("{}", A(1)); }
+ok | mod a { use core::{borrow, fmt, hash, net, time}; use fmt::Debug; #[derive(Debug, Hash)] pub struct K(i32); pub fn f(k: &impl Debug) -> String { format!("{k:?}") } pub fn g<T: hash::Hash, H: hash::Hasher>(t: &T, h: &mut H) { t.hash(h) } pub fn k() -> K { K(2) } pub fn b<B: borrow::Borrow<str>>(b: B) -> usize { b.borrow().len() } pub fn t() -> time::Duration { time::Duration::from_secs(2) } pub fn n() -> net::Ipv4Addr { net::Ipv4Addr::LOCALHOST } } use std::hash::Hasher; fn main() { let mut h = std::hash::DefaultHasher::new(); a::g(&a::k(), &mut h); println!("{} {} {:?} {} {}", a::f(&a::k()), a::b("abc"), a::t(), a::n(), h.finish() != 0); }
+ok | fn main() { use core::fmt::{self, Write as _}; let mut s = String::new(); let r: fmt::Result = s.write_str("x"); println!("{s} {r:?}"); }
+ok | mod a { pub use core::fmt as f; pub use core::hash::*; } use a::*; fn p<T: f::Display + Hash>(t: T) { println!("{t}"); } fn main() { p(1); }
+unknown-type | use core::fmt; fn main() { println!("{}", fmt::format(format_args!("x"))); }
+unknown-type | fn main() { use core::fmt; println!("{}", fmt::format(format_args!("x"))); }
+unknown-type | mod a { pub use core::time; } fn main() { let _ = a::time::Instant::now(); }
+unknown-type | use core::borrow; fn f(x: borrow::Cow<str>) {} fn main() { }
+unknown-path | use core::hash; use hash::DefaultHasher; fn main() { let _ = DefaultHasher::new(); }
+unknown-path | mod a { pub use core::net; } use a::net::TcpStream; fn main() { }
+unknown-type | use core::hash::*; fn main() { let _: Option<RandomState> = None; }
+unknown-type | mod a { pub use core::hash; } mod b { pub use crate::a::hash::*; } use b::*; fn main() { let _: Option<RandomState> = None; }
+ambiguous | mod a { pub use core::fmt; } mod b { pub use std::fmt; } use a::*; use b::*; fn main() { println!("{:?}", fmt::Error); }
+duplicate-name | use core::fmt; use std::fmt; fn main() { println!("{:?}", fmt::Error); }
 ok | use core::fmt::{Debug, Display}; use core::{cmp::max, time::Duration, num}; fn f(x: impl Display + Debug) { println!("{x} {x:?}"); } fn main() { f(max(1, 2)); println!("{:?} {}", Duration::from_secs(1), num::NonZeroU8::new(1).is_some()); }
 ok | mod b { } fn f(x: core::option::Option<core::num::NonZeroU8>) -> core::result::Result<(), core::fmt::Error> { let _ = x; Ok(()) } fn main() { println!("{:?} {}", f(None), core::i32::MAX); }
 ok | mod a { pub enum E { K } pub use E::K; } mod b {} mod c { pub use crate::b::*; pub(crate) use crate::a::K as _; } fn main() { println!("x"); }
@@ -1289,3 +1303,13 @@ private | mod a { pub fn f() -> i32 { mod m { pub mod n { pub struct S { pub(sup
 ok | mod a { pub fn f() -> i32 { mod m { pub(in super) fn g() -> i32 { 1 } pub mod n { pub(in super::super) fn h() -> i32 { super::g() + 1 } } } m::g() + m::n::h() } } fn main() { println!("{}", a::f()); }
 syntax | mod a { pub fn f() -> i32 { mod m { pub(in super::super::super) fn g() -> i32 { 1 } } m::g() } } fn main() { println!("{}", a::f()); }
 syntax | mod a { pub fn f() -> i32 { mod m { pub(in crate::a::m) fn g() -> i32 { 1 } } 2 } } fn main() { println!("{}", a::f()); }
+// A name is public as a type and private as a value: a length is a value, and so is refused (random programs 5185639).
+private | mod a { pub trait Q { } pub const N: usize = 6; use self::N as Q; pub fn u() -> usize { Q } } trait P { fn p(&self) -> i32; } impl P for [i32; a::Q] { fn p(&self) -> i32 { 1 } } fn main() { println!("{}", [0i32; 6].p() + a::u() as i32); }
+private | mod a { pub trait Q { } pub const N: usize = 6; use self::N as Q; pub fn u() -> usize { Q } } fn f(x: [i32; a::Q]) -> i32 { x[0] } fn main() { println!("{}", f([0i32; 6]) + a::u() as i32); }
+private | mod a { pub mod Q { pub const Z: usize = 1; } pub const N: usize = 6; use self::N as Q; pub fn u() -> usize { Q } } fn f(x: [i32; a::Q + a::Q::Z]) -> i32 { x[0] } fn main() { println!("{}", f([0i32; 7]) + a::u() as i32); }
+ok | mod a { pub mod Q { pub const Z: usize = 1; } pub const N: usize = 6; use self::N as Q; pub fn u() -> usize { Q } } fn f(x: [i32; a::N + a::Q::Z]) -> i32 { x[0] } fn main() { println!("{}", f([0i32; 7]) + a::u() as i32); }
+// Whether `crate::S` is also a type hangs on what this `use` hides itself, behind a `*` that the root does not see but `b` does (random programs 5180690).
+ambiguous | pub fn S() {} use crate::b::c::*; pub mod a { pub struct S { pub x: i32 } } pub mod b { pub use crate::S; pub use crate::a::*; pub mod c { pub(in crate::b) use crate::b::*; } } fn main() { }
+ambiguous | pub fn S() {} use crate::b::c::*; pub mod a { pub struct S { pub x: i32 } pub mod c { pub use crate::b::*; } } pub mod b { pub(in crate) use crate::S; pub use crate::a::*; pub mod c { pub(in crate::b) use crate::a::c::*; } } fn main() { }
+ok | pub fn S() {} use crate::c::*; pub mod a { pub struct S { pub x: i32 } } pub mod b { pub use crate::S; pub use crate::a::*; } pub mod c { pub(in crate::c) use crate::b::*; } fn main() { }
+ok | pub fn S() {} use crate::b::c::*; pub mod a { pub struct S { pub x: i32 } } pub mod b { pub use crate::S; pub mod c { pub(in crate::b) use crate::a::*; } } fn main() { }

@@ -219,7 +219,7 @@ fn parse(args: &[OsString]) -> Parsed {
             }
             a if a.starts_with('-') => return Err(format!("unknown option `{a}`")),
             a if file.is_none() => file = Some(a.to_string()),
-            a => return Err(format!("one file at a time: unexpected `{a}`")),
+            a => return Err(format!("unexpected `{a}`: name only the first file of a program, which finds the others with `mod name;`")),
         } Ok(()) };
         if let Err(e) = word() { wrong.get_or_insert(e); }
         // It is a file all the same, so a `--` after it ends what is for us.
@@ -265,7 +265,7 @@ fn parse(args: &[OsString]) -> Parsed {
         pon_link::append_limits(&mut process);
     }
     no_daemon |= pon_ir::cleanup();
-    let req = Request { process, cmd, json, time, release, target, limit, file };
+    let req = Request { process, variables: None, cmd, json, time, release, target, limit, file };
     Parsed { json, own, options: Ok(Options { req, out, no_daemon }) }
 }
 
