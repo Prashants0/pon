@@ -40,7 +40,7 @@ const MODULES: &[(&str, &str)] = &[
     ("std::collections::binary_heap", "BinaryHeap PeekMut Iter=HeapIter IntoIter=HeapIntoIter Drain=HeapDrain"),
     ("std::collections::btree_map", "BTreeMap Entry=BTreeEntry VacantEntry=BTreeVacant OccupiedEntry=BTreeOccupied Iter=BTreeIter IterMut=BTreeIterMut IntoIter=BTreeIntoIter Keys=BTreeKeys Values=BTreeValues ValuesMut=BTreeValuesMut IntoKeys=BTreeIntoKeys IntoValues=BTreeIntoValues Range=BTreeRange RangeMut=BTreeRangeMut ExtractIf=BTreeExtractIf"),
     ("std::collections::btree_set", "BTreeSet Iter=BTreeSetIter IntoIter=BTreeSetIntoIter Range=BTreeSetRange ExtractIf=BTreeSetExtractIf Union=BTreeUnion Intersection=BTreeIntersection Difference=BTreeDifference SymmetricDifference=BTreeSymmetricDifference"),
-    ("std::collections::hash_map", "HashMap DefaultHasher Entry=HashEntry VacantEntry=HashVacant OccupiedEntry=HashOccupied Iter=HashIter IterMut=HashIterMut IntoIter=HashIntoIter Keys=HashKeys Values=HashValues ValuesMut=HashValuesMut IntoKeys=HashIntoKeys IntoValues=HashIntoValues Drain=HashDrain ExtractIf=HashExtractIf"),
+    ("std::collections::hash_map", "HashMap DefaultHasher RandomState Entry=HashEntry VacantEntry=HashVacant OccupiedEntry=HashOccupied Iter=HashIter IterMut=HashIterMut IntoIter=HashIntoIter Keys=HashKeys Values=HashValues ValuesMut=HashValuesMut IntoKeys=HashIntoKeys IntoValues=HashIntoValues Drain=HashDrain ExtractIf=HashExtractIf"),
     ("std::collections::hash_set", "HashSet Iter=HashSetIter IntoIter=HashSetIntoIter Drain=HashSetDrain ExtractIf=HashSetExtractIf"),
     ("std::convert", "AsMut AsRef From Into TryFrom TryInto Infallible identity"),
     ("std::env", "args Args args_os ArgsOs var VarError vars Vars vars_os VarsOs var_os current_dir set_current_dir current_exe temp_dir split_paths SplitPaths join_paths JoinPathsError"),
@@ -52,7 +52,7 @@ const MODULES: &[(&str, &str)] = &[
     ("std::ffi", "OsStr OsString"),
     ("std::time", "Instant Duration SystemTime SystemTimeError TryFromFloatSecsError UNIX_EPOCH"),
     ("std::thread", "sleep"),
-    ("std::hash", "Hash Hasher DefaultHasher"),
+    ("std::hash", "Hash Hasher DefaultHasher BuildHasher BuildHasherDefault RandomState"),
     ("std::io", "stdin stdout stderr Stderr StderrLock empty=io_empty Empty=IoEmpty repeat=io_repeat Repeat=IoRepeat copy=io_copy sink=io_sink Sink Bytes=IoBytes Split=IoSplit Take=IoTake Chain=IoChain Stdin Stdout StdinLock StdoutLock Lines=IoLines Read BufRead Write=IoWrite BufWriter BufReader LineWriter Cursor Seek SeekFrom IntoInnerError ErrorKind Error=IoError Result=IoResult IsTerminal read_to_string"),
     ("std::io::prelude", "BufRead Read Seek Write=IoWrite"),
     ("std::iter", "Iterator IntoIterator DoubleEndedIterator ExactSizeIterator Extend FromIterator Sum Product Map Filter FilterMap Inspect Enumerate Zip Chain Rev Take Skip StepBy TakeWhile SkipWhile MapWhile Scan FlatMap Flatten Peekable Fuse Cycle Copied Cloned Once Empty Repeat RepeatWith RepeatN OnceWith FromFn Successors repeat_n once_with once empty repeat repeat_with from_fn successors zip chain FusedIterator"),
@@ -188,7 +188,13 @@ pub fn whole(name: &str) -> Cow<'_, str> { all().find(|(_, _, flat)| *flat == na
 pub fn inside(path: &str) -> Vec<&'static str> {
     if path == "std::net" { crate::instance::load_net(); }
     if let Some(Sig::Struct(s)) = find(path).and_then(crate::instance::std_item).map(|f| f.1) { return s.variants.iter().flatten().map(|v| &*v.name).collect() }
-    MODULES.iter().filter(|m| m.0 == path).flat_map(of_module).map(|(_, n, _)| n).collect()
+    let mut all: Vec<_> = MODULES.iter().filter(|m| m.0 == path).flat_map(of_module).map(|(_, n, _)| n).collect();
+    // The modules in it are names too: `hash_map` with `use std::collections::*`.
+    for (m, _) in MODULES {
+        let Some(name) = m.strip_prefix(path).and_then(|r| r.strip_prefix("::")).and_then(|r| r.split("::").next()) else { continue };
+        if !all.contains(&name) { all.push(name) }
+    }
+    all
 }
 /// Can `path::{self}` be written for this one of the library?
 pub fn holds(path: &str) -> bool {
@@ -251,6 +257,18 @@ pub fn import(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Option<Vec<Import>> {
     lx.next();
     let mut list = vec![];
     for i in found {
+        // Only the library has these names, so no path has to be followed to know what one of them means.
+        if is_library(&i.name) { diags.push(only_the_library(&i.name, i.at)); continue }
+        let mut i = i;
+        if i.path.split("::").next() == Some("core") {
+            let rest = i.path.strip_prefix("core::").unwrap_or("");
+            if matches!(rest, "" | "borrow" | "fmt" | "hash" | "net" | "time") {
+                diags.push(diag("unsupported", i.at.0, i.at.1, format!("`{0}` has not all that `std{1}` has, so it cannot be brought in as a whole; write `std{1}`", i.path, &i.path[4..])));
+                continue;
+            }
+            if !in_core(rest) { diags.push(diag("unknown-path", i.at.0, i.at.1, format!("there is no `{}`; write `std::{rest}`", i.path))); continue }
+            i.path = format!("std::{rest}").into();
+        }
         let Some(path) = i.path.strip_prefix("std").filter(|r| r.is_empty() || r.starts_with("::")).map(|_| &*i.path) else {
             if of_crate {
                 let name = i.path.split("::").next().filter(|n| !n.is_empty()).unwrap_or("*");
@@ -285,8 +303,22 @@ pub fn at_root(list: &mut [Import], diags: &mut Vec<Diag>) {
 /// Any number of traits can be brought in without a name: one that no program can write, and that does
 /// not look like the name of something in an `impl`.
 pub fn nameless(path: &str) -> String { format!("_ {}", path.replace("::", " ")) }
-/// `core` is a part of `std`, and only the name that a `use` gives tells them apart.
-fn library(path: &str) -> Box<str> { match path.strip_prefix("core") { Some(rest) if rest.is_empty() || rest.starts_with("::") => format!("std{rest}").into(), _ => path.into() } }
+/// Does this name always mean the library?
+pub fn is_library(name: &str) -> bool { matches!(name, "std" | "core") }
+pub fn only_the_library(name: &str, at: (u32, u32)) -> Diag {
+    diag("unsupported", at.0, at.1, format!("`{name}` always means the library of Rust in Pon, everywhere without a `use`: nothing else can have this name, and no `use` can bring it in"))
+}
+/// Is what `std` has at this path in `core` too?
+pub fn in_core(path: &str) -> bool {
+    let (module, rest) = cut(path).unwrap_or((path, ""));
+    let name = cut(rest).map_or(rest, |r| r.0);
+    match module {
+        "borrow" => !matches!(name, "Cow" | "ToOwned"), "fmt" => name != "format", "hash" => !matches!(name, "DefaultHasher" | "RandomState"), "sync" => name == "atomic", "time" => !matches!(name, "Instant" | "SystemTime" | "SystemTimeError" | "UNIX_EPOCH"),
+        "net" => !matches!(name, "Incoming" | "Shutdown" | "TcpListener" | "TcpStream" | "ToSocketAddrs" | "UdpSocket"), "ffi" => !name.starts_with("Os"),
+        "boxed" | "collections" | "env" | "fs" | "io" | "os" | "path" | "process" | "rc" | "string" | "thread" | "vec" => false,
+        _ => true,
+    }
+}
 fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Import>, nest: u32) -> Option<()> {
     let mut path = before.to_string();
     if nest > 20 { diags.push(diag("too-deep", lx.start, lx.end, "this is nested too deeply".into())); return None }
@@ -296,7 +328,7 @@ fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Impor
             T::LBrace => {
                 lx.next();
                 // The path must lead to something even then.
-                if lx.tok == T::RBrace && !matches!(&*path, "" | "crate" | "self") { out.push(Import { name: NOTHING.into(), at, path: library(&path), itself: true }) }
+                if lx.tok == T::RBrace && !matches!(&*path, "" | "crate" | "self") { out.push(Import { name: NOTHING.into(), at, path: path.as_str().into(), itself: true }) }
                 while lx.tok != T::RBrace {
                     tree(lx, diags, &path, out, nest + 1)?;
                     if lx.tok == T::Comma { lx.next() } else if lx.tok != T::RBrace { diags.push(unexpected(lx, "`,` or `}`")); return None }
@@ -304,7 +336,7 @@ fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Impor
                 lx.next();
                 return Some(());
             }
-            T::Star => { lx.next(); out.push(Import { name: "".into(), at, path: library(&path), itself: false }); return Some(()) }
+            T::Star => { lx.next(); out.push(Import { name: "".into(), at, path: path.into(), itself: false }); return Some(()) }
             _ => {}
         }
         let word = String::from_utf8_lossy(&lx.src[at.0 as usize..at.1 as usize]).into_owned();
@@ -328,7 +360,7 @@ fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Impor
             name = String::from_utf8_lossy(&lx.src[at.0 as usize..at.1 as usize]).into_owned();
             lx.next();
         } else if matches!(&*name, "crate" | "self" | "super") { diags.push(diag("syntax", at.0, at.1, format!("this needs a name; write `self as name`"))); return None }
-        out.push(Import { name: name.into(), at, path: library(&path), itself });
+        out.push(Import { name: name.into(), at, path: path.into(), itself });
         return Some(());
     }
 }
@@ -352,7 +384,8 @@ impl Sigs {
             let (first, rest) = path.split_once("::").map_or((&*path, None), |(a, b)| (a, Some(b)));
             let next = match (first, rest) {
                 ("crate" | "self", Some(rest)) => rest.to_string(),
-                ("core", Some(rest)) => format!("std::{rest}"),
+                ("core", Some(rest)) if in_core(rest) => format!("std::{rest}"),
+                ("core", Some(_)) => return path,
                 ("std", _) => {
                     let short = plain(&path);
                     return if short.len() == path.len() { path } else { short.to_string().into() };

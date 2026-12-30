@@ -11,10 +11,9 @@ use std::time::{Duration, Instant};
 
 /// Have the background process do it. Err says why it could not; nothing has been printed in that case, and no test started. Only tests run
 /// there: a program is started here, where its console is.
-pub fn ask(req: &Request, mut file: &File) -> Result<Done, String> {
+pub fn ask(req: &Request, file: &File) -> Result<Done, String> {
     let place = Place::find()?;
-    let mut source = vec![];
-    file.read_to_end(&mut source).map_err(|e| format!("cannot read the file: {e}"))?;
+    let source = crate::files::source(req.file.as_ref(), file).map_err(|e| format!("cannot read the file: {e}"))?;
     if source.len() > MAX_SOURCE { return Err("the file is too large".into()) }
     let path = std::fs::canonicalize(&req.file).map_err(|e| format!("cannot find the full name of the file: {e}"))?;
     let given = std::path::absolute(&req.file).map_err(|e| format!("cannot find the full name of the file: {e}"))?;

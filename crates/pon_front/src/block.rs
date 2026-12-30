@@ -237,6 +237,10 @@ impl<'s> Block<'_, 's> {
             let wants: Result<Vec<_>, Trouble> = self.tt.inside(is.of, is.args.clone(), |tt| a.bounds.iter().map(|b| tt.trait_ref(of, b)).collect());
             for (w, assoc) in wants? { self.must(w, assoc, &format!("which `{trait_}` asks for of `{name}`")) }
         }
+        // rustc gives up where a method is looked for, but not where a field is.
+        if trait_ == "Deref" && is_std(is.of) && !is_std(sym) && self.tt.own_target(this).is_some() && self.tt.custom_target(this).is_none() {
+            self.say("unsupported", "what this leads to has a `Deref` itself, and so on without an end".into());
+        }
         if instance::known(is.of) == Some(Known::Copy) && !is_std(sym) { self.fields_copy(this) }
         let asks = !t.supers.is_empty() || t.around.gen_.bounds.len() > 1 || !t.around.gen_.outlives.is_empty() || !t.around.gen_.lasting.is_empty() || !s.assoc.is_empty() || self.tt.block_demands(&s.around) || s.of.args.iter().any(|t| self.tt.is_bounded(t));
         let has = !s.around.gen_.lives.is_empty() || !s.around.gen_.types.is_empty() || s.of.parts().chain([&s.around.this]).chain(s.assoc.iter().map(|a| &a.1)).any(|t| !t.lifetimes().is_empty());

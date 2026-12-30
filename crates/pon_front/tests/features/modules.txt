@@ -11,7 +11,7 @@ ok | mod a { pub mod b { #[derive(Debug)] pub struct P { pub x: i32 } #[derive(D
 ok | mod m { pub enum C { Red, Green } pub fn f(c: &C) -> i32 { use C::*; match c { Red => 1, Green => 2 } } } use m::C::{self, *}; fn main() { println!("{}", m::f(&Red) + m::f(&C::Green)); }
 ambiguous | mod a { pub fn f() -> i32 { 1 } } mod b { pub fn f() -> i32 { 2 } } use a::*; use b::*; fn main() { println!("{}", f()); }
 ok | mod a { pub fn f() -> i32 { 1 } } use a::*; fn f() -> i32 { 5 } fn main() { println!("{}", f()); }
-unknown-name | fn main() { fn g() {} self::g(); }
+unknown-path | fn main() { fn g() {} self::g(); }
 duplicate-name | mod Color { } enum Color { A } fn main() { }
 unknown-type | use std::collections::HashMap; mod m { pub fn f() -> usize { HashMap::<i32, i32>::new().len() } } fn main() { println!("{}", m::f()); let _x: HashMap<i32,i32>; }
 ok | mod m { pub struct Box; pub fn f() -> Box { Box } } fn main() { let _b = m::f(); let _c = Box::new(3); println!("{_c}"); }
@@ -133,7 +133,7 @@ recursive-type | mod a { pub type T = crate::b::T; } mod b { pub type T = crate:
 unknown-method | mod a { pub struct S(pub i32); pub mod c { pub trait P { fn p(&self) -> i32 { 7 } } impl P for super::S {} } } fn main() { println!("{}", a::S(5).p() + { use a::c::*; a::S(5).p() }); }
 unknown-method | trait Q {} mod a { pub trait P { fn p(&self) -> i32 { 7 } } impl P for i32 {} } fn main() { { use a::P; println!("{}", 1i32.p()); } println!("{}", 1i32.p()); }
 ok | mod a { pub trait P { fn p(&self) -> i32 { 7 } } impl P for i32 {} pub trait Q { fn p(&self) -> i32 { 8 } } impl Q for i32 {} } fn main() { let x = { use a::P; 1i32.p() }; let y = { use a::Q; 1i32.p() }; println!("{x} {y}"); }
-rust unsupported | mod a { pub struct S; pub trait P { fn p(&self) -> i32 { 7 } } impl P for S {} } struct B(a::S); impl std::ops::Deref for B { type Target = a::S; fn deref(&self) -> &a::S { &self.0 } } mod b { pub trait P { fn p(&self) -> i32 { 8 } } impl P for super::B {} } fn main() { use a::P; let b = B(a::S); println!("{} {}", b.p(), { use b::P; b.p() }); }
+ok | mod a { pub struct S; pub trait P { fn p(&self) -> i32 { 7 } } impl P for S {} } struct B(a::S); impl std::ops::Deref for B { type Target = a::S; fn deref(&self) -> &a::S { &self.0 } } mod b { pub trait P { fn p(&self) -> i32 { 8 } } impl P for super::B {} } fn main() { use a::P; let b = B(a::S); println!("{} {}", b.p(), { use b::P; b.p() }); }
 missing-trait | fn main() { let mut s = String::new(); { use std::fmt::Write; write!(s, "a").unwrap(); } write!(s, "b").unwrap(); println!("{s}"); }
 ok | fn main() { let mut s = String::new(); { use std::fmt::Write; write!(s, "a").unwrap(); let mut f = |x: i32| write!(s, "{x}").unwrap(); f(1); } println!("{s}"); }
 unknown-function | mod a { pub trait P { fn p(&self) -> i32 { 7 } } impl P for i32 {} } fn main() { let x = { use a::P; i32::p(&1) }; println!("{x} {}", i32::p(&1)); }
@@ -1248,14 +1248,41 @@ unsupported | pub mod a { } pub mod b { use crate::a as std; pub fn f() -> i32 {
 rust unsupported | pub mod a { pub mod cmp { pub fn max(_: i32, _: i32) -> i32 { 98 } } } fn main() { use a::{self as core}; println!("{}", core::cmp::max(1, 2)); }
 unsupported | enum E { std, K } use E::*; fn main() { println!("{}", std::cmp::max(1, 2)); }
 unsupported | mod a { pub enum E { std, K } } use a::E::*; fn main() { println!("{}", std::cmp::max(1, 2)); }
-unknown-type | enum E { std, K } fn main() { use E::std; println!("{}", std::cmp::max(1, 2)); }
+unsupported | enum E { std, K } fn main() { use E::std; println!("{}", std::cmp::max(1, 2)); }
 unsupported | use core as std; use std as core; fn main() { println!("{}", std::cmp::max(1, 2) + core::cmp::max(3, 4)); }
 rust unsupported | mod a { pub use core as std; } fn main() { println!("{}", a::std::cmp::max(1, 2)); }
-ok | use std; use core; fn main() { println!("{}", std::cmp::max(1, 2) + core::cmp::max(3, 4)); }
-ok | use core; fn main() { println!("{}", self::core::cmp::max(1, 2)); }
-ok | use core::{self}; use std::{self}; fn main() { println!("{}", core::cmp::max(1, 2)); }
-unknown-type | mod a { pub use core; } fn main() { println!("{}", a::std::cmp::max(1, 2)); }
-ok | mod a { pub use {std, core}; } fn main() { println!("{}", a::std::cmp::max(1, 2) + a::core::cmp::max(3, 4)); }
+rust unsupported | use std; use core; fn main() { println!("{}", std::cmp::max(1, 2) + core::cmp::max(3, 4)); }
+rust unsupported | use core; fn main() { println!("{}", self::core::cmp::max(1, 2)); }
+rust unsupported | use core::{self}; use std::{self}; fn main() { println!("{}", core::cmp::max(1, 2)); }
+unsupported | mod a { pub use core; } fn main() { println!("{}", a::std::cmp::max(1, 2)); }
+rust unsupported | mod a { pub use {std, core}; } fn main() { println!("{}", a::std::cmp::max(1, 2) + a::core::cmp::max(3, 4)); }
+unsupported | mod a { pub use core; } fn main() { println!("{}", a::core::vec::Vec::<i32>::new().len()); }
+unsupported | mod a { pub(crate) use core as x; } fn main() { println!("{}", a::x::vec::Vec::<i32>::new().len()); }
+unsupported | mod a { pub use core::{self as x}; } use a::x::collections::HashMap; fn main() { println!("{}", HashMap::<i32, i32>::new().len()); }
+rust unsupported | use core::*; fn main() { println!("{}", cmp::max(1, 2)); }
+rust unsupported | fn main() { use core; println!("{}", core::cmp::max(1, 2)); }
+rust unsupported | mod a { pub use std; } fn main() { println!("{}", a::std::cmp::max(1, 2)); }
+ok | mod a { pub use std as x; } fn main() { println!("{}", a::x::cmp::max(1, 2)); }
+unsupported | mod a { pub trait std {} } use a::*; fn main() { println!("{}", std::cmp::max(1, 2)); }
+unsupported | trait std {} fn main() { println!("{}", std::cmp::max(1, 2)); }
+unsupported | fn main() { trait core {} println!("{}", core::cmp::max(1, 2)); }
+rust unsupported | mod a { pub fn std() {} } use a::*; fn main() { println!("{}", std::cmp::max(1, 2)); }
+rust unsupported | const core: i32 = 1; fn main() { println!("{}", core::cmp::max(1, 2)); }
+rust unsupported | static std: i32 = 1; fn main() { println!("{}", std::cmp::max(1, 2)); }
+rust unsupported | macro_rules! std { () => { 1 } } fn main() { println!("{}", std!()); }
+ok | struct S; impl S { fn std(&self) -> i32 { let core = 1; core } } fn main() { println!("{}", S.std()); }
+// Two `*` bring a `T` each, so neither name is known, and only the third `use` brings the functions of one (zj06).
+rust ambiguous-method | mod a { pub trait T { fn f(&self) -> i32 { 2 } } impl T for i32 {} } mod b { pub trait T { fn f(&self) -> i32 { 4 } } impl T for i32 {} } use crate::a::*; use crate::b::*; use crate::a::T as _; fn main() { println!("{}", 1i32.f()); }
+// `core` has only a part of `std`.
+unknown-type | fn main() { println!("{}", core::vec::Vec::<i32>::new().len()); }
+unknown-type | mod b { } fn f() -> core::vec::Vec<i32> { vec![] } fn main() { println!("{}", f().len()); }
+unknown-path | use core::collections::HashMap; fn main() { println!("{}", HashMap::<i32, i32>::new().len()); }
+unknown-path | mod b { } use core::{cmp::max, string::String as S}; fn main() { println!("{} {}", S::new(), max(1, 2)); }
+unknown-path | fn main() { use core::time::Instant; let _ = Instant::now(); }
+unsupported | use core::fmt; fn main() { println!("{}", fmt::format(format_args!("x"))); }
+rust unsupported | use core::fmt::{self, Display}; fn f(x: impl Display) -> impl fmt::Display { x } fn main() { println!("{}", f(1)); }
+ok | use core::fmt::{Debug, Display}; use core::{cmp::max, time::Duration, num}; fn f(x: impl Display + Debug) { println!("{x} {x:?}"); } fn main() { f(max(1, 2)); println!("{:?} {}", Duration::from_secs(1), num::NonZeroU8::new(1).is_some()); }
+ok | mod b { } fn f(x: core::option::Option<core::num::NonZeroU8>) -> core::result::Result<(), core::fmt::Error> { let _ = x; Ok(()) } fn main() { println!("{:?} {}", f(None), core::i32::MAX); }
 ok | mod a { pub enum E { K } pub use E::K; } mod b {} mod c { pub use crate::b::*; pub(crate) use crate::a::K as _; } fn main() { println!("x"); }
 ok | mod a { pub fn f() -> i32 { mod m { pub struct S { pub(super) x: i32, y: i32 } impl S { pub fn n() -> S { S { x: 1, y: 2 } } pub fn y(&self) -> i32 { self.y } } } let s = m::S::n(); s.x + s.y() } } fn main() { println!("{}", a::f()); }
 private | mod a { pub fn f() -> i32 { mod m { pub mod n { pub struct S { pub(super) x: i32 } pub fn n() -> S { S { x: 1 } } } } let s = m::n::n(); s.x } } fn main() { println!("{}", a::f()); }

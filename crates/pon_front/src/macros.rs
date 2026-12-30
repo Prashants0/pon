@@ -415,6 +415,7 @@ impl Expander<'_> {
         };
         let wrong = |e: &Self, m: &str| { let (kind, m) = match m.strip_prefix("unsupported: ") { Some(m) => ("unsupported: ", m), None => ("", m) }; e.wrong(t, rules.end, "macro_rules", &format!("{kind}definition of `{}`: {m}", name.text)) };
         if place == Place::Other { return Err(wrong(self, "a macro cannot be defined inside of an expression")) }
+        if crate::names::is_library(&name.text) { return Err(crate::names::only_the_library(&name.text, (name.at, name.end))) }
         let mut exported = false;
         for a in attrs {
             exported |= a.is_export();

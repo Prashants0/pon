@@ -1,6 +1,6 @@
 //! The parts of items that are not code: attributes, signatures, fields and
 //! variants, constants and written types. `scan` and `lower_fn` share them.
-use crate::certain::{PANICS, TOO_LARGE};
+use crate::certain::{CUT, FORBIDS, PANICS, TOO_LARGE, UNSAFE};
 use crate::lex::{self, Lexer, T};
 use crate::marks;
 use crate::modules::{Modules, SEP};
@@ -57,14 +57,16 @@ pub struct Attrs { pub test: bool, pub inline: bool, pub derive: Option<(u32, u3
     /// `#[should_panic]`, and the text that the message must have in it, or an empty place.
     pub panics: Option<(u32, u32)>,
     pub deprecated: bool,
-    /// Which errors of `certain` may stay: see `Item::allows`.
+    /// See `Item::allows`.
     pub allows: u8,
+    /// What an attribute says is no error, whatever others say of it.
+    pub allowing: u8,
     /// The place of `#[non_exhaustive]`.
     pub unfinished: Option<(u32, u32)>,
 }
 impl Attrs {
     /// Do they say nothing but what matters to warnings, tools and readers?
-    pub fn harmless(&self) -> bool { !self.test && !self.inline && !self.testing && !self.ignored && self.derive.is_none() && self.repr.at.is_none() && self.panics.is_none() && self.unfinished.is_none() && self.allows == 0 }
+    pub fn harmless(&self) -> bool { !self.test && !self.inline && !self.testing && !self.ignored && self.derive.is_none() && self.repr.at.is_none() && self.panics.is_none() && self.unfinished.is_none() }
 }
 /// What `#[repr(..)]` says of a type. Only the type of the numbers of an enum changes what a program does.
 #[derive(Default, Clone, Copy)]
@@ -113,13 +115,26 @@ pub fn unexpected(lx: &Lexer, wanted: &str) -> Diag {
     }
 }
 
+/// `#![..]` about warnings, or documentation, where the items of a file or in braces begin. False if there is something else.
+#[cold]
+pub fn inner_attribute(lx: &mut Lexer, attrs: &mut Attrs) -> bool {
+    let before = lx.clone();
+    lx.next();
+    let is = lx.tok == T::Not && { lx.next(); lx.tok == T::LBracket } && {
+        lx.next();
+        matches!(text(lx), b"allow" | b"warn" | b"expect" | b"deny" | b"forbid" | b"doc") && harmless(lx, &mut vec![], attrs) && lx.tok == T::RBracket
+    };
+    if is { lx.next() } else { *lx = before }
+    is
+}
+
 /// `#[..]` with `#` as the current token. False after an error.
 pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bool {
     let start = lx.start;
     lx.next();
     if lx.tok != T::LBracket {
         diags.push(if lx.tok == T::Not {
-            diag("unsupported", start, lx.end, "inner attributes `#![..]` are not supported; put `#[allow(..)]` on each item instead (other inner attributes have no replacement)".into())
+            diag("unsupported", start, lx.end, "of the attributes `#![..]`, only those about warnings, such as `#![allow(..)]`, are supported, where a file, a module or a function begins; others have no replacement".into())
         } else {
             unexpected(lx, "`[`")
         });
@@ -611,18 +626,29 @@ pub fn is_harmless(attribute: &str) -> bool {
 fn harmless(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bool {
     const TOOLS: [&[u8]; 7] = [b"clippy", b"rustfmt", b"rustdoc", b"rustc", b"miri", b"rust_analyzer", b"diagnostic"];
     let (name, at) = (text(lx), (lx.start, lx.end));
-    let known = [&b"allow"[..], b"warn", b"expect", b"must_use", b"ignore", b"doc", b"deprecated", b"cold", b"automatically_derived", b"non_exhaustive", b"clippy", b"rustfmt"];
+    let known = [&b"allow"[..], b"warn", b"expect", b"deny", b"forbid", b"must_use", b"ignore", b"doc", b"deprecated", b"cold", b"automatically_derived", b"non_exhaustive", b"clippy", b"rustfmt"];
     if !known.contains(&name) { return false }
     lx.next();
     match name {
-        b"allow" | b"warn" | b"expect" => {
+        b"allow" | b"warn" | b"expect" | b"deny" | b"forbid" => {
+            let strict = matches!(name, b"deny" | b"forbid");
             if lx.tok != T::LParen { return false }
             lx.next();
             while lx.tok != T::RParen {
                 let first = text_word(lx);
                 if first.is_empty() { return false }
-                attrs.allows |= match first { b"arithmetic_overflow" => TOO_LARGE, b"unconditional_panic" => PANICS, _ => 0 };
+                let what = match first { b"arithmetic_overflow" => TOO_LARGE, b"unconditional_panic" => PANICS, b"overflowing_literals" => CUT, b"unsafe_code" => UNSAFE, _ => 0 };
+                if strict {
+                    attrs.allows &= !what;
+                    if name == b"forbid" { attrs.allows |= what << FORBIDS }
+                } else {
+                    if attrs.allows >> FORBIDS & what != 0 { return false }
+                    attrs.allows |= what;
+                    attrs.allowing |= what;
+                }
                 lx.next();
+                // Of what else is an error then, Pon knows too little. What is for other tools is none for rustc.
+                if strict && what == 0 && first != b"reason" && lx.tok != T::PathSep { return false }
                 if first == b"reason" && lx.tok == T::Eq {
                     if given(lx, diags).is_none() { return false }
                     if lx.tok == T::Comma { lx.next() }

@@ -80,6 +80,7 @@ or that a `use` is missing.
 | a constant of a type with an `impl Drop`, a `String`, a `Vec` or a function in it | a function that makes the value, or a `match` that calls the functions |
 | in a `fn`: an item with the name of any other in the file, one after a comment in the same line, one in the value of a constant; in a file with modules, a `use` in such a place too | a name of its own; the comment above it; the item before the constant |
 | a `move` closure that takes a part of a value with an `impl Drop` by a pattern | `let` before the closure |
+| something of your own with the name `std` or `core`, `use std;` or `use core;` in any form, and `use core::fmt;` (also `borrow`, `hash`, `net`, `time`): these names always mean the library, and `core` has less than `std` | another name; the whole path `std::..`, which needs no `use`; `use std::fmt;` or `use core::fmt::Display;` |
 | `#[path = ".."]` before a `mod`; other crates (`Cargo.toml`) | the file where `mod name;` looks for it; their code in a module |
 | `#[cfg(..)]` with something else than `test` in it, `#[cfg(not(test))]` | one version of the code |
 | in one module, one name for a type and something else that both stand there (a `use` may bring one of them), or a `pub fn` with a private type in it | two names; `pub` for the type |

@@ -236,7 +236,7 @@ impl Modules {
             if is_later { return Err(Wrong::Later) }
             let Some(found) = (match at { Some(m) => self.named(m, first, space), None => self.known(from, first, space) }) else {
                 if at.is_some() || !matches!(first, "std" | "core") { return Err(Wrong::Unknown) }
-                return Ok((Is::Item(more.map_or("std".into(), |r| format!("std::{r}")).into()), Some(PUBLIC)));
+                return Ok((Is::Item(more.map_or("std".into(), |r| format!("{}::{r}", if first == "std" || names::in_core(r) { "std" } else { "core" })).into()), Some(PUBLIC)));
             };
             if !self.sees(home, found.seen) { return Err(Wrong::Private(first.into())) }
             if found.vague { return Err(Wrong::Vague(first.into())) }
@@ -539,7 +539,6 @@ impl<'a> Open<'a> {
     }
 }
 /// `std` and `core` always mean the library. In Rust, a `use` can give that name to something else.
-pub fn not_the_library(name: &str, at: (u32, u32)) -> Diag { diag("unsupported", at.0, at.1, format!("here `{name}` would no longer be the library of Rust, which is not supported; use another name")) }
 /// Is it a path in the library?
 fn is_library(path: &str) -> bool { path == "std" || path.starts_with("std::") }
 impl Draft {
@@ -865,7 +864,7 @@ impl Draft {
                 let (of, rest) = is.split_once("::").map_or((&**is, ""), |(a, b)| (a, b));
                 if !testing && let Some(it) = by_name.get(of).filter(|i| i.0.testing) { diags.push(only_for_tests(it.0, i.at)); break }
                 let variants = variants(of);
-                if i.name.is_empty() && rest.is_empty() && let Some(v) = variants.into_iter().flatten().find(|v| matches!(&*v.name, "std" | "core")) { diags.push(not_the_library(&v.name, i.at)); break }
+                if i.name.is_empty() && rest.is_empty() && let Some(v) = variants.into_iter().flatten().find(|v| names::is_library(&v.name)) { diags.push(names::only_the_library(&v.name, i.at)); break }
                 if i.name.is_empty() && !rest.is_empty() || i.name.is_empty() && variants.is_none() || !rest.is_empty() && !variants.is_some_and(|v| v.iter().any(|v| *v.name == *rest)) {
                     bad("unknown-path", format!("there is no `{}` here that `use` can bring in", i.path));
                     break;

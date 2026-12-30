@@ -137,6 +137,14 @@ pub const fn hash(s: &[u8]) -> u32 {
     (h >> 32) as u32
 }
 
+// Single-letter locals recur throughout a function and cannot be keywords.
+static LETTER_HASH: [u32; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < table.len() { table[i] = hash(&[i as u8]); i += 1 }
+    table
+};
+
 /// Text-direction control characters, which rustc rejects in comments and strings.
 pub fn has_bidi(s: &[u8]) -> bool {
     s.windows(3).any(|w| {
@@ -236,6 +244,8 @@ impl<'a> Lexer<'a> {
         self.put(T::Bad, start, end);
     }
 
+    // Keep the larger scanners out of this loop. Saving all the registers
+    // they use would charge even a single punctuation token for their work.
     pub fn next(&mut self) {
         self.prev_end = self.end;
         let mut p = self.pos;
@@ -265,7 +275,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    #[inline]
+    #[inline(never)]
     fn ident(&mut self, start: usize) {
         let mut p = start + 1;
         while p < self.src.len() && is_ident(self.src[p]) { p += 1 }
@@ -285,11 +295,13 @@ impl<'a> Lexer<'a> {
             0x80.. => return self.non_ascii(start, p),
             _ => {}
         }
-        let mut t = T::Ident;
-        if p - start <= 8 { t = keyword(s) }
-        if t == T::Ident || t == T::SelfValue {
-            if p - start == 1 && s[0] == b'_' { t = T::Underscore } else { self.hash = hash(s) }
+        if let [c] = s {
+            if *c == b'_' { return self.put(T::Underscore, start, p) }
+            self.hash = LETTER_HASH[*c as usize];
+            return self.put(T::Ident, start, p);
         }
+        let t = keyword(s);
+        if t == T::Ident || t == T::SelfValue { self.hash = hash(s) }
         self.put(t, start, p);
     }
 
@@ -303,12 +315,17 @@ impl<'a> Lexer<'a> {
         self.fail(start, p, "unsupported", "non-ASCII characters are only supported in strings and comments; use ASCII letters and digits for names");
     }
 
+    #[inline(never)]
     fn number(&mut self, start: usize) {
         let mut p = start + 1;
         let radix = self.src[start] == b'0' && matches!(self.at(p), b'x' | b'o' | b'b');
         if !radix {
             while matches!(self.at(p), b'0'..=b'9' | b'_') { p += 1 }
-            let exp = matches!(self.at(p), b'e' | b'E');
+            // A decimal with no suffix ends here. Only a dot, an identifier
+            // byte or a non-ASCII continuation needs more scanning.
+            let next = self.at(p);
+            if next < 0x80 && next != b'.' && !is_ident(next) { return self.put(T::Int, start, p) }
+            let exp = matches!(next, b'e' | b'E');
             let after = self.at(p + 1);
             let dot = self.at(p) == b'.' && after != b'.' && after < 0x80 && !(is_ident(after) && !after.is_ascii_digit());
             if exp || dot {
@@ -333,6 +350,7 @@ impl<'a> Lexer<'a> {
     }
 
     /// Skip a comment, or make a token of a doc comment and return None.
+    #[inline(never)]
     fn comment(&mut self, start: usize) -> Option<usize> {
         let mut p = start + 2;
         let line = self.src[start + 1] == b'/';
@@ -585,6 +603,15 @@ pub fn parse_float(s: &[u8]) -> Result<(u64, Option<crate::Prim>), (&'static str
         "f16" | "f128" => Err(("unsupported", format!("type `{suffix}` is not supported; use f32 or f64"))),
         _ => Err(("bad-literal", format!("`{suffix}` cannot follow a decimal number"))),
     }
+}
+
+/// The same where a number may be too large, which makes it endless.
+#[cold]
+pub fn cut_float(s: &[u8]) -> Result<(u64, Option<crate::Prim>), (&'static str, String)> {
+    let r = parse_float(s);
+    if !matches!(r, Err(("literal-out-of-range", _))) { return r }
+    let (_, suffix) = split_float(s)?;
+    Ok(match &*suffix { "f32" => (f32::INFINITY.to_bits() as u64, Some(crate::Prim::F32)), s => (f64::INFINITY.to_bits(), (s == "f64").then_some(crate::Prim::F64)) })
 }
 
 /// Parse an unsuffixed decimal token directly as `f32` (no double rounding).

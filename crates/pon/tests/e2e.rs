@@ -1190,6 +1190,25 @@ fn source_from_a_pipe() {
     assert_eq!(finish(c).out, "hello\n");
 }
 
+/// A regular file can come in through a descriptor too. In the background process the
+/// same name would refer to a different file, and on macOS reopening it shares the offset.
+#[test]
+fn source_from_a_redirected_file() {
+    let e = Env::new();
+    for (name, mode) in [("/dev/stdin", "--time"), ("/dev/fd/0", "--no-daemon")] {
+        let run = |cmd: &str, text: &str| {
+            e.write("input.rs", text);
+            let input = fs::File::open(e.path("input.rs")).unwrap();
+            finish(e.cmd(&format!("{cmd} {name} {mode}")).stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
+        };
+        let good = run("run", HELLO);
+        assert_eq!(good.out, "hello\n", "{good:?}");
+        if mode == "--time" { assert!(good.err.contains("(background process)"), "{good:?}") }
+        let bad = run("check", "fn main() { let x: i32 = false; }");
+        assert_eq!(bad.code, Some(1), "{bad:?}");
+    }
+}
+
 #[test]
 fn more_files_than_are_remembered() {
     let e = Env::new();

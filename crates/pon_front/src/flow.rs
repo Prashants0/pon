@@ -1602,7 +1602,7 @@ impl Flow<'_, '_, '_> {
     fn arguments(&mut self, id: u32, n: Node, base: usize) -> Val {
         // ptr::eq converts each operand to a raw pointer before evaluating
         // the next. Its body only compares the two addresses and metadata.
-        if n.kind == K::Call && self.calls.get(&id).is_some_and(|i| crate::instance::std_item("ptr_eq").is_some_and(|p| self.c.calls[*i].sym == p.0)) {
+        if n.kind == K::Call && self.calls.get(&id).is_some_and(|i| { let sym = self.c.calls[*i].sym; crate::instance::is_std(sym) && self.tt.sigs.name(sym) == "ptr_eq" }) {
             for i in 0..n.c {
                 let a = self.p.extra[(n.b + i) as usize];
                 self.operands(Node { b: n.b + i, c: 1, ..n }, &[]);

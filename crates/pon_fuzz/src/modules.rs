@@ -1,5 +1,7 @@
 //! `modules`: random programs of many modules, and what an edit makes of them. What Pon accepts rustc must
 //! accept too, also when some of the modules stand in files of their own, and both programs must print the same. What only Pon refuses it must call unsupported.
+//! Which of several `*` in a circle counts depends in rare cases on the order in which rustc happens to read things: there Pon may say `ambiguous`, but
+//! only once in a thousand programs.
 use crate::fuzz::{Options, case_seed};
 use crate::trees::Tree;
 use crate::util::*;
@@ -8,7 +10,7 @@ use std::sync::Mutex;
 pub fn main(t: &Tools, o: &Options) -> i32 {
     let failures: Mutex<Vec<String>> = Mutex::default();
     // How many both accept, both refuse, and only Pon refuses but says so.
-    let counts = Mutex::new([0usize; 3]);
+    let counts = Mutex::new([0usize; 4]);
     parallel(o.cases, o.jobs, |i| {
         let seed = case_seed(o.seed, i);
         let mut r = Rng::new(seed);
@@ -27,6 +29,11 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
                 (false, Err(e)) => Some(format!("Pon accepts what rustc refuses\n{}", clip(&e, 1500))),
                 (true, Err(_)) => { counts.lock().unwrap()[1] += 1; None }
                 (true, Ok(_)) if said.contains("error[unsupported]") || said.contains("Pon wants a `use`") => { counts.lock().unwrap()[2] += 1; None }
+                (true, Ok(_)) if said.matches("error[").count() == said.matches("error[ambiguous]").count() => {
+                    let c = &mut *counts.lock().unwrap();
+                    c[3] += 1;
+                    (c[3] > 2 + c.iter().sum::<usize>() / 1000).then(|| format!("Pon calls too much ambiguous that rustc accepts\n{}", clip(&said, 1500)))
+                }
                 (true, Ok(_)) => Some(format!("Pon refuses what rustc accepts\n{}", clip(&said, 1500))),
             };
             let Some(problem) = problem else { continue };
@@ -41,7 +48,7 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
         true
     });
     let (failures, c) = (failures.into_inner().unwrap(), counts.into_inner().unwrap());
-    println!("both accept {}, both refuse {}, only Pon refuses and calls it unsupported {} (seed {})", c[0], c[1], c[2], o.seed);
+    println!("both accept {}, both refuse {}, only Pon refuses and calls it unsupported {}, or ambiguous {} (seed {})", c[0], c[1], c[2], c[3], o.seed);
     println!("PROBLEMS: {}", failures.len());
     for f in &failures { println!("  {f}") }
     !failures.is_empty() as i32

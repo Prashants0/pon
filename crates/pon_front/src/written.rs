@@ -461,7 +461,9 @@ impl Scope<'_> {
     pub fn type_name(&self, name: Box<str>) -> Box<str> {
         let name = self.real(name);
         if !(name.starts_with("std::") || name.starts_with("core::")) { return name }
-        let whole = name.split_once("::").map_or(String::new(), |(_, rest)| format!("std::{rest}"));
+        let rest = name.split_once("::").map_or("", |n| n.1);
+        if name.starts_with("core") && !crate::names::in_core(rest) { return name }
+        let whole = format!("std::{rest}");
         let short = crate::names::plain(&whole);
         if short.len() < whole.len() { short.into() } else { name }
     }
