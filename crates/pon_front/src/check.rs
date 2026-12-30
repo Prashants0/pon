@@ -1656,7 +1656,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let both = self.number_in(l).is_some() && (self.number_in(r).is_some() || matches!(n.kind, K::Neg | K::Not)) || matches!(n.op, 8 | 9) && self.number_in(r).is_some();
             if !all && (self.is_open_var(l) || n.op < CMP && self.is_open_var(self.behind(l)) || self.is_open_var(r) || both
                 || n.kind == K::Bin && n.op >= CMP && self.comparison_waits(l, r, n.op >= CMP + 2)
-                || n.kind == K::AssertCmp && self.comparison_waits(l, r, false)) {
+                || n.kind == K::AssertCmp && self.comparison_waits(l, r, false)
+                || matches!(n.kind, K::Bin | K::AssertCmp | K::AssignOp) && self.number_waits(if n.kind == K::AssertCmp { CMP } else { n.op }, n.kind == K::AssignOp, l, r)) {
                 self.open.push((id, out));
                 continue;
             }
@@ -1805,6 +1806,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if cmp && is_var(rt) { rt = self.res(rt) }
         if ambiguous && self.last { self.unknown_type(r.0); return BOOL }
         let behind = !cmp && self.is_open_var(self.behind(lt));
+        let ambiguous = ambiguous || eq.is_empty() && self.number_waits(op, false, lt, rt);
         if (ambiguous || behind || self.is_open_var(lt) || self.is_open_var(rt) && !(cmp && lt < PRIMS)) && ![lt, rt].iter().any(|t| *t == ERR || *t == NEVER) && eq.is_empty() && self.node(id).kind == K::Bin && !self.last {
             let t = self.put_off(id);
             if !cmp { return t }
@@ -2549,7 +2551,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn base_of(&self, t: Tv) -> Tv { let mut t = self.res(t); while let Some((_, to)) = self.pointee(t) { t = to } t }
     #[cold]
     fn not_indexed(&mut self, n: Node, t: Tv) -> Tv {
-        if t != ERR { self.report("bad-operator", (n.start, n.end), format!("`{}` cannot be indexed like this", self.show(t)), None) }
+        if t != ERR && !(n.kind == K::Index && self.index_waits(n, t)) { self.report("bad-operator", (n.start, n.end), format!("`{}` cannot be indexed like this", self.show(t)), None) }
         ERR
     }
 
@@ -3771,7 +3773,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         } else {
             let t = self.any(n.b, Exp::None);
             let r = self.res(t);
-            if self.is_open_var(ty) && r != ERR && r != NEVER || self.is_open_var(r) && ty != ERR && ty != NEVER {
+            if self.is_open_var(ty) && r != ERR && r != NEVER || self.is_open_var(r) && ty != ERR && ty != NEVER || self.number_waits(n.op, true, ty, r) {
                 self.put_off(id);
                 self.c.needs_flow = true;
                 return UNIT;
@@ -4548,6 +4550,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             return;
         }
         let rt = self.res(rt);
+        if self.number_waits(CMP, false, lt, rt) { return self.open.push((id, UNIT)) }
         // As for `==`, a right side that never finishes is fine beside a known type.
         let known = lt < PRIMS && lt != UNIT;
         for (node, t) in [(n.a, lt), (n.b, rt)] {

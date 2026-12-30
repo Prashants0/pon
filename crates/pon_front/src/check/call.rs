@@ -156,10 +156,13 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
             let v = VAR + i as u32;
             if self.tt.wants.iter().any(|w| w.is.args.iter().any(|a| self.tt.any(&self.tt.vars, *a, &|t| t == v))) { self.tt.vars.set(VAR + i as u32, t) }
         }
+        // All at once, also those within what an operator stands beside, as in `P(2) * 3`.
+        let open = std::cell::RefCell::new(vec![]);
         for i in 0..self.open.len() {
             let n = self.node(self.open[i].0);
-            for id in [n.a, n.b] { if let Some((v, t)) = self.number_in(self.c.tys[id as usize]) { self.tt.vars.set(v, t) } }
+            for id in [n.a, n.b] { self.tt.any(&self.tt.vars, self.c.tys[id as usize], &|t| { if self.number_in(t).is_some_and(|n| n.0 == t) { open.borrow_mut().push(t) } false }); }
         }
+        for v in open.into_inner() { if let Some((v, t)) = self.number_in(v) { self.tt.vars.set(v, t) } }
         self.tt.changes.set(self.tt.changes.get() + 1);
         self.select();
         if !self.p.diags.is_empty() || self.tt.blocked { return self.tt.wants.clear() }

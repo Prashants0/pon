@@ -236,11 +236,12 @@ impl<'a, 'b> Inliner<'a, 'b> {
         if let Some(l) = self.lent.iter().find(|l| l.sym == sym) { return l.kept }
         // As it stays if the body is not looked at, and until it has been.
         let at = self.lent.len();
-        self.lent.push(Lent { sym, kept: !0, fixed: vec![] });
+        self.lent.push(Lent { sym, kept: !0, fixed: vec![], out: None });
         if depth > MAX_DEPTH || at >= MAX_LOOKS { return !0 }
         self.consult(sym);
         let Some(f) = (self.lookup)(sym) else { return !0 };
         self.lent[at].fixed = f.promises.iter().filter(|p| !p.unique).map(|p| (p.param, p.size)).collect();
+        self.lent[at].out = f.promises.iter().find(|p| p.out).map(|p| (p.param, p.size));
         // Nothing of a function is left that could know where its result went, whatever else it does.
         let most = !f.promises.iter().filter(|p| p.out && p.param < 32).fold(0, |m, p| m | 1 << p.param);
         self.lent[at].kept = most;

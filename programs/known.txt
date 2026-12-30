@@ -44,4 +44,6 @@ ordinary/app_tree refused: `self: &Rc<Self>` and thread_local!
 ordinary/app_workers refused: threads
 ordinary/app_poly refused: `a * b.into()` where a is a type parameter or comes from a closure
 found/zs17_use_over_late_star accepted: a `use` that begins with a module which only a `*` brings, and that finds something private there when rustc first comes to it
+found/zs18_variant_beside_private_value accepted: a variant that a `*` brings beside a private value of its name counts as a value too
 found/zs18_star_ring_private_path accepted: a path through a ring of `*` that is private when rustc first comes to it
+found/zs19_made_by_macro_beside_star accepted: a `use` that begins with a name made inside of a macro call, while a `*` beside it brings another of this name

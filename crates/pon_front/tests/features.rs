@@ -6,6 +6,7 @@ use common::*;
 
 // Not a counted array, so that two branches can add tables without a conflict.
 const FILES: &[(&str, &str)] = &[
+    ("open_operands", include_str!("features/open_operands.txt")),
     ("dyn_of_lives", include_str!("features/dyn_of_lives.txt")),
     ("own_get_beside_lists", include_str!("features/own_get_beside_lists.txt")),
     ("always_fails_shortcuts", include_str!("features/always_fails_shortcuts.txt")),
