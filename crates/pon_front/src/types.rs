@@ -2353,7 +2353,7 @@ impl<'s> Types<'s> {
         if t < STRUCT { return false }
         let all = |parts: &[Tv]| self.is_many(parts) || parts.iter().any(|p| self.mentions_var(*p));
         if let Some(s) = self.as_struct(t) { return all(&s.args) }
-        t < STR && self.defs.get((t - DEF) as usize).is_some_and(|d| if d.kind.is_compound() { all(self.parts_of(*d)) } else { d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) || self.mentions_var(d.elem) })
+        (DEF..STR).contains(&t) && self.defs.get((t - DEF) as usize).is_some_and(|d| if d.kind.is_compound() { all(self.parts_of(*d)) } else { d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) || self.mentions_var(d.elem) })
     }
 
     /// Look at a struct's declaration, for the first time.

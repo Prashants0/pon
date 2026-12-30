@@ -8,6 +8,7 @@ use common::*;
 const FILES: &[(&str, &str)] = &[
     ("own_get_beside_lists", include_str!("features/own_get_beside_lists.txt")),
     ("always_fails_shortcuts", include_str!("features/always_fails_shortcuts.txt")),
+    ("builtin_comparisons", include_str!("features/builtin_comparisons.txt")),
     ("own_first", include_str!("features/own_first.txt")),
     ("hashers", include_str!("features/hashers.txt")),
     ("any", include_str!("features/any.txt")),

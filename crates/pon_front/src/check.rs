@@ -1771,8 +1771,12 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         // As with a direct comparison, a unique implementation for a
         // named element can tell us what an empty list contains.
         if list && self.tt.as_struct(l).is_some() && !self.is_open(l) && self.tt.boxed(l).is_none() {
-            let element = self.compared_with(l, r, false);
-            return self.is_open_var(element);
+            // With no implementation, let the operator report the missing
+            // comparison on the element rather than an unknown list type.
+            if matches!(self.tt.ask(&Trait { of, args: vec![l, r] }, 0), crate::traits::Answer::No) {
+                self.unify(l, r);
+            }
+            return self.is_open_var(self.res(r));
         }
         if !self.sigs.has_impls() || !self.sigs.has_own_impl(of, self.tt.tests) { return false }
         if l >= PRIMS && self.tt.as_struct(l).is_none() && !matches!(self.tt.kind(l), Some(Kind::Tuple | Kind::Option | Kind::Result)) { return false }

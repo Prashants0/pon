@@ -775,7 +775,7 @@ impl<'s> Types<'s> {
         let several = this >= DEF && match known {
             Some(Known::PartialEq) => true,
             Some(Known::PartialOrd) if self.is_ref(this) && self.is_unknown(self.find(is.args[1])) => {
-                let inner = self.get(this).unwrap().elem;
+                let inner = self.find(self.get(this).unwrap().elem);
                 let rhs = is.args[1];
                 self.attempt(|tt| {
                     let ask = Trait { of: is.of, args: vec![inner, rhs] };
@@ -783,6 +783,9 @@ impl<'s> Types<'s> {
                         // An absent comparison must not hide a method of
                         // the same name. Check the reference's own impls below.
                         Answer::No => false,
+                        // An unsuffixed number also waits for its width. That
+                        // alone does not give it another type to compare with.
+                        Answer::Wait if tt.is_int(inner) || tt.is_float(inner) => tt.other_comparison(&ask),
                         Answer::Wait => true,
                         Answer::Yes(_) => !tt.same(inner, rhs),
                     }
