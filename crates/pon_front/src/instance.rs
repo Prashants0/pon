@@ -473,8 +473,8 @@ pub(crate) fn load_net() { let _ = net_cache().get_or_init(build_net_live); }
 fn net_std() -> &'static NetStd { net_cache().get_or_init(build_net_live) }
 /// What differs between the machines in `sys_linux.pon`.
 macro_rules! linux_arch {
-    (arm64) => { "fn sys_stat_mode_off() -> usize { 16 }\nfn sys_o_dir_nofollow() -> i32 { 0x8c000 }\nfn sys_nr_newfstatat() -> i64 { 79 }\nfn sys_nr_fstat() -> i64 { 80 }\nfn sys_nr_statx() -> i64 { 291 }\npub const ENV_ARCH: &str = \"aarch64\";\n" };
-    (x64) => { "fn sys_stat_mode_off() -> usize { 24 }\nfn sys_o_dir_nofollow() -> i32 { 0xb0000 }\nfn sys_nr_newfstatat() -> i64 { 262 }\nfn sys_nr_fstat() -> i64 { 5 }\nfn sys_nr_statx() -> i64 { 332 }\npub const ENV_ARCH: &str = \"x86_64\";\n" };
+    (arm64) => { "fn sys_nr_futex() -> i64 { 98 }\nfn sys_nr_prctl() -> i64 { 167 }\nfn sys_stat_mode_off() -> usize { 16 }\nfn sys_o_dir_nofollow() -> i32 { 0x8c000 }\nfn sys_nr_newfstatat() -> i64 { 79 }\nfn sys_nr_fstat() -> i64 { 80 }\nfn sys_nr_statx() -> i64 { 291 }\npub const ENV_ARCH: &str = \"aarch64\";\n" };
+    (x64) => { "fn sys_nr_futex() -> i64 { 202 }\nfn sys_nr_prctl() -> i64 { 157 }\nfn sys_stat_mode_off() -> usize { 24 }\nfn sys_o_dir_nofollow() -> i32 { 0xb0000 }\nfn sys_nr_newfstatat() -> i64 { 262 }\nfn sys_nr_fstat() -> i64 { 5 }\nfn sys_nr_statx() -> i64 { 332 }\npub const ENV_ARCH: &str = \"x86_64\";\n" };
 }
 const LINUX_ARCH_ARM64: &str = linux_arch!(arm64);
 const LINUX_ARCH_X64: &str = linux_arch!(x64);
@@ -518,6 +518,7 @@ const STD_FILES_LINUX_ARM64: &[(&str, &str)] = &[
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
     ("crates/pon_front/src/pointer.pon", include_str!("pointer.pon")),
     ("crates/pon_front/src/any.pon", include_str!("any.pon")),
+    ("crates/pon_front/src/threads.pon", include_str!("threads.pon")),
 ];
 const STD_FILES_LINUX_X64: &[(&str, &str)] = &[
     ("crates/pon_front/src/std.pon", include_str!("std.pon")),
@@ -533,6 +534,7 @@ const STD_FILES_LINUX_X64: &[(&str, &str)] = &[
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
     ("crates/pon_front/src/pointer.pon", include_str!("pointer.pon")),
     ("crates/pon_front/src/any.pon", include_str!("any.pon")),
+    ("crates/pon_front/src/threads.pon", include_str!("threads.pon")),
 ];
 #[cfg(all(not(target_os = "linux"), target_arch = "aarch64"))]
 pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_MAC_ARM64;
@@ -574,6 +576,7 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("atomic.pon"),
     include_str!("pointer.pon"),
     include_str!("any.pon"),
+    include_str!("threads.pon"),
 );
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) const STD_TEXT: &str = concat!(
@@ -590,6 +593,7 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("atomic.pon"),
     include_str!("pointer.pon"),
     include_str!("any.pon"),
+    include_str!("threads.pon"),
 );
 /// Format a diagnostic inside `text` at byte `start` against a `.pon` file.
 pub(crate) fn format_pon_diag(file: &str, line: u32, col_off: u32, text: &str, d: &pon_ir::Diag) -> String {

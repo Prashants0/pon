@@ -1940,6 +1940,7 @@ impl<'a> XSel<'a> {
                 let d = if ty != Ty::Unit && self.uses[v.0 as usize] > 0 { self.vreg(v) } else { NONE };
                 let list: Vec<Arg> = self.f.args(args).iter().map(|&u| self.arg(u)).collect();
                 let target = match cfn {
+                    CFn::Malloc | CFn::Realloc | CFn::Free if pon_ir::threads() => Target::Import(Import::C(cfn)),
                     CFn::Malloc => Target::Runtime(Runtime::Malloc),
                     CFn::Realloc => Target::Runtime(Runtime::Realloc),
                     CFn::Free => Target::Runtime(Runtime::Free),

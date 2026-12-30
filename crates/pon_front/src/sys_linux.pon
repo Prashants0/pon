@@ -1263,3 +1263,43 @@ fn sys_lock_stdin() -> usize { sys_lock(load_usize(c_stdin())) }
 fn sys_lock_stdout() -> usize { sys_lock(load_usize(c_stdout())) }
 fn sys_lock_stderr() -> usize { sys_lock(load_usize(c_stderr())) }
 fn sys_unlock(file: usize) { c_funlock(file); }
+
+// Private futexes. The kernel tests the word before sleeping, so a wake
+// that arrived between the caller's load and this syscall cannot be lost.
+fn sys_sleep_on(at: usize, value: u32, micros: u32) {
+    let timeout = [micros as usize / 1000000, (micros as usize % 1000000) * 1000];
+    let ptr = if micros == 0 { 0 } else { address(&timeout) };
+    c_syscall(sys_nr_futex(), at, 128, value as usize, ptr, 0);
+}
+fn sys_wake_one(at: usize) { c_syscall(sys_nr_futex(), at, 129, 1, 0, 0); }
+fn sys_wake_all(at: usize) { c_syscall(sys_nr_futex(), at, 129, 2147483647, 0, 0); }
+
+fn sys_thread(stack: usize, code: usize, data: usize) -> Result<usize, i32> {
+    let mut attr = [0usize; 8];
+    let mut id = 0usize;
+    let a = address(&mut attr);
+    let init = c_pthread_attr_init(a);
+    if init != 0 { return Err(init) }
+    let page = c_sysconf(30).max(4096) as usize;
+    let min = c_sysconf(75).max(16384) as usize;
+    let size = stack.max(min).div_ceil(page).saturating_mul(page);
+    let mut err = c_pthread_attr_setstacksize(a, size);
+    if err == 0 { err = c_pthread_create(address(&mut id), a, code, data); }
+    c_pthread_attr_destroy(a);
+    if err == 0 { Ok(id) } else { Err(err) }
+}
+fn sys_thread_join(id: usize) { if c_pthread_join(id, 0) != 0 { panic!("failed to join thread") } }
+fn sys_thread_leave(id: usize) { c_pthread_detach(id); }
+// PR_SET_NAME accepts fifteen bytes and the terminating zero.
+fn sys_name_thread(name: &str) {
+    let mut short = [0u8; 16];
+    memcpy(address(&mut short), address(name), name.len().min(15));
+    c_syscall(sys_nr_prctl(), 15, address(&short), 0, 0, 0);
+}
+fn sys_key() -> usize {
+    let mut key = 0u32;
+    if c_pthread_key_create(address(&mut key), 0) != 0 { panic!("out of TLS keys") }
+    key as usize
+}
+fn sys_set_key(key: usize, value: usize) { c_pthread_setspecific(key, value); }
+fn sys_processors() -> usize { c_sysconf(84).max(1) as usize }

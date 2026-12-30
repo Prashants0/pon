@@ -123,10 +123,6 @@ pub fn execute(
     times.add("scan", Duration::from_nanos(scan_ns));
     times.add("compile", Duration::from_nanos(compile_ns));
     let _ = write!(times.text, " ({redone} of {total} functions)");
-    if pon_ir::threads() && req.target != Platform::MacArm64 {
-        return Step::Done(failed(req, "unsupported", &format!("threads for target `{}` are not implemented yet", req.target.triple())));
-    }
-
     let mut diags = engine.diags();
     if matches!(req.cmd, Cmd::Run | Cmd::Build) { diags.extend(engine.missing_main()); }
     if !diags.is_empty() {

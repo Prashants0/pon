@@ -114,6 +114,7 @@ fn elf_inner(p: &Program, platform: Platform, versioned: bool) -> Result<Vec<u8>
         dynstr.push(0);
         off
     };
+    let pthread = l.imports.iter().any(|i| i.is_pthread()).then(|| add_str("libpthread.so.0"));
     let libc_name = add_str("libc.so.6");
     let has_math = l.imports.iter().any(|i| i.is_math());
     let libm_name = if has_math { Some(add_str("libm.so.6")) } else { None };
@@ -132,7 +133,7 @@ fn elf_inner(p: &Program, platform: Platform, versioned: bool) -> Result<Vec<u8>
             let slot_vaddr = l.dlsym_slot(dlsym_entries.len());
             dlsym_entries.push((slot_vaddr, name_off));
         } else {
-            let st_info = if matches!(imp, Import::C(CFn::Stdin | CFn::Stdout | CFn::Environ)) { 0x11 } else { 0x12 };
+            let st_info = if matches!(imp, Import::C(CFn::Stdin | CFn::Stdout | CFn::Stderr | CFn::Environ)) { 0x11 } else { 0x12 };
             let lib = if imp.is_math() { 1 } else { 0 };
             syms.push((name_off, st_info, (l.got + k * 8) as u64, lib, linux_symbol_version(arch, name)));
         }
@@ -254,6 +255,7 @@ fn elf_inner(p: &Program, platform: Platform, versioned: bool) -> Result<Vec<u8>
     // .dynamic (placed in PT_LOAD 1 at `dyn_vaddr`, inside the PT_GNU_RELRO window)
     let mut dyn_sec = Out(Vec::with_capacity(19 * 16));
     let mut push_dyn = |tag: u64, val: u64| { dyn_sec.u64(tag); dyn_sec.u64(val); };
+    if let Some(p) = pthread { push_dyn(1, p as u64); }
     push_dyn(1, libc_name as u64); // DT_NEEDED libc.so.6
     if let Some(m) = libm_name { push_dyn(1, m as u64); } // DT_NEEDED libm.so.6
     if let Some(dl) = libdl_name { push_dyn(1, dl as u64); } // DT_NEEDED libdl.so.2

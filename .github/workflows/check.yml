@@ -24,6 +24,22 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - run: cargo build --release -p pon
+      - run: |
+          mkdir /tmp/compat
+          for mode in dbg rel; do
+            opt=
+            if test "$mode" = rel; then opt=--release; fi
+            target/release/pon build --no-daemon $opt tools/compat/thread.rs -o /tmp/compat/thread_$mode
+            timeout 20 /tmp/compat/thread_$mode
+          done
+          for img in debian:11 ubuntu:20.04 almalinux:8 amazonlinux:2; do
+            echo "=== Testing in $img ==="
+            timeout 120 docker run --rm -v /tmp/compat:/b "$img" sh -ec '
+              for mode in dbg rel; do
+                test "$(/b/thread_$mode)" = "3 8"
+              done
+            '
+          done
       - run: python3 tools/suites.py 1/1 1 -p pon --release --test x64_edges
       - if: success() || failure()
         run: |

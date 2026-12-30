@@ -174,6 +174,11 @@ fn resolve_import(imp: Import) -> Result<u64, String> {
     let addr = *CACHE[imp.index()].get_or_init(|| {
         // Ensure libm symbols are globally visible even if the binary was linked with --as-needed.
         let libm = *LIBM.get_or_init(|| unsafe { dlopen(c"libm.so.6".as_ptr(), RTLD_LAZY_GLOBAL) } as usize) as *mut c_void;
+        if imp.is_pthread() {
+            static PTHREAD: OnceLock<usize> = OnceLock::new();
+            // SAFETY: a constant, terminated library name. Keep the handle for the process lifetime.
+            PTHREAD.get_or_init(|| unsafe { dlopen(c"libpthread.so.0".as_ptr(), RTLD_LAZY_GLOBAL) } as usize);
+        }
         let name = CString::new(sym).unwrap();
         let mut ptr = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) };
         if ptr.is_null() && !libm.is_null() {

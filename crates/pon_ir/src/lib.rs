@@ -739,6 +739,13 @@ impl Import {
         ))
     }
 
+    /// Before glibc 2.34, these symbols live in a separate library.
+    pub fn is_pthread(self) -> bool {
+        matches!(self, Import::C(CFn::ThreadCreate | CFn::ThreadJoin | CFn::ThreadDetach
+            | CFn::ThreadAttrInit | CFn::ThreadAttrStack | CFn::ThreadAttrDrop | CFn::ThreadSelf
+            | CFn::KeyCreate | CFn::KeyGet | CFn::KeySet))
+    }
+
     /// True if this Linux import is optional and allowed to resolve to 0 via `dlsym`.
     pub fn is_weak_linux(self) -> bool {
         matches!(self, Import::C(CFn::ActionsCwdPtr))
@@ -749,7 +756,7 @@ impl Import {
     /// binaries get fast GLIBC_2.27/2.29 libm and optional GLIBC_2.29 `addchdir_np` while only
     /// requiring baseline glibc symbols (zero warnings and full compatibility on glibc >= 2.17).
     pub fn uses_linux_dlsym(self) -> bool {
-        matches!(self, Import::C(
+        self.is_pthread() || matches!(self, Import::C(
             CFn::ActionsCwdPtr
             | CFn::Exp | CFn::Exp2 | CFn::Ln | CFn::Log2 | CFn::Pow
             | CFn::ExpF | CFn::Exp2F | CFn::LnF | CFn::Log2F | CFn::PowF
