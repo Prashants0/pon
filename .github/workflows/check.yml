@@ -398,6 +398,10 @@ jobs:
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
       - run: PON_WINDOWS=aarch64 python3 tools/windows.py build target/release/pon out
+      - name: The records for walking the stack, read by another tool
+        run: |
+          tool=$(ls /usr/bin/llvm-readobj* | head -1)
+          for f in out/edge_deep.debug.exe out/edge_deep.release.exe; do $tool --unwind $f > u.txt; grep -c RuntimeFunction u.txt; head -60 u.txt; done
       - uses: actions/upload-artifact@v5
         with: { name: windows-arm, path: out, retention-days: 1 }
   windows-arm:
