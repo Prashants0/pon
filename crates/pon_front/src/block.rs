@@ -69,7 +69,8 @@ fn circle<'s>(tt: &Types<'s>, sym: SymId, a: &'s AliasSig) -> Option<bool> {
     any
 }
 /// See `Sigs::fits`.
-pub fn fits(sym: SymId, sigs: &Sigs) -> bool {
+pub fn fits(sym: SymId, sigs: &Sigs) -> bool { as_needed(|| fits_once(sym, sigs)) }
+fn fits_once(sym: SymId, sigs: &Sigs) -> bool {
     let (mut tt, Some(sig)) = (Types::new(sigs), sigs.signature(sym)) else { return false };
     tt.tests = sigs.sees_tests(sym);
     let (wrong, r) = look(&mut tt, sym, sig, (0, 0));
