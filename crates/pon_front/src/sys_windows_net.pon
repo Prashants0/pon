@@ -8,17 +8,21 @@ fn sys_net_done(result: usize) -> IoResult<()> { if result as u32 as i32 == -1 {
 fn sys_net_family(at: usize) -> u16 { load_u16(at) }
 fn sys_net_header(at: usize, v6: bool) { store_u16(at, if v6 { 23 } else { 2 }); }
 fn sys_net_inet6() -> u16 { 23 }
-// The library is counted, so asking for it again costs little.
-fn sys_net_begin() -> IoResult<()> {
+// The library has to be asked for once in a process, which it says itself: WSANOTINITIALISED. Did that help?
+fn sys_net_begin(code: i32) -> IoResult<bool> {
+    if code != 10093 { return Ok(false); }
     let mut data = [0u64; 64];
     let code = w_WSAStartup(0x202, address(&mut data)) as u32;
-    if code != 0 { Err(IoError::from_raw_os_error(code as i32)) } else { Ok(()) }
+    if code != 0 { Err(IoError::from_raw_os_error(code as i32)) } else { Ok(true) }
 }
 // WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT
 fn sys_net_made(fd: usize) -> IoResult<usize> { if fd == usize::MAX { Err(IoError::last_os_error()) } else { Ok(fd) } }
 fn sys_net_open(v6: bool, dgram: bool) -> IoResult<usize> {
-    sys_net_begin()?;
-    sys_net_made(w_WSASocketW(if v6 { 23 } else { 2 }, if dgram { 2 } else { 1 }, 0, 0, 0, 0x81))
+    let open = || w_WSASocketW(if v6 { 23 } else { 2 }, if dgram { 2 } else { 1 }, 0, 0, 0, 0x81);
+    let fd = open();
+    if fd != usize::MAX { return Ok(fd); }
+    let code = sys_errno();
+    if sys_net_begin(code)? { sys_net_made(open()) } else { Err(IoError::from_raw_os_error(code)) }
 }
 // Rust does not ask for an address that is in use here.
 fn sys_net_bind(fd: usize, addr: SocketAddr, reuse: bool) -> IoResult<()> {
@@ -159,13 +163,15 @@ fn sys_net_membership_v6(fd: usize, join: bool, group: &Ipv6Addr, interface: u32
 // ADDRINFOA: ai_socktype at 8, ai_addrlen at 16, ai_addr at 32, ai_next at 40
 fn sys_net_resolve(host: &str, port: u16) -> IoResult<Vec<SocketAddr>> {
     if host.as_bytes().contains(&0) { return Err(io_message(ErrorKind::InvalidInput, "file name contained an unexpected NUL byte")); }
-    sys_net_begin()?;
     let mut name = host.as_bytes().to_vec();
     name.push(0);
     let mut hints = [0u64; 6];
     store_i32(address(&mut hints) + 8, 1);
     let mut first = 0usize;
-    if w_getaddrinfo(address(&name[..]), 0, address(&hints), address(&mut first)) as u32 != 0 { return Err(IoError::last_os_error()); }
+    let mut ask = || w_getaddrinfo(address(&name[..]), 0, address(&hints), address(&mut first)) as u32 as i32;
+    let mut code = ask();
+    if sys_net_begin(code)? { code = ask(); }
+    if code != 0 { return Err(IoError::from_raw_os_error(code)); }
     let mut out = Vec::new();
     let mut at = first;
     while at != 0 {

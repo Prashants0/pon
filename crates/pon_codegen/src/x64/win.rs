@@ -995,7 +995,11 @@ pub(super) fn start() -> CompiledFn {
     let mut a = XAsm::default();
     push(a.buf(), RBP);
     mov_rr(a.buf(), true, RBP, RSP);
-    alu_ri(a.buf(), Alu::Sub, true, RSP, 32);
+    alu_ri(a.buf(), Alu::Sub, true, RSP, 48);
+    // As in Rust: room to tell that the stack is full, which takes more than Windows keeps when a processor has many registers.
+    mov_mi(a.buf(), false, Mem::base(RSP, 40), 0x5000);
+    lea(a.buf(), true, RCX, Mem::base(RSP, 40));
+    call(&mut a, kernel("SetThreadStackGuarantee"));
     a.addr(RCX, Target::Argv);
     lea(a.buf(), true, RAX, Mem::base(RCX, IN));
     mov_mr(a.buf(), true, Mem::base(RCX, STDIN), RAX);

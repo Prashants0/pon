@@ -28,9 +28,7 @@ impl Env {
     fn cmd(&self, args: &str) -> Command {
         let mut c = Command::new(&self.exe);
         c.args(args.split(' ')).current_dir(self.root.join("work")).stdin(Stdio::null())
-            .env("PON_SOCKET_DIR", &self.sockets).env("PON_IDLE_MS", self.idle_ms.to_string())
-            // See `pon_front::macros::own_macros`.
-            .env("PON_OWN_MACROS", "1");
+            .env("PON_SOCKET_DIR", &self.sockets).env("PON_IDLE_MS", self.idle_ms.to_string());
         c
     }
     fn pon(&self, args: &str) -> Res { finish(self.cmd(args).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()) }
@@ -42,8 +40,14 @@ impl Env {
         all.into_iter().filter(|p| !kids.contains(p)).collect()
     }
     fn daemon(&self) -> i32 {
-        let d = self.daemons();
-        assert_eq!(d.len(), 1, "expected one background process");
+        // On a busy Mac, `pgrep` once found none of many: look again, and say what is known if there is really none.
+        let mut d = self.daemons();
+        for _ in 0..20 {
+            if !d.is_empty() { break }
+            std::thread::sleep(Duration::from_millis(50));
+            d = self.daemons();
+        }
+        assert_eq!(d.len(), 1, "expected one background process; in its folder: {:?}; pon stop: {:?}", names(&self.sockets), self.pon("stop"));
         d[0]
     }
     /// The process id of the one program the background process is running.
@@ -801,6 +805,43 @@ fn tests_report_failures_and_skip_unchanged_passes() {
     assert!(e.pon("test t.pon").out.starts_with("ok: 1 passed, 0 failed, 3 skipped"));
 }
 
+/// Ordinary code sees the traits and `impl` blocks with `#[cfg(test)]` for `test`, as in `rustc --test`, and only there.
+#[test]
+fn tests_see_what_is_only_for_tests() {
+    let e = Env::new();
+    let base = "trait A { fn f(&self) -> i32; }\nimpl A for i32 { fn f(&self) -> i32 { 1 } }\nfn two() -> i32 { 2 }\nfn one() -> i32 { 5i32.f() }\n#[test] fn a() { assert_eq!(one(), 1); }\n#[test] fn b() { assert_eq!(two(), 2); }\nfn main() { println!(\"{}\", one()); }\n";
+    let mock = "#[cfg(test)] trait B { fn g(&self) -> i32; }\n#[cfg(test)] impl B for i32 { fn g(&self) -> i32 { 3 } }\n#[test] fn c() { assert_eq!(4.g(), 3); }\n";
+    let test = |src: &str| { e.write("t.rs", src); let r = e.pon("test t.rs"); (r.code, r.out + &r.err) };
+    let says = |src: &str, want: &str| { let r = test(src); assert!(r.0 == Some(0) && r.1.starts_with(want), "{r:?}") };
+    let runs = |out: &str| { let r = e.pon("run t.rs"); assert_eq!((r.code, &*r.out), (Some(0), out), "{}", r.err) };
+    says(base, "ok: 2 passed, 0 failed\n");
+    let with = format!("{base}{mock}");
+    says(&with, "ok: 3 passed, 0 failed\n");
+    runs("1\n");
+    says(&with, "ok: 0 passed, 0 failed, 3 skipped");
+    // Only the test that calls what changed runs again.
+    let other = with.replace("{ 2 }\n", "{ 1 + 1 }\n");
+    assert_ne!(other, with);
+    says(&other, "ok: 1 passed, 0 failed, 2 skipped");
+    // Now the method has two meanings, but not for `run`.
+    let two = other.replace("fn g(", "fn f(").replace("4.g()", "B::f(&4)");
+    let r = test(&two);
+    assert!(r.0 != Some(0) && r.1.contains("error[ambiguous-method]") && r.1.contains("this is so only for `test`"), "{r:?}");
+    runs("1\n");
+    let r = e.pon("test t.rs --no-daemon");
+    assert!(r.code != Some(0) && r.err.contains("error[ambiguous-method]"), "{}", r.err);
+    // What failed before is not taken for passed, with or without the other engine.
+    let bad = other.replace("for i32 { fn f(&self) -> i32 { 1 } }", "for i32 { fn f(&self) -> i32 { 9 } }");
+    assert_ne!(bad, other);
+    let r = test(&bad);
+    assert!(r.0 == Some(1) && r.1.contains("FAILED: 1 passed, 1 failed, 1 skipped"), "{r:?}"); // `c` was another one in between
+    let r = test(&bad.replace(mock, ""));
+    assert!(r.0 == Some(1) && r.1.contains("FAILED a at t.rs:5"), "{r:?}");
+    runs("9\n");
+    says(base, "ok: ");
+    says(&with, "ok: 3 passed, 0 failed\n");
+}
+
 #[test]
 fn many_tests_run_once_each() {
     let e = Env::new();
@@ -1163,6 +1204,12 @@ fn bad_usage_and_help() {
     assert!(j.code == Some(2) && j.err.is_empty() && j.out.starts_with("{\"type\":\"error\",\"code\":\"usage\""));
     let h = e.pon("help");
     assert!(h.code == Some(0) && h.err.is_empty() && h.out.lines().all(|l| l.chars().count() <= 110));
+    // No other file is taken for one whose name is not Unicode.
+    e.write("x\u{fffd}.pon", HELLO);
+    let mut c = e.cmd("run");
+    c.arg(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"x\xff.pon"));
+    let r = finish(c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    assert!(r.code == Some(2) && r.out.is_empty() && r.err.contains("not valid Unicode"), "{r:?}");
     e.write("latin1.pon", "");
     fs::write(e.path("latin1.pon"), b"// caf\xe9\nfn main() {}\n").unwrap();
     let r = e.pon("check latin1.pon --json");
@@ -1670,29 +1717,6 @@ fn main(){let mut x=1;let y=d!({x+=1;x});let a=dbg!(x+1,Some(y),vec![1,2]);dbg!(
     }
 }
 
-/// Without the switch for who works on them, macros of the program are refused: everywhere, and also after an edit.
-#[test]
-fn own_macros_are_refused() {
-    let e = Env::new();
-    let run = |args: &str| finish(e.cmd(args).env_remove("PON_OWN_MACROS").stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
-    let plain = "fn main() { println!(\"{} {}\", concat!(\"a\", 1), vec![1, 2].len()); }";
-    for (src, line) in [
-        ("macro_rules! two { () => { 2 } }\nfn main() { println!(\"{}\", two!()); }", 1),
-        ("fn main() {\n    macro_rules! two { () => { 2 } }\n    println!(\"{}\", two!());\n}", 2),
-        ("mod a {\n    #[macro_export]\n    macro_rules! two { () => { 2 } }\n}\nfn main() {}", 3),
-        ("fn main() {}\n#[cfg(test)]\nmod t {\n    macro_rules! two { () => { 2 } }\n}", 4),
-    ] {
-        for how in ["run t.pon", "run --release t.pon", "test t.pon", "run --no-daemon t.pon"] {
-            e.write("t.pon", plain);
-            if !how.starts_with("test") { assert_eq!(run(how).out, "a1 2\n", "{how}") }
-            e.write("t.pon", src);
-            let r = run(how);
-            let all = format!("{}{}", r.out, r.err);
-            assert!(r.code != Some(0) && all.contains("error[unsupported]: macros of your own") && all.contains(&format!("t.pon:{line}:")), "{how}\n{src}\n{all}");
-        }
-    }
-}
-
 /// What goes into a function that is called again before it returns takes stack in every turn. Three functions
 /// in a circle share one frame of 96 bytes, and the large arrays of their helpers stay out of it.
 #[test]
@@ -2063,8 +2087,41 @@ fn build_target_flag() {
     assert_eq!(&fs::read(e.path("hi_win")).unwrap()[..2], b"MZ");
     let bad = e.pon("build hi.pon --target wasm32-wasip1 -o hi_wasm");
     assert!(bad.code == Some(2) && bad.err.contains("32-bit"), "{bad:?}");
-    let unimpl = e.pon("build hi.pon --target x86_64-apple-darwin -o hi_intel_mac");
-    assert!(unimpl.code == Some(2) && unimpl.err.contains("not implemented yet"), "{unimpl:?}");
+    let intel = e.pon("build hi.pon --target x86_64-apple-darwin -o hi_intel_mac");
+    assert_eq!(intel.code, Some(0), "{intel:?}");
+    // A Mach-O file for x86-64.
+    assert_eq!(&fs::read(e.path("hi_intel_mac")).unwrap()[..8], &[0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]);
+}
+
+#[test]
+fn intel_mach_o() {
+    let e = Env::new();
+    e.write("intel.rs", r#"use std::fs;
+fn main() {
+    let mut buf = [1u8; 32768];
+    buf[32767] = 7;
+    fs::write("bytes", &buf).unwrap();
+    let file = fs::File::open("bytes").unwrap();
+    println!("{} {} {} {}", std::env::consts::ARCH, file.metadata().unwrap().len(),
+        fs::metadata("bytes").unwrap().len(), fs::read("bytes").unwrap()[32767]);
+}
+"#);
+    let runnable = cfg!(target_os = "macos") && (cfg!(target_arch = "x86_64") ||
+        Command::new("/usr/bin/arch").args(["-x86_64", "/usr/bin/true"]).output().is_ok_and(|r| r.status.success()));
+    for (flag, name) in [("", "debug"), ("--release ", "release")] {
+        let r = e.pon(&format!("build {flag}intel.rs --target x86_64-apple-darwin -o {name}"));
+        assert_eq!(r.code, Some(0), "{r:?}");
+        let bytes = fs::read(e.path(name)).unwrap();
+        assert_eq!(&bytes[..12], &[0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1, 3, 0, 0, 0]);
+        for sym in ["_stat$INODE64", "_fstat$INODE64"] {
+            assert!(bytes.windows(sym.len()).any(|w| w == sym.as_bytes()), "{name}: missing {sym}");
+        }
+        if runnable {
+            let out = Command::new(e.path(name)).current_dir(e.path(".")).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(out.stdout, b"x86_64 32768 32768 7\n");
+        }
+    }
 }
 
 #[test]

@@ -1,6 +1,9 @@
 //! The `pon` command on Windows itself. `tools/windows.py native` runs many programs there.
 #![cfg(windows)]
-use std::io::Write;
+use std::ffi::OsString;
+use std::io::{BufRead, BufReader, Write};
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -43,6 +46,69 @@ fn run_and_build() {
     assert!(code == 2 && err.contains("os error 2"), "{err}");
 }
 
+/// Another file is not taken for one whose name is not Unicode. Arguments of the program may be anything.
+#[test]
+fn names_that_are_not_unicode() {
+    let f = Folder::new("names");
+    let odd = OsString::from_wide(&[b'x' as u16, 0xD800, b'.' as u16, b'r' as u16, b's' as u16]);
+    std::fs::write(f.0.join(&odd), "fn main() { println!(\"first\"); }").unwrap();
+    f.put("x\u{fffd}.rs", "fn main() { println!(\"second {:?}\", std::env::args_os().last()); }");
+    let pon = |args: &[&std::ffi::OsStr]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_pon")).current_dir(&f.0).args(args).output().unwrap();
+        (o.status.code().unwrap(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
+    };
+    for args in [&["run".as_ref(), &*odd][..], &["check".as_ref(), &odd], &["build".as_ref(), "x\u{fffd}.rs".as_ref(), "-o".as_ref(), &odd]] {
+        let (code, out, err) = pon(args);
+        assert!(code == 2 && out.is_empty() && err.contains("not valid Unicode"), "{code} {out} {err}");
+    }
+    assert_eq!(pon(&["run".as_ref(), "x\u{fffd}.rs".as_ref(), "--".as_ref(), &odd]), (0, "second Some(\"x\\u{d800}.rs\")\n".into(), String::new()));
+}
+
+/// A program that starts many others does not collect handles.
+#[test]
+fn handles_are_given_back() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" { fn GetProcessHandleCount(process: *mut std::ffi::c_void, n: *mut u32) -> i32; }
+    let f = Folder::new("handles");
+    f.put("h.rs", r#"
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
+fn main() {
+    if std::env::args().count() > 1 { let mut s = String::new(); std::io::stdin().read_line(&mut s).unwrap(); println!("{s}"); return }
+    let me = std::env::current_exe().unwrap();
+    for _ in 0..4 {
+        for _ in 0..15 {
+            Command::new(&me).arg("x").output().unwrap();
+            let mut c = Command::new(&me).arg("x").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            c.stdin.take().unwrap().write_all(b"abc\n").unwrap();
+            let mut s = String::new();
+            c.stdout.as_mut().unwrap().read_to_string(&mut s).unwrap();
+            assert_eq!(s, "abc\n\n");
+            c.wait_with_output().unwrap();
+        }
+        println!("round");
+        std::io::stdin().read_line(&mut String::new()).unwrap();
+    }
+}"#);
+    assert_eq!(f.pon(&["build", "h.rs"], "").0, 0);
+    let mut c = Command::new(f.0.join("h.exe")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let (mut to, mut from) = (c.stdin.take().unwrap(), BufReader::new(c.stdout.take().unwrap()));
+    let mut counts = vec![];
+    for _ in 0..4 {
+        let mut line = String::new();
+        from.read_line(&mut line).unwrap();
+        assert_eq!(line, "round\n");
+        let mut n = 0;
+        // SAFETY: the process still runs, as it waits for our answer.
+        assert!(unsafe { GetProcessHandleCount(c.as_raw_handle().cast(), &mut n) } != 0);
+        counts.push(n);
+        to.write_all(b"\n").unwrap();
+    }
+    assert!(c.wait().unwrap().success());
+    // A few may come and go with threads of the system.
+    assert!(counts[3] < counts[0] + 10, "{counts:?}");
+}
+
 #[test]
 fn ends() {
     let f = Folder::new("ends");
@@ -52,6 +118,9 @@ fn ends() {
     f.put("deep.pon", "fn f(n: u64) -> u64 { let a = [n; 99]; if n == 0 { 0 } else { f(n - 1) + a[(n % 99) as usize] } } fn main() { println!(\"{}\", f(1 << 40)); }");
     let (code, out, err) = f.pon(&["run", "deep.pon"], "");
     assert!(code as u32 == 0xC000_00FD && out.is_empty() && err.contains("stack overflow"), "{code:#x} {out} {err}");
+    // Nothing went wrong here: only the number is that of an exception.
+    f.put("own.pon", "fn main() { std::process::exit(-1073741819); }");
+    assert_eq!(f.pon(&["run", "own.pon"], ""), (0xC000_0005u32 as i32, String::new(), "pon: the program ended with exit code 0xc0000005, which stands for an exception\n".into()));
 }
 
 #[test]
@@ -74,7 +143,7 @@ fn main() {}
     let (code, out, err) = f.pon(&["test", "--timeout", "3", "t.pon"], "");
     assert_eq!((code, &err[..]), (1, ""));
     for text in ["FAILED: 3 passed, 7 failed, 1 ignored\n", "FAILED wrong at t.pon:4: panicked\n", "    out é\n", "left: 2", "FAILED calm at t.pon:6: it did not panic",
-        "FAILED other at t.pon:7: panicked, but without \"blue\" in the message", "FAILED exits at t.pon:8: exit code 5\n", "FAILED aborts at t.pon:9: exception 0xc0000409",
+        "FAILED other at t.pon:7: panicked, but without \"blue\" in the message", "FAILED exits at t.pon:8: exit code 5\n", "FAILED aborts at t.pon:9: exit code 0xc0000409, which `abort` gives\n",
         "FAILED endless at t.pon:10: still running after 3 s", "FAILED loud at t.pon:11: panicked\n", "bytes left out", "after all"] {
         assert!(out.contains(text), "{text}\n{out}");
     }

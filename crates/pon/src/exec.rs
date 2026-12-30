@@ -127,7 +127,7 @@ pub fn execute(
             return Step::Done(errors(req, &[d], good, times));
         }
     };
-    let compile_debug = !req.release && req.cmd != Cmd::Check;
+    let compile_debug = !req.release && req.cmd != Cmd::Check && !(req.cmd == Cmd::Test && engine.for_tests.is_some());
     let Stats { total, redone, scan_ns, compile_ns } = engine.update_file(src, compile_debug, &req.file);
     times.add("scan", Duration::from_nanos(scan_ns));
     times.add("compile", Duration::from_nanos(compile_ns));
@@ -143,13 +143,25 @@ pub fn execute(
         let src = engine.source();
         return Step::Done(errors(req, &diags, src, times));
     }
+    if req.cmd == Cmd::Test && engine.needs_another() {
+        let (engine, Stats { total, redone, scan_ns, compile_ns }) = engine.for_tests(&req.file);
+        times.add("compile for tests", Duration::from_nanos(scan_ns + compile_ns));
+        let _ = write!(times.text, " ({redone} of {total} functions)");
+        let mut diags = engine.diags();
+        if !diags.is_empty() {
+            for d in &mut diags { d.message.push_str(" (this is so only for `test`, where all code sees the traits and `impl` blocks with `#[cfg(test)]`)") }
+            return Step::Done(errors(req, &diags, engine.source(), times));
+        }
+        engine.ensure_debug_code();
+        return Step::Test(TestRun::new(engine, true, req, times));
+    }
 
     if req.release && let Some(main) = engine.main() {
         let t = Instant::now();
         let n = engine.optimize(main);
         times.add("optimize", t.elapsed());
         let _ = write!(times.text, " ({n} functions)");
-    } else if compile_debug {
+    } else if compile_debug || req.cmd == Cmd::Test {
         engine.ensure_debug_code();
     }
     let t = Instant::now();
@@ -158,7 +170,7 @@ pub fn execute(
             let err = if req.json { String::new() } else { format!("ok: {total} function{} checked\n", plural(total)) };
             Step::Done(Done { err: err + &times.finish(), ..Done::default() })
         }
-        Cmd::Test => Step::Test(TestRun::new(engine, req, times)),
+        Cmd::Test => Step::Test(TestRun::new(engine, false, req, times)),
         Cmd::Build => {
             let main = engine.main().expect("`main` was checked above");
             match engine.with_program(main, req.release, &req.file, runtime(req.target), |p, nums| pon_link::link(p, Some(&engine.labels(nums)), req.target, &pon_codegen::shims_for(req.target))) {
@@ -273,7 +285,7 @@ impl ProgramRun {
     pub fn finish(mut self, exit: Result<Exit, String>, started: Instant) -> Done {
         self.times.add("run", started.elapsed());
         let (code, mut err) = match exit {
-            Ok(Exit::Code(c)) => (c, exception_text(c).map_or(String::new(), |t| format!("pon: the program was ended by {t}\n"))),
+            Ok(Exit::Code(c)) => (c, code_text(c).map_or(String::new(), |t| format!("pon: the program ended with {t}\n"))),
             Ok(Exit::Signal(s)) => (128 + s, format!("pon: {}\n", signal_text(s))),
             Err(e) => (2, format!("pon: cannot get the program's result: {e}\n")),
         };
@@ -287,17 +299,17 @@ fn signal_text(s: i32) -> String {
     format!("the program was killed by signal {s}{why}")
 }
 
-/// Windows ends a program with the number of the exception that nobody handled.
-fn exception_text(code: i32) -> Option<String> {
+/// Windows ends a program with the number of the exception that nobody handled. A program can also give such a number itself.
+fn code_text(code: i32) -> Option<String> {
     let why = match code as u32 {
-        0xC000_00FD => ", a stack overflow, usually from recursion that is too deep",
-        0xC000_0409 => ", as `abort` does",
+        0xC000_00FD => "which stands for a stack overflow, usually from recursion that is too deep",
+        0xC000_0409 => "which `abort` gives",
         // Somebody pressed Ctrl+C.
         0xC000_013A => return None,
-        0xC000_0000..0xD000_0000 => "",
+        0xC000_0000..0xD000_0000 => "which stands for an exception",
         _ => return None,
     };
-    cfg!(windows).then(|| format!("exception {code:#x}{why}"))
+    cfg!(windows).then(|| format!("exit code {code:#x}, {why}"))
 }
 
 // ------------------------------------------------------------ tests
@@ -348,7 +360,7 @@ fn verdict(expected: Option<&str>, exit: Result<Exit, String>, report: Capture) 
         },
         (_, Ok(Exit::Code(0))) if expected.is_none() => return Verdict::Passed,
         (_, Ok(Exit::Code(0))) => "it did not panic, as `#[should_panic]` wants".into(),
-        (_, Ok(Exit::Code(c))) => exception_text(c).unwrap_or_else(|| format!("exit code {c}")),
+        (_, Ok(Exit::Code(c))) => code_text(c).unwrap_or_else(|| format!("exit code {c}")),
         (_, Ok(Exit::Signal(s))) => signal_text(s),
         (_, Err(e)) => format!("no result: {e}"),
     })
@@ -373,6 +385,8 @@ pub struct TestRun {
     snapshot: Snapshot,
     /// Identifies the code being tested, for `Engine::record_pass`.
     pub generation: u64,
+    /// Did `Engine::for_tests` make it?
+    pub another: bool,
     file: String,
     json: bool,
     limit: Duration,
@@ -388,12 +402,12 @@ pub struct TestRun {
 }
 
 impl TestRun {
-    fn new(engine: &mut Engine<Real>, req: &Request, times: Times) -> TestRun {
+    fn new(engine: &mut Engine<Real>, another: bool, req: &Request, times: Times) -> TestRun {
         let mut tests = engine.tests();
         let all = tests.len();
         tests.retain(|t| !t.cached || t.expects.ignored);
         TestRun {
-            snapshot: engine.snapshot(false), generation: engine.generation(),
+            snapshot: engine.snapshot(false), generation: engine.generation(), another,
             file: req.file.clone(), json: req.json, limit: req.limit, times,
             outcomes: tests.iter().map(|_| None).collect(), skipped: all - tests.len(),
             tests, next: 0, running: vec![], began: Instant::now(), null: None,

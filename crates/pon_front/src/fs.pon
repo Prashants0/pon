@@ -349,48 +349,48 @@ fn create_parents(path: &Path) -> IoResult<()> {
 
 // Forward borrowed methods until method lookup follows library Deref impls.
 impl PathBuf {
-    pub fn as_os_str(&self) -> &OsStr { self.as_path().as_os_str() }
-    pub fn to_str(&self) -> Option<&str> { self.as_path().to_str() }
-    pub fn to_string_lossy(&self) -> Cow<'_, str> { self.as_path().to_string_lossy() }
-    pub fn display(&self) -> PathDisplay<'_> { self.as_path().display() }
-    pub fn to_path_buf(&self) -> PathBuf { self.as_path().to_path_buf() }
-    pub fn is_absolute(&self) -> bool { self.as_path().is_absolute() }
-    pub fn is_relative(&self) -> bool { self.as_path().is_relative() }
-    pub fn has_root(&self) -> bool { self.as_path().has_root() }
-    pub fn join<P: AsRef<Path>>(&self, more: P) -> PathBuf { self.as_path().join(more) }
-    pub fn parent(&self) -> Option<&Path> { self.as_path().parent() }
-    pub fn file_name(&self) -> Option<&OsStr> { self.as_path().file_name() }
-    pub fn extension(&self) -> Option<&OsStr> { self.as_path().extension() }
-    pub fn file_stem(&self) -> Option<&OsStr> { self.as_path().file_stem() }
-    pub fn with_file_name<S: AsRef<OsStr>>(&self, s: S) -> PathBuf { self.as_path().with_file_name(s) }
-    pub fn with_extension<S: AsRef<OsStr>>(&self, s: S) -> PathBuf { self.as_path().with_extension(s) }
-    pub fn with_added_extension<S: AsRef<OsStr>>(&self, s: S) -> PathBuf { self.as_path().with_added_extension(s) }
-    pub fn canonicalize(&self) -> IoResult<PathBuf> { self.as_path().canonicalize() }
-    pub fn read_link(&self) -> IoResult<PathBuf> { self.as_path().read_link() }
-    pub fn metadata(&self) -> IoResult<Metadata> { self.as_path().metadata() }
-    pub fn symlink_metadata(&self) -> IoResult<Metadata> { self.as_path().symlink_metadata() }
-    pub fn read_dir(&self) -> IoResult<ReadDir> { self.as_path().read_dir() }
-    pub fn is_file(&self) -> bool { self.as_path().is_file() }
-    pub fn is_dir(&self) -> bool { self.as_path().is_dir() }
-    pub fn is_symlink(&self) -> bool { self.as_path().is_symlink() }
-    pub fn exists(&self) -> bool { self.as_path().exists() }
-    pub fn try_exists(&self) -> IoResult<bool> { self.as_path().try_exists() }
+    fn as_os_str(&self) -> &OsStr { self.as_path().as_os_str() }
+    fn to_str(&self) -> Option<&str> { self.as_path().to_str() }
+    fn to_string_lossy(&self) -> Cow<'_, str> { self.as_path().to_string_lossy() }
+    fn display(&self) -> PathDisplay<'_> { self.as_path().display() }
+    fn to_path_buf(&self) -> PathBuf { self.as_path().to_path_buf() }
+    fn is_absolute(&self) -> bool { self.as_path().is_absolute() }
+    fn is_relative(&self) -> bool { self.as_path().is_relative() }
+    fn has_root(&self) -> bool { self.as_path().has_root() }
+    fn join<P: AsRef<Path>>(&self, more: P) -> PathBuf { self.as_path().join(more) }
+    fn parent(&self) -> Option<&Path> { self.as_path().parent() }
+    fn file_name(&self) -> Option<&OsStr> { self.as_path().file_name() }
+    fn extension(&self) -> Option<&OsStr> { self.as_path().extension() }
+    fn file_stem(&self) -> Option<&OsStr> { self.as_path().file_stem() }
+    fn with_file_name<S: AsRef<OsStr>>(&self, s: S) -> PathBuf { self.as_path().with_file_name(s) }
+    fn with_extension<S: AsRef<OsStr>>(&self, s: S) -> PathBuf { self.as_path().with_extension(s) }
+    fn with_added_extension<S: AsRef<OsStr>>(&self, s: S) -> PathBuf { self.as_path().with_added_extension(s) }
+    fn canonicalize(&self) -> IoResult<PathBuf> { self.as_path().canonicalize() }
+    fn read_link(&self) -> IoResult<PathBuf> { self.as_path().read_link() }
+    fn metadata(&self) -> IoResult<Metadata> { self.as_path().metadata() }
+    fn symlink_metadata(&self) -> IoResult<Metadata> { self.as_path().symlink_metadata() }
+    fn read_dir(&self) -> IoResult<ReadDir> { self.as_path().read_dir() }
+    fn is_file(&self) -> bool { self.as_path().is_file() }
+    fn is_dir(&self) -> bool { self.as_path().is_dir() }
+    fn is_symlink(&self) -> bool { self.as_path().is_symlink() }
+    fn exists(&self) -> bool { self.as_path().exists() }
+    fn try_exists(&self) -> IoResult<bool> { self.as_path().try_exists() }
 }
 
 // Forward borrowed methods until method lookup follows library Deref impls.
 impl OsString {
-    pub fn as_encoded_bytes(&self) -> &[u8] { self.as_os_str().as_encoded_bytes() }
-    pub fn to_str(&self) -> Option<&str> { self.as_os_str().to_str() }
-    pub fn to_string_lossy(&self) -> Cow<'_, str> { self.as_os_str().to_string_lossy() }
-    pub fn to_os_string(&self) -> OsString { self.as_os_str().to_os_string() }
-    pub fn len(&self) -> usize { self.as_os_str().len() }
-    pub fn is_empty(&self) -> bool { self.as_os_str().is_empty() }
-    pub fn is_ascii(&self) -> bool { self.as_os_str().is_ascii() }
-    pub fn eq_ignore_ascii_case<S: AsRef<OsStr>>(&self, other: S) -> bool { self.as_os_str().eq_ignore_ascii_case(other) }
-    pub fn to_ascii_lowercase(&self) -> OsString { self.as_os_str().to_ascii_lowercase() }
-    pub fn to_ascii_uppercase(&self) -> OsString { self.as_os_str().to_ascii_uppercase() }
-    pub fn make_ascii_lowercase(&mut self) { self.bytes.make_ascii_lowercase(); }
-    pub fn make_ascii_uppercase(&mut self) { self.bytes.make_ascii_uppercase(); }
+    fn as_encoded_bytes(&self) -> &[u8] { self.as_os_str().as_encoded_bytes() }
+    fn to_str(&self) -> Option<&str> { self.as_os_str().to_str() }
+    fn to_string_lossy(&self) -> Cow<'_, str> { self.as_os_str().to_string_lossy() }
+    fn to_os_string(&self) -> OsString { self.as_os_str().to_os_string() }
+    fn len(&self) -> usize { self.as_os_str().len() }
+    fn is_empty(&self) -> bool { self.as_os_str().is_empty() }
+    fn is_ascii(&self) -> bool { self.as_os_str().is_ascii() }
+    fn eq_ignore_ascii_case<S: AsRef<OsStr>>(&self, other: S) -> bool { self.as_os_str().eq_ignore_ascii_case(other) }
+    fn to_ascii_lowercase(&self) -> OsString { self.as_os_str().to_ascii_lowercase() }
+    fn to_ascii_uppercase(&self) -> OsString { self.as_os_str().to_ascii_uppercase() }
+    fn make_ascii_lowercase(&mut self) { self.bytes.make_ascii_lowercase(); }
+    fn make_ascii_uppercase(&mut self) { self.bytes.make_ascii_uppercase(); }
 }
 impl Debug for File {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { sys_file_debug(self.fd, f) }
@@ -604,12 +604,12 @@ impl Path {
     }
 }
 impl PathBuf {
-    pub fn ancestors(&self) -> Ancestors<'_> { self.as_path().ancestors() }
-    pub fn components(&self) -> Components<'_> { self.as_path().components() }
-    pub fn iter(&self) -> PathIter<'_> { self.as_path().iter() }
-    pub fn strip_prefix<P: AsRef<Path>>(&self, base: P) -> Result<&Path, StripPrefixError> { self.as_path().strip_prefix(base) }
-    pub fn starts_with<P: AsRef<Path>>(&self, base: P) -> bool { self.as_path().starts_with(base) }
-    pub fn ends_with<P: AsRef<Path>>(&self, child: P) -> bool { self.as_path().ends_with(child) }
+    fn ancestors(&self) -> Ancestors<'_> { self.as_path().ancestors() }
+    fn components(&self) -> Components<'_> { self.as_path().components() }
+    fn iter(&self) -> PathIter<'_> { self.as_path().iter() }
+    fn strip_prefix<P: AsRef<Path>>(&self, base: P) -> Result<&Path, StripPrefixError> { self.as_path().strip_prefix(base) }
+    fn starts_with<P: AsRef<Path>>(&self, base: P) -> bool { self.as_path().starts_with(base) }
+    fn ends_with<P: AsRef<Path>>(&self, child: P) -> bool { self.as_path().ends_with(child) }
 }
 impl<'a> IntoIterator for &'a Path {
     type Item = &'a OsStr;
@@ -632,7 +632,7 @@ impl PathBuf {
     }
 }
 impl Box<Path> {
-    pub fn into_path_buf(self) -> PathBuf {
+    fn into_path_buf(self) -> PathBuf {
         let mut pair = [0usize; 2];
         write(address(&mut pair), self);
         let bytes: Box<[u8]> = read(address(&pair));

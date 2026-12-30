@@ -44,3 +44,8 @@ print('unpaired',run('run','arg.rs','--','a\ud800'))
 for f in ['x\ud800.rs','x\ufffd.rs']:
  P(f).write_text('fn main(){println!("'+('first' if '\ud800' in f else 'second')+'");}')
 print('different paths',run('run','x\ud800.rs'),run('run','x\ufffd.rs'))
+print('dashname',run('build','-o','--','x\ud800.rs'))
+if P('--').exists():
+ P('--').rename('dash.exe')
+ print('dashresult',go(base/'dash.exe'))
+print('outputcheck',run('build','arg.rs','-o','--','-o','out\ud800.exe'),P('out\ufffd.exe').exists())

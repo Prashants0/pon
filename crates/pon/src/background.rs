@@ -69,9 +69,7 @@ fn connect(place: &Place) -> Result<OwnedFd, String> {
 fn start(place: &Place) -> io::Result<()> {
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.arg("__daemon").arg(&place.dir).arg(format!("{:x}", place.key)).env_clear();
-    for name in ["PON_IDLE_MS", "PON_OWN_MACROS"] {
-        if let Some(v) = std::env::var_os(name) { cmd.env(name, v); }
-    }
+    if let Some(v) = std::env::var_os("PON_IDLE_MS") { cmd.env("PON_IDLE_MS", v); }
     let child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
     let pipe = OwnedFd::from(child.stdout.ok_or(io::ErrorKind::Other)?);
     let mut b = [0];

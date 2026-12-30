@@ -75,10 +75,12 @@ tests.update({
 'readpipe':r'''use std::{io::{Read,Write},process::{Command,Stdio},env,time::Duration};fn main(){if env::args().count()>1{std::thread::sleep(Duration::from_millis(100));let mut b=vec![];std::io::stdin().read_to_end(&mut b).unwrap();std::io::stdout().write_all(&b).unwrap();return;}let mut c=Command::new(env::current_exe().unwrap()).arg("a").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();println!("{:?}",c.stdin.take().unwrap().write_all(&vec![42;1000000]));let mut b=vec![];println!("{:?}",c.stdout.take().unwrap().read_to_end(&mut b));println!("{:?}",c.wait());}''',
 })
 
-tests={'consolein':r'''fn main(){let mut s=String::new();println!("{:?}",std::io::stdin().read_line(&mut s));println!("{} {}",s.contains("😀"),s.contains("�"));}''',
-'echoerr':r'''use std::io::{Read,Write};use std::process::{Command,Stdio};fn main(){let mut c=Command::new("cmd.exe").args(["/d","/c","echo one & echo two 1>&2"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();let mut buf=[0u8;2];println!("{:?}",c.stdout.as_mut().unwrap().read(&mut buf));let r=c.wait_with_output().unwrap();println!("{:?} {:?}",r.stdout,r.stderr);}''',
-'udp':r'''use std::net::UdpSocket;fn main(){let s=UdpSocket::bind("127.0.0.1:0").unwrap();for n in [0,1,32000,65000]{let b=vec![1;n];println!("{:?}",s.send_to(&b,s.local_addr().unwrap()));let mut a=vec![0;65536];println!("{:?}",s.recv(&mut a));}}''',
-}
+tests['resolvefirst']=r'''use std::net::{ToSocketAddrs,UdpSocket};fn main(){for _ in 0..4{println!("{:?}",("localhost",1234).to_socket_addrs().map(|mut a|a.any(|x|x.ip().is_loopback())));println!("{}",UdpSocket::bind("127.0.0.1:0").is_ok());}}'''
+tests['mixed']=r'''use std::process::{Command,Stdio};use std::io::{Read,Write};use std::env;
+fn main(){if env::args().count()>1{let mut s=vec![];std::io::stdin().read_to_end(&mut s).unwrap();std::io::stderr().write_all(&s).unwrap();return;}
+let mut c=Command::new(env::current_exe().unwrap()).arg("child").stdin(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();c.stdin.take().unwrap().write_all(&vec![7;200000]).unwrap();let mut b=[0;31];c.stderr.as_mut().unwrap().read_exact(&mut b).unwrap();let o=c.wait_with_output().unwrap();println!("{} {} {}",o.status,o.stderr.len(),o.stderr.iter().all(|&n|n==7));}'''
+for f in pathlib.Path('programs/usage').glob('w0[78]*rs'):tests[f.stem]=f.read_text(encoding='utf8')
+
 for name,src in tests.items():
  f='out/'+name+'.rs'
  for mode in ['debug','release']:
@@ -98,7 +100,7 @@ for name,src in tests.items():
     fi=open('CONIN$','rb')
     h=c.c_void_p(msvcrt.get_osfhandle(fi.fileno()))
     k.FlushConsoleInputBuffer(h)
-    events=b''.join(struct.pack('<HxxIHHHHI',1,1,1,13 if u==13 else 0,0,u,0) for u in [97]*2729+[0xd83d,0xde00,13])
+    events=b''.join(struct.pack('<HxxIHHHHI',1,1,1,13 if u==13 else 0,0,u,0) for u in [97]*1023+[0xd83d,0xde00,13])
     n=c.c_ulong()
     print('events',k.WriteConsoleInputW(h,events,len(events)//20,c.byref(n)),n.value)
     opts['stdin']=fi

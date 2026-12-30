@@ -391,6 +391,25 @@ fn sys_write(fd: usize, buf: &[u8]) -> IoResult<usize> {
     sys_done(w_WriteFile(fd, address(buf), buf.len().min(0x7ffff000), address(&mut n), 0))?;
     Ok(n as usize)
 }
+// Our side of a pipe from `sys_pipe`, which is made for waiting: reading and writing have to be told where to say that they
+// are done. OVERLAPPED: four words, the last one is the event.
+fn sys_piped(fd: usize, at: usize, len: usize, read: bool) -> IoResult<usize> {
+    let event = w_CreateEventW(0, 1, 0, 0);
+    if event == 0 { return Err(IoError::last_os_error()); }
+    let event = File { live: 1, fd: event };
+    let mut over = [0, 0, 0, event.fd];
+    let len = len.min(0x7ffff000);
+    let begun = if read { w_ReadFile(fd, at, len, 0, address(&mut over)) } else { w_WriteFile(fd, at, len, 0, address(&mut over)) };
+    let mut n = 0u32;
+    // ERROR_IO_PENDING = 997
+    if (begun as u32 != 0 || sys_errno() == 997) && w_GetOverlappedResult(fd, address(&mut over), address(&mut n), 1) as u32 != 0 {
+        return Ok(n as usize);
+    }
+    let code = sys_errno();
+    if read && code == 109 { Ok(0) } else { Err(IoError::from_raw_os_error(code)) }
+}
+fn sys_pipe_read(fd: usize, buf: &mut [u8]) -> IoResult<usize> { sys_piped(fd, address(buf), buf.len(), true) }
+fn sys_pipe_write(fd: usize, buf: &[u8]) -> IoResult<usize> { sys_piped(fd, address(buf), buf.len(), false) }
 // FILETIME: steps of 100 ns since 1601.
 fn sys_moment(at: usize) -> SystemTime {
     let t = (load_u32(at + 4) as u64) << 32 | load_u32(at) as u64;
@@ -920,20 +939,25 @@ fn sys_stream(target: i32, config: &Option<Stdio>, capture: bool) -> IoResult<(O
     match config { Some(Stdio { file: Some(f), .. }) => Ok((Some(sys_given(f.fd)?), None)), _ => Ok((None, None)) }
 }
 fn sys_variables(cmd: &Command) -> IoResult<Vec<u16>> {
-    let mut all: Vec<(OsString, OsString)> = Vec::new();
-    if !cmd.clear {
-        for (k, v) in sys_environment() { if !cmd.changes.iter().any(|c| env_order(&c.0, &k) == Ordering::Equal) { all.push((k, v)); } }
-    }
-    for (k, v) in &cmd.changes { if let Some(v) = v { all.push((k.clone(), v.clone())); } }
+    let mut all: Vec<(OsString, Option<OsString>)> = Vec::new();
+    if !cmd.clear { for (k, v) in sys_environment() { all.push((k, Some(v))); } }
+    for (k, v) in &cmd.changes { all.push((k.clone(), v.clone())); }
+    // Of the same name in several spellings, the first spelling and the last value count.
     all.sort_by(|a, b| env_order(&a.0, &b.0));
     let mut out = Vec::new();
-    for (k, v) in &all {
+    let mut i = 0;
+    while i < all.len() {
+        let k = &all[i].0;
+        while i + 1 < all.len() && env_order(k, &all[i + 1].0) == Ordering::Equal { i += 1; }
+        let value = &all[i].1;
+        i += 1;
+        let v = match value { Some(v) => v, None => continue };
         out.extend_from_slice(&plain_text(k)?);
         out.push(61);
         out.extend_from_slice(&plain_text(v)?);
         out.push(0);
     }
-    if all.is_empty() { out.push(0); }
+    if out.is_empty() { out.push(0); }
     out.push(0);
     Ok(out)
 }
@@ -1007,8 +1031,7 @@ fn sys_kill(child: &Child) -> IoResult<()> {
     if let Err(e) = &result { if e.raw_os_error() == Some(5) && sys_wait(child, true).is_ok() { return Ok(()); } }
     result
 }
-// Reads from both at the same time, so that none of them has to wait for the other. OVERLAPPED: four words, the last one
-// is the event.
+// Reads from both at the same time, so that none of them has to wait for the other.
 struct SysReading { fd: usize, over: [usize; 4], event: File, buf: Vec<u8>, busy: bool }
 impl SysReading {
     fn new(fd: usize) -> IoResult<SysReading> {
@@ -1045,6 +1068,8 @@ impl Drop for SysReading {
             let mut n = 0u32;
             w_GetOverlappedResult(self.fd, address(&mut self.over), address(&mut n), 1);
         }
+        dropped::<File>(address(&self.event), 1);
+        dropped::<Vec<u8>>(address(&self.buf), 1);
     }
 }
 fn sys_drain(child: &Child, out: &mut Vec<u8>, err: &mut Vec<u8>) -> IoResult<()> {

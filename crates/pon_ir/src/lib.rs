@@ -359,7 +359,7 @@ impl Platform {
         }
     }
     pub const fn is_supported(self) -> bool {
-        matches!(self, Platform::MacArm64 | Platform::LinuxArm64 | Platform::LinuxX64 | Platform::WinX64)
+        matches!(self, Platform::MacArm64 | Platform::MacX64 | Platform::LinuxArm64 | Platform::LinuxX64 | Platform::WinX64)
     }
 
     pub fn parse(s: &str) -> Result<Platform, String> {
@@ -439,8 +439,7 @@ impl Import {
     pub fn symbol(self) -> &'static str { self.symbol_for(Platform::MacArm64) }
 
     /// Symbol name for `platform`.
-    /// Note: macOS x86-64 `$INODE64` variants (e.g. `_stat$INODE64`, `_readdir$INODE64`)
-    /// belong here when those `CFn`s are added so `sys_darwin.pon` stays shared across Darwin archs.
+    /// Darwin x86-64 needs the 64-bit inode entry points for the shared stat and dirent layouts.
     pub fn symbol_for(self, platform: Platform) -> &'static str {
         match platform.os() {
             Os::MacOs => match self {
@@ -449,6 +448,14 @@ impl Import {
                 Import::Snprintf => "_snprintf", Import::Strtod => "_strtod", Import::Fmod => "_fmod",
                 Import::Floor => "_floor", Import::Ceil => "_ceil", Import::Trunc => "_trunc", Import::Round => "_round", Import::FmaF => "_fmaf",
                 Import::C(f) => match f {
+                    CFn::Open if platform == Platform::MacX64 => "_open",
+                    CFn::Fcntl if platform == Platform::MacX64 => "_fcntl",
+                    CFn::Stat if platform == Platform::MacX64 => "_stat$INODE64",
+                    CFn::Lstat if platform == Platform::MacX64 => "_lstat$INODE64",
+                    CFn::Fstat if platform == Platform::MacX64 => "_fstat$INODE64",
+                    CFn::Opendir if platform == Platform::MacX64 => "_opendir$INODE64",
+                    CFn::Fdopendir if platform == Platform::MacX64 => "_fdopendir$INODE64",
+                    CFn::Readdir if platform == Platform::MacX64 => "_readdir$INODE64",
                     CFn::Stdin => "___stdinp", CFn::GetLine => "_fgetln", CFn::Ferror => "_ferror", CFn::Flush => "_fflush",
                     CFn::Errno => "___error", CFn::Stdout => "___stdoutp", CFn::Fwrite => "_fwrite", CFn::Signal => "_signal", CFn::Strerror => "_strerror",
                     CFn::Argv => "__NSGetArgv", CFn::Getenv => "_getenv",

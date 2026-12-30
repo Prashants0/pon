@@ -390,9 +390,13 @@ pub(crate) fn build_std_live() -> Std {
 }
 fn std() -> &'static Std {
     match target_platform() {
-        Platform::MacArm64 | Platform::MacX64 => {
+        Platform::MacArm64 => {
             static ALL: OnceLock<Std> = OnceLock::new();
-            ALL.get_or_init(|| build_std_from(STD_FILES_DARWIN).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
+            ALL.get_or_init(|| build_std_from(STD_FILES_MAC_ARM64).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
+        }
+        Platform::MacX64 => {
+            static ALL: OnceLock<Std> = OnceLock::new();
+            ALL.get_or_init(|| build_std_from(STD_FILES_MAC_X64).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
         }
         Platform::LinuxArm64 => {
             static ALL: OnceLock<Std> = OnceLock::new();
@@ -490,19 +494,30 @@ macro_rules! linux_arch {
 }
 const LINUX_ARCH_ARM64: &str = linux_arch!(arm64);
 const LINUX_ARCH_X64: &str = linux_arch!(x64);
-const STD_FILES_DARWIN: &[(&str, &str)] = &[
-    ("crates/pon_front/src/std.pon", include_str!("std.pon")),
-    ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
-    ("crates/pon_front/src/process.pon", include_str!("process.pon")),
-    ("crates/pon_front/src/sys_darwin.pon", include_str!("sys_darwin.pon")),
-    ("crates/pon_front/src/unix.pon", include_str!("unix.pon")),
-    ("crates/pon_front/src/fs.pon", include_str!("fs.pon")),
-    ("crates/pon_front/src/time.pon", include_str!("time.pon")),
-    ("crates/pon_front/src/io.pon", include_str!("io.pon")),
-    ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
-    ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
-    ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
-];
+// The two Darwin ABIs share stat and dirent layouts when the Intel
+// linker uses the INODE64 entry points. Only the architecture string differs.
+macro_rules! darwin_arch {
+    (arm64) => { "pub const ENV_ARCH: &str = \"aarch64\";\n" };
+    (x64) => { "pub const ENV_ARCH: &str = \"x86_64\";\n" };
+}
+const fn darwin_files(arch: &'static str) -> [(&'static str, &'static str); 12] {
+    [
+        ("crates/pon_front/src/std.pon", include_str!("std.pon")),
+        ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
+        ("crates/pon_front/src/process.pon", include_str!("process.pon")),
+        ("crates/pon_front/src/sys_darwin.pon", include_str!("sys_darwin.pon")),
+        ("crates/pon_front/src/sys_darwin_arch.pon", arch),
+        ("crates/pon_front/src/unix.pon", include_str!("unix.pon")),
+        ("crates/pon_front/src/fs.pon", include_str!("fs.pon")),
+        ("crates/pon_front/src/time.pon", include_str!("time.pon")),
+        ("crates/pon_front/src/io.pon", include_str!("io.pon")),
+        ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
+        ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
+        ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
+    ]
+}
+const STD_FILES_MAC_ARM64: &[(&str, &str)] = &darwin_files(darwin_arch!(arm64));
+const STD_FILES_MAC_X64: &[(&str, &str)] = &darwin_files(darwin_arch!(x64));
 const STD_FILES_LINUX_ARM64: &[(&str, &str)] = &[
     ("crates/pon_front/src/std.pon", include_str!("std.pon")),
     ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
@@ -544,8 +559,10 @@ const STD_FILES_WIN_X64: &[(&str, &str)] = &[
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
 ];
-#[cfg(target_os = "macos")]
-pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_DARWIN;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_MAC_ARM64;
+#[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_MAC_X64;
 #[cfg(windows)]
 pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_WIN_X64;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
@@ -572,6 +589,7 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("collections.pon"),
     include_str!("process.pon"),
     include_str!("sys_darwin.pon"),
+    darwin_arch!(arm64), darwin_arch!(x64),
     include_str!("unix.pon"),
     include_str!("fs.pon"),
     include_str!("time.pon"),

@@ -86,7 +86,7 @@ BACKGROUND PROCESS
 static PRE_LIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pre_lib.bin"));
 
 pub(crate) fn install_pre() {
-    pon_front::pre::install(PRE_LIB);
+    if !PRE_LIB.is_empty() { pon_front::pre::install(PRE_LIB); }
 }
 
 /// On Windows, the first thread has less room than elsewhere.
@@ -132,6 +132,10 @@ fn pon() {
         pon_link::clean();
         std::process::exit(2);
     }));
+    // Only what goes to the program may be anything: another file could have the name that is left of such a one.
+    if let Some(a) = std::env::args_os().skip(1).take_while(|a| a != "--").find(|a| a.to_str().is_none()) {
+        std::process::exit(client::fail(json, "usage", &format!("`{}` is not valid Unicode; rename the file", a.to_string_lossy()), None));
+    }
     let code = match args.first().map(|s| s.as_str()) {
         None => { eprint!("{HELP}"); 2 }
         Some("help" | "--help" | "-h") => { print_help(); 0 }

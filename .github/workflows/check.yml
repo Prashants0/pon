@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: extra-${{ github.ref }}
+  group: native-${{ github.ref }}
   cancel-in-progress: true
 env:
   RUST: 1.100.1
@@ -26,3 +26,6 @@ jobs:
       - run: cargo build -p pon
       - run: python -u xy.py
       - run: python -u native.py
+        if: always()
+      - run: cargo test -p pon --test on_windows
+        if: always()

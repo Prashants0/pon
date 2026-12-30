@@ -10,6 +10,12 @@ fn library() {
         println!("cargo:rerun-if-changed=../pon_front/src/{file}");
     }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR")).join("pre_lib.bin");
+    // The build dependency generates the host library. When cross-compiling
+    // Pon itself, let the executable load its own target library on demand.
+    if std::env::var_os("HOST") != std::env::var_os("TARGET") {
+        std::fs::write(out, []).expect("write empty pre_lib.bin");
+        return;
+    }
     match pon_front::pre::generate_checked() {
         Ok(blob) => {
             if std::fs::read(&out).ok().as_deref() != Some(&blob[..]) {

@@ -11,7 +11,7 @@
 use pon_ir::{Arch, CFn, Code, CompiledFn, HEAP_SIZE, Import, Os, Platform, Program, Reloc, RelocKind, Runtime, SymId, Target, WIN_STATE, WinFn};
 use std::sync::OnceLock;
 
-pub const PAGE: usize = 16384;
+pub const DARWIN: Platform = if cfg!(all(target_os = "macos", target_arch = "x86_64")) { Platform::MacX64 } else { Platform::MacArm64 };
 const STUB_WORDS: usize = 3;
 pub const STUB_SIZE: usize = STUB_WORDS * 4;
 /// The line of a function, and the way to the name of its file.
@@ -120,11 +120,7 @@ impl std::fmt::Display for Owner {
 }
 
 impl<'a> Layout<'a> {
-    /// Place everything after `base`, a multiple of 4 (for macOS ARM64).
-    pub fn new(p: &'a Program<'a>, base: usize) -> Result<Layout<'a>, String> {
-        Layout::new_for(p, base, Platform::MacArm64)
-    }
-
+    /// Place everything after `base`, a multiple of 4, for `platform`.
     pub fn new_for(p: &'a Program<'a>, base: usize, platform: Platform) -> Result<Layout<'a>, String> {
         Layout::with_shims(p, base, platform, &[])
     }

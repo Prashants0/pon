@@ -13,6 +13,12 @@ fn child(args: &[String]) {
             for v in ["PON_A", "PON_B", "PON_C", "pon_a"] { println!("{v} {:?}", env::var(v)) }
             println!("{}", env::vars().filter(|v| v.0.starts_with("PON_")).count());
         }
+        "spelling" => {
+            let mut all: Vec<_> = env::vars().filter(|v| v.0.eq_ignore_ascii_case("PonName")).collect();
+            all.sort();
+            println!("{all:?}");
+        }
+        "again" => { Command::new(env::current_exe().unwrap()).arg("spelling").env("PONNAME", "3").status().unwrap(); }
         "folder" => println!("{:?}", env::current_dir().unwrap().file_name()),
         "much" => for i in 0..20000 { println!("out {i}"); eprintln!("err {i}") },
         "copy" => for l in io::stdin().lock().lines() { println!("<{}>", l.unwrap()) },
@@ -48,6 +54,15 @@ fn main() {
     c.env("PON_C", "3");
     print!("{}", String::from_utf8(c.output().unwrap().stdout).unwrap());
 
+    // On Windows these are all the same name, which stays as it was written first.
+    for (how, remove, clear) in [("spelling", false, false), ("spelling", true, false), ("spelling", true, true), ("again", false, false)] {
+        let mut c = me();
+        if clear { c.env_clear().env("SystemRoot", env::var("SystemRoot").unwrap_or_default()); }
+        c.arg(how).env("PonName", "1");
+        if remove { c.env_remove("ponname"); }
+        if how == "spelling" { c.env("PONNAME", "2"); }
+        println!("{:?}", String::from_utf8(c.output().unwrap().stdout));
+    }
     let root = env::temp_dir().join(format!("pon_other_{}", std::process::id()));
     fs::create_dir_all(root.join("a folder")).unwrap();
     print!("{}", String::from_utf8(me().arg("folder").current_dir(root.join("a folder")).output().unwrap().stdout).unwrap());

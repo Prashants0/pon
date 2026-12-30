@@ -842,7 +842,6 @@ fn sys_chmod(path: &Path, mode: u32) -> IoResult<()> {
 }
 
 pub const ENV_OS: &str = "macos";
-pub const ENV_ARCH: &str = "aarch64";
 pub const ENV_FAMILY: &str = "unix";
 pub const ENV_EXE_SUFFIX: &str = "";
 pub const ENV_EXE_EXTENSION: &str = "";
