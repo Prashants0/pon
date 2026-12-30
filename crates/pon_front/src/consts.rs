@@ -490,7 +490,7 @@ pub fn eval128(p: &Parser, c: Typed, id: u32) -> Result<u128, Bad> {
         }
         K::Number if n.op == 0 => (n.a as u64 | (n.b as u64) << 32) as u128,
         K::Float | K::Const => p.lit_value(n),
-        K::Bool if n.op != 0 => return Err(unfit(n)),
+        K::Bool if n.op == IS_DEBUG => return Err(("unsupported", at, "`cfg!(debug_assertions)` is not supported in a constant".into())),
         K::Bool | K::Char => n.a as u128,
         K::Not | K::Neg => unary(p, c, id, eval128(p, c, n.a)?)?,
         K::Bin => {

@@ -14,14 +14,15 @@ use pon_ir::Diag;
 use std::collections::{HashMap, HashSet};
 
 /// What is an error only as long as no attribute says otherwise: `arithmetic_overflow` and `unconditional_panic`.
-pub const TOO_LARGE: u8 = 1;
-pub const PANICS: u8 = 2;
+pub const TOO_LARGE: u16 = 1;
+pub const PANICS: u16 = 2;
 /// Numbers that do not fit their type may stay, and lose what is too much.
-pub const CUT: u8 = 4;
+pub const CUT: u16 = 4;
 /// Pon has no unsafe code, so this matters only for what follows.
-pub const UNSAFE: u8 = 8;
+pub const UNSAFE: u16 = 8;
+pub const UNSAFE_OPS: u16 = 16;
 /// So far to the left stands what `forbid` says of each of them: nothing inside may allow it again.
-pub const FORBIDS: u8 = 4;
+pub const FORBIDS: u16 = 8;
 
 /// `body`: the node of the whole. `params`: how many of the variables are parameters.
 pub fn wrong(p: &Parser, checked: &Checked, tt: &Types, body: u32, params: usize) -> Vec<Diag> {
@@ -607,10 +608,11 @@ impl Walk<'_, '_, '_, '_> {
         match n.kind {
             K::And | K::Or => {
                 self.walk(n.a);
-                let (after, t) = (self.now, self.truth(n.a));
-                self.walk_if(n.b, if n.kind == K::And { t } else { t.not() });
+                let (before, t) = (self.now, self.truth(n.a));
+                let goes_on = if n.kind == K::And { t } else { t.not() };
+                self.walk_if(n.b, goes_on);
                 if self.now == State::Never { self.endless.insert(n.b); }
-                self.now = after;
+                self.now = before.if_so(goes_on.not()).max(self.now);
             }
             K::If => {
                 // There may be any number of `else if`.

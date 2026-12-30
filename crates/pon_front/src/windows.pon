@@ -341,7 +341,8 @@ impl Debug for OsString {
             let end = next_half(&self.bytes, i);
             if end > i {
                 let s = format!("{:?}", from_utf8(&self.bytes[i..end]).unwrap());
-                f.write_str(&s[1..s.len() - 1])?;
+                // Rust hands these on one by one here, which a writer of the program can see.
+                for c in s[1..s.len() - 1].chars() { f.write_char(c)?; }
             }
             i = end;
             if i < self.bytes.len() {

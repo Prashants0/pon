@@ -102,6 +102,8 @@ pub fn limit(t: Tv) -> (u64, bool) {
     let ty = machine(t);
     (u64::MAX >> (64 - ty.bits() + ty.is_signed() as u32), ty.is_signed())
 }
+/// An integer type without a sign; not an integer of which the type is still open.
+pub fn is_unsigned(t: Tv) -> bool { is_int_ty(t) && !limit(t).1 }
 /// Largest value of any integer type (including 128-bit), and whether it is signed.
 pub fn limit128(t: Tv) -> (u128, bool) {
     if t == I128 { return (i128::MAX as u128, true) }

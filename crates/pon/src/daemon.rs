@@ -194,6 +194,8 @@ impl Daemon {
             Some(p) => self.files.engine(p),
             None => spare.insert(Engine::new(Real::HOST)),
         };
+        let folder = sys::fd_path(cwd.as_raw_fd()).and_then(|p| Some(p.join(&req.file).parent()?.to_path_buf()));
+        engine.outside = proto::outside(&mut req, folder);
         let io = [stdin.as_raw_fd(), stdout.as_raw_fd(), stderr.as_raw_fd()];
         // Tests run here even if some limits of the caller cannot be had here.
         let limits = pon_link::prepare_limits(&mut req.process);
@@ -203,8 +205,12 @@ impl Daemon {
         });
         let step = exec::execute(engine, &req, source, t.elapsed(), run_target);
         sys::alarm(0);
-
         match step {
+            Step::Asks => {
+                proto::frame(&mut c.out, proto::ASKING, &[]);
+                c.job = Job::Answered;
+                c.flush(&self.queue);
+            }
             Step::Done(d) => c.answer(d, &self.queue),
             Step::Test(run) => {
                 self.standby = None;

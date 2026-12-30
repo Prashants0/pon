@@ -72,3 +72,5 @@ fn names() { same_as_rust("names") }
 fn back() { same_as_rust("back") }
 #[test]
 fn captures() { same_as_rust("captures") }
+#[test]
+fn matches() { same_as_rust("matches") }

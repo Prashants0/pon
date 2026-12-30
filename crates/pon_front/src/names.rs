@@ -332,6 +332,10 @@ fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Impor
             name = String::from_utf8_lossy(&lx.src[at.0 as usize..at.1 as usize]).into_owned();
             lx.next();
         } else if matches!(&*name, "crate" | "self" | "super") { diags.push(diag("syntax", at.0, at.1, format!("this needs a name; write `self as name`"))); return None }
+        // `std::println!` means the macro of Rust everywhere, and `core` has not all that `std` has.
+        if matches!(&*name, "std" | "core") && (path != "std" || name == "std" && word == "core" || itself && at.1 - at.0 != 4) {
+            diags.push(diag("reserved-name", at.0, at.1, format!("`{name}` is the standard library; choose another name")));
+        }
         out.push(Import { name: name.into(), at, path: path.into(), itself });
         return Some(());
     }

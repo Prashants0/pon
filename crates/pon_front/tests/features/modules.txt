@@ -546,7 +546,7 @@ reserved-name | #[derive(Clone, Copy)] enum i32 { V } use i32::V; fn main(){ let
 ambiguous | #[derive(Clone)] struct S; trait T {} #[derive(Clone)] enum Box { V } fn main(){ use Box::V; let _=V; println!("ok") }
 ambiguous | #[derive()] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
 ok | #[cfg(all())] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
-unsupported | #[cfg_attr(all(), derive(Clone))] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
+ambiguous | #[cfg_attr(all(), derive(Clone))] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
 ambiguous | fn g(){} mod H { pub fn V() {} } fn main(){ #[derive(Clone, Copy)] enum H { V } use H::V; let _=V; println!("ok") }
 ambiguous | enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } { use H::V; let _=V; } println!("ok") }
 ok | enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } { enum H { V } use H::V; let _=V; } println!("ok") }
