@@ -8,7 +8,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-        what: [speed, mask, mix, layouts, probes]
+        what: [speed, mask, mix, layouts, probes, tables]
+        exclude: [{os: ubuntu-24.04, what: tables}]
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.what }} ${{ matrix.os }}
     timeout-minutes: 80
@@ -40,3 +41,7 @@ jobs:
         if: always() && matrix.what == 'probes'
       - run: python3 tools/review/speed2.py
         if: matrix.what == 'speed'
+      - run: cargo test --release -p pon_front --test features -- features_agree regressions 2>&1 | grep -aE "^expected|^test |^    " | cut -c1-200
+        if: matrix.what == 'tables'
+      - run: git apply tools/review/base.patch && cargo test --release -p pon_front --test features -- features_agree regressions 2>&1 | grep -aE "^expected|^test |^    " | cut -c1-200
+        if: always() && matrix.what == 'tables'
