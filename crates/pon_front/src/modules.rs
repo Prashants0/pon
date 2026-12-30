@@ -250,8 +250,8 @@ impl Modules {
         }
         match self.find(home, path, if space == Space::Type { Space::Value } else { Space::Type }) {
             Ok(Is::Module(_)) => return format!("?module{SEP}{path}").into(),
-            // Only what makes it is not seen here.
-            Ok(Is::Item(is)) if space == Space::Value && self.named(self.stands(&is), short(&is), Space::Value).is_some_and(|n| n.is == Is::Item(is.clone())) => return format!("?closed{SEP}{}", crate::written::last(path)).into(),
+            // A tuple struct is both, and only one of them is seen here: the type without what makes it, or the other way round.
+            Ok(Is::Item(is)) if self.named(self.stands(&is), short(&is), space).is_some_and(|n| n.is == Is::Item(is.clone())) => if space == Space::Value { return format!("?closed{SEP}{}", crate::written::last(path)).into() },
             Ok(Is::Item(is)) => return names::plain(&is).to_string().into(),
             Err(_) => {}
         }
@@ -266,6 +266,8 @@ impl Modules {
     }
     /// Does rustc bring one here of which `is` holds, or another of the same name? It takes the first that it finds, and warns.
     pub fn may_bring(&self, home: u16, is: impl Fn(&str) -> bool) -> bool { !self.unclear.is_empty() && self.around(home).any(|m| self.unclear.iter().any(|u| u.0 == m && is(&u.2))) }
+    /// The names of the functions around it, from the inner ones on.
+    pub fn functions(&self, home: u16) -> impl Iterator<Item = &str> { self.around(home).filter_map(|m| self.list[m as usize].path.rsplit_once('#')).map(|b| b.0) }
     /// This block and those around it, up to the module.
     fn around(&self, home: u16) -> impl Iterator<Item = u16> { std::iter::successors(Some(if home == NOWHERE { 0 } else { home }), |&m| self.is_block(m).then(|| self.list[m as usize].up)) }
     /// All that a `*` after a module brings to `home`.
@@ -405,7 +407,7 @@ pub fn only_for_tests(item: &Item, at: (u32, u32)) -> Diag {
 fn is_library(path: &str) -> bool { path == "std" || path.starts_with("std::") }
 impl Draft {
     /// The table of all names. `items`: what was found, to look up variants, and how much further on in `src` it stands.
-    pub fn build<'i>(mut self, items: impl Iterator<Item = (&'i Item, u32)>, src: &str, diags: &mut Vec<Diag>) -> Modules {
+    pub fn build<'i>(mut self, items: &mut dyn Iterator<Item = (&'i Item, u32)>, src: &str, diags: &mut Vec<Diag>) -> Modules {
         let mut all = Modules { blocks: self.modules.len() as u16, ..Modules::default() };
         let number = |m: &mut u16| if (BLOCKS..NOWHERE).contains(m) { *m = *m - BLOCKS + self.modules.len() as u16 };
         for i in &mut self.items { number(&mut i.home); i.seen.iter_mut().flatten().for_each(number) }

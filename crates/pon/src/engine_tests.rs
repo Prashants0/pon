@@ -1290,6 +1290,14 @@ fn main() { calls() }
 ";
     there_and_back(known, &[("struct S;", "struct S;\nstruct Vec<T>(T);"), ("struct S;", "struct S;\ntype Vec<T> = Option<T>;"), ("struct S;", "struct S;\nuse std::collections::VecDeque as Vec;"), ("struct S;", "struct S;\nuse std::fmt::Result;"),
         ("struct S;", "struct S;\ntype Result<T, E> = std::result::Result<E, T>;"), ("struct S;", "struct S;\nstruct String;"), ("struct S;", "struct S;\nmod m { pub struct Vec<T>(T); }\nuse m::Vec;"), ("struct S;", "struct S;\nmod m { pub struct Vec<T>(T); }")]);
+    // What stands in a function of an `impl` can use its trait, and does not change itself when that is another one.
+    let own = "
+mod a { pub trait P { fn q(&self) -> i32 { 1 } } pub trait Q { fn q(&self) -> i32 { 2 } } }
+struct S; struct V; impl a::P for V {} impl a::Q for V {}
+impl a::Q for S { fn q(&self) -> i32 { fn g() -> i32 { fn h() -> i32 { V.q() } h() } g() } }
+fn main() { println!(\"{}\", a::Q::q(&V)); }
+";
+    there_and_back(own, &[("impl a::Q for S", "impl a::P for S"), ("impl a::Q for S", "impl S"), ("struct V;", "struct V; use a::P as _;"), ("struct V;", "struct V; use a::Q as _;"), ("fn g()", "use a::P; fn g()")]);
     let f = Front::default();
     let mut e = Engine::new(&f);
     let mut step = |text: &str| real_step(&mut e, &f, text);
@@ -1321,7 +1329,8 @@ fn random_files(mut seed: u64, size: usize, steps: usize) {
     let mut tree = trees::Tree::new(&mut rnd, size, &mut |text| { let mut e = Engine::new(Real::HOST); e.update(text); e.diags().is_empty() });
     tree.place(&mut rnd, true);
     let (mut e, mut last, mut good) = (Engine::new(Real::HOST), tree.clone(), 0);
-    let said = |e: &Engine<Real>| { let (text, _) = e.source(); let mut d: Vec<_> = e.diags().iter().map(|d| (d.code, d.message.clone(), text[d.start as usize..d.end as usize].to_string())).collect(); d.sort(); d };
+    // Which of two such `impl` blocks comes second depends on the order of the files.
+    let said = |e: &Engine<Real>| { let (text, _) = e.source(); let mut d: Vec<_> = e.diags().iter().map(|d| (d.code, d.message.clone(), if d.code == "conflicting-impls" { "".into() } else { text[d.start as usize..d.end as usize].to_string() })).collect(); d.sort(); d };
     for step in 0..=steps {
         let (root, files) = tree.files();
         if std::env::var_os("SHOW").is_some() { println!("//### {step}\n{root}"); for (p, t) in &files { println!("//## {p}\n{t}") } }

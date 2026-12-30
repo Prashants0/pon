@@ -236,7 +236,7 @@ fn read(src: &str, parts: &Parts, old: &mut Map<String, File>, files: &mut Vec<(
             all.imports.extend(d.imports.iter().map(|i| { let mut i = i.clone(); (i.home, i.seen, i.is.at) = (n.of(i.home), n.of(i.seen), (i.is.at.0 + base, i.is.at.1 + base)); i }));
         }
         for &m in &alone { all.modules[m as usize].2 = m }
-        let names = all.build(files.iter().flat_map(|(base, f)| f.first.items.iter().map(|i| (i, *base))), src, &mut diags);
+        let names = all.build(&mut files.iter().flat_map(|(base, f)| f.first.items.iter().map(|i| (i, *base))), src, &mut diags);
         if !diags.is_empty() { return Err(explain(diags)) }
         match table {
             Some(t) => {

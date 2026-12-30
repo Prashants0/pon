@@ -313,7 +313,7 @@ pub fn scan(src: &str, library: bool) -> Result<Vec<Item>, Vec<Diag>> {
     let mut s = read(src, library, None, false)?;
     if !s.has_table() { return Ok(s.items) }
     let mut diags = vec![];
-    let mods = std::mem::take(&mut s.draft).build(s.items.iter().map(|i| (i, 0)), src, &mut diags);
+    let mods = std::mem::take(&mut s.draft).build(&mut s.items.iter().map(|i| (i, 0)), src, &mut diags);
     if !diags.is_empty() { return Err(explain(diags)) }
     modules::ASKED.with_borrow_mut(Vec::clear);
     let mut s = read(src, library, Some(&mods), true).map_err(explain)?;
@@ -762,7 +762,8 @@ impl<'a> Scanner<'a> {
         let block = |at: &Option<(u32, u32)>| first + blocks.iter().position(|b| *b == at.unwrap_or((open, place.1))).unwrap_or(0) as u16;
         if apart && !table { for ((lx, _), at) in starts.iter().zip(&around) { self.late.push((lx.clone(), block(at), self.testing)) } }
         else {
-            self.mixed |= starts.iter().any(|s| s.1);
+            // In an `impl` of a trait, that is there for them too, which only the table tells them.
+            self.mixed |= starts.iter().any(|s| s.1) || name.starts_with('<');
             let outer = (self.within, std::mem::take(&mut self.methods), std::mem::take(&mut self.assoc));
             let types: Vec<_> = types.into_iter().map(|t| (self.whole(&t).into(), place)).collect();
             self.hiding.extend(types);

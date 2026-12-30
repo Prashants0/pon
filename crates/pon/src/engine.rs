@@ -301,46 +301,55 @@ impl<S: Stages> Engine<S> {
                 return Stats::default();
             }
         };
-        let t0 = std::time::Instant::now();
-        let (mut src, shown) = gather(src, place);
-        let read_ns = if src.parts.list.is_empty() { 0 } else { t0.elapsed().as_nanos() as u64 };
-        self.shown = shown;
-        if !src.parts.list.is_empty() {
-            // Until macros are known across files.
-            let refused = |(start, end, name): (u32, u32, &str), from: u32| Diag {
-                code: "unsupported", message: format!("`{name}!` is not supported here in a program of several files"), start: start + from, end: end + from, fix: None,
-            };
-            if let Some((original, map)) = self.expansion.take() {
-                self.shown.names.truncate(1);
-                self.broken = Some((Source { text: original, parts: Parts::default() }, vec![refused(map.first(), 0)]));
-                return Stats::default();
-            }
-            for &(at, file) in &src.parts.mods {
-                let (file, from) = (file as usize, src.parts.start(file as usize));
-                let wrong = match pon_front::macros::expand_file(&src.text[src.parts.range(file, "")], &self.shown.names[file], own) {
-                    Ok(None) => continue,
-                    Ok(Some((_, map))) => refused(map.first(), from),
-                    Err(mut ds) => { let mut d = ds.swap_remove(0); (d.start, d.end, d.fix) = (d.start + from, d.end + from, None); d }
+        // In a program of one file, `mod name;` is an error. So its text is searched for that only after one.
+        let mut several = self.broken.iter().map(|b| &b.0).chain(&self.src).any(|s| !s.parts.list.is_empty());
+        let mut text = src;
+        let (src, items, read_ns, scan_ns) = loop {
+            let t0 = std::time::Instant::now();
+            let (mut src, shown) = if several { gather(text, place) } else { (Source { text, parts: Parts::default() }, Shown { names: vec![place.file.into()], lacks: false }) };
+            let read_ns = if src.parts.list.is_empty() { 0 } else { t0.elapsed().as_nanos() as u64 };
+            self.shown = shown;
+            if !src.parts.list.is_empty() {
+                // Until macros are known across files.
+                let refused = |(start, end, name): (u32, u32, &str), from: u32| Diag {
+                    code: "unsupported", message: format!("`{name}!` is not supported here in a program of several files"), start: start + from, end: end + from, fix: None,
                 };
-                src.parts.wrong.push((at, wrong));
+                if let Some((original, map)) = self.expansion.take() {
+                    self.shown.names.truncate(1);
+                    self.broken = Some((Source { text: original, parts: Parts::default() }, vec![refused(map.first(), 0)]));
+                    return Stats::default();
+                }
+                for &(at, file) in &src.parts.mods {
+                    let (file, from) = (file as usize, src.parts.start(file as usize));
+                    let wrong = match pon_front::macros::expand_file(&src.text[src.parts.range(file, "")], &self.shown.names[file], own) {
+                        Ok(None) => continue,
+                        Ok(Some((_, map))) => refused(map.first(), from),
+                        Err(mut ds) => { let mut d = ds.swap_remove(0); (d.start, d.end, d.fix) = (d.start + from, d.end + from, None); d }
+                    };
+                    src.parts.wrong.push((at, wrong));
+                }
+                src.parts.wrong.sort_by_key(|w| w.0);
             }
-            src.parts.wrong.sort_by_key(|w| w.0);
-        }
-        if self.broken.as_ref().is_some_and(|(s, _)| *s == src) { return Stats::default(); }
-        let unchanged = Stats { total: self.items.iter().filter(|i| i.is_fn()).count(), read_ns, ..Stats::default() };
-        if self.src.as_ref() == Some(&src) {
-            self.broken = None;
-            return unchanged;
-        }
-        let t0 = std::time::Instant::now();
-        let scanned = self.stages.scan(&src.text, &src.parts, &mut self.kept);
-        let scan_ns = t0.elapsed().as_nanos() as u64;
-        let items = match scanned {
-            Ok(items) => items,
-            Err(diags) => {
-                let diags = if diags.is_empty() { internal("scan failed without an error") } else { diags };
-                self.broken = Some((src, diags));
-                return Stats { read_ns, scan_ns, ..Stats::default() };
+            if self.broken.as_ref().is_some_and(|(s, _)| *s == src) { return Stats::default(); }
+            let unchanged = Stats { total: self.items.iter().filter(|i| i.is_fn()).count(), read_ns, ..Stats::default() };
+            if self.src.as_ref() == Some(&src) {
+                self.broken = None;
+                return unchanged;
+            }
+            let t0 = std::time::Instant::now();
+            let scanned = self.stages.scan(&src.text, &src.parts, &mut self.kept);
+            let scan_ns = t0.elapsed().as_nanos() as u64;
+            match scanned {
+                Ok(items) => {
+                    debug_assert!(several || pon_front::files::asks(&src.text).is_empty());
+                    break (src, items, read_ns, scan_ns);
+                }
+                Err(_) if !several && !pon_front::files::asks(&src.text).is_empty() => (several, text) = (true, src.text),
+                Err(diags) => {
+                    let diags = if diags.is_empty() { internal("scan failed without an error") } else { diags };
+                    self.broken = Some((src, diags));
+                    return Stats { read_ns, scan_ns, ..Stats::default() };
+                }
             }
         };
         self.broken = None;

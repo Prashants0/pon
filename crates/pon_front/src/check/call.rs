@@ -615,8 +615,10 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         if !is_std(of) && home.is_none() { return Some(true) }
         let name = self.sigs.name(of);
         let is = |path: &str| if is_std(of) { crate::names::find(path) == Some(name) } else { *path == *name };
-        // In its own `impl`, a trait is always there.
-        if let Some(i) = self.p.scope.owner.filter(|o| o.starts_with('<')).and_then(|o| self.sigs.find(o.as_bytes(), crate::lex::hash(o.as_bytes()))) && let Some(i) = self.tt.impl_sig(i) && self.tt.look_trait(&i.of.name, false) == Some(of) { return Some(true) }
+        // In its own `impl`, a trait is always there, also in what stands in a function of that, unless it is in another `impl`.
+        let owners = self.p.scope.owner.into_iter().chain(home.iter().flat_map(|(m, home)| m.functions(*home)).map(crate::owner));
+        if let Some(o) = owners.filter(|o| !o.is_empty() && self.tt.look_trait(o, false).is_none()).next().filter(|o| o.starts_with('<'))
+            && let Some(i) = self.sigs.find(o.as_bytes(), crate::lex::hash(o.as_bytes())) && let Some(i) = self.tt.impl_sig(i) && self.tt.look_trait(&i.of.name, false) == Some(of) { return Some(true) }
         if is_std(of) && crate::names::is_prelude(name) { return Some(true) }
         if let Some((m, home)) = home { return if m.brings(home, is) { Some(true) } else { m.may_bring(home, is).then_some(false) } }
         if self.tt.uses_of(is) { return Some(true) }
