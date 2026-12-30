@@ -710,7 +710,12 @@ impl<'a> Scanner<'a> {
                     Some(list) => {
                         if attrs.testing && !testing { for i in &list { self.only.push((i.at, Only::Use)) } }
                         // A path that begins so is read as one of the library everywhere.
-                        for i in list.iter().filter(|i| matches!(&*i.name, "std" | "core") && &*i.path != "std") { self.diags.push(modules::not_the_library(&i.name, i.at)) }
+                        for i in list.iter().filter(|i| matches!(&*i.name, "std" | "core")) {
+                            // Two of them that exchange the names mean nothing in Rust.
+                            let renamed = || crate::Names::new(["as"]).stand_in(&self.src[start as usize..self.lx.prev_end as usize]);
+                            if &*i.path != "std" { self.diags.push(modules::not_the_library(&i.name, i.at)) }
+                            else if renamed() { self.diags.push(diag("unsupported", i.at.0, i.at.1, "`std` and `core` cannot be brought in with each other's name; both are there without a `use`".into())) }
+                        }
                         // Those of the library are never known by other names there.
                         self.draft.imports.extend(list.iter().map(|i| modules::Brought { home: self.block.unwrap_or(self.home), is: i.clone(), seen: self.open, testing: self.testing }));
                         self.imports.extend(list.into_iter().map(|i| (i, (start, self.lx.prev_end), line, self.within, self.testing)));
