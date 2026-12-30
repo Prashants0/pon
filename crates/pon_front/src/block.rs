@@ -197,6 +197,10 @@ impl<'s> Block<'_, 's> {
             return Err(Trouble::Report("unsupported", "IsTerminal cannot be implemented outside std".into(), None));
         }
         if instance::calls(is.of).is_some() { return Err(Trouble::Report("unsupported", format!("`{trait_}` cannot be implemented; use a method, or a closure"), None)) }
+        // What is indexed is looked at without the references to it.
+        if (self.tt.is_ref(is.args[0]) || is.args[0] == REF_STR) && ["Index", "IndexMut"].iter().any(|n| instance::std_item(n).is_some_and(|t| t.0 == is.of)) {
+            return Err(Trouble::Report("unsupported", format!("`{trait_}` for a reference is not supported; write it for the type itself, or use a method"), None));
+        }
         self.may_implement(&is)?;
         self.is_by_name(sym, &is, s)?;
         // What copies, compares or prints a value looks only at its type.

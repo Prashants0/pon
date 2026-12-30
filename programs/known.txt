@@ -34,5 +34,16 @@ found/za55 accepted: what always fails, in the `else` of an `if` with a `continu
 found/za56 accepted: what always fails, behind a condition of several parts with a `!`
 found/za62 accepted: `#[forbid(..)]` before a `match` of a closure with a written result does not reach into the arms
 found/za64 refused: the same with `#[allow(..)]`, which does not reach into the arms either
-found/zb51 a map asks a hasher of the program for fewer hashes when it gets another size, because it keeps them; being repaired
 found/yh01 refused: a constant made by a function whose parameter is of a type that needs that constant for its own size
+found/zj06 refused: a trait brought in with `as _`, while two `*` bring traits of the same name
+ordinary/app_json refused: a static of an enum that can own memory
+ordinary/app_vfs refused: a default for the type parameter of an alias
+ordinary/app_template refused: `(Cow::Borrowed)(x)`, a function of the library as `$f:expr` in a macro
+ordinary/app_args refused: `+ use<..>`
+ordinary/app_tree refused: `self: &Rc<Self>` and thread_local!
+ordinary/app_workers refused: threads
+ordinary/app_poly refused: `a * b.into()` where a is a type parameter or comes from a closure
+found/zs17_use_over_late_star accepted: a `use` that begins with a module which only a `*` brings, and that finds something private there when rustc first comes to it
+found/zs18_variant_beside_private_value accepted: a variant that a `*` brings beside a private value of its name counts as a value too
+found/zs18_star_ring_private_path accepted: a path through a ring of `*` that is private when rustc first comes to it
+found/zs19_made_by_macro_beside_star accepted: a `use` that begins with a name made inside of a macro call, while a `*` beside it brings another of this name
