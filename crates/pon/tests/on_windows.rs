@@ -413,3 +413,12 @@ fn main() {}
     let (code, out, _) = f.pon(&["test", "--json", "many.pon"], "");
     assert!(code == 1 && out.contains("{\"type\":\"summary\",\"passed\":199,\"failed\":1,"), "{out}");
 }
+
+#[test]
+fn compare_review() {
+    for file in ["timing.py"] {
+        let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let result = Command::new("python").arg(file).current_dir(base).status().unwrap();
+        assert!(result.success());
+    }
+}
