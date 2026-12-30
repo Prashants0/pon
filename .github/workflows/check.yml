@@ -123,12 +123,32 @@ jobs:
           done
           echo ==== probe
           cat >/tmp/t.rs <<'RS'
+          use std::sync::mpsc;
           use std::{thread, sync::*};
           fn main(){
           println!("{:?} {:?} {:?}",thread::Builder::new(), Barrier::new(1).wait(),Once::new());
           let l=Arc::new(RwLock::new(0)); let c=l.clone();let _=thread::spawn(move|| {let _x=c.write().unwrap(); panic!()}).join();println!("{:?}",l.try_write());
           let m=Mutex::new(0);let _g=m.lock().unwrap();println!("{:?} {:?}",m,m.try_lock());
           let (t,_)=mpsc::sync_channel::<i32>(0);println!("{:?} {:?}",t,t.try_send(2));
+          }
+          RS
+          if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi
+          for mode in "" --release; do
+            timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
+            diff -u /tmp/expected /tmp/actual || failed=1
+          done
+          echo ==== scope
+          cat >/tmp/t.rs <<'RS'
+          use std::thread;
+          fn main(){
+              let data = vec![1,2,3];
+              let mut out = 0;
+              thread::scope(|s| {
+                  let h = s.spawn(|| data[1]);
+                  s.spawn(|| {out = 9;});
+                  println!("{}", h.join().unwrap());
+              });
+              println!("{}", out);
           }
           RS
           if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi

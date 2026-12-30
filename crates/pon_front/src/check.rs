@@ -3404,6 +3404,16 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 let env = p.env.iter().map(|t| self.tt.known(t)).collect();
                 self.sigs.function(p.sym).map(|f| call::Callee { sym: p.sym, f, env, says: vec![] })
             }
+            // Resolve the tuple constructor normally in the helper's
+            // argument, before asking the inner value for FnOnce.
+            None if n.c == 1 && typed[1] == 0 && self.p.src(name[2], name[3]) == b"catch_unwind"
+                && let arg = self.node(self.p.extra[n.b as usize]) && arg.kind == K::Call
+                && self.real(self.name_before(arg.b)).1.as_ref() == b"AssertUnwindSafe"
+                && let Some((of, _)) = self.global(name)
+                && crate::is_std(of) && self.sigs.name(of) == "catch_unwind"
+                && let Some((sym, _)) = instance::std_item("catch_asserted")
+                && let Some(f) = self.sigs.function(sym) =>
+                Some(self.fresh(sym, f, vec![], typed, (name[2], name[3]))),
             None => self.named_callee(name, typed),
         };
         let Some(callee) = callee else {
@@ -3412,14 +3422,6 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             }
             return ERR;
         };
-        // The tuple wrapper implements FnOnce by forwarding to its field.
-        // Resolve the constructor as usual when checking the argument.
-        let callee = if crate::is_std(callee.sym) && self.sigs.name(callee.sym) == "catch_unwind" && n.c == 1
-            && let arg = self.node(self.p.extra[n.b as usize]) && arg.kind == K::Call
-            && self.real(self.name_before(arg.b)).1.as_ref() == b"AssertUnwindSafe"
-            && let Some((sym, _)) = instance::std_item("catch_asserted")
-            && let Some(f) = self.sigs.function(sym)
-        { self.fresh(sym, f, vec![], typed, (name[2], name[3])) } else { callee };
         if callee.f.is_constant() {
             self.report("not-a-function", (n.start, name[3]), format!("`{}` is a constant, not a function", self.text((n.start, name[3]))), None);
             return ERR;
