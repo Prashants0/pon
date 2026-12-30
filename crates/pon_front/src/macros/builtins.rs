@@ -3,14 +3,22 @@ use super::*;
 pub(super) const NAMES: &[&str] = &["macro_rules", "line", "column", "file", "stringify", "concat", "dbg", "format_args", "module_path", "include_str", "include_bytes", "compile_error", "env", "option_env"];
 
 /// Would this text in quotes, as a format string, use a variable by its name: `{x}`, `{:w$}`?
-pub(super) fn takes_names(text: &str) -> bool {
+pub(super) fn takes_names(text: &str) -> bool { takes_others(text, &[]) }
+/// The same, but for these names.
+fn takes_others(text: &str, given: &[&str]) -> bool {
     if !text.contains('{') { return false }
     // The braces of `\u{feff}` are none of the text.
     let read = if text.contains("\\u{") { crate::parse::unquoted(text.as_bytes(), (0, text.len() as u32)).ok() } else { None };
     let text = read.as_deref().unwrap_or(text);
+    let in_name = |c: char| c == '_' || c.is_alphanumeric();
+    let other = |n: &str| n.starts_with(|c: char| c == '_' || c.is_alphabetic()) && !given.contains(&n);
     text.replace("{{", "").split('{').skip(1).any(|p| {
         let p = p.split('}').next().unwrap_or(p);
-        p.contains('$') || p.trim_start().starts_with(|c: char| c == '_' || c.is_alphabetic())
+        let (name, spec) = p.split_once(':').unwrap_or((p, ""));
+        let mut widths = spec.split('$').collect::<Vec<_>>();
+        widths.pop();
+        // A number, or a `0` right before the name, counts as a name that is not given.
+        other(name.trim()) || widths.iter().any(|w| !given.contains(&&w[w.trim_end_matches(in_name).len()..]))
     })
 }
 /// Can the argument after these be the format string? Not after one that
@@ -201,8 +209,10 @@ impl Expander<'_> {
         let format = match alone(&format) {
             Some(t) if t.kind == T::Str && !t.text.starts_with('b') => format[0].clone(),
             _ if matches!(call_at(&format, 0), Some((n, _)) if n == format.len()) => {
-                let text = self.concat(&format, true)?;
-                Tree { kids: Rc::from([]), ..Tree { kind: T::Str, text: format!("{text:?}").into(), frag: None, ..site.clone() } }
+                let text = format!("{:?}", self.concat(&format, true)?);
+                // Names that are given here are no variables.
+                if takes_others(&text, &list.iter().filter_map(|l| l.0.as_ref().map(|n| &*n.text)).collect::<Vec<_>>()) { return Err("unsupported: a name in braces in text made by a macro; write the text out".into()) }
+                Tree { kids: Rc::from([]), ..Tree { kind: T::Str, text: text.into(), frag: None, ..site.clone() } }
             }
             _ => return Err("the first argument must be a string literal".into()),
         };

@@ -2751,6 +2751,28 @@ pub fn unquoted(src: &[u8], (start, end): (u32, u32)) -> Result<String, Vec<Diag
     if p.diags.is_empty() { Ok(s) } else { Err(p.diags) }
 }
 
+/// What rustc says of the literal `lx` is at as soon as it reads the file, even where nothing uses it. It asks for a suffix
+/// that means something, or a value that fits, only of those that are used.
+pub(crate) fn unreadable(lx: &Lexer) -> Option<Diag> {
+    let (start, end) = (lx.start, lx.end);
+    let s = &lx.src[start as usize..end as usize];
+    match lx.tok {
+        T::Int | T::Float => lex::bad_number(s, &lx.src[end as usize..]).map(|m| diag("bad-literal", start, end, m.into())),
+        T::Str | T::Char => {
+            let char = lx.tok == T::Char;
+            // Nearly all have nothing to look at.
+            if s.iter().all(|&c| c != b'\\' && c != b'\r' && c < 0x80 && !(char && matches!(c, b'\n' | b'\t'))) { return None }
+            if lex::has_bidi(s) { return Some(diag("bidi-character", start, end, "string contains a character that changes text direction".into())) }
+            let byte = s[0] == b'b';
+            let (mut p, n) = (Parser::new(text_of(s), None), end - start);
+            if char { p.character(byte as u32, n, byte); } else if byte { p.byte_string(0, n); } else { p.unquote(0, n); }
+            // rustc has nothing against a NUL.
+            p.diags.into_iter().find(|d| s.get(d.start as usize) != Some(&0)).map(|d| Diag { start: start + d.start, end: start + d.end, ..d })
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn unescape(s: &[u8]) -> Result<(Option<char>, usize), usize> {
     let c = match s.get(1).ok_or(1usize)? {
         b'n' => '\n', b't' => '\t', b'r' => '\r', b'0' => '\0', b'\\' => '\\', b'"' => '"', b'\'' => '\'',

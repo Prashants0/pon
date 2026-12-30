@@ -131,6 +131,8 @@ const FILES: &[(&str, &str)] = &[
     ("repr", include_str!("features/repr.txt")),
     ("macro_items", include_str!("features/macro_items.txt")),
     ("macro_names", include_str!("features/macro_names.txt")),
+    ("made_formats", include_str!("features/made_formats.txt")),
+    ("unread_literals", include_str!("features/unread_literals.txt")),
     ("boxed_lists", include_str!("features/boxed_lists.txt")),
     ("text_behind", include_str!("features/text_behind.txt")),
     ("casts_slices", include_str!("features/casts_slices.txt")),
