@@ -28,7 +28,11 @@ for n, a, b in built:
     best, end, k = [9e9] * len(kinds), time.time() + 0.8 * len(kinds), 0
     while time.time() < end or k < 5:
         k += 1
-        got = [once(f'{out}/{n}.{w}') for w in kinds]
+        # Each comes after each of the others as often: what ran before leaves its marks in the caches.
+        order = kinds[k % len(kinds):] + kinds[:k % len(kinds)]
+        if k // len(kinds) % 2: order.reverse()
+        did = {w: once(f'{out}/{n}.{w}') for w in order}
+        got = [did[w] for w in kinds]
         if any(g[1] != got[-1][1] for g in got): print('DIFFERENT', n); break
         best = [min(x, g[0]) for x, g in zip(best, got)]
     rows.append((best[0] / best[-1], n, best, k))

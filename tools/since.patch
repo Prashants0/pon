@@ -1,13 +1,223 @@
+diff --git a/crates/pon_emit/src/ra.rs b/crates/pon_emit/src/ra.rs
+index a7a0855d6..9f9f189cf 100644
+--- a/crates/pon_emit/src/ra.rs
++++ b/crates/pon_emit/src/ra.rs
+@@ -982,12 +982,18 @@ impl Ra {
+         for i in self.slice(b) {
+             let r = self.ranges[i];
+             for c in (base + r.from) / CHUNK..=(base + r.to - 1) / CHUNK {
+-                let mut n = self.chunk_head[c as usize];
++                let (mut before, mut n) = (NONE, self.chunk_head[c as usize]);
+                 while n != NONE {
+                     let (o, next) = self.nodes[n as usize];
+-                    n = next;
+                     self.budget = self.budget.saturating_sub(1);
+-                    if self.stamp[o as usize] == self.clock || self.bundles[o as usize].reg >= 32 { continue; }
++                    // Those that lost their register leave the list. It gets them again with the next one.
++                    if self.bundles[o as usize].reg >= 32 {
++                        if before == NONE { self.chunk_head[c as usize] = next } else { self.nodes[before as usize].1 = next }
++                        n = next;
++                        continue;
++                    }
++                    (before, n) = (n, next);
++                    if self.stamp[o as usize] == self.clock { continue; }
+                     self.stamp[o as usize] = self.clock;
+                     if self.overlap(b, o) { g(self, o); }
+                 }
+diff --git a/crates/pon_emit/src/x64/isel.rs b/crates/pon_emit/src/x64/isel.rs
+index 2eaf8f978..5fd8a93fb 100644
+--- a/crates/pon_emit/src/x64/isel.rs
++++ b/crates/pon_emit/src/x64/isel.rs
+@@ -791,20 +791,23 @@ pub fn run(is: &mut Isel, f: &Func, cfg: &Cfg) {
+ }
+ 
+ /// The run of widening sums that ends at `nodes[at]`: a sum of 16 bytes, then seven times an address,
+-/// a sum of 16 bytes there, and the add. (The ARM64 backend looks for the same run.)
++/// a sum of 16 bytes there, and the add. (The ARM64 backend looks for the same run.) Or a run of two that
++/// count numbers of 32 bits.
+ fn sums_at<'a>(f: &Func, nodes: &'a [Value], at: usize, raw_uses: &[u32]) -> Option<&'a [Value]> {
+-    const N: usize = 8;
+-    if !matches!(f.node(nodes[at]).op, Op::Bin { op: BinOp::Add, .. }) || f.ty(nodes[at]).bits() != 64 {
+-        return None;
+-    }
+-    let run = &nodes[at.checked_sub(3 * (N - 1))?..=at];
++    let Op::Bin { op: BinOp::Add, b: last, .. } = f.node(nodes[at]).op else { return None };
++    let Op::Packet { kind, lane, b: than, .. } = f.node(last).op else { return None };
++    let n = match kind {
++        pon_ssa::Packet::Sum if lane == Ty::U32 && f.ty(last).bits() == 64 => 8,
++        pon_ssa::Packet::Count(_) if lane.bits() == 32 => 2,
++        _ => return None,
++    };
++    let run = &nodes[at.checked_sub(3 * (n - 1))?..=at];
+     let packet = |v: Value| match f.node(v).op {
+-        Op::Packet { kind: pon_ssa::Packet::Sum, lane: Ty::U32, a, .. }
+-            if raw_uses[v.0 as usize] == 1 && f.ty(v).bits() == 64 => Some(a),
++        Op::Packet { kind: k, lane: l, a, b } if (k, l, b) == (kind, lane, than) && raw_uses[v.0 as usize] == 1 => Some(a),
+         _ => None,
+     };
+     let base = packet(run[0])?;
+-    for k in 1..N {
++    for k in 1..n {
+         let (prev, addr, part, sum) = (run[3 * k - 3], run[3 * k - 2], run[3 * k - 1], run[3 * k]);
+         let Op::Bin { op: BinOp::Add, a, b, trap: false, .. } = f.node(sum).op else { return None };
+         if a != prev || b != part || raw_uses[prev.0 as usize] != 1 || packet(part)? != addr {
+@@ -1586,7 +1589,8 @@ impl<'a> XSel<'a> {
+ 
+     fn emit_sums(&mut self, v: Value, first: Value) {
+         self.is.expressions = true;
+-        let Op::Packet { a, .. } = self.f.node(first).op else { unreachable!() };
++        let Op::Packet { a, b, .. } = self.f.node(first).op else { unreachable!() };
++        let b = b.map_or(NONE, |u| self.vreg(u));
+         let (at, a, c) = match self.pkt_plan[first.0 as usize] {
+             Some(PktPlan::PktSlotIdx { slot, idx, scale, disp }) => {
+                 self.is.slot_used[slot as usize] = true;
+@@ -1601,7 +1605,7 @@ impl<'a> XSel<'a> {
+         let d = self.vreg(v);
+         let enc = self.is.x64_ops.len() as u32;
+         self.is.x64_ops.push(XOp::Sums(at));
+-        self.is.code.push(Mi { k: K::Packet, fl: 0, enc, d, a, b: NONE, c, n: first.0 });
++        self.is.code.push(Mi { k: K::Packet, fl: 0, enc, d, a, b, c, n: first.0 });
+     }
+ 
+     fn emit_node(&mut self, v: Value) {
+diff --git a/crates/pon_emit/src/x64/mod.rs b/crates/pon_emit/src/x64/mod.rs
+index a1eb09d2c..c01958dfa 100644
+--- a/crates/pon_emit/src/x64/mod.rs
++++ b/crates/pon_emit/src/x64/mod.rs
+@@ -166,7 +166,8 @@ pub enum XOp {
+     BranchFpCmpMem { op: CmpOp, single: bool, at: MemAt },
+     /// Addressing metadata for `K::Packet` (`Op::Packet` / `Op::Vector`).
+     Packet(PacketAddr),
+-    /// `K::Packet` for eight widening sums (`U32` to 64 bits) of the 128 bytes from this address on.
++    /// `K::Packet` for eight widening sums (`U32` to 64 bits) of the 128 bytes from this address on, or
++    /// for how many of the eight numbers from there on are so.
+     Sums(PacketAddr),
+ }
+ 
+diff --git a/crates/pon_emit/src/x64/out.rs b/crates/pon_emit/src/x64/out.rs
+index 0cc4860ef..c6da3a91c 100644
+--- a/crates/pon_emit/src/x64/out.rs
++++ b/crates/pon_emit/src/x64/out.rs
+@@ -2817,11 +2817,50 @@ impl X64Out {
+         self.finish_gpr(m.d, dl, rd);
+     }
+ 
++    /// How many of eight numbers of 32 bits are so: the masks of -1 are added up before the lanes are.
++    fn emit_counts(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, at: PacketAddr, op: CmpOp, lane: Ty, ret_ty: Ty) {
++        let than = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
++        self.vec_broadcast(V_SB, lane, than);
++        let bias = !lane.is_signed() && !matches!(op, CmpOp::Eq | CmpOp::Ne);
++        if bias {
++            self.vec_sign_bias(V_REUSE, 4);
++            pxor(&mut self.code, V_SB, V_REUSE);
++        }
++        for k in 0..2 {
++            self.held = 0;
++            let mem = self.pkt_mem(is, ra, m, i, at, 16 * k);
++            movdqu_rm(&mut self.code, V_TMP, mem);
++            if bias { pxor(&mut self.code, V_TMP, V_REUSE); }
++            let mask = match op {
++                CmpOp::Eq | CmpOp::Ne => { pcmpeqd(&mut self.code, V_TMP, V_SB); V_TMP }
++                CmpOp::Gt | CmpOp::Le => { pcmpgtd(&mut self.code, V_TMP, V_SB); V_TMP }
++                CmpOp::Lt | CmpOp::Ge => {
++                    movdqa_rr(&mut self.code, V_SC, V_SB);
++                    pcmpgtd(&mut self.code, V_SC, V_TMP);
++                    V_SC
++                }
++            };
++            if k == 0 { movdqa_rr(&mut self.code, V_ACC, mask); } else { paddd(&mut self.code, V_ACC, mask); }
++        }
++        self.held = 0;
++        self.vec_hsum_same(V_ACC, V_TMP, Ty::U32, false);
++        let (dl, rd) = self.target_gpr(ra, m.d, i);
++        mov_gx(&mut self.code, false, rd, V_ACC);
++        // The others are counted if it was tested the other way round.
++        if matches!(op, CmpOp::Ne | CmpOp::Le | CmpOp::Ge) { alu_ri(&mut self.code, Alu::Add, false, rd, 8); } else { neg(&mut self.code, false, rd); }
++        self.extend_abi(ret_ty, rd);
++        self.finish_gpr(m.d, dl, rd);
++    }
++
+     fn emit_packet(&mut self, f: &Func, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
+         let addr = if m.enc == NONE {
+             PacketAddr::Plain
+         } else if let XOp::Sums(at) = is.x64_ops[m.enc as usize] {
+-            return self.emit_sums(is, ra, m, i, at);
++            let node = f.nodes[m.n as usize];
++            return match node.op {
++                pon_ssa::Op::Packet { kind: pon_ssa::Packet::Count(op), lane, .. } => self.emit_counts(is, ra, m, i, at, op, lane, node.ty),
++                _ => self.emit_sums(is, ra, m, i, at),
++            };
+         } else if let XOp::Packet(p) = is.x64_ops[m.enc as usize] {
+             p
+         } else {
+diff --git a/crates/pon_emit/tests/pipeline.rs b/crates/pon_emit/tests/pipeline.rs
+index ad735553a..4e588768e 100644
+--- a/crates/pon_emit/tests/pipeline.rs
++++ b/crates/pon_emit/tests/pipeline.rs
+@@ -267,6 +267,39 @@ fn byte_counts() {
+     }
+ }
+ 
++#[test]
++fn word_counts() {
++    let mut rng = shapes::Rng(57343);
++    for (ty, op) in ["i32", "u32"].into_iter().flat_map(|t| ["==", "!=", "<", "<=", ">", ">="].map(|o| (t, o))) {
++        let src = format!("fn f(seed: u64, n: usize, key: u32) -> u64 {{
++            let mut a = [0 as {ty}; 97];
++            for i in 0..97 {{ a[i] = (seed.wrapping_mul(i as u64 + 1) >> 13) as {ty}; }}
++            for i in 40..50 {{ a[i] = key as {ty}; }}
++            let mut sum = seed;
++            for i in 0..n {{ sum += (a[i] {op} key as {ty}) as u64; }}
++            sum
++        }}");
++        let s = common::source::lower(&src);
++        let fs = s.optimized(false);
++        let f = &fs[0];
++        assert!(f.nodes.iter().any(|n| matches!(n.op, pon_ssa::Op::Packet { lane: Ty::I32 | Ty::U32, .. })), "{}", pon_opt::print(f));
++        let image = Image::new(&[(f.sym, common::compile(f))], false);
++        let all = common::with_helpers(&fs);
++        for n in 0..100 {
++            let seed = rng.next();
++            let args = [seed, n, seed >> 13 & 0xFFFF_FFFF];
++            let mut ir = Interp::new(&s.ir, false, 50_000);
++            let want = match ir.call(f.sym, &args) {
++                Ok(v) => Ran::Value(v),
++                Err(Stop::Panic(message, loc)) => Ran::Panic { message, line: fn_line(loc.func) + loc.pos.line, col: loc.pos.col },
++                e => panic!("{e:?}"),
++            };
++            assert_eq!(common::expected(&all, f.sym, &args, 50_000).unwrap().0, want, "{args:?}");
++            assert_eq!(common::native(&image, f, &args).0, want, "{args:?}");
++        }
++    }
++}
++
+ #[test]
+ fn vector_expressions() {
+     use pon_ssa::Lane::*;
 diff --git a/crates/pon_opt/src/among.rs b/crates/pon_opt/src/among.rs
-index 79e847def..1168ed259 100644
---- a/crates/pon_opt/src/among.rs
+new file mode 100644
+index 000000000..1168ed259
+--- /dev/null
 +++ b/crates/pon_opt/src/among.rs
-@@ -16,8 +16,18 @@ const MOST: usize = 64;
- struct Test { lo: u64, hi: u64, without: u64 }
- impl Test {
-     /// In simple operations, without those that make a value of the flags and join it with the others.
--    /// `less`: what the difference of two numbers costs.
--    fn cost(&self, most: u64, less: usize) -> usize { 1 + (if self.lo == self.hi || self.lo == 0 || self.hi == most { 0 } else { less }) + (self.without != 0) as usize }
+@@ -0,0 +1,312 @@
++//! Is a number one of several? `c == 'a' || c == 'A'` and `matches!(c, 'a'..='z' | 'A'..='Z' | '_')` are chains of tests of
++//! the same number, once `select` has made one condition of them. Here they become fewer tests:
++//! neighbours go into one range, two sets that differ in one bit of the number lose that bit first, and many that are
++//! close together become a look into a word of 64 bits. Numbers that all have to be 0, or all below 8, are tested as one.
++use crate::cfg::*;
++use crate::walk::plain;
++use pon_ir::{BinOp, CmpOp, Ty};
++use pon_ssa::interp::mask;
++use pon_ssa::{Func, Node, Op, Value};
++
++/// More tests than this in one condition are left as they are.
++const MOST: usize = 64;
++
++/// The number, seen as bits without a sign, is from `lo` to `hi` after the bits `without` are gone from it.
++#[derive(Clone, Copy)]
++struct Test { lo: u64, hi: u64, without: u64 }
++impl Test {
++    /// In simple operations, without those that make a value of the flags and join it with the others.
 +    /// `less`: what the difference of two numbers costs. `signed`: whether it may be compared as a number with a sign.
 +    fn cost(&self, most: u64, less: usize, signed: bool) -> usize {
 +        1 + (if self.lo == self.hi || self.lo == 0 || self.hi == most || signed && self.end(most).is_some() { 0 } else { less }) + (self.without != 0) as usize
@@ -20,69 +230,594 @@ index 79e847def..1168ed259 100644
 +        else if self.lo == half { Some((CmpOp::Lt, if self.hi == most { 0 } else { self.hi + 1 })) }
 +        else { None }
 +    }
- }
- /// `of` is the number, `by` the widest form of it that a test uses.
- struct Group { of: Value, by: Value, sets: Vec<(u64, u64)>, from: Vec<Value>, /** What `from` costs. */ before: usize }
-@@ -136,9 +146,13 @@ impl New<'_> {
-         self.add(Op::Cmp { op, a, b }, Ty::Bool)
-     }
-     fn less(&mut self, a: Value, c: u64) -> Value { if c == 0 { a } else { let k = self.int(self.f.ty(a), c); self.add(plain(BinOp::Sub, a, k), self.f.ty(a)) } }
--    fn test(&mut self, by: Value, t: Test, not: bool) -> Value {
++}
++/// `of` is the number, `by` the widest form of it that a test uses.
++struct Group { of: Value, by: Value, sets: Vec<(u64, u64)>, from: Vec<Value>, /** What `from` costs. */ before: usize }
++
++fn unsigned(ty: Ty) -> Ty { match ty { Ty::I8 => Ty::U8, Ty::I16 => Ty::U16, Ty::I32 => Ty::U32, Ty::I64 => Ty::U64, _ => ty } }
++
++/// What a condition says of a number: it is in one of `sets`. The number comes as it is and as it is used, last the simple operations.
++struct Says { of: Value, by: Value, sets: Vec<(u64, u64)>, cost: usize }
++
++/// The condition `v`, or that it is false if `not`.
++fn says(f: &Func, v: Value, not: bool, x64: bool) -> Option<Says> {
++    let Op::Cmp { op, a, b } = f.node(v).op else { return None };
++    let (ty, Op::Const(c)) = (f.ty(a), f.node(b).op) else { return None };
++    if !ty.is_int() { return None }
++    let most = mask(ty, u64::MAX);
++    let less = match (op, not) {
++        (CmpOp::Eq, false) | (CmpOp::Ne, true) => None,
++        (CmpOp::Lt, _) => Some(!not),
++        (CmpOp::Ge, _) => Some(not),
++        _ => return None,
++    };
++    let (mut by, mut cost) = (a, 1);
++    let mut sets = match less {
++        None => vec![(c, c)],
++        // Numbers below 0 are the upper half without a sign.
++        Some(less) if ty.is_signed() => {
++            let half = most / 2 + 1;
++            match (less, c < half) {
++                (true, true) if c > 0 => vec![(0, c - 1), (half, most)],
++                (true, true) => vec![(half, most)],
++                (true, false) if c > half => vec![(half, c - 1)],
++                (false, true) => vec![(c, half - 1)],
++                (false, false) => vec![(0, half - 1), (c, most)],
++                _ => return None,
++            }
++        }
++        Some(true) if c > 0 => match f.node(a).op {
++            Op::Bin { op: BinOp::Sub, a: x, b: k, trap: false, .. } if let Op::Const(k) = f.node(k).op => {
++                (by, cost) = (x, 1 + difference(most, x64));
++                vec![(k, k.checked_add(c - 1).filter(|&hi| hi <= most)?)]
++            }
++            _ => vec![(0, c - 1)],
++        },
++        Some(false) => vec![(c, most)],
++        _ => return None,
++    };
++    // Bits that a conversion adds are 0, so they say nothing.
++    let mut of = by;
++    while let Op::Cast(x) = f.node(of).op {
++        let (from, to) = (f.ty(x), f.ty(of));
++        if !from.is_int() || from.bits() > to.bits() || from.bits() < to.bits() && from.is_signed() { break }
++        of = x;
++    }
++    let top = mask(f.ty(of), u64::MAX);
++    sets.retain(|s| s.0 <= top);
++    for s in &mut sets { s.1 = s.1.min(top) }
++    (!sets.is_empty()).then_some(Says { of, by, sets, cost })
++}
++
++/// The same as `sets` with fewer tests.
++fn fewer(sets: &mut Vec<(u64, u64)>) -> Vec<Test> {
++    sets.sort_unstable();
++    let mut whole: Vec<(u64, u64)> = vec![];
++    for &(lo, hi) in &*sets {
++        match whole.last_mut() {
++            Some(l) if lo <= l.1.saturating_add(1) => l.1 = l.1.max(hi),
++            _ => whole.push((lo, hi)),
++        }
++    }
++    let mut out: Vec<Test> = vec![];
++    for (lo, hi) in whole {
++        let pair = out.iter_mut().find(|t| {
++            let bit = lo - t.lo;
++            t.without == 0 && bit.is_power_of_two() && hi - lo == t.hi - t.lo && (t.lo | t.hi) & bit == 0 && t.hi - t.lo < bit
++        });
++        match pair { Some(t) => t.without = lo - t.lo, None => out.push(Test { lo, hi, without: 0 }) }
++    }
++    out
++}
++
++/// The numbers up to `top` that are not in `sets`, which are in order, if they are one range.
++fn others(sets: &[(u64, u64)], top: u64) -> Option<(u64, u64)> {
++    // The first number after all sets so far
++    let (mut next, mut found) = (Some(0), None);
++    for &(lo, hi) in sets {
++        let Some(from) = next else { break };
++        if lo > from && found.replace((from, lo - 1)).is_some() { return None }
++        if hi >= from { next = (hi < top).then(|| hi + 1) }
++    }
++    match next { Some(from) if found.is_some() || from == 0 => None, Some(from) => Some((from, top)), None => found }
++}
++
++/// What the difference of two numbers up to `most` costs. ARM64 compares 32 bits or more, so what is above a small one has to go.
++fn difference(most: u64, x64: bool) -> usize { 1 + (!x64 && most < u32::MAX as u64) as usize }
++
++struct New<'f> { f: &'f mut Func, /** To stand before the condition. */ nodes: Vec<Value>, consts: Vec<Value> }
++impl New<'_> {
++    fn add(&mut self, op: Op, ty: Ty) -> Value {
++        self.f.nodes.push(Node { op, ty });
++        let v = Value(self.f.nodes.len() as u32 - 1);
++        self.nodes.push(v);
++        v
++    }
++    fn int(&mut self, ty: Ty, c: u64) -> Value {
++        let is = |f: &Func, v: Value| f.node(v).op == Op::Const(c) && f.ty(v) == ty;
++        let f = &*self.f;
++        let first = f.blocks[0].nodes.iter().take_while(|v| matches!(f.node(**v).op, Op::Const(_)));
++        if let Some(&v) = first.chain(&self.consts).find(|&&v| is(f, v)) { return v }
++        self.f.nodes.push(Node { op: Op::Const(c), ty });
++        let v = Value(self.f.nodes.len() as u32 - 1);
++        self.consts.push(v);
++        v
++    }
++    fn cmp(&mut self, op: CmpOp, a: Value, c: u64) -> Value {
++        let b = self.int(self.f.ty(a), c);
++        self.add(Op::Cmp { op, a, b }, Ty::Bool)
++    }
++    fn less(&mut self, a: Value, c: u64) -> Value { if c == 0 { a } else { let k = self.int(self.f.ty(a), c); self.add(plain(BinOp::Sub, a, k), self.f.ty(a)) } }
 +    /// `signed` is the same number with a sign, if there is one.
 +    fn test(&mut self, by: Value, signed: Option<Value>, t: Test, not: bool) -> Value {
-         let ty = self.f.ty(by);
-         let most = mask(ty, u64::MAX);
++        let ty = self.f.ty(by);
++        let most = mask(ty, u64::MAX);
 +        if t.lo != t.hi && let (Some(x), Some((op, c))) = (signed, t.end(most)) {
 +            return self.cmp(match (op, not) { (CmpOp::Ge, true) => CmpOp::Lt, (CmpOp::Lt, true) => CmpOp::Ge, _ => op }, x, c);
 +        }
-         let by = if t.without == 0 { by } else { let k = self.int(ty, most & !t.without); self.add(plain(BinOp::And, by, k), ty) };
-         if t.lo == t.hi { return self.cmp(if not { CmpOp::Ne } else { CmpOp::Eq }, by, t.lo) }
-         if t.hi == most { return self.cmp(if not { CmpOp::Lt } else { CmpOp::Ge }, by, t.lo) }
-@@ -254,18 +268,19 @@ pub fn among(f: &mut Func, x64: bool) -> bool {
-                 if g.from.len() == 1 { rest.append(&mut g.from); continue }
-                 let (top, most) = (mask(new.f.ty(g.of), u64::MAX), mask(new.f.ty(g.by), u64::MAX));
-                 let less = difference(most, x64);
++        let by = if t.without == 0 { by } else { let k = self.int(ty, most & !t.without); self.add(plain(BinOp::And, by, k), ty) };
++        if t.lo == t.hi { return self.cmp(if not { CmpOp::Ne } else { CmpOp::Eq }, by, t.lo) }
++        if t.hi == most { return self.cmp(if not { CmpOp::Lt } else { CmpOp::Ge }, by, t.lo) }
++        let x = self.less(by, t.lo);
++        self.cmp(if not { CmpOp::Ge } else { CmpOp::Lt }, x, t.hi - t.lo + 1)
++    }
++    /// All of `sets` are from `lo` to `lo + 63`.
++    fn look(&mut self, by: Value, lo: u64, sets: &[(u64, u64)], not: bool) -> Value {
++        let word = sets.iter().fold(0u64, |w, s| w | (u64::MAX >> (63 - (s.1 - s.0))) << (s.0 - lo));
++        let x = self.less(by, lo);
++        let inside = self.cmp(if not { CmpOp::Ge } else { CmpOp::Lt }, x, 64);
++        let by = if self.f.ty(x) == Ty::U64 { x } else { self.add(Op::Cast(x), Ty::U64) };
++        let word = self.int(Ty::U64, word);
++        let bits = self.add(plain(BinOp::Shr, word, by), Ty::U64);
++        let one = self.int(Ty::U64, 1);
++        let bit = self.add(plain(BinOp::And, bits, one), Ty::U64);
++        let there = self.cmp(if not { CmpOp::Eq } else { CmpOp::Ne }, bit, 0);
++        self.add(plain(if not { BinOp::Or } else { BinOp::And }, inside, there), Ty::Bool)
++    }
++}
++
++impl New<'_> {
++    /// Several numbers that all have to be 0, or all below the same power of two, are so if all their bits together are.
++    fn as_one(&mut self, rest: &mut Vec<Value>, not: bool, ours: impl Fn(&Func, Value) -> bool) {
++        let what = |f: &Func, v: Value| {
++            let Op::Cmp { op, a, b } = f.node(v).op else { return None };
++            let ty = f.ty(a);
++            if !ty.is_int() || !ours(f, v) { return None }
++            match (op, not, f.node(b).op) {
++                (CmpOp::Eq, true, _) | (CmpOp::Ne, false, _) => Some((ty, 1)),
++                (CmpOp::Lt, true, Op::Const(c)) | (CmpOp::Ge, false, Op::Const(c)) if !ty.is_signed() && c.is_power_of_two() => Some((ty, c)),
++                _ => None,
++            }
++        };
++        let mut i = 0;
++        while i < rest.len() {
++            let Some((ty, c)) = what(self.f, rest[i]) else { i += 1; continue };
++            let all: Vec<Value> = rest[i..].iter().copied().filter(|&v| what(self.f, v) == Some((ty, c))).collect();
++            // Where each needs an `^` first, as many comparisons are as good.
++            let ready = |v: &Value| matches!(self.f.node(*v).op, Op::Cmp { op, b, .. } if matches!(op, CmpOp::Lt | CmpOp::Ge) || self.f.node(b).op == Op::Const(0));
++            if all.len() < 2 || !all.iter().any(ready) { i += 1; continue }
++            let mut bits = None;
++            for &v in &all {
++                let Op::Cmp { op, a, b } = self.f.node(v).op else { unreachable!() };
++                let x = if matches!(op, CmpOp::Lt | CmpOp::Ge) || self.f.node(b).op == Op::Const(0) { a } else { self.add(plain(BinOp::Xor, a, b), ty) };
++                bits = Some(match bits { None => x, Some(y) => self.add(plain(BinOp::Or, y, x), ty) });
++            }
++            let Some(bits) = bits else { unreachable!() };
++            let one = match (c, not) {
++                (1, true) => self.cmp(CmpOp::Eq, bits, 0),
++                (1, false) => self.cmp(CmpOp::Ne, bits, 0),
++                (_, true) => self.cmp(CmpOp::Lt, bits, c),
++                (_, false) => self.cmp(CmpOp::Ge, bits, c),
++            };
++            rest.retain(|v| !all.contains(v));
++            rest.insert(i, one);
++            i += 1;
++        }
++    }
++}
++
++/// Returns whether anything changed.
++pub fn among(f: &mut Func, x64: bool) -> bool {
++    // ARM64 has an instruction that compares and joins, so few other things are better.
++    let join = if x64 { 2 } else { 0 };
++    let chain = |f: &Func, v: Value| match f.node(v) { Node { op: Op::Bin { op: op @ (BinOp::Or | BinOp::And), a, b, .. }, ty: Ty::Bool } => Some((*op, *a, *b)), _ => None };
++    if !f.blocks.iter().flat_map(|b| &b.nodes).any(|&v| chain(f, v).is_some()) { return false }
++    let mut uses = vec![0u8; f.nodes.len()];
++    for bl in &f.blocks {
++        for &v in &bl.nodes { f.node(v).op.operands(&f.pool, |u| uses[u.0 as usize] = uses[u.0 as usize].saturating_add(1)) }
++        for_term(&bl.term, |u| uses[u.0 as usize] = uses[u.0 as usize].saturating_add(1));
++    }
++    // Conditions that are only a part of a larger one of the same kind, and of one of the other kind, where one range helps more
++    let mut part = vec![false; f.nodes.len()];
++    let mut nested = vec![false; f.nodes.len()];
++    for &v in f.blocks.iter().flat_map(|b| &b.nodes) {
++        let Some((op, x, y)) = chain(f, v) else { continue };
++        for u in [x, y] {
++            if uses[u.0 as usize] == 1 && let Some(c) = chain(f, u) { (if c.0 == op { &mut part } else { &mut nested })[u.0 as usize] = true }
++        }
++    }
++    let mut consts = vec![];
++    let mut changed = false;
++    for b in 0..f.blocks.len() {
++        let mut i = 0;
++        while let Some(&v) = f.blocks[b].nodes.get(i) {
++            i += 1;
++            let Some((op, x, y)) = chain(f, v) else { continue };
++            if part.get(v.0 as usize) != Some(&false) { continue }
++            let not = op == BinOp::And;
++            let (mut work, mut rest, mut groups) = (vec![y, x], vec![], Vec::<Group>::new());
++            while let Some(u) = work.pop() {
++                let single = uses.get(u.0 as usize) == Some(&1);
++                match chain(f, u) {
++                    Some((o, x, y)) if o == op && single => work.extend([y, x]),
++                    _ => match if single { says(f, u, not, x64) } else { None } {
++                        Some(Says { of, by, sets, cost }) => match groups.iter_mut().find(|g| g.of == of) {
++                            Some(g) => {
++                                if f.ty(by).bits() > f.ty(g.by).bits() { g.by = by }
++                                g.sets.extend(sets);
++                                g.from.push(u);
++                                g.before += cost + join;
++                            }
++                            None => groups.push(Group { of, by, sets, from: vec![u], before: cost + join }),
++                        },
++                        None => rest.push(u),
++                    },
++                }
++            }
++            if rest.len() + groups.iter().map(|g| g.from.len()).sum::<usize>() > MOST { continue }
++            let mut new = New { f, nodes: vec![], consts: std::mem::take(&mut consts) };
++            for g in &mut groups {
++                if g.from.len() == 1 { rest.append(&mut g.from); continue }
++                let (top, most) = (mask(new.f.ty(g.of), u64::MAX), mask(new.f.ty(g.by), u64::MAX));
++                let less = difference(most, x64);
 +                let signed = [g.by, g.of].into_iter().find(|&v| new.f.ty(v).is_signed() && new.f.ty(v).bits() == new.f.ty(g.by).bits());
-                 let mut tests = fewer(&mut g.sets);
-                 // Nothing is above `top`.
-                 for t in &mut tests { if t.hi == top { t.hi = most } }
--                let cost: usize = tests.iter().map(|t| t.cost(most, less) + join).sum();
++                let mut tests = fewer(&mut g.sets);
++                // Nothing is above `top`.
++                for t in &mut tests { if t.hi == top { t.hi = most } }
 +                let cost: usize = tests.iter().map(|t| t.cost(most, less, signed.is_some()) + join).sum();
-                 let (lo, hi) = (g.sets[0].0, g.sets.iter().map(|s| s.1).max().unwrap_or(0));
-                 // Where all the others are next to each other, those are one test.
--                let others = others(&g.sets, top).map(|(lo, hi)| Test { lo, hi: if hi == top { most } else { hi }, without: 0 }).filter(|t| t.cost(most, less) + join <= cost.min(g.before) + nested[v.0 as usize] as usize);
++                let (lo, hi) = (g.sets[0].0, g.sets.iter().map(|s| s.1).max().unwrap_or(0));
++                // Where all the others are next to each other, those are one test.
 +                let others = others(&g.sets, top).map(|(lo, hi)| Test { lo, hi: if hi == top { most } else { hi }, without: 0 }).filter(|t| t.cost(most, less, signed.is_some()) + join <= cost.min(g.before) + nested[v.0 as usize] as usize);
-                 let look = others.is_none() && x64 && cost > 11 && hi - lo < 64;
-                 if others.is_none() && !look && cost >= g.before || tests.iter().any(|t| t.lo == 0 && t.hi == most) { rest.append(&mut g.from); continue }
-                 let ty = unsigned(new.f.ty(g.by));
-                 let by = if ty == new.f.ty(g.by) { g.by } else { new.add(Op::Cast(g.by), ty) };
--                if let Some(t) = others { rest.push(new.test(by, t, !not)) } else if look { rest.push(new.look(by, lo, &g.sets, not)) } else { for t in tests { rest.push(new.test(by, t, not)) } }
++                let look = others.is_none() && x64 && cost > 11 && hi - lo < 64;
++                if others.is_none() && !look && cost >= g.before || tests.iter().any(|t| t.lo == 0 && t.hi == most) { rest.append(&mut g.from); continue }
++                let ty = unsigned(new.f.ty(g.by));
++                let by = if ty == new.f.ty(g.by) { g.by } else { new.add(Op::Cast(g.by), ty) };
 +                if let Some(t) = others { rest.push(new.test(by, signed, t, !not)) } else if look { rest.push(new.look(by, lo, &g.sets, not)) } else { for t in tests { rest.push(new.test(by, signed, t, not)) } }
-             }
-             if x64 { new.as_one(&mut rest, not, |f, u| u.0 as usize >= uses.len() || uses[u.0 as usize] == 1 && matches!(f.node(u).op, Op::Cmp { .. })) }
-             let New { mut nodes, consts: made, .. } = new;
++            }
++            if x64 { new.as_one(&mut rest, not, |f, u| u.0 as usize >= uses.len() || uses[u.0 as usize] == 1 && matches!(f.node(u).op, Op::Cmp { .. })) }
++            let New { mut nodes, consts: made, .. } = new;
++            consts = made;
++            if nodes.is_empty() { continue }
++            changed = true;
++            let mut all = rest.into_iter();
++            let Some(mut one) = all.next() else { continue };
++            let mut all = all.peekable();
++            while let Some(u) = all.next() {
++                let op = plain(op, one, u);
++                if all.peek().is_none() { f.nodes[v.0 as usize].op = op; one = v; break }
++                f.nodes.push(Node { op, ty: Ty::Bool });
++                one = Value(f.nodes.len() as u32 - 1);
++                nodes.push(one);
++            }
++            // A single test is made last, so it can stand in the place of the condition.
++            if one != v { f.nodes[v.0 as usize].op = f.node(one).op; nodes.retain(|&u| u != one) }
++            let more = nodes.len();
++            f.blocks[b].nodes.splice(i - 1..i - 1, nodes);
++            i += more;
++        }
++    }
++    if changed {
++        f.blocks[0].nodes.splice(0..0, consts);
++        crate::clean::dead(f);
++    }
++    changed
++}
 diff --git a/crates/pon_opt/src/clean.rs b/crates/pon_opt/src/clean.rs
-index 137b37af7..0fe335e84 100644
+index c637e8247..0fe335e84 100644
 --- a/crates/pon_opt/src/clean.rs
 +++ b/crates/pon_opt/src/clean.rs
-@@ -118,6 +118,9 @@ pub fn soon(f: &mut Func) -> bool {
-     for b in 0..f.blocks.len() {
-         s.moved.clear();
-         for (i, &v) in f.blocks[b].nodes.iter().enumerate() {
+@@ -1,6 +1,7 @@
+ //! Dead code and control-flow cleanup.
+ use crate::cfg::*;
+ use crate::mem::{self, Checked, Index, Lent, Place, Slots, pointee};
++use pon_ir::BinOp;
+ use pon_ssa::{Edge, Func, Op, Term, Value};
+ use std::cell::Cell;
+ 
+@@ -20,7 +21,18 @@ struct ControlScratch {
+     empty: Vec<bool>,
+ }
+ 
++#[derive(Default)]
++struct SoonScratch {
++    uses: Vec<u8>,
++    /// Where each value of the block stands.
++    at: Vec<u32>,
++    /// Behind which place each one goes, and from where.
++    moved: Vec<(u32, u32)>,
++    gone: Vec<bool>,
++}
++
+ thread_local! {
++    static SOON: Cell<Option<Box<SoonScratch>>> = const { Cell::new(None) };
+     static CONTROL: Cell<Option<Box<ControlScratch>>> = const { Cell::new(None) };
+     static DEAD: Cell<Option<Box<DeadScratch>>> = const { Cell::new(None) };
+ }
+@@ -86,6 +98,61 @@ pub fn dead(f: &mut Func) {
+     DEAD.set(Some(s));
+ }
+ 
++/// Move the operations on two values that nothing else needs up to where the second one of them is made: from there on one
++/// register does for both. In `a || b || c || d` of conditions without branches, all four stand before the first `|`.
++pub fn soon(f: &mut Func) -> bool {
++    let candidate = |f: &Func, v: Value| match f.node(v).op {
++        Op::Bin { op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::And | BinOp::Or | BinOp::Xor, a, b, trap: false, .. } if a != b => Some((a, b)),
++        _ => None,
++    };
++    let mut s = SOON.take().unwrap_or_default();
++    s.uses.clear();
++    s.uses.resize(f.nodes.len(), 0u8);
++    s.at.clear();
++    s.at.resize(f.nodes.len(), NONE);
++    for bl in &f.blocks {
++        for &v in &bl.nodes { f.node(v).op.operands(&f.pool, |u| s.uses[u.0 as usize] = s.uses[u.0 as usize].saturating_add(1)) }
++        for_term(&bl.term, |u| s.uses[u.0 as usize] = s.uses[u.0 as usize].saturating_add(1));
++    }
++    let mut changed = false;
++    for b in 0..f.blocks.len() {
++        s.moved.clear();
++        for (i, &v) in f.blocks[b].nodes.iter().enumerate() {
 +            // A constant is no value to combine: with one, as many registers are in use after as before, and the operation
 +            // may stand between two loads that ARM64 does as one.
 +            if matches!(f.node(v).op, Op::Const(_)) { continue }
-             s.at[v.0 as usize] = i as u32;
-             let Some((x, y)) = candidate(f, v) else { continue };
-             // Only what this block makes: the others are there for all of it.
++            s.at[v.0 as usize] = i as u32;
++            let Some((x, y)) = candidate(f, v) else { continue };
++            // Only what this block makes: the others are there for all of it.
++            let (p, q) = (s.at[x.0 as usize], s.at[y.0 as usize]);
++            if s.uses[x.0 as usize] != 1 || s.uses[y.0 as usize] != 1 || p == NONE || q == NONE { continue }
++            let to = p.max(q);
++            if to + 1 == i as u32 { continue }
++            s.at[v.0 as usize] = to;
++            s.moved.push((to, i as u32));
++        }
++        // Constants and what other blocks make have no place in the next one.
++        for &v in &f.blocks[b].nodes { s.at[v.0 as usize] = NONE }
++        if s.moved.is_empty() { continue }
++        changed = true;
++        // Those behind the same one stay in their order, and so behind what they use.
++        s.moved.sort_unstable();
++        let nodes = std::mem::take(&mut f.blocks[b].nodes);
++        let mut out = Vec::with_capacity(nodes.len());
++        s.gone.clear();
++        s.gone.resize(nodes.len(), false);
++        for m in &s.moved { s.gone[m.1 as usize] = true }
++        let mut next = 0;
++        for (i, &v) in nodes.iter().enumerate() {
++            if !s.gone[i] { out.push(v) }
++            while let Some(m) = s.moved.get(next) && m.0 == i as u32 { out.push(nodes[m.1 as usize]); next += 1; }
++        }
++        f.blocks[b].nodes = out;
++    }
++    SOON.set(Some(s));
++    changed
++}
++
+ /// Remove writes that a later one in the same block covers, before anything can
+ /// read them. A panic in between does not matter, as nothing is read after it.
+ pub fn overwritten(f: &mut Func, lent: &[Lent]) {
+diff --git a/crates/pon_opt/src/group.rs b/crates/pon_opt/src/group.rs
+index 7482ae621..4f86f14b0 100644
+--- a/crates/pon_opt/src/group.rs
++++ b/crates/pon_opt/src/group.rs
+@@ -199,7 +199,8 @@ fn unroll(g: &mut Build, b: &Block, c: &Count, mut args: Vec<Value>, width: usiz
+     args
+ }
+ 
+-pub fn group(f: &mut Func) -> bool {
++/// `pairs`: numbers are counted in two packets at once.
++pub fn group(f: &mut Func, pairs: bool) -> bool {
+     let n = f.blocks.len();
+     let mut preds = None;
+     let mut budget = 256;
+@@ -231,7 +232,7 @@ pub fn group(f: &mut Func) -> bool {
+         if vector.is_none() && (!sum && !b.nodes.iter().any(|&v| f.ty(v).is_float() && matches!(f.node(v).op, Op::Bin { op: BinOp::Add, .. }))
+             || !b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::Load { .. }))
+             || !b.nodes.iter().all(|&v| matches!(f.node(v).op, Op::Load { .. } | Op::Bin { trap: false, .. } | Op::Bounds { .. } | Op::Cmp { .. } | Op::Select { .. }))) { continue }
+-        let width = if let Some(p) = &vector { p.width(f, b, &c) } else if b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::Bounds { .. })) { 4 } else { 8 };
++        let width = if let Some(p) = &vector { p.width(f, b, &c, pairs) } else if b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::Bounds { .. })) { 4 } else { 8 };
+         // Forming the increasing index vector takes several instructions.
+         // Use twice as many lanes after the first group if enough remain.
+         // A peeled first iteration leaves a counter starting at one.
+@@ -441,16 +442,19 @@ fn plan(f: &Func, b: &Block, c: &Count) -> Option<Plan> {
+ impl Plan {
+     // Widen several packets into the same pair of sums before moving the
+     // result back to an integer register. Leave short loops scalar.
+-    fn width(&self, f: &Func, b: &Block, c: &Count) -> usize {
++    fn width(&self, f: &Func, b: &Block, c: &Count, pairs: bool) -> usize {
+         // Preserve the eight-turn threshold of scalar unrolling for sums.
+         // Stores can process more lanes without horizontal reduction.
+         let lanes = 16 / self.lane.size() as usize;
++        // Two packets in each turn, unless there is hardly more than that to do.
++        let two = if matches!(f.node(c.end).op, Op::Const(n) if n <= 4 * lanes as u64) { lanes } else { (2 * lanes).min(16) };
+         if let Some(e) = self.expr {
+             if !self.kind.stores() { return 8 }
+-            // One operation fits a single packet. Larger maps amortize setup.
+-            return if e.0[3] == pon_ssa::Lane::End { lanes } else { (4 * lanes).min(16) }
++            // Larger maps amortize setup.
++            return if e.0[3] == pon_ssa::Lane::End { two } else { (4 * lanes).min(16) }
+         }
+-        if self.kind == Packet::Sum && self.lane == Ty::U32 && f.ty(b.params[1 - c.slot]).bits() == 64 { 8 * lanes } else { lanes }
++        if self.kind == Packet::Sum && self.lane == Ty::U32 && f.ty(b.params[1 - c.slot]).bits() == 64 { 8 * lanes }
++        else if pairs && matches!(self.kind, Packet::Count(_)) && self.lane.bits() == 32 { two } else { lanes }
+     }
+ 
+     fn guard(&self, g: &mut Build, mut cond: Value) -> Value {
+diff --git a/crates/pon_opt/src/inline.rs b/crates/pon_opt/src/inline.rs
+index 6c288d690..fb3bfbaeb 100644
+--- a/crates/pon_opt/src/inline.rs
++++ b/crates/pon_opt/src/inline.rs
+@@ -241,13 +241,16 @@ impl<'a, 'b> Inliner<'a, 'b> {
+         self.consult(sym);
+         let Some(f) = (self.lookup)(sym) else { return !0 };
+         self.lent[at].fixed = f.promises.iter().filter(|p| !p.unique).map(|p| (p.param, p.size)).collect();
+-        if f.insts.len() > MAX_LENT_INSTS || f.param_count > 32 { return !0 }
++        // Nothing of a function is left that could know where its result went, whatever else it does.
++        let most = !f.promises.iter().filter(|p| p.out && p.param < 32).fold(0, |m, p| m | 1 << p.param);
++        self.lent[at].kept = most;
++        if f.insts.len() > MAX_LENT_INSTS || f.param_count > 32 { return most }
+         // For each value and local the parameters it may be made from.
+         let mut from = vec![0u32; f.insts.len()];
+         let mut local: Vec<u32> = (0..f.locals.len() as u32).map(|l| if l < f.param_count { 1 << l } else { 0 }).collect();
+         let mut kept = 0;
+         for round in 0.. {
+-            if round == 4 { return !0 }
++            if round == 4 { return most }
+             let before = (kept, local.clone());
+             for (i, inst) in f.insts.iter().enumerate() {
+                 let of = |v: &pon_ir::Value| from[v.0 as usize];
+@@ -273,8 +276,8 @@ impl<'a, 'b> Inliner<'a, 'b> {
+             for b in &f.blocks { if let Term::Return(Some(v)) = b.term { kept |= from[v.0 as usize] } }
+             if before == (kept, local.clone()) { break }
+         }
+-        self.lent[at].kept = kept;
+-        kept
++        self.lent[at].kept = kept & most;
++        kept & most
+     }
+ 
+     /// The body to use in place of a call, if any.
+diff --git a/crates/pon_opt/src/lib.rs b/crates/pon_opt/src/lib.rs
+index 360a58ad0..a445ac4f5 100644
+--- a/crates/pon_opt/src/lib.rs
++++ b/crates/pon_opt/src/lib.rs
+@@ -12,6 +12,7 @@
+ use pon_ir::{IrFn, Platform, SymId};
+ use pon_ssa::Func;
+ 
++mod among;
+ mod build;
+ mod bytes;
+ mod carry;
+@@ -74,11 +75,15 @@ pub mod pass {
+     pub const UNROLL: u32 = 131072;
+     /// Read and write the bytes of a number at once.
+     pub const BYTES: u32 = 262144;
+-    pub const ALL: [(u32, &str); 19] = [
++    /// Combine two values as soon as both are there.
++    pub const SOON: u32 = 524288;
++    /// Fewer tests for a number that is to be one of several.
++    pub const AMONG: u32 = 1048576;
++    pub const ALL: [(u32, &str); 21] = [
+         (INLINE, "inline"), (ROTATE, "rotate"), (SIMPLIFY, "simplify"), (RANGES, "ranges"), (CLEAN, "clean"),
+         (SELECT, "select"), (HOIST, "hoist"), (DIVISION, "division"), (STRENGTH, "strength"), (TAIL, "tail"),
+         (PROMOTE, "promote"), (MEMORY, "memory"), (CARRY, "carry"), (PEEL, "peel"),
+-        (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"),
++        (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"), (SOON, "soon"), (AMONG, "among"),
+     ];
+ }
+ 
+@@ -206,6 +211,15 @@ fn run<'a>(
+         if round == 0 && on(pass::CARRY) && on(pass::PROMOTE) && carry::carry(&mut func, &lent, &ranges) { trace("carry", &func) }
+     }
+     if on(pass::SELECT) && select::select(&mut func, &lent, &ranges) { trace("select", &func) }
++    // On ARM64 one instruction adds a test to the one before it.
++    let x64 = !matches!(platform, Platform::MacArm64 | Platform::LinuxArm64);
++    // Fewer tests can be few enough to do them all.
++    for _ in 0..3 {
++        if !on(pass::AMONG) || !among::among(&mut func, x64) { break }
++        trace("among", &func);
++        if !on(pass::SELECT) || !select::select(&mut func, &lent, &ranges) { break }
++        trace("select", &func);
++    }
+     // Reuse the graph for final block ordering until a pass changes edges.
+     let mut layout = None;
+     let mut again = vec![];
+@@ -227,7 +241,8 @@ fn run<'a>(
+     if on(pass::GROUP) && !o.overflow_checks && group::rows(&mut func) { layout = None; trace("rows", &func) }
+     if on(pass::THREAD) && thread::tails(&mut func) { layout = None; trace("tails", &func) }
+     if on(pass::THREAD) && !o.overflow_checks && thread::states(&mut func) { layout = None; clean::dead(&mut func); trace("states", &func) }
+-    if on(pass::GROUP) && !o.overflow_checks && group::group(&mut func) { layout = None; trace("group", &func) }
++    if on(pass::GROUP) && !o.overflow_checks && group::group(&mut func, x64) { layout = None; trace("group", &func) }
++    if on(pass::SOON) && clean::soon(&mut func) { trace("soon", &func) }
+     cfg::finish(&mut func, layout);
+     trace("finish", &func);
+     Optimized { func, consulted }
+diff --git a/crates/pon_opt/src/settle.rs b/crates/pon_opt/src/settle.rs
+index 9dcd9f6ec..2912ab5c7 100644
+--- a/crates/pon_opt/src/settle.rs
++++ b/crates/pon_opt/src/settle.rs
+@@ -113,6 +113,9 @@ pub fn settle(f: &mut Func, lent: &[Lent]) -> bool {
+         moves.retain(|m| !gone.contains(&m.node));
+     };
+     if !gone.is_empty() { forget(&gone, &mut uses, &mut moves) }
++    // The last copy comes first: into the place of `Ok(match .. { .. })` the results of all calls with `?` go as well,
++    // while one of those that goes there alone would be in the way of it.
++    moves.reverse();
+     let mut next = 0;
+     while let Some(&m) = moves.get(next) {
+         next += 1;
 diff --git a/crates/pon_opt/tests/among.rs b/crates/pon_opt/tests/among.rs
-index 9c99c658c..cc598cd94 100644
---- a/crates/pon_opt/tests/among.rs
+new file mode 100644
+index 000000000..d6d41a40e
+--- /dev/null
 +++ b/crates/pon_opt/tests/among.rs
-@@ -54,6 +54,13 @@ fn fewer_tests() {
-     assert_eq!(of("i32", "(x >= 0) & (x < 8)"), [1, 1]);
-     assert_eq!(of("i32", "(x < -3) | (x >= 8)"), [2, 1]);
-     assert_eq!(of("i32", "x >= 0 && x < 8"), [1, 1]);
+@@ -0,0 +1,139 @@
++//! Tests whether a number is one of several. PON_CASES, PON_SEED.
++mod common;
++use common::{compare, random::Rng, run_ir, run_ssa};
++use pon_ir::*;
++use pon_opt::{Options, Use, optimize_in_program_for, pass};
++use pon_ssa::{Func, Op, interp::mask};
++use std::collections::HashMap;
++
++fn front(src: &str) -> Vec<IrFn> {
++    let items = pon_front::scan(src).unwrap_or_else(|d| panic!("{d:?}\n{src}"));
++    let mut sigs = pon_front::Sigs::new();
++    for i in &items { let s = sigs.intern(&i.name); sigs.set(s, Some(i.sig.clone())) }
++    let mut funcs = items.iter().filter(|i| i.is_fn()).map(|i| match pon_front::lower_fn(&src[i.start as usize..i.end as usize], i, &sigs) { Ok(l) => l.ir, Err(d) => panic!("{d:?}\n{src}") }).collect();
++    pon_front::complete(&mut funcs, &sigs);
++    funcs
++}
++/// What it becomes on ARM64 and on x86-64, after both gave the right answer for all inputs.
++fn best(src: &str, inputs: &[Vec<u64>]) -> [Func; 2] {
++    let fns = front(src);
++    let o = Options { overflow_checks: false, ..Options::default() };
++    for o in [o, Options { passes: u32::MAX & !pass::SOON, ..o }] { compare(&fns, fns[0].sym, inputs, o, 20_000).unwrap_or_else(|e| panic!("{e}\n{src}")); }
++    [Platform::LinuxArm64, Platform::LinuxX64].map(|p| {
++        let f = optimize_in_program_for(&fns[0], &|s| fns.iter().find(|f| f.sym == s), &|_| Use::default(), o, p).func;
++        pon_ssa::verify::verify(&f).unwrap_or_else(|e| panic!("{e}\n{src}\n{}", pon_opt::print(&f)));
++        let map = HashMap::from([(f.sym, f.clone())]);
++        for a in inputs {
++            let (want, got) = (run_ir(&fns, fns[0].sym, a, false, 20_000), run_ssa(&map, f.sym, a, 20_000, &HashMap::new()));
++            assert_eq!((&want.0, &want.1), (&got.0, &got.1), "{a:?}\n{src}\n{}", pon_opt::print(&f));
++        }
++        f
++    })
++}
++fn count(f: &Func, is: impl Fn(&Op) -> bool) -> usize { f.blocks.iter().flat_map(|b| &b.nodes).filter(|v| is(&f.node(**v).op)).count() }
++fn tests(f: &Func) -> usize { count(f, |o| matches!(o, Op::Cmp { .. })) }
++
++#[test]
++fn fewer_tests() {
++    let all: Vec<Vec<u64>> = (0..300).chain([0x7F_FFFF, u32::MAX as u64]).map(|x| vec![x]).collect();
++    let of = |ty: &str, test: &str| {
++        let inputs: Vec<Vec<u64>> = if ty == "u8" { all[..256].to_vec() } else { all.clone() };
++        best(&format!("fn f(x: {ty}) -> bool {{ {test} }}"), &inputs).map(|f| { println!("{}", pon_opt::print(&f)); tests(&f) })
++    };
++    // Letters, digits and one more
++    assert_eq!(of("u32", "(x >= 97 && x <= 122) || (x >= 65 && x <= 90)"), [1, 1]);
++    assert_eq!(of("u32", "(x >= 97) & (x <= 122) | (x >= 65) & (x <= 90) | (x >= 48) & (x <= 57) | (x == 95)"), [3, 3]);
++    assert_eq!(of("u8", "(x == 97) | (x == 65)"), [2, 1]);
++    assert_eq!(of("u8", "(x != 97) & (x != 65)"), [2, 1]);
++    assert_eq!(of("i32", "(x == 3) | (x == 4) | (x == 5)"), [1, 1]);
++    assert_eq!(of("i32", "(x == 3) | (x == 9)"), [2, 2]);
++    // On ARM64 the difference of two bytes takes one instruction more.
++    assert_eq!(of("u8", "(x >= 97) & (x <= 122)"), [2, 1]);
++    assert_eq!(of("u8", "(x >= 97) & (x <= 122) | (x >= 65) & (x <= 90)"), [1, 1]);
++    // Of both signs
++    assert_eq!(of("i32", "(x >= 0) & (x < 8)"), [1, 1]);
++    assert_eq!(of("i32", "(x < -3) | (x >= 8)"), [2, 1]);
++    assert_eq!(of("i32", "x >= 0 && x < 8"), [1, 1]);
 +    // Up to an end of the numbers with a sign: one comparison, without a difference
 +    for (test, op, c) in [("(x == 0) | (x < 1)", CmpOp::Lt, 1), ("(x != 0) & (x >= 1)", CmpOp::Ge, 1), ("(x == 5) | (x >= 6)", CmpOp::Ge, 5), ("(x == -2) | (x < -2)", CmpOp::Lt, -1i32 as u32 as u64), ("(x == 0) | (x > 0)", CmpOp::Ge, 0), ("(x == -1) | (x < -1)", CmpOp::Lt, 0)] {
 +        for f in best(&format!("fn f(x: i32) -> bool {{ {test} }}"), &all) {
@@ -90,17 +825,17 @@ index 9c99c658c..cc598cd94 100644
 +            assert!(count(&f, |o| matches!(o, Op::Cmp { op: o, b, .. } if *o == op && f.node(*b).op == Op::Const(c))) == 1, "{test}\n{}", pon_opt::print(&f));
 +        }
 +    }
-     // Many of them look into a word where that is worth it.
-     assert_eq!(of("u8", "(x == 33) | (x == 38) | (x == 40) | (x == 47) | (x == 61)"), [5, 2]);
-     assert_eq!(of("u8", "(x != 33) & (x != 38) & (x != 40) & (x != 47) & (x != 61)"), [5, 2]);
-@@ -61,6 +68,17 @@ fn fewer_tests() {
-     assert_eq!(of("u8", "(x == 1) | (x == 38) | (x == 40) | (x == 47) | (x == 161)"), [5, 5]);
- }
- 
++    // Many of them look into a word where that is worth it.
++    assert_eq!(of("u8", "(x == 33) | (x == 38) | (x == 40) | (x == 47) | (x == 61)"), [5, 2]);
++    assert_eq!(of("u8", "(x != 33) & (x != 38) & (x != 40) & (x != 47) & (x != 61)"), [5, 2]);
++    // Too far apart
++    assert_eq!(of("u8", "(x == 1) | (x == 38) | (x == 40) | (x == 47) | (x == 161)"), [5, 5]);
++}
++
 +/// What is added to one of two loads does not stand between them.
 +#[test]
 +fn two_loads_stay_together() {
-+    let f = &front("struct P { a: u64, b: u64 }\nfn f(p: &P) -> u64 { p.b * 24 + (p.a + 16) }")[0];
++    let f = &front("struct P { a: u64, b: u64 }\nfn f(p: &P) -> u64 { let a = p.a; let b = p.b; (a + 16) + b * 24 }")[0];
 +    for p in [Platform::LinuxArm64, Platform::LinuxX64] {
 +        let f = optimize_in_program_for(f, &|_| None, &|_| Use::default(), Options { overflow_checks: false, ..Options::default() }, p).func;
 +        let together = f.blocks.iter().any(|b| b.nodes.windows(2).any(|w| w.iter().all(|&v| matches!(f.node(v).op, Op::Load { .. }))));
@@ -108,6 +843,104 @@ index 9c99c658c..cc598cd94 100644
 +    }
 +}
 +
- /// Several numbers at once. ARM64 does as well with one test for each.
- #[test]
- fn one_test_for_all() {
++/// Several numbers at once. ARM64 does as well with one test for each.
++#[test]
++fn one_test_for_all() {
++    let small: Vec<u64> = vec![0, 1, 2, 7, 8, 9, 127, 128, 200, 255];
++    let inputs: Vec<Vec<u64>> = small.iter().flat_map(|&x| small.iter().map(move |&y| vec![x, y])).collect();
++    let of = |ty: &str, test: &str| best(&format!("fn f(x: {ty}, y: {ty}) -> bool {{ {test} }}"), &inputs).map(|f| { println!("{}", pon_opt::print(&f)); tests(&f) });
++    assert_eq!(of("i8", "(x >= 0) & (x < 8) & (y >= 0) & (y < 8)"), [2, 1]);
++    assert_eq!(of("i8", "x < 0 || x >= 8 || y < 0 || y >= 8"), [2, 1]);
++    assert_eq!(of("u8", "(x == 7) & (y == 0)"), [2, 1]);
++    assert_eq!(of("u8", "(x != 7) | (y != 0)"), [2, 1]);
++    assert_eq!(of("u8", "(x == 7) | (y == 0)"), [2, 2]);
++    assert_eq!(of("u8", "(x == 7) & (y == 9)"), [2, 2]);
++    assert_eq!(of("u8", "(x < 8) & (y < 9)"), [2, 2]);
++}
++
++const TYPES: [(&str, Ty); 8] = [("u8", Ty::U8), ("i8", Ty::I8), ("u16", Ty::U16), ("i32", Ty::I32), ("u32", Ty::U32), ("i64", Ty::I64), ("u64", Ty::U64), ("usize", Ty::Usize)];
++
++/// `||` or `&&` of tests of two numbers, sometimes after a conversion.
++fn chain(r: &mut Rng, signed: bool, marks: &mut Vec<u64>) -> String {
++    let (all, short) = (r.one_in(2), r.one_in(2));
++    let near = [0, 30, 60, 90, 190][r.below(5)];
++    let parts: Vec<String> = (0..2 + r.below(7)).map(|_| {
++        let x = if r.one_in(4) { "y" } else { "x" };
++        // The other one of a pair that differs in one bit, or a new one
++        let lo = match marks.last() { Some(m) if r.one_in(3) => m ^ 1 << r.below(7), Some(m) if r.one_in(4) => m + 1, _ => near + r.below(40) as u64 } & 127;
++        let hi = lo + if r.one_in(2) { 0 } else { r.below(12) as u64 };
++        marks.extend([lo, hi]);
++        let to = r.below(TYPES.len());
++        let (x, signed) = if r.one_in(4) { (format!("({x} as {})", TYPES[to].0), TYPES[to].0.starts_with('i')) } else { (x.to_string(), signed) };
++        let t = if signed && r.one_in(4) { format!("{x} >= {}{lo} && {x} < {}", if r.one_in(2) { "-" } else { "" }, hi.min(127)) } else if r.one_in(8) { format!("{x} < {}", 1 << r.below(7)) } else if hi == lo { format!("{x} == {lo}") } else if hi > 127 { format!("{x} >= {lo}") } else { format!("{x} >= {lo} && {x} <= {hi}") };
++        if all { format!("!({t})") } else { format!("({t})") }
++    }).collect();
++    parts.join(match (all, short) { (true, true) => " && ", (true, false) => " & ", (false, true) => " || ", _ => " | " })
++}
++
++#[test]
++fn random() {
++    let set = |n: &str, usual: u64| std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(usual);
++    let (cases, seed) = (set("PON_CASES", 1500), set("PON_SEED", 1));
++    let (mut looked, mut lost) = (0, 0);
++    for case in 0..cases {
++        let mut r = Rng(seed << 32 | case);
++        let ty = r.below(TYPES.len());
++        let mut marks = vec![];
++        let test = chain(&mut r, TYPES[ty].0.starts_with('i'), &mut marks);
++        let src = format!("fn f(x: {t}, y: {t}) -> u32 {{ if {test} {{ 7 }} else {{ 3 }} }}", t = TYPES[ty].0);
++        let of = |m: u64| mask(TYPES[ty].1, m);
++        let mut inputs: Vec<Vec<u64>> = vec![];
++        for &m in marks.iter().chain(&[0, 63, 64, 127, 128, 255, 256, 1 << 31, 1 << 32, 1 << 63, u64::MAX]) {
++            for x in [m, m.wrapping_add(1), m.wrapping_sub(1), m ^ 32, m + 256 * (m < 1 << 32) as u64] { inputs.push(vec![of(x), of(r.pick(&marks))]); inputs.push(vec![of(r.pick(&marks)), of(x.wrapping_neg())]); }
++        }
++        let [arm, x64] = best(&src, &inputs);
++        looked += (count(&x64, |o| matches!(o, Op::Bin { op: BinOp::Shr, .. })) > 0) as u32;
++        lost += (count(&arm, |o| matches!(o, Op::Bin { op: BinOp::And, .. })) > 0) as u32;
++    }
++    println!("{cases} cases, {looked} looks into a word, {lost} with an `&`");
++    assert!(cases < 1000 || looked > 20 && lost > 100, "{looked} {lost}");
++}
+diff --git a/crates/pon_opt/tests/settle.rs b/crates/pon_opt/tests/settle.rs
+index 865be8fcc..1e7135a89 100644
+--- a/crates/pon_opt/tests/settle.rs
++++ b/crates/pon_opt/tests/settle.rs
+@@ -210,3 +210,38 @@ fn results_are_the_same() {
+     eprintln!("{fewer} of {slots} slots went away");
+     assert!(fewer * 10 > slots);
+ }
++
++/// A function that calls itself could do anything with addresses, but not with that of its result.
++#[test]
++fn a_result_of_the_function_itself() {
++    let mut f = Fun::new(0, &[Ty::Usize, U], U);
++    f.f.promises.push(Promise { param: 0, size: CELLS as u32 * 8, unique: true, out: true });
++    let s = f.slot(CELLS as u32 * 8, 8);
++    let (x, zero) = (f.arg(1), f.c(U, 0));
++    let c = f.cmp(CmpOp::Eq, U, x, zero);
++    f.branch(0, c, 1, 2);
++    let at = f.arg(0);
++    for c in 0..CELLS { let v = f.c(U, 7 + c as u64); f.store(U, at, c as i32 * 8, v) }
++    let v = f.c(U, 5);
++    f.end(0, Term::Return(Some(v)));
++    let (at, x, one) = (f.at(s), f.arg(1), f.c(U, 1));
++    let x = f.bin(BinOp::Sub, U, x, one);
++    let v = f.call(0, &[at, x], U);
++    let (first, x) = (f.load(U, at, 0), f.arg(1));
++    let more = f.bin(BinOp::Add, U, first, x);
++    f.store(U, at, 0, more);
++    let out = f.arg(0);
++    f.copy(out, at, CELLS as u32 * 8);
++    let f = f.ret(Some(v));
++    let mut g = Fun::new(1, &[U], U);
++    let (s, x) = (g.slot(CELLS as u32 * 8, 8), g.arg(0));
++    let at = g.at(s);
++    let mut sum = g.call(0, &[at, x], U);
++    for c in 0..CELLS { let v = g.load(U, at, c as i32 * 8); sum = g.bin(BinOp::Xor, U, sum, v) }
++    let fns = [f, g.ret(Some(sum))];
++    let args: Vec<Vec<u64>> = (0..5).map(|x| vec![x]).collect();
++    let o = Options { overflow_checks: false, passes: !0 };
++    compare(&fns, fns[1].sym, &args, o, 20_000).unwrap();
++    let f = optimize(&fns[0], &|s| fns.iter().find(|f| f.sym == s), o).func;
++    assert!(!f.blocks.iter().flat_map(|b| &b.nodes).any(|&v| matches!(f.node(v).op, Op::Copy { .. } | Op::SlotAddr(_))), "{}", pon_opt::print(&f));
++}

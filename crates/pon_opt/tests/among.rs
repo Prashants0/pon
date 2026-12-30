@@ -71,7 +71,7 @@ fn fewer_tests() {
 /// What is added to one of two loads does not stand between them.
 #[test]
 fn two_loads_stay_together() {
-    let f = &front("struct P { a: u64, b: u64 }\nfn f(p: &P) -> u64 { p.b * 24 + (p.a + 16) }")[0];
+    let f = &front("struct P { a: u64, b: u64 }\nfn f(p: &P) -> u64 { let a = p.a; let b = p.b; (a + 16) + b * 24 }")[0];
     for p in [Platform::LinuxArm64, Platform::LinuxX64] {
         let f = optimize_in_program_for(f, &|_| None, &|_| Use::default(), Options { overflow_checks: false, ..Options::default() }, p).func;
         let together = f.blocks.iter().any(|b| b.nodes.windows(2).any(|w| w.iter().all(|&v| matches!(f.node(v).op, Op::Load { .. }))));
