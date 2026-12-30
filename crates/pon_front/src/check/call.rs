@@ -564,7 +564,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         // Only the generated thread_local! proxy can construct a key or
         // select its specialized RefCell methods.
         if self.sigs.name(sym).starts_with("LocalKey::__")
-            && self.tt.frame.of.is_some_and(|of| self.sigs.name(of).starts_with("__pon_tls_proxy"))
+            && self.tt.frame.of.is_some_and(|of| self.sigs.name(of).starts_with("Pon__pon_tls_proxy"))
         { return Seen::All }
         let Some(i) = text.find("fn ") else { return Seen::All };
         if text[..i].contains("pub(") { Seen::ByTrait } else if text[..i].contains("pub ") { Seen::All } else { Seen::No }

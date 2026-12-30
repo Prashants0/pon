@@ -303,7 +303,7 @@ fn local_keys(args: &[Tree], site: &Tree, file: &str) -> Res<Vec<Tree>> {
             expr => stringify(expr)?,
         };
         let id = format!("{file}/{}/{name}", site.at).bytes().fold(14695981039346656037u64, |h, b| (h ^ b as u64).wrapping_mul(1099511628211));
-        let proxy = format!("__pon_tls_proxy{id}");
+        let proxy = format!("Pon__pon_tls_proxy{id}");
         writeln!(text, "
             {vis}struct {proxy};
             {vis}static {name}: {proxy} = {proxy};
