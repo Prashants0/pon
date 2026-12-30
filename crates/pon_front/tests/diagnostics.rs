@@ -212,7 +212,7 @@ fn unsupported_refusals_give_help() {
         ("fn f(v: &[i32]) -> impl Iterator<Item = impl Copy> { v.iter().copied() }", "use a concrete type"),
         ("use std::collections::HashMap; fn f(m: &HashMap<i32, i32>) -> usize { m.capacity() }", "leave it out"),
         ("fn f() { let _ = Option::<i32>::None; }", "write `None` directly"),
-        ("use std::ops::Deref; struct W(Vec<i32>); impl Deref for W { type Target = Vec<i32>; fn deref(&self) -> &Vec<i32> { &self.0 } } fn f(w: W) -> usize { w.len() }", "import `std::ops::Deref` or `DerefMut` and call `.deref().len(..)` or `.deref_mut().len(..)` instead"),
+        ("use std::ops::Deref; struct W(Box<W>); impl Deref for W { type Target = W; fn deref(&self) -> &W { &self.0 } } fn f(w: W) { w.f() }", "import `std::ops::Deref` or `DerefMut` and call `.deref().f(..)` or `.deref_mut().f(..)` instead"),
         ("enum E {}", "no direct replacement"),
         ("struct P<T = i32>(T);", "remove `= ..` and write the type arguments"),
         ("trait T { type Item<X>; }", "put the parameter on the trait or method instead"),

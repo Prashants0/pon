@@ -133,7 +133,7 @@ recursive-type | mod a { pub type T = crate::b::T; } mod b { pub type T = crate:
 unknown-method | mod a { pub struct S(pub i32); pub mod c { pub trait P { fn p(&self) -> i32 { 7 } } impl P for super::S {} } } fn main() { println!("{}", a::S(5).p() + { use a::c::*; a::S(5).p() }); }
 unknown-method | trait Q {} mod a { pub trait P { fn p(&self) -> i32 { 7 } } impl P for i32 {} } fn main() { { use a::P; println!("{}", 1i32.p()); } println!("{}", 1i32.p()); }
 ok | mod a { pub trait P { fn p(&self) -> i32 { 7 } } impl P for i32 {} pub trait Q { fn p(&self) -> i32 { 8 } } impl Q for i32 {} } fn main() { let x = { use a::P; 1i32.p() }; let y = { use a::Q; 1i32.p() }; println!("{x} {y}"); }
-rust unsupported | mod a { pub struct S; pub trait P { fn p(&self) -> i32 { 7 } } impl P for S {} } struct B(a::S); impl std::ops::Deref for B { type Target = a::S; fn deref(&self) -> &a::S { &self.0 } } mod b { pub trait P { fn p(&self) -> i32 { 8 } } impl P for super::B {} } fn main() { use a::P; let b = B(a::S); println!("{} {}", b.p(), { use b::P; b.p() }); }
+ok | mod a { pub struct S; pub trait P { fn p(&self) -> i32 { 7 } } impl P for S {} } struct B(a::S); impl std::ops::Deref for B { type Target = a::S; fn deref(&self) -> &a::S { &self.0 } } mod b { pub trait P { fn p(&self) -> i32 { 8 } } impl P for super::B {} } fn main() { use a::P; let b = B(a::S); println!("{} {}", b.p(), { use b::P; b.p() }); }
 missing-trait | fn main() { let mut s = String::new(); { use std::fmt::Write; write!(s, "a").unwrap(); } write!(s, "b").unwrap(); println!("{s}"); }
 ok | fn main() { let mut s = String::new(); { use std::fmt::Write; write!(s, "a").unwrap(); let mut f = |x: i32| write!(s, "{x}").unwrap(); f(1); } println!("{s}"); }
 unknown-function | mod a { pub trait P { fn p(&self) -> i32 { 7 } } impl P for i32 {} } fn main() { let x = { use a::P; i32::p(&1) }; println!("{x} {}", i32::p(&1)); }
@@ -1019,3 +1019,52 @@ ok | pub const Selfish: usize = 2; pub const xSelf: usize = 2; pub struct S; imp
 // What a generic function is given keeps the same type of the module, whose private field it reads.
 ok | mod c {\N    struct R { p: Vec<u8> }\N    fn all(r: &R, f: impl Fn() -> usize) -> usize { r.p.len() + f() }\N    pub fn go() -> usize { let r = R { p: vec![1] }; let k = &r; all(k, || k.p.len()) }\N}\Nfn main() { println!("{}", c::go()) }
 ok | mod c {\N    pub struct R { p: Vec<u8> }\N    impl R { pub fn new() -> R { R { p: vec![1, 2] } } pub fn all<T>(&self, x: T, f: impl Fn(&T) -> usize) -> usize { self.p.len() + f(&x) } pub fn n(&self) -> usize { self.p.len() } }\N}\Nmod d { use super::c::R; pub fn go() -> usize { let r = R::new(); let k = &r; r.all(k, |x| x.n() + k.n()) } }\Nfn main() { println!("{}", d::go()) }
+// Paths that begin with `::std`, bounds that begin with `crate` or `super`, and what macros give where `cfg` is.
+ok | fn main() { let mut a = vec![1]; let b = ::std::mem::take(&mut a); println!("{a:?} {b:?} {}", ::core::cmp::max(1, 2)); }
+ok | use ::std::collections::HashMap; fn main() { let m: ::std::collections::HashMap<i32, ::std::string::String> = HashMap::new(); println!("{}", m.len()); }
+ok | struct A; impl ::std::fmt::Display for A { fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result { f.write_str("a") } } fn main() { println!("{A}"); }
+ok | struct A<T>(T); impl<T: ::core::fmt::Debug> ::std::fmt::Display for A<T> { fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result { write!(f, "{:?}", self.0) } } fn main() { println!("{}", A(1)); }
+ok | struct A; impl ::core::convert::From<A> for i32 { fn from(_: A) -> i32 { 3 } } fn main() { println!("{}", i32::from(A)); }
+ok | fn f(x: ::std::option::Option<i32>) -> i32 { match x { ::std::option::Option::Some(x) => x, ::core::option::Option::None => 0 } } fn main() { println!("{} {}", f(Some(1)), f(::std::option::Option::None)); }
+ok | fn f<T>(x: T) -> bool where T: ::std::cmp::PartialEq + ::std::clone::Clone { x == x.clone() } fn main() { println!("{}", f(1)); }
+ok | fn f(x: &dyn ::std::fmt::Debug, y: Box<dyn ::std::fmt::Display + 'static>) { println!("{x:?} {y}"); } fn main() { f(&1, Box::new(2)); }
+ok | fn f() -> impl ::std::iter::Iterator<Item = u8> { ::std::iter::once(3u8) } fn main() { println!("{:?}", f().collect::<::std::vec::Vec<_>>()); }
+ok | fn main() { let r = ::std::ops::Range { start: 1, end: 3 }; println!("{r:?} {}", <::std::string::String as ::std::default::Default>::default().len()); }
+ok | const X: f64 = ::std::f64::consts::PI; static S: ::std::option::Option<u8> = ::std::option::Option::Some(1); fn main() { println!("{X} {S:?} {}", ::std::i32::MAX); }
+rust unsupported | fn main() { println!("{}", 1 + ::std::primitive::u8::MAX as i32); }
+ok | macro_rules! m { ($($k:expr => $v:expr),*) => {{ let mut m = ::std::collections::BTreeMap::new(); $(m.insert($k, $v);)* m }}; } fn main() { println!("{:?}", m!(1 => 2, 0 => 5)); }
+ok | macro_rules! t { ($t:ty) => { impl ::std::ops::Add for $t { type Output = $t; fn add(self, o: $t) -> $t { ::std::convert::identity(o) } } }; } #[derive(Debug)] struct A(i32); t!(A); fn main() { println!("{:?}", A(1) + A(2)); }
+ok | macro_rules! t { ($t:path) => { <$t as ::std::default::Default>::default() }; } fn main() { println!("{:?} {:?}", t!(::std::string::String), t!(String)); }
+ok | macro_rules! t { ($t:ty) => { stringify!($t) }; } fn main() { println!("{} {}", t!(::std::string::String), stringify!(::std::mem::swap)); }
+ok | macro_rules! c { ($($t:tt)*) => { 0 $(+ { let _ = stringify!($t); 1 })* }; } fn main() { println!("{}", c!(::std::x)); }
+ok | fn main() { let x: Result<u8, ::std::num::ParseIntError> = "x".parse::<u8>(); if let ::std::result::Result::Err(e) = x { println!("{e}"); } }
+ok | #[cfg(any())] fn g() {} fn main() { let v: ::std::vec::Vec<u8> = ::std::vec::Vec::new(); println!("{v:?}"); }
+syntax | fn main() { let v: Vec<i32> = ::alloc::vec::Vec::new(); println!("{v:?}"); }
+syntax | fn main() { ::foo::bar(); }
+syntax | mod m { pub fn f() {} } fn main() { ::m::f(); }
+unknown-type | fn main() { ::std::nothing(); }
+syntax | fn f(x: ::nothing::A) {} fn main() {}
+syntax | fn main() { let x: Vec<i32>::std::A = 1; }
+type-mismatch | fn main() { match 1 { ::std::i32::MAX => println!("a"), ::std::u8::MIN..=9 => println!("b"), _ => println!("c") } }
+ok | fn main() { match 1i32 { ::std::i32::MIN..=9 => println!("b"), _ => println!("c") } }
+ok | fn main() { let f = ::std::cmp::max::<i32>; println!("{}", f(1, 2)); let v: Vec<String> = [1, 2].iter().map(::std::string::ToString::to_string).collect(); println!("{v:?}"); }
+rust unsupported | fn main() { ::std::option::Option::<i32>::None.expect("x"); }
+ok | fn main() { let a: Option<i32> = None;     ::std::convert::identity(a).unwrap(); }
+ok | macro_rules! T { ($l:lifetime) => { &$l str }; (($t:ty)) => { Vec<$t> }; } #[cfg(any())] fn g() {} fn f<'a>(x: T!('a)) -> T!((T!('a))) { vec![x] } fn main() { println!("{:?}", f("x")); }
+ok | macro_rules! T { ($t:ty) => { Vec<$t> }; } #[cfg(all())] struct A { a: T!(u8), b: Option<T![i8]> } fn main() { let a = A { a: vec![1], b: Some(vec![]) }; println!("{:?} {:?}", a.a, a.b); }
+ok | macro_rules! am { ($e:expr, $p:pat) => { match $e { $p => {} ref e => println!("`{:?}` does not match `{}`", e, stringify!($p)) } }; } #[derive(Debug)] enum E { A { x: i32 } } fn main() { am!(E::A { x: 1 }, E::A { x: 1 }); am!(E::A { x: 2 }, E::A { x: 1 }); }
+ok | fn main() { println!("{} {} {}", 1, 2, stringify!({ a })); println!("{} {}", stringify!({ a }), stringify!({ b })); }
+unsupported | fn main() { println!("{}", stringify!({ a })); let a = 1; println!(stringify!({ a })); }
+unsupported | fn main() { let a = 1; assert_eq!("{", "x", stringify!({ a })); }
+ok | fn main() { let a = 1; assert_eq!("{", "x", "{} {}", 1, stringify!({ a })); }
+unsupported | fn main() { let a = 1; assert_eq!(1, 1, stringify!({ a })); assert!(a == 1, concat!("{", "a}")); }
+ok | fn main() { let a = 1; assert!(a == 2, "{} {}", a, stringify!({ a })); }
+ok | macro_rules! p { ($($t:tt)*) => { println!($($t)*) }; } fn main() { let a = 1; p!("{} {}", 1, stringify!({ a })); p!("{a}"); }
+ok | mod m { pub trait T { fn f(&self) -> i32 { 1 } } impl T for i32 {} } fn f<A: crate::m::T, B: self::m::T>(a: A, b: B) -> i32 where A: m::T { a.f() + b.f() } fn main() { println!("{}", f(1, 2)); }
+ok | fn f<F: for<'a> ::std::ops::Fn(&'a str) -> usize + ::std::marker::Copy>(f: F) -> usize { f("ab") } fn main() { println!("{}", f(|s| s.len())); }
+ok | trait A: ::std::fmt::Debug + ::std::clone::Clone { type B: ::std::default::Default; } impl A for i32 { type B = u8; } fn f<T: A>(_: T) -> T::B { ::std::default::Default::default() } fn main() { println!("{}", f(1)); }
+ok | macro_rules! v { () => { 'a' | 'e' }; ($p:pat) => { Some($p) }; } #[cfg(any())] fn g() {} fn main() { for c in ['a', 'b'] { match c { v!() => println!("v"), _ => println!("c") } if let v!(v!()) | None = Some(c) { println!("s"); } let v![_] = Some(1) else { return }; println!("{}", matches!(c, v!{})); } let f = |(a, v!(_) | None): (i32, Option<i32>)| a; println!("{}", f((1, None))); }
+ok | trait T { fn f(&self) -> i32 { 1 } } impl T for i32 {} mod a { pub trait Q {} impl Q for i32 {} pub mod b { pub fn f<A: super::super::T + super::Q>(a: A) -> i32 { a.f() } pub fn g(a: impl crate::T, b: &dyn super::super::T) -> impl crate::a::Q { a.f() + b.f() } pub trait R: crate::T + super::Q { type X: self::R; } } } fn main() { println!("{}", a::b::f(1)); let _ = a::b::g(1, &2); }
+syntax | struct S; impl S { fn f<T: Self>(x: T) {} } fn main() {}
+unknown-trait | fn f<T: self>(x: T) {} fn main() {}
+unknown-trait | fn f<T: crate>(x: T) {} fn main() {}

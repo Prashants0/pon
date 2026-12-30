@@ -15,11 +15,11 @@ pub(super) fn takes_names(text: &str) -> bool {
 }
 /// Can the argument after these be the format string? Not after one that
 /// has places to fill, except as in `assert_eq!("{", b, HERE)`.
-pub(super) fn may_be_format(before: &[Tree]) -> bool {
+pub(super) fn may_be_format(before: &[Tree], compares: bool) -> bool {
     if before.last().is_some_and(|t| t.kind != T::Comma) { return false }
     let args: Vec<_> = before.split(|t| t.kind == T::Comma).collect();
     let at = args.iter().position(|a| matches!(a, [t] if t.kind == T::Str && t.text.contains('{')));
-    at.is_none() || (at, args.len()) == (Some(0), 3)
+    at.is_none() || compares && (at, args.len()) == (Some(0), 3)
 }
 
 /// All of a format string as text, if that is known: each argument has its name and its own text, and must be used.

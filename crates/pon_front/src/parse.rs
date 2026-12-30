@@ -1517,15 +1517,11 @@ impl<'a> Parser<'a> {
         self.lx.next();
     }
 
-    /// `::std::println!(..)`. No other name can begin with `std` or `core`, so the `::` says nothing.
+    /// `::std::mem::take(..)`
     #[cold]
     fn absolute(&mut self, start: u32) -> u32 {
-        let mut ahead = self.lx.clone();
-        ahead.next();
-        let inside = ahead.clone();
-        if ahead.tok != T::Ident || !matches!(self.src(ahead.start, ahead.end), b"std" | b"core") { return self.unexpected("an expression") }
-        if ![T::PathSep, T::Ident, T::Not].iter().all(|t| { ahead.next(); ahead.tok == *t }) { return self.stop_unsupported("a path that begins with `::` is only supported for a macro here; leave out the `::`") }
-        self.lx = inside;
+        crate::written::from_root(&mut self.lx);
+        if self.lx.tok != T::Ident { return self.unexpected("an expression") }
         let id = self.name();
         if let Some(n) = self.nodes.get_mut(id as usize) { n.start = start }
         id

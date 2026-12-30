@@ -209,7 +209,7 @@ ok | fn main(){::std::println!("hello");}
 ok | fn main(){::core::assert!(true); ::std::print!("a\n"); let s=::std::format!("{}",1); ::std::println!("{s}");}
 ok | fn main(){let v=::std::vec![1,2]; ::std::assert_eq!(v.len(),2); println!("{:?}",v);}
 unsupported | fn main(){::core::println!("hello");}
-rust unsupported | fn main(){let x=1+::std::cmp::max(1,2); println!("{x}");}
+ok | fn main(){let x=1+::std::cmp::max(1,2); println!("{x}");}
 ok | fn main(){:: std :: println!("hello");}
 ok | fn main(){::std::println!("a");::std::println!("b")}
 ok | fn f()->i32{::std::todo!()} fn main(){println!("k");}

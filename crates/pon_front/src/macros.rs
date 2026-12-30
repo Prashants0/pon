@@ -189,6 +189,8 @@ struct Expander<'a> {
     attribute: bool,
     /// Can what is read now, if it is a single text, be the format string of a macro?
     first: bool,
+    /// Is this what a macro gets of which the third argument is that?
+    compares: bool,
     /// Is what a call became, which is read next, statements up to its end?
     whole: bool,
     /// In the body of a function or the like.
@@ -403,6 +405,8 @@ impl Expander<'_> {
             let first = t.kind != T::Open || self.is_first(ts, i, 1);
             let first = std::mem::replace(&mut self.first, first);
             let attribute = self.attribute;
+            let compares = self.compares;
+            if t.kind != T::Open { self.compares = i >= 2 && text(ts, i - 1) == "!" && matches!(text(ts, i - 2), "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne") }
             self.attribute |= item == "use";
             let body = self.body;
             self.body |= inside == Place::Statements;
@@ -416,7 +420,7 @@ impl Expander<'_> {
             self.token(t, inside, made, nest)?;
             self.more -= more;
             if inside == Place::Statements { self.rooms.pop(); }
-            (self.first, self.attribute, self.body) = (first, attribute, body);
+            (self.first, self.attribute, self.body, self.compares) = (first, attribute, body, compares);
             self.blocks -= (inside == Place::Statements) as u32;
             if module { self.module.pop(); self.rooms = rooms }
             // What is defined in a block is not known after it.
@@ -462,7 +466,7 @@ impl Expander<'_> {
         Ok(())
     }
     /// Can the `n` trees from `at` on be a format string? What they stand in may say no.
-    fn is_first(&self, ts: &[Tree], at: usize, n: usize) -> bool { builtins::may_be_format(&ts[..at]) && matches!(text(ts, at + n), "" | ",") && (n < ts.len() || self.first) }
+    fn is_first(&self, ts: &[Tree], at: usize, n: usize) -> bool { builtins::may_be_format(&ts[..at], self.compares) && matches!(text(ts, at + n), "" | ",") && (n < ts.len() || self.first) }
     fn test_attribute(&mut self, t: &Tree) {
         for (kind, s) in [(T::Hash, "#"), (T::LBracket, "["), (T::Ident, "cfg"), (T::LParen, "("), (T::Ident, "test"), (T::RParen, ")"), (T::RBracket, "]")] {
             self.push(What::Token(kind), &Tree { at: t.at, end: t.end, call: t.call, ..Tree::new(kind, s, t.at) });
@@ -1052,7 +1056,7 @@ pub fn expand_file(src: &str, file: &str, outside: &Outside) -> Result<Option<(S
     let ts = trees(&mut lexer, 0, "", 0, all).map_err(|d| vec![d])?;
     let mut e = Expander {
         src, file, outside, defs: vec![], paths: HashMap::new(), count: 0, module: vec![], blocks: 0, rooms: vec![], inner: 0, modules: HashMap::new(), taken: Default::default(), unread: vec![], testing: false, calls: vec![], contexts: vec![(0, 0)], numbers: HashMap::new(),
-        expansions: vec![(0, 0)], within: 0, left: 250_000, out: vec![], edits: vec![], item: 0, attribute: false, first: true, whole: false, body: false, deep: 0, more: 0, level: 0,
+        expansions: vec![(0, 0)], within: 0, left: 250_000, out: vec![], edits: vec![], item: 0, attribute: false, first: true, compares: false, whole: false, body: false, deep: 0, more: 0, level: 0,
     };
     e.scope(&ts, Place::Items, 0, 0, false).map_err(|d| vec![d])?;
     e.check_names().map_err(|d| vec![d])?;

@@ -102,6 +102,8 @@ pub fn limit(t: Tv) -> (u64, bool) {
     let ty = machine(t);
     (u64::MAX >> (64 - ty.bits() + ty.is_signed() as u32), ty.is_signed())
 }
+/// An integer type without a sign; not an integer of which the type is still open.
+pub fn is_unsigned(t: Tv) -> bool { is_int_ty(t) && !limit(t).1 }
 /// Largest value of any integer type (including 128-bit), and whether it is signed.
 pub fn limit128(t: Tv) -> (u128, bool) {
     if t == I128 { return (i128::MAX as u128, true) }
@@ -2861,18 +2863,18 @@ impl Types<'_> {
                     "Discriminant" => continue,
                     // Library storage often uses integers in place of Rust's
                     // pointers. Only audited types may inherit from their fields.
-                    "Alignment" | "ArrayIter" | "AtomicBool" | "AtomicI16" | "AtomicI32" | "AtomicI64" | "AtomicI8" |
+                    "Alignment" | "Ancestors" | "ArrayIter" | "AtomicBool" | "AtomicI16" | "AtomicI32" | "AtomicI64" | "AtomicI8" |
                     "AtomicIsize" | "AtomicOrdering" | "AtomicU16" | "AtomicU32" | "AtomicU64" | "AtomicU8" |
-                    "AtomicUsize" | "BTreeDifference" | "BTreeEntry" | "BTreeIntersection" | "BTreeIntoIter" |
+                    "AtomicUsize" | "BTreeDifference" | "BTreeEntry" | "BTreeExtractIf" | "BTreeSetExtractIf" | "BuildHasherDefault" | "BTreeIntersection" | "BTreeIntoIter" |
                     "BTreeIter" | "BTreeIterMut" | "BTreeMap" | "BTreeOccupied" | "BTreeRange" | "BTreeRangeMut" |
                     "BTreeSet" | "BTreeSetRange" | "BTreeSymmetricDifference" | "BTreeUnion" | "BTreeVacant" | "Beside"
                     | "BinaryHeap" | "BorrowError" | "BorrowMutError" | "Bound" | "BufWriter" | "Bytes" | "Chain" |
                     "CharEscapeDebug" | "CharEscapeDefault" | "CharEscapeUnicode" |
-                    "CharIndices" | "CharTryFromError" | "Chars" | "ArrayWindows" | "ChunkBy" | "ChunkByMut" | "TryReserveError" | "TryReserveErrorKind" | "Chunks" | "ChunksExact" | "ChunksExactMut" | "ChunksMut" | "Cloned" | "ControlFlow" |
+                    "CharIndices" | "CharTryFromError" | "Chars" | "ArrayWindows" | "ChunkBy" | "ChunkByMut" | "TryReserveError" | "TryReserveErrorKind" | "Component" | "BTreeKeys" | "BTreeValues" | "BTreeValuesMut" | "BTreeIntoKeys" | "BTreeIntoValues" | "BTreeSetIter" | "BTreeSetIntoIter" | "HashIterMut" | "HashIntoIter" | "HashKeys" | "HashValues" | "HashValuesMut" | "HashIntoKeys" | "HashIntoValues" | "HashSetIter" | "HashSetIntoIter" | "Components" | "PathIter" | "PathPrefix" | "PrefixComponent" | "StripPrefixError" | "SeekFrom" | "GetDisjointMutError" | "Chunks" | "ChunksExact" | "ChunksExactMut" | "ChunksMut" | "Cloned" | "ControlFlow" |
                     "Copied" | "Cow" | "Cycle" | "DefaultHasher" | "DequeDrain" | "DequeIntoIter" | "DequeIter" |
                     "DequeIterMut" | "Drain" | "DrainText" | "Enumerate" | "EscapeAscii" | "ExtractIf" | "Filter" | "FilterMap" | "FlatMap" |
                     "Flatten" | "FmtError" | "FpCategory" | "FromFn" | "FromUtf8Error" | "FromUtf16Error" | "FromUtf16ErrorKind" | "DecodeUtf16" | "DecodeUtf16Error" | "EncodeUtf16" | "EscapeByte" | "Fuse" | "HashDifference" | "HashDrain" |
-                    "HashEntry" | "HashIndex" | "HashIntersection" | "HashMap" | "HashOccupied" | "HashSet" |
+                    "HashEntry" | "HashExtractIf" | "HashIndex" | "HashIter" | "HashSetExtractIf" | "HashTable" | "RandomState" | "HashIntersection" | "HashMap" | "HashOccupied" | "HashSet" |
                     "HashSetDrain" | "HashSymmetricDifference" | "HashUnion" | "HashVacant" | "HeapIntoIter" | "HeapIter" | "HeapDrain" | "Infallible" | "Inspect" | "IntErrorKind" |
                     "IntoIter" | "LinkedList" | "LinkedIter" | "LinkedIterMut" | "LinkedIntoIter" | "IoError" | "IoLines" | "Iter" | "IterMut" | "LazyState" | "LineWriter" | "Lines" | "Map" | "MapWhile" |
                     "MatchIndices" | "Matches" | "NonZero" |

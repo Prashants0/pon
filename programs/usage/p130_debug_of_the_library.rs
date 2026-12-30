@@ -35,6 +35,8 @@ impl io::Write for Fails {
     fn flush(&mut self) -> io::Result<()> { Ok(()) }
 }
 fn main() {
+    // A `'` stands in a text as it is, but not alone.
+    println!("{:?} {:?} {:?}", std::ffi::OsString::from("it's \"x\""), std::path::Path::new("'"), b"'\xff'".utf8_chunks());
     show(&Error::other("bad"));
     show(&Error::new(ErrorKind::InvalidData, Error::from(ErrorKind::NotFound)));
     show(&Error::from(ErrorKind::PermissionDenied));

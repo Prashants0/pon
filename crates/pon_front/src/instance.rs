@@ -1194,6 +1194,8 @@ impl Sigs {
     }
     /// Has a trait of the file a function of this name?
     pub(crate) fn own_traits_with(&self, name: &str, tests: bool) -> bool { self.own_impls(tests).methods.contains_key(name) }
+    /// Has the file an implementation of this trait?
+    pub(crate) fn has_own_impl(&self, of: SymId, tests: bool) -> bool { self.has_impls() && self.own_impls(tests).heads.contains_key(&of) }
     /// Those of the file first.
     pub(crate) fn impls_of(&self, of: SymId, tests: bool) -> impl Iterator<Item = SymId> + '_ { self.impls_for(of, tests, None, [ANY_HEAD; 2]) }
     /// Those that can be for a type like that.

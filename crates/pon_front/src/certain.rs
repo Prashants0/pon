@@ -608,10 +608,11 @@ impl Walk<'_, '_, '_, '_> {
         match n.kind {
             K::And | K::Or => {
                 self.walk(n.a);
-                let (after, t) = (self.now, self.truth(n.a));
-                self.walk_if(n.b, if n.kind == K::And { t } else { t.not() });
+                let (before, t) = (self.now, self.truth(n.a));
+                let goes_on = if n.kind == K::And { t } else { t.not() };
+                self.walk_if(n.b, goes_on);
                 if self.now == State::Never { self.endless.insert(n.b); }
-                self.now = after;
+                self.now = before.if_so(goes_on.not()).max(self.now);
             }
             K::If => {
                 // There may be any number of `else if`.

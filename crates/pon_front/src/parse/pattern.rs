@@ -149,6 +149,12 @@ impl<'a> Parser<'a> {
                 self.binding(start, BY_REFERENCE | mutable as u8 * MUTABLE)
             }
             T::Ident | T::SelfType | T::Up | T::SelfValue => self.named_pattern(false),
+            T::PathSep => {
+                crate::written::from_root(&mut self.lx);
+                if self.lx.tok == T::Ident { return self.named_pattern(false) }
+                self.unexpected("a pattern");
+                self.pat_node(P::Err, start, [0; 2], 0)
+            }
             T::Lt | T::Shl => { self.limit(); self.pat_node(P::Err, start, [0; 2], 0) }
             T::Int | T::Float | T::Str | T::Char | T::True | T::False | T::Minus => { let v = self.limit(); self.ranged(start, v) }
             T::DotDot => {
@@ -268,6 +274,12 @@ impl<'a> Parser<'a> {
             return self.pat_node(P::Err, start, [0; 2], 0);
         }
         let Some(name) = self.path() else { return self.pat_node(P::Err, start, [0; 2], 0) };
+        // What a macro gives is a pattern.
+        if self.lx.tok == T::Not && self.strips() {
+            self.lx.next();
+            crate::item::skip_group(&mut self.lx);
+            return self.pat_node(P::Wild, start, [0; 2], 0);
+        }
         let long = name[1] != 0;
         if whole {
             if self.lx.tok != T::Close { self.unexpected("the end of the path that the macro got"); return self.pat_node(P::Err, start, [0; 2], 0) }

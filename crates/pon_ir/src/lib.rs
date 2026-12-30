@@ -2,6 +2,8 @@
 //! Data only: no crate-specific logic belongs here.
 use std::sync::Arc;
 
+pub mod table;
+
 /// Experimental cleanup policy. Set once at process startup, before any
 /// source or prepared library is read. The driver uses a private compilation.
 static CLEANUP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

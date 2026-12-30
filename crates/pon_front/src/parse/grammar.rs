@@ -58,7 +58,12 @@ impl<'a> Parser<'a> {
     pub(super) fn a_type(&mut self, plus: bool) -> u32 { self.deeper(|p| p.type_here(plus)) }
     fn type_here(&mut self, plus: bool) -> u32 {
         match self.lx.tok {
-            T::Ident | T::Up | T::SelfValue | T::SelfType | T::PathSep => return self.a_path(),
+            T::Ident | T::Up | T::SelfValue | T::SelfType | T::PathSep => {
+                let n = self.a_path();
+                // What a macro gives is a type.
+                if self.strips() && self.eat(T::Not) { crate::item::skip_group(&mut self.lx); return 2 }
+                return n;
+            }
             T::Not | T::Underscore => self.lx.next(),
             T::LParen => { self.lx.next(); self.list_to(T::RParen, &mut |p| { p.a_type(true); }) }
             T::Star => {

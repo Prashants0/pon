@@ -26,6 +26,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod capture;
+mod deciding;
 mod formed;
 pub(crate) const ONLY_SOMETIMES: &str = "a temporary value that is only made in some cases cannot be kept by a reference; put it into a variable first, with `let`";
 mod generic;
@@ -222,6 +223,10 @@ struct Flow<'p, 'a, 's> {
     lasting: Vec<u32>,
     /// What the pattern before the current guard binds.
     guarded: Vec<u32>,
+    /// The references among them that the arm goes on with.
+    bound: Vec<u32>,
+    /// The part of each `|` in a pattern that is bound, if that is known.
+    chosen: Vec<(u32, u32)>,
     /// The line of the file that the function's text starts on.
     first_line: u32,
 }
@@ -258,7 +263,7 @@ fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (
         checked_bounds: HashSet::new(),
         projections: HashMap::new(),
         calls: listed.0, says: listed.1,
-        sure, temp: c.decls.len() as u32, late: vec![], last: vec![], made: vec![], keeps: vec![], scope: vec![], lasting: vec![], guarded: vec![], first_line,
+        sure, temp: c.decls.len() as u32, late: vec![], last: vec![], made: vec![], keeps: vec![], scope: vec![], lasting: vec![], guarded: vec![], bound: vec![], chosen: vec![], first_line,
     }
 }
 /// What is known of the lifetimes of the types of a file, for all of its functions.
@@ -498,6 +503,7 @@ impl Flow<'_, '_, '_> {
                 if self.l.is_quiet(from) { self.l.hush(to) }
                 self.l.flow(from, to, at)
             }
+            let own = if is_decl { let used = self.late_in(self.c.decls[v as usize].ty, own, &mut vec![]); self.pooled(&used) } else { own };
             self.last.push((v, own));
             own
         };
@@ -512,7 +518,7 @@ impl Flow<'_, '_, '_> {
         for i in (base..self.borrows.len()).rev() {
             let b = &self.borrows[i];
             let (val, ty) = (b.val, b.ty);
-            if b.by.is_none() && val.n > 0 && ty != ERR && (b.kind == Kind::Mut || self.ends_late(ty)) { self.uses(val, at) }
+            if b.by.is_none() && val.n > 0 && ty != ERR { let used = if b.kind == Kind::Mut { val } else { let used = self.late_in(ty, val, &mut vec![]); self.pooled(&used) }; self.uses(used, at) }
         }
     }
     /// The program panics or stops here. Then too everything goes away.
@@ -525,14 +531,13 @@ impl Flow<'_, '_, '_> {
                 if t != ERR && self.tt.owns(&self.tt.vars, t) { let a = self.l.access(v, &[], How::Dead, (0, 0)); self.event(Event::Check(a)) }
                 if held != NO && (t == ERR || self.ends_late(t)) { self.ends(held, v) }
             }
-            // Nothing is used from here on, so this is about what a lifetime from outside has been given.
-            for i in (0..self.scope.len()).rev() { let a = self.l.access(self.scope[i], &[], How::Dead, (0, 0)); self.event(Event::Check(a)) }
         }
         self.end([NONE; 2]);
     }
     /// In a loop that may have no end, something can still panic.
     fn may_stop(&mut self, at: (u32, u32)) {
-        if !self.full || self.dead || self.scope.is_empty() { return }
+        let late = |v: &u32| if let Some(d) = self.c.decls.get(*v as usize) { self.held[*v as usize] != NO && self.ends_late(d.ty) } else { self.late.iter().any(|t| t.0 == *v) };
+        if !self.full || self.dead || !self.scope.iter().any(late) { return }
         let (on, out) = (self.label(), self.label());
         self.end([on, out]);
         self.place(out);
@@ -807,9 +812,8 @@ impl Flow<'_, '_, '_> {
     fn access(&mut self, how: Access, p: &Place, at: (u32, u32)) {
         if !self.full {
             self.clash |= !self.dead && self.borrows.iter().any(|b| match b.kind {
-                Kind::Shallow => matches!(how, Access::Write | Access::Borrow),
                 Kind::Mut => true,
-                Kind::Shared | Kind::Waiting => how != Access::Read,
+                Kind::Shared | Kind::Waiting | Kind::Shallow => how != Access::Read,
             } && overlap(&b.place, p));
             return;
         }
@@ -1192,7 +1196,9 @@ impl Flow<'_, '_, '_> {
         self.relate(p.val, r.inner(), p.ty, !matches!(kind, Kind::Shared | Kind::Shallow), at);
         let mut loan = NONE;
         if p.root != NONE && !p.shared {
-            loan = self.l.loan(to, p, kind, at);
+            // The condition of an arm has only a `&` of a `&mut` that the pattern binds.
+            let looks = self.guarded.contains(&p.root) && self.tt.kind(self.tt.vars.settle(self.c.decls[p.root as usize].ty)) == Some(crate::types::Kind::RefMut);
+            loan = if looks { self.l.loan(to, &Place { within: Some((ERR, u32::MAX)), ..p.clone() }, kind, at) } else { self.l.loan(to, p, kind, at) };
             self.event(Event::Issue(loan));
         }
         self.touch(p, at);
