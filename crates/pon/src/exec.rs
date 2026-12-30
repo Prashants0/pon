@@ -173,16 +173,18 @@ pub fn execute(
             return Step::Done(errors(req, &diags, &Text { names: &engine.shown().names, text, parts }, times));
         }
         if req.cmd == Cmd::Check { return checked(req, total, times) }
-        engine.ensure_debug_code();
+        optimize_tests(engine, req, &mut times);
         return Step::Test(TestRun::new(engine, true, req, times));
     }
 
-    if req.release && let Some(main) = engine.main() {
+    if req.cmd == Cmd::Test {
+        optimize_tests(engine, req, &mut times);
+    } else if req.release && let Some(main) = engine.main() {
         let t = Instant::now();
         let n = engine.optimize(main);
         times.add("optimize", t.elapsed());
         let _ = write!(times.text, " ({n} functions)");
-    } else if compile_debug || req.cmd == Cmd::Test {
+    } else if compile_debug {
         engine.ensure_debug_code();
     }
     let t = Instant::now();
@@ -243,6 +245,15 @@ pub fn execute(
             }
         }
     }
+}
+
+/// Make the code for the tests that is still missing.
+fn optimize_tests(engine: &mut Engine<Real>, req: &Request, times: &mut Times) {
+    if !req.release { return engine.ensure_debug_code() }
+    let t = Instant::now();
+    let n = engine.optimize_tests();
+    times.add("optimize", t.elapsed());
+    let _ = write!(times.text, " ({n} functions)");
 }
 
 fn checked(req: &Request, total: usize, times: Times) -> Step {
@@ -434,12 +445,12 @@ pub struct TestRun {
 
 impl TestRun {
     fn new(engine: &mut Engine<Real>, another: bool, req: &Request, times: Times) -> TestRun {
-        let given = Given { time: req.limit, limits: pon_link::limits_of(&req.process).to_vec() };
+        let given = Given { time: req.limit, limits: pon_link::limits_of(&req.process).to_vec(), release: req.release };
         let mut tests = engine.tests(&given);
         let all = tests.len();
         tests.retain(|t| !t.cached || t.expects.ignored);
         TestRun {
-            snapshot: engine.snapshot(false), generation: engine.generation(), another,
+            snapshot: engine.snapshot(req.release), generation: engine.generation(), another,
             files: engine.shown().names.clone(), json: req.json, given, times,
             #[cfg(unix)]
             process: req.process.clone(),

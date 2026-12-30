@@ -243,7 +243,7 @@ fn calling_a_test_is_an_error() {
     assert!(e.main().is_none() && e.missing_main().is_some());
 }
 
-fn given() -> Given { Given { time: std::time::Duration::from_secs(10), limits: vec![] } }
+fn given() -> Given { Given { time: std::time::Duration::from_secs(10), limits: vec![], release: false } }
 fn cached(e: &mut Engine<&Fake>) -> String {
     e.tests(&given()).iter().filter(|t| t.cached).map(|t| t.name.clone()).collect::<Vec<_>>().join(" ")
 }
@@ -298,11 +298,13 @@ fn a_pass_counts_only_for_what_was_asked() {
     let mut e = Engine::new(Real::HOST);
     e.update(&src("red"));
     assert_eq!(e.diags(), []);
-    let with = |ms, limits: &[u8]| Given { time: std::time::Duration::from_millis(ms), limits: limits.to_vec() };
+    let with = |ms, limits: &[u8]| Given { time: std::time::Duration::from_millis(ms), limits: limits.to_vec(), release: false };
     let (old, t) = (e.generation(), e.tests(&with(500, &[1])).remove(0));
     e.record_pass(&t, old, &with(500, &[1]));
     let known = |e: &mut Engine<Real>, ms, limits: &[u8]| e.tests(&with(ms, limits))[0].cached;
     assert_eq!([known(&mut e, 500, &[1]), known(&mut e, 900, &[1]), known(&mut e, 499, &[1]), known(&mut e, 500, &[2])], [true, true, false, false]);
+    // With `--release` it can do something else.
+    assert!(!e.tests(&Given { release: true, ..with(500, &[1]) })[0].cached);
     // It ends only after the text was changed.
     e.update(&src("bad"));
     e.record_pass(&t, old, &with(500, &[1]));

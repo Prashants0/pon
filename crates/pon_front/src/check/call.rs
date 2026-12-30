@@ -104,10 +104,17 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
     pub(super) fn select(&mut self) {
         while !(self.tt.wants.is_empty() && self.open.is_empty()) && self.tt.changes.get() != self.seen {
             self.seen = self.tt.changes.get();
-            for w in std::mem::take(&mut self.tt.wants) {
+            // Most often nothing new is known for the first ones, which may be many.
+            let same = self.tt.wants.iter().take_while(|w| self.tt.still_waits(w)).count();
+            for mut w in self.tt.wants.split_off(same) {
+                if self.tt.still_waits(&w) { self.tt.wants.push(w); continue }
+                let before = self.tt.changes.get();
                 match self.tt.satisfy(&w, 0) {
                     Answer::Yes(_) => {}
-                    Answer::Wait => self.tt.wants.push(w),
+                    Answer::Wait => {
+                        w.open = if self.tt.changes.get() == before { self.tt.open_in(&w.is) } else { None };
+                        self.tt.wants.push(w)
+                    }
                     Answer::No => self.not_satisfied(&w),
                 }
             }
@@ -145,11 +152,13 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
         self.select();
         if !self.cast_wants.is_empty() { self.tt.wants.append(&mut self.cast_wants) }
         if self.tt.wants.is_empty() && self.open.is_empty() { return }
-        for i in 0..self.tt.vars.0.len() {
+        let asked: Vec<std::cell::Cell<bool>> = self.tt.vars.0.iter().map(|_| false.into()).collect();
+        // Too much to look through all of it counts as if they were in there.
+        let many = self.tt.wants.iter().flat_map(|w| &w.is.args).fold(false, |many, a| self.tt.any(&self.tt.vars, *a, &|t| { if is_var(t) { asked[(t - VAR) as usize].set(true) } false }) || many);
+        for (i, asked) in asked.iter().enumerate() {
             let t = match self.tt.vars.0[i].get() { INT => I32, FLOAT => F64, _ => continue };
             // What nothing is asked of keeps its state, as before.
-            let v = VAR + i as u32;
-            if self.tt.wants.iter().any(|w| w.is.args.iter().any(|a| self.tt.any(&self.tt.vars, *a, &|t| t == v))) { self.tt.vars.set(VAR + i as u32, t) }
+            if many || asked.get() { self.tt.vars.set(VAR + i as u32, t) }
         }
         for i in 0..self.open.len() {
             let n = self.node(self.open[i].0);
@@ -232,7 +241,7 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
                 match self.tt.trait_ref(self.tt.hiding[i], b) {
                     Ok((is, assoc)) => {
                         let by = instance::calls(is.of).map(|_| Rc::new((sym, BY_RESULT + (i << 8) + k, env.clone())));
-                        self.tt.wants.push(Want { is, assoc, at, by });
+                        self.tt.wants.push(Want { is, assoc, at, by, open: None });
                     }
                     Err(e) => self.trouble(at, e),
                 }
@@ -253,7 +262,7 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
                 if tt.is_usual_hasher(tt.vars.find(this)) && is_std(sym) && &*b.of.name == "BuildHasher" && b.of.assoc.is_empty() { continue }
                 let (is, assoc) = tt.trait_ref(this, &b.of)?;
                 let by = instance::calls(is.of).map(|_| Rc::new((sym, i, env.to_vec())));
-                tt.wants.push(Want { is, assoc, at, by });
+                tt.wants.push(Want { is, assoc, at, by, open: None });
             }
             Ok(())
         });

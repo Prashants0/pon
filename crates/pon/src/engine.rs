@@ -195,11 +195,13 @@ pub struct Given {
     pub time: std::time::Duration,
     /// What the system allows them, as `pon_link::limits_of` has it.
     pub limits: Vec<u8>,
+    /// With `--release` a program can do something else.
+    pub release: bool,
 }
 impl Passed {
     fn still(&self, affected: u64, expects: &pon_front::Expects, given: &Given) -> bool {
         // Who was fast enough for this limit is so for every longer one.
-        self.generation >= affected && self.expects == *expects && self.given.time <= given.time && self.given.limits == given.limits
+        self.generation >= affected && self.expects == *expects && self.given.time <= given.time && (&self.given.limits, self.given.release) == (&given.limits, given.release)
     }
 }
 
@@ -239,6 +241,12 @@ enum Early { Running, Done(Option<Optimized>) }
 /// The functions that machine code refers to.
 fn called(code: &CompiledFn) -> impl Iterator<Item = SymId> {
     code.relocs.iter().filter_map(|r| if let pon_ir::Target::Func(s) = r.target { Some(s) } else { None }).chain(code.tables.iter().flat_map(|t| t.funcs.iter().map(|f| f.1)))
+}
+/// What stands for the code of a function that is inlined wherever it is called, in a program of this kind.
+fn never(runtime: &[(Runtime, CompiledFn)]) -> &'static CompiledFn {
+    static ARM64: LazyLock<CompiledFn> = LazyLock::new(|| CompiledFn { code: Code::Arm64(vec![0xd4200000]), ..CompiledFn::default() }); // brk
+    static X64: LazyLock<CompiledFn> = LazyLock::new(|| CompiledFn { code: Code::X64(vec![0x0f, 0x0b]), ..CompiledFn::default() }); // ud2
+    if runtime.first().is_some_and(|(_, c)| c.code.arch() == pon_ir::Arch::X64) { &X64 } else { &ARM64 }
 }
 /// Those of which only the line is needed, for panics in what was inlined.
 fn located(code: &CompiledFn) -> impl Iterator<Item = SymId> {
@@ -336,7 +344,7 @@ impl Engine<Real> {
         });
         engine.outside = self.outside.clone();
         (engine.release, engine.strips) = (self.release, self.strips);
-        let stats = engine.update_program(src, true, place);
+        let stats = engine.update_program(src, !self.release, place);
         (engine, stats)
     }
 }
@@ -855,17 +863,22 @@ impl<S: Stages> Engine<S> {
         None
     }
 
-    /// How each function is called in what `main` can reach, or None where it cannot get. Recursion comes from
+    /// How each function is called in what the `roots` can reach, or None where it cannot get. Recursion comes from
     /// Tarjan's strongly connected components, with a stack of its own even for a very long chain of calls.
     /// A path to an indirect call can also lead back to any of its callers.
-    fn uses(&self, main: SymId) -> Vec<Option<Use>> {
+    fn uses(&self, roots: &[SymId]) -> Vec<Option<Use>> {
         let n = self.fns.len();
         let mut uses: Vec<Option<Use>> = vec![None; n];
-        let Some(&root) = self.index.get(&main) else { return uses };
+        let roots: Vec<usize> = roots.iter().filter_map(|r| self.index.get(r).map(|&i| i as usize)).collect();
         let mut sites: Vec<Vec<(u32, u8)>> = vec![vec![]; n];
         let (mut number, mut low, mut indirect) = (vec![0usize; n], vec![0usize; n], vec![false; n]);
-        let (mut active, mut dfs, mut order, mut serial) = (vec![], vec![(root as usize, 0)], vec![], 0);
-        while let Some(&mut (i, ref mut next)) = dfs.last_mut() {
+        let (mut active, mut dfs, mut order, mut serial) = (vec![], vec![], vec![], 0);
+        let mut left = roots.iter();
+        loop {
+            let Some(&mut (i, ref mut next)) = dfs.last_mut() else {
+                match left.next() { Some(&r) if number[r] == 0 => dfs.push((r, 0)), Some(_) => {} None => break }
+                continue;
+            };
             if number[i] == 0 {
                 serial += 1;
                 (number[i], low[i]) = (serial, serial);
@@ -899,7 +912,7 @@ impl<S: Stages> Engine<S> {
         let mut place = number;
         for (k, &i) in order.iter().enumerate() { place[i] = k }
         let mut calls = vec![0u32; n];
-        calls[root as usize] = 2;
+        for r in roots { calls[r] = 2 }
         for &i in &order { for &(j, depth) in &sites[i] { calls[j as usize] += 1 + (depth & HELD != 0) as u32 } }
         let mut again = true;
         while std::mem::take(&mut again) {
@@ -938,8 +951,14 @@ impl<S: Stages> Engine<S> {
 
     /// Bring release code up to date for everything that is left to call once small functions
     /// stand in their callers, and return how many functions were optimized. Call only when there are no errors.
-    pub fn optimize(&mut self, main: SymId) -> usize {
-        let uses = self.uses(main);
+    pub fn optimize(&mut self, main: SymId) -> usize { self.optimize_from(&[main]) }
+    /// The same for all tests, which share their functions.
+    pub fn optimize_tests(&mut self) -> usize {
+        let tests: Vec<SymId> = self.items.iter().zip(&self.fns).filter(|(i, _)| i.is_test).map(|(_, f)| f.sym).collect();
+        self.optimize_from(&tests)
+    }
+    fn optimize_from(&mut self, roots: &[SymId]) -> usize {
+        let uses = self.uses(roots);
         let body = |sym: SymId| self.fns[*self.index.get(&sym)? as usize].ir.as_deref();
         let one = |i: usize| {
             let f = &self.fns[i];
@@ -954,13 +973,13 @@ impl<S: Stages> Engine<S> {
         // wait begins with one that is likely needed; if it is not, what it made is dropped.
         let mut likely: Vec<usize> = (0..uses.len()).filter(|&i| uses[i].is_some() && !self.current(i, &uses)).collect();
         // The small ones count only the first time: later, those without release code stand in their callers.
-        let first = self.index.get(&main).is_none_or(|&i| self.fns[i as usize].optimized.is_none());
+        let first = roots.iter().all(|r| self.index.get(r).is_none_or(|&i| self.fns[i as usize].optimized.is_none()));
         let total: usize = likely.iter().map(|&i| size(i)).filter(|&n| first || n >= LIKELY).sum();
         likely.retain(|&i| size(i) >= if uses[i].is_some_and(|u| u.once) { 2 * LIKELY } else { LIKELY });
         likely.sort_unstable_by_key(|&i| size(i));
         let sure = likely.split_off(likely.partition_point(|&i| size(i) <= SURE));
         let mut todo = Todo { list: Default::default(), seen: vec![false; self.fns.len()], done: vec![], open: 0, likely, early: HashMap::new() };
-        for i in sure.into_iter().chain(self.index.get(&main).map(|&i| i as usize)) { self.need(&mut todo, vec![i], &uses) }
+        for i in sure.into_iter().chain(roots.iter().filter_map(|r| self.index.get(r).map(|&i| i as usize))) { self.need(&mut todo, vec![i], &uses) }
         let todo = (Mutex::new(todo), std::sync::Condvar::new());
         let work = || {
             let mut t = todo.0.lock().unwrap();
@@ -1114,7 +1133,7 @@ impl<S: Stages> Engine<S> {
         // Files, variables, the clock and all else that is not in the source can have changed.
         if self.fns.iter().any(|f| f.passed.as_ref().is_some_and(|p| p.generation >= f.affected)) {
             let outside = |r: &pon_ir::Reloc| matches!(r.target, pon_ir::Target::Import(pon_ir::Import::C(c)) if !c.is_the_same_everywhere());
-            let mut work: Vec<u32> = (0..self.fns.len() as u32).filter(|&i| self.fns[i as usize].code.as_ref().is_some_and(|c| c.relocs.iter().any(outside))).collect();
+            let mut work: Vec<u32> = (0..self.fns.len() as u32).filter(|&i| { let f = &self.fns[i as usize]; f.code.iter().chain(f.optimized.iter().map(|o| &o.code)).any(|c| c.relocs.iter().any(outside)) }).collect();
             let (callers, mut seen) = (self.callers(), vec![false; self.fns.len()]);
             while let Some(i) = work.pop() {
                 if std::mem::replace(&mut seen[i as usize], true) { continue }
@@ -1191,12 +1210,16 @@ impl<S: Stages> Engine<S> {
             _ => f.code.clone().unwrap_or_default(),
         };
         let funcs = self.fns.iter().enumerate().map(|(i, f)| (f.sym, self.place(i), code(f))).collect();
-        let (mut ends, mut calls) = (Vec::with_capacity(self.fns.len()), vec![]);
+        let (mut ends, mut calls, mut lines) = (Vec::with_capacity(self.fns.len()), vec![], vec![]);
+        let at = |c: SymId| self.index.get(&c).copied();
         for f in &self.fns {
-            calls.extend(f.callees.iter().filter_map(|c| self.index.get(c).copied()));
+            match &f.optimized {
+                Some(o) if release => { calls.extend(called(&o.code).filter_map(at)); lines.push(located(&o.code).filter_map(at).collect()) }
+                _ => { calls.extend(f.callees.iter().copied().filter_map(at)); if release { lines.push(vec![]) } }
+            }
             ends.push(calls.len());
         }
-        Snapshot { funcs, ends, calls }
+        Snapshot { funcs, ends, calls, lines }
     }
 
     /// Call `f` with the reachable `Program` borrowed straight from `self.fns`,
@@ -1207,9 +1230,7 @@ impl<S: Stages> Engine<S> {
         f: impl FnOnce(&Program, &[u32]) -> R,
     ) -> R {
         static EMPTY: CompiledFn = CompiledFn { callers: vec![], unwind: vec![], frames: vec![], code: Code::Arm64(vec![]), relocs: vec![], strs: vec![], tables: vec![] };
-        static NEVER_ARM64: LazyLock<CompiledFn> = LazyLock::new(|| CompiledFn { code: Code::Arm64(vec![0xd4200000]), ..CompiledFn::default() }); // brk
-        static NEVER_X64: LazyLock<CompiledFn> = LazyLock::new(|| CompiledFn { code: Code::X64(vec![0x0f, 0x0b]), ..CompiledFn::default() }); // ud2
-        let never: &CompiledFn = if runtime.first().is_some_and(|(_, c)| c.code.arch() == pon_ir::Arch::X64) { &NEVER_X64 } else { &NEVER_ARM64 };
+        let never = never(runtime);
         let mut seen = vec![false; self.fns.len()];
         let mut lines = vec![];
         let mut work = Vec::with_capacity(64);
@@ -1363,6 +1384,8 @@ pub struct Snapshot {
     /// `calls[ends[i-1]..ends[i]]` are the functions `i` calls.
     ends: Vec<usize>,
     calls: Vec<u32>,
+    /// Those of which release code of `i` needs only the line, as they stand in it.
+    lines: Vec<Vec<u32>>,
 }
 impl Snapshot {
     /// Lay out only what `main` can reach.
@@ -1375,8 +1398,10 @@ impl Snapshot {
             let from = if i == 0 { 0 } else { self.ends[i - 1] };
             work.extend(&self.calls[from..self.ends[i]]);
         }
-        let funcs = self.funcs.iter().zip(&seen).filter(|(_, s)| **s)
-            .map(|((sym, (file, line), code), _)| ProgramFn { sym: *sym, file: *file, line: *line, code }).collect();
+        let mut inlined = vec![false; seen.len()];
+        for (lines, _) in self.lines.iter().zip(&seen).filter(|(_, s)| **s) { for &i in lines { inlined[i as usize] = !seen[i as usize] } }
+        let funcs = self.funcs.iter().zip(seen.iter().zip(&inlined)).filter(|(_, (s, i))| **s || **i)
+            .map(|((sym, (file, line), code), (_, i))| ProgramFn { sym: *sym, file: *file, line: *line, code: if *i { never(runtime) } else { code } }).collect();
         Program { files: files.iter().map(|n| &**n).collect(), funcs, runtime, main }
     }
 }

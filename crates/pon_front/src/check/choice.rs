@@ -154,6 +154,7 @@ impl<'s> Checker<'_, '_, 's> {
             return Some(Way { ty: ERR, way: 0, form: Form::Plain, first: 0, count: 0 });
         }
         let form = sig.variants.as_ref()?[way].form;
+        self.tt.at = (s, e);
         // What the context wants tells the arguments.
         let wanted = match exp { Exp::Has(t) if sig.generics.is_some() => Some(self.res(t)).filter(|t| self.tt.as_struct(*t).is_some_and(|s| s.sym == sym && !s.args.is_empty())), _ => None };
         let ty = self.qualified_in([qs, qe, s, e, 0], space).unwrap_or(ERR);
@@ -176,6 +177,7 @@ impl<'s> Checker<'_, '_, 's> {
         if sig.variants.is_some() || sig.form == Form::Named || sig.fields.iter().any(|f| !self.tt.sees_field(sym, f.open)) { return None }
         let wanted = match exp { Exp::Has(t) => Some(self.res(t)).filter(|t| self.tt.as_struct(*t).is_some_and(|s| s.sym == sym && !s.args.is_empty())), _ => None };
         let at = (full[2], full[3]);
+        self.tt.at = at;
         let ty = if name == b"Self" { self.qualifier(at) } else { self.tt.named(&of).map_err(|t| self.trouble(at, t)).ok() }.unwrap_or(ERR);
         let ty = match wanted { Some(w) if self.unify(ty, w) => w, _ => ty };
         Some(Way { ty, way: NONE, form: sig.form, first: 0, count: sig.fields.len() as u32 })
@@ -271,10 +273,12 @@ impl<'s> Checker<'_, '_, 's> {
     }
     /// `Type::Name`, if that is a variant.
     pub(super) fn variant_name(&mut self, id: u32, n: Node, name: [u32; NAME], typed: [u32; 2], exp: Exp) -> Option<Tv> {
+        let wants = self.tt.wants.len();
         let w = self.way(name, exp)?;
         if w.ty == ERR { return Some(ERR) }
         let misses = w.form == Form::Tuple && matches!(exp, Exp::Has(t) if self.tt.same(t, w.ty));
-        if w.form == Form::Tuple && !misses { return Some(self.function_value(id, n, name, typed, w.count as usize, exp)) }
+        // Its call makes the type anew, and nobody would ever say more about this one.
+        if w.form == Form::Tuple && !misses { self.tt.wants.truncate(wants); return Some(self.function_value(id, n, name, typed, w.count as usize, exp)) }
         self.typed_way(id, w.ty, typed, (name[2], name[3]));
         self.say_type(id, name, w.way == NONE, w.ty);
         if w.form != Form::Plain {
@@ -983,7 +987,7 @@ impl<'s> Checker<'_, '_, 's> {
         let is = |t: Tv| crate::traits::Trait { of, args: vec![want, t] };
         // Perhaps it can only come from one type of number; otherwise, it is what rustc takes one for
         // of which nothing is known.
-        if self.is_int_var(self.res(t)) && !self.is_open(want) { let _ = self.tt.satisfy(&crate::traits::Want { is: is(t), assoc: vec![], at, by: None }, 0); }
+        if self.is_int_var(self.res(t)) && !self.is_open(want) { let _ = self.tt.satisfy(&crate::traits::Want { is: is(t), assoc: vec![], at, by: None, open: None }, 0); }
         let t = self.res(t);
         let t = if self.is_int_var(t) { I32 } else if is_var(t) && self.is_float(t) { F64 } else { t };
         if self.is_open(t) || is_var(t) {

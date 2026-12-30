@@ -181,7 +181,10 @@ instantly after an edit.
 - `String`: `new`, `from`, `with_capacity`, `to_string` (on text and scalars), `to_owned`, `push`, `push_str`, `insert`, `insert_str`, `+`, `+=`, `len`,
   `is_empty`, `clear`, `truncate`, `clone`, comparisons with text, `contains`, `starts_with`, `ends_with` (text or char),
   `trim` and its `_start` and `_end` forms, `repeat`, `replace`, `to_uppercase` and `to_lowercase` only as their `to_ascii_` forms. Cutting inside a character panics as in Rust.
-- `capacity`, addresses and anything else that shows how memory is managed are refused.
+- `capacity` of `Vec`, `VecDeque` and `BinaryHeap` gives the number that Rust gives: lists grow, shrink and are collected
+  with the same room, also where Rust collects in place (`pon_source`). Text and maps get other room than in Rust, so `capacity`
+  of a `String`, a `HashMap` or a `HashSet` is refused, and that of a list of single bytes,
+  which may come from one, when the copy for that type is made (`sure_room`). Addresses and anything else that shows how memory is managed are refused.
 - A vector or String is three Usize: address, capacity, length. An empty one owns nothing. Growing doubles
   the capacity, so `push` is constant on average.
 - Values are freed when Rust would drop them: at the end of the scope or statement, when overwritten, when an owner is

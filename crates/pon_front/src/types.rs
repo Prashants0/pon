@@ -937,6 +937,7 @@ impl<'s> Types<'s> {
     /// away. The four bits after that: the number type that says which variant of an enum it is. 16384: the program can see
     /// when it goes away. 32768: the program says how its order is. 65536: Rust's library copies it instead of calling `clone`.
     /// 131072: the hasher that a map has if the program chooses none. 262144: it has no size of its own.
+    /// 524288, which `fused` tells: a `Fuse` of an iterator that stays at its end by itself.
     pub fn kind_of(&self, vars: &Vars, t: Tv) -> u64 {
         let t = vars.settle(t);
         // The bits from 1024 up encode the integer used by Discriminant::hash.
@@ -992,11 +993,16 @@ impl<'s> Types<'s> {
             "Zip" if !back && (self.makes(vars, s.args[0]) || self.lends(vars, s.args[0]) || self.passes_over(vars, s.args[1])) && self.iterator_kind(t) & 2 == 0 && self.is_counted(vars, t) => true,
             // Forwards `take` counts what it got or how often it asked, which is not the same if one goes on after its end.
             "Take" if !back && self.resumes(vars, s.args[0]) => true,
+            // `next` lets go of what is left out together with one more, from its first to its last; `fold` takes that one alone. Only from behind that is another order.
+            "Skip" if !back && self.reverses(vars, s.args[0]) && self.is_loud(vars, s.args[0]) => true,
             // Backwards they ask for the length, and `take` lets go of the rest.
             "Take" if back && self.is_loud(vars, s.args[0]) => true,
             "Enumerate" | "Take" | "Skip" | "StepBy" | "Peekable" if back && self.asks_program(vars, s.args[0]) => true,
             _ => s.args.iter().any(|a| self.tells(vars, *a, back)),
         }
+    }
+    fn reverses(&self, vars: &Vars, t: Tv) -> bool {
+        self.as_struct(vars.settle(t)).filter(|s| crate::is_std(s.sym)).is_some_and(|s| self.sigs.name(s.sym) == "Rev" || s.args.iter().any(|a| self.reverses(vars, *a)))
     }
     /// Does code of the program run for the items of this iterator of the library?
     fn makes(&self, vars: &Vars, t: Tv) -> bool {
@@ -1028,7 +1034,7 @@ impl<'s> Types<'s> {
                 }
                 "Zip" => counted &= self.by_number(vars, s.args[1]),
                 "Map" | "Enumerate" | "Copied" | "Cloned" | "Skip" => {}
-                "Filter" | "FilterMap" | "Inspect" | "Take" | "TakeWhile" | "SkipWhile" | "MapWhile" | "Scan" => counted = false,
+                "Filter" | "FilterMap" | "Inspect" | "Take" | "TakeWhile" | "SkipWhile" | "MapWhile" | "Scan" | "Shunt" => counted = false,
                 _ => return 0,
             }
             from = vars.settle(s.args[0]);
@@ -2353,7 +2359,7 @@ impl<'s> Types<'s> {
         if t < STRUCT { return false }
         let all = |parts: &[Tv]| self.is_many(parts) || parts.iter().any(|p| self.mentions_var(*p));
         if let Some(s) = self.as_struct(t) { return all(&s.args) }
-        t < STR && self.defs.get((t - DEF) as usize).is_some_and(|d| if d.kind.is_compound() { all(self.parts_of(*d)) } else { d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) || self.mentions_var(d.elem) })
+        (DEF..STR).contains(&t) && self.defs.get((t - DEF) as usize).is_some_and(|d| if d.kind.is_compound() { all(self.parts_of(*d)) } else { d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) || self.mentions_var(d.elem) })
     }
 
     /// Look at a struct's declaration, for the first time.

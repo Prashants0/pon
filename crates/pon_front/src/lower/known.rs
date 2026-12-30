@@ -482,7 +482,10 @@ impl Lower<'_, '_, '_> {
                 self.finish(v, to)
             }
             special::KIND_OF => {
-                let v = self.constant(Ty::Usize, self.tt.kind_of(&self.c.vars, self.c.ty(n.a)));
+                let t = self.c.vars.settle(self.c.ty(n.a));
+                let v = self.tt.kind_of(&self.c.vars, t);
+                let known = if self.tt.fuse_of(t).is_some() { let t = self.tt.write(t); let t = self.tt.known(&t); self.tt.fused(t) } else { 0 };
+                let v = self.constant(Ty::Usize, v | known);
                 self.finish(v, to)
             }
             special::SIZE_OF | special::ALIGN_OF | special::ROOM_OF => {
@@ -493,6 +496,12 @@ impl Lower<'_, '_, '_> {
                     Err(why) => { self.p.diags.push(crate::diag("unsupported", n.start, n.end, why)); 1 }
                 };
                 let v = self.constant(Ty::Usize, v);
+                self.finish(v, to)
+            }
+            special::SURE_ROOM => {
+                let size = self.layout(self.tt.each_of(&self.c.vars, self.c.ty(n.a))).size;
+                if size == 1 { self.p.diags.push(crate::diag("unsupported", n.start, n.end, "`capacity` of a list of single bytes is not supported, as they may come from text, for which Pon makes other room than Rust; leave it out".into())) }
+                let v = self.constant(Ty::Usize, size);
                 self.finish(v, to)
             }
             special::TYPE_KEY | special::TYPE_NAME | special::TYPE_NAME_LEN => {

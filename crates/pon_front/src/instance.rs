@@ -690,7 +690,8 @@ fn scan_files(files: &[(&'static str, &str)]) -> Result<Vec<(Item, &'static str,
     for &(file, mut rest) in files {
         let mut base_line = 1u32;
         while !rest.is_empty() {
-            let end = rest.get(PART..).and_then(|r| r.find("\n\n")).map_or(rest.len(), |i| PART + i + 2);
+            // Not at an empty line inside of a block.
+            let end = rest.get(PART..).and_then(|r| r.match_indices("\n\n").find(|(i, _)| !r[i + 2..].starts_with(' '))).map_or(rest.len(), |(i, _)| PART + i + 2);
             let chunk = &rest[..end];
             parts.push((file, chunk, base_line, OnceLock::new()));
             base_line += chunk.bytes().filter(|&b| b == b'\n').count() as u32;
@@ -890,6 +891,20 @@ pub fn operator(sym: SymId) -> Option<usize> {
     let list = if let Some(p) = crate::pre::get() { &p.operators[..] } else { &std().operators[..] };
     list.iter().position(|k| *k == sym)
 }
+/// Each comparison on references forwards to that same method on the
+/// referents. The default `lt`, for example, would call `partial_cmp`
+/// instead, even when the program supplies its own `lt`.
+pub fn forwarded(name: &str, args: &[Type], text: &str) -> Option<String> {
+    if !matches!(args, [Type::Ref(..), Type::Ref(..)] | [Type::RefMut(..), Type::RefMut(..)]) { return None }
+    let head = match name {
+        "PartialEq::ne" | "PartialOrd::lt" | "PartialOrd::le" | "PartialOrd::gt" | "PartialOrd::ge" => text.split_once('{')?.0,
+        // The raw order operation expects the same layout on both sides.
+        "PartialOrd::partial_cmp" if args[0] != args[1] => text.strip_suffix(';')?,
+        _ => return None,
+    };
+    Some(format!("{head}{{ {name}(&**self, &**other) }}"))
+}
+
 /// What the compiler itself writes for a function of a trait of the library that has no body there.
 pub fn built(name: &str) -> &'static str {
     match name {
