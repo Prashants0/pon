@@ -64,13 +64,26 @@ impl Range {
         const MOST: i128 = 1 << 40;
         (self.lo >= -MOST && self.hi <= MOST).then_some((self.lo as i64, self.hi as i64))
     }
-    fn one(v: i128) -> Range { Range { lo: v, hi: v } }
+    pub fn one(v: i128) -> Range { Range { lo: v, hi: v } }
     /// What an address or a length may be: `Cast` from Usize to Usize says that a number is one.
     pub const PLACE: Range = Range { lo: 0, hi: i64::MAX as i128 };
     fn is_one(self) -> bool { self.lo == self.hi }
     pub fn within(self, o: Range) -> bool { self.lo >= o.lo && self.hi <= o.hi }
     fn join(self, o: Range) -> Range { Range { lo: self.lo.min(o.lo), hi: self.hi.max(o.hi) } }
     fn meet(self, o: Range) -> Range { Range { lo: self.lo.max(o.lo), hi: self.hi.min(o.hi) } }
+}
+impl Range {
+    /// Those of these numbers for which `x op c` holds.
+    pub fn that(self, op: CmpOp, c: i128) -> Range {
+        match op {
+            CmpOp::Lt => Range { hi: self.hi.min(c - 1), ..self },
+            CmpOp::Le => Range { hi: self.hi.min(c), ..self },
+            CmpOp::Gt => Range { lo: self.lo.max(c + 1), ..self },
+            CmpOp::Ge => Range { lo: self.lo.max(c), ..self },
+            CmpOp::Eq => self.meet(Range::one(c)),
+            CmpOp::Ne => Range { lo: self.lo + (self.lo == c) as i128, hi: self.hi - (self.hi == c) as i128 },
+        }
+    }
 }
 /// What `op` gives before wrapping, if that can be said cheaply.
 fn exact(op: BinOp, a: Range, b: Range) -> Option<Range> {
@@ -250,7 +263,7 @@ fn swap(op: CmpOp) -> CmpOp {
 fn orders(op: CmpOp) -> u8 {
     match op { CmpOp::Lt => 1, CmpOp::Le => 3, CmpOp::Eq => 2, CmpOp::Ne => 5, CmpOp::Ge => 6, CmpOp::Gt => 4 }
 }
-fn decide(op: CmpOp, a: Range, b: Range) -> Option<bool> {
+pub fn decide(op: CmpOp, a: Range, b: Range) -> Option<bool> {
     let mut possible = 0;
     if a.lo < b.hi { possible |= 1 }
     if a.lo <= b.hi && b.lo <= a.hi { possible |= 2 }

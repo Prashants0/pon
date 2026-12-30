@@ -181,7 +181,12 @@ instantly after an edit.
 - `String`: `new`, `from`, `with_capacity`, `to_string` (on text and scalars), `to_owned`, `push`, `push_str`, `insert`, `insert_str`, `+`, `+=`, `len`,
   `is_empty`, `clear`, `truncate`, `clone`, comparisons with text, `contains`, `starts_with`, `ends_with` (text or char),
   `trim` and its `_start` and `_end` forms, `repeat`, `replace`, `to_uppercase` and `to_lowercase` only as their `to_ascii_` forms. Cutting inside a character panics as in Rust.
-- `capacity`, addresses and anything else that shows how memory is managed are refused.
+- `capacity` of `Vec`, `VecDeque` and `BinaryHeap` gives the number that Rust gives: lists grow, shrink and are collected
+  with the same room, also where Rust collects in place (`pon_source`). Text and maps get other room than in Rust, so `capacity`
+  of a `String`, a `HashMap` or a `HashSet` is refused, and that of a list of single bytes,
+  which may come from one, or of elements that are larger in Pon than in Rust (`exact`), when the copy for that type is made (`sure_room`). A program is refused, too,
+  if it asks for the capacity of any list and also collects in place what comes from elements of which nobody here knows how large they are in Rust, such as closures (`together`).
+  `clone` of a value that nobody else has hands it over as it is only if it has no such list. Addresses and anything else that shows how memory is managed are refused.
 - A vector or String is three Usize: address, capacity, length. An empty one owns nothing. Growing doubles
   the capacity, so `push` is constant on average.
 - Values are freed when Rust would drop them: at the end of the scope or statement, when overwritten, when an owner is
@@ -451,6 +456,12 @@ from a constant, while the Rust and C files start from the number of arguments);
   elsewhere, because the growth of cold code costs compile time and gains nothing. Functions that call themselves have a small
   limit for their frame, which every turn pays for, but not the lowest one for code: two of a circle in one frame save stack.
   `Use` is part of what release code is kept by, so an edit optimizes again only what looks different from there.
+- **What callers need to know** (`known.rs`): which of those it is given may be stored or returned decides what stays in
+  registers around it. The engine has one answer per function for the whole program. Each body is read once for what it does
+  itself; the rest are equations between the functions that pass addresses on, with the smallest solution. So neither the
+  order of the threads nor who asks first matters, also for functions that call each other. Release code is kept by the
+  answers it was made with, not by the bodies behind them. The size of a function is kept the same way: it counts with the small
+  ones that will be inlined into it. In a circle of functions each is counted from itself on, until a call leads back.
 - **Passes, in order:** inline small functions bottom-up; build SSA with folding; one
   walk in dominator order for value numbering, simplification, facts from branches
   and value ranges (which remove overflow checks); dead code and control-flow cleanup
@@ -471,16 +482,27 @@ from a constant, while the Rust and C files start from the number of arguments);
   There also `r < 8 && c < 8` becomes a test of `r | c`; ARM64 has an instruction that compares and joins (`ccmp`), so each keeps its own.
 - **`soon`**: two values that only one operation needs are combined as soon as both are there, which frees a register.
 - **`group`** runs last, with `--release` only: simple loops over arrays work on 16 or 32 bytes at a time
-  (`Op::Packet`), sums of `u32` into 64 bits on 128 bytes, and sums of decimals are unrolled in their order, so that every bit stays the same.
+  (`Op::Packet`), sums of `u32` into 64 bits on 128 bytes, counting bytes
+  (all comparisons) on 64, and sums of decimals are unrolled in their order, so that every bit stays the same.
+  Where the library is quicker with a plain loop in release than with the words of a debug build, `in_release` gives the function that stands
+  for it (`count_chars_long`); such a long loop is there once (`stays_alone`), and the part for short texts goes into the caller.
 - **`pairs`**, after `group` and with `--release` only: the same operation on neighbouring decimals (the `x`, `y` and `z` of a struct, the
   rows of a matrix, a complex number) is done on two or four at once (`Ty::F64x2`, `F32x4`, `F32x2`). It begins at stores to neighbouring
   places and at the terms of a sum, and keeps a tree of operations only if it saves clearly more than
   the moves between lanes cost (`Op::Join`, `Op::Half`). Numbers that were written one by one just before are not read together: the
-  processor would have to wait for the stores. Vectors stay within a block and never cross a call.
+  processor would have to wait for the stores.
+- **`sums`**, just before it: numbers that a loop works on in the same way from turn to turn, such as `fx += dx * f; fy += dy * f; fz += dz * f;`, are
+  lanes of one vector for as long as the loop runs, over branches and `continue` too. That saves registers above all: ten running sums leave
+  none on x86-64 for the rest of the loop. Nothing else in the loop may look at such a number. Before the loop and behind it the lanes are
+  put together and taken apart on ways that are not part of any loop. Behind the loop a vector may be in use across a call: on ARM64 only 8 bytes of a register
+  survive one, so the allocator gives such a vector a place on the stack.
 - **Back end:** instruction selection, then a register allocator with live-range
   eviction and copy hints. Allocation quality is the largest single gain.
-- **Left out until measurements ask for them:** vectorization beyond `group` and `pairs`, general unrolling,
+- **Left out until measurements ask for them:** vectorization beyond `group`, `pairs` and `sums`, general unrolling,
   instruction scheduling, profile guidance.
+- **Tried and not kept:** fewer range tests for a number whose ends are known (`among`): chess needed 0.3 % fewer instructions, nothing else changed.
+  0 instead of an argument that no way reads with the variant that is known, and one parameter for two that always get the same: a sum over an enum
+  of numbers and decimals needed 7 % fewer instructions but the same time, and `scanner` took 7 % longer on two AMD processors.
 - **Jump tables:** a `match` of many numbers is a tree of comparisons for every pass before the last one. The code generators
   replace a tree that does nothing but compare one number by one comparison and one jump through a table behind the code:
   `pon_codegen/src/table.rs` finds it in `IrFn`, for debug, and `pon_emit/src/table.rs` once registers are known. LLVM does so

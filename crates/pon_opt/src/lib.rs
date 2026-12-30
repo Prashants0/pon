@@ -21,6 +21,7 @@ mod clean;
 mod hoist;
 mod group;
 mod inline;
+mod known;
 mod lend;
 mod lookup;
 mod lower;
@@ -31,8 +32,11 @@ mod print;
 mod promote;
 mod select;
 mod settle;
+mod sums;
 mod thread;
 mod walk;
+pub use known::{Facts, Known, Size, facts, lent, size};
+pub use mem::Lent;
 pub use print::print;
 
 /// Bits of `Options::passes`. SSA construction and the final block order are always on.
@@ -83,7 +87,7 @@ pub mod pass {
     pub const AMONG: u32 = 1048576;
     /// Read memory only behind the branch that asks for what is there.
     pub const LATE: u32 = 2097152;
-    /// The same operation on several floating-point numbers at once.
+    /// The same operation on several floating-point numbers at once, also for as long as a loop runs.
     pub const PAIRS: u32 = 4194304;
     /// Constants that a number decides between, from a table.
     pub const LOOKUP: u32 = 8388608;
@@ -103,6 +107,10 @@ pub struct Options {
     /// Bit set of enabled passes, for finding faults and measuring each pass.
     pub passes: u32,
 }
+impl Options {
+    /// Whether tail recursion becomes a loop, and with overflow checks or not.
+    pub fn tail(self) -> Option<bool> { (self.passes & pass::TAIL != 0).then_some(self.overflow_checks) }
+}
 impl Default for Options { fn default() -> Self { Options { overflow_checks: true, passes: u32::MAX } } }
 
 fn hoist_budget(platform: Platform) -> ([u32; 2], [u32; 2]) {
@@ -118,6 +126,9 @@ pub struct Optimized {
     /// Every function whose body was looked at, whether or not it was inlined.
     /// The result must be redone when any of these bodies changes.
     pub consulted: Vec<SymId>,
+    /// What was asked about functions that are called. The same holds when one of these answers changes.
+    pub sizes: Vec<(SymId, Size)>,
+    pub lent: Vec<Lent>,
 }
 
 /// Pure, deterministic and thread-safe. `body` gives the IR of other functions.
@@ -142,13 +153,20 @@ pub const HOT: u8 = 2;
 /// `f`, or `once` for one of `consulted`. Without it, every function is taken for one that runs often
 /// and has more calls, and recursion is looked for.
 pub fn optimize_in_program<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use, o: Options) -> Optimized {
-    run(f, body, Some(uses), o, Platform::MacArm64, &mut |_, _| {})
+    run(f, body, Some(uses), None, o, Platform::MacArm64, &mut |_, _| {})
 }
 /// Like `optimize_in_program`, tuned for `platform`'s register file.
 pub fn optimize_in_program_for<'a>(
     f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use, o: Options, platform: Platform,
 ) -> Optimized {
-    run(f, body, Some(uses), o, platform, &mut |_, _| {})
+    run(f, body, Some(uses), None, o, platform, &mut |_, _| {})
+}
+/// The same where the answers are kept for the whole program, with those of `size` for the `tail` of these options. The bodies
+/// behind them are not among those `consulted`: these are only the ones that were inlined.
+pub fn optimize_with<'a>(
+    f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use, known: &dyn Known, o: Options, platform: Platform,
+) -> Optimized {
+    run(f, body, Some(uses), Some(known), o, platform, &mut |_, _| {})
 }
 /// Functions with more instructions are never inlined.
 pub const MAX_INLINED: usize = inline::MAX_INSTS;
@@ -171,14 +189,14 @@ pub fn claims(f: &Func) -> (Func, Vec<(i128, i128)>) {
 pub fn optimize_traced<'a>(
     f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, o: Options, trace: &mut dyn FnMut(&'static str, &Func),
 ) -> Optimized {
-    run(f, body, None, o, Platform::MacArm64, trace)
+    run(f, body, None, None, o, Platform::MacArm64, trace)
 }
 
 fn run<'a>(
-    f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> Use>, o: Options, platform: Platform, trace: &mut dyn FnMut(&'static str, &Func),
+    f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> Use>, known: Option<&dyn Known>, o: Options, platform: Platform, trace: &mut dyn FnMut(&'static str, &Func),
 ) -> Optimized {
     let mut passes = o.passes;
-    let (mut func, consulted, lent, begins) = build::build(f, body, uses, o.overflow_checks, passes & pass::INLINE != 0, passes & pass::ROTATE != 0, passes & pass::TAIL != 0);
+    let (mut func, consulted, sizes, lent, begins) = build::build(f, body, uses, known, o.overflow_checks, passes & pass::INLINE != 0, passes & pass::ROTATE != 0, passes & pass::TAIL != 0);
     trace("build", &func);
     if func.nodes.len() > LARGE { passes &= pass::SIMPLIFY | pass::RANGES | pass::CLEAN }
     let on = |p: u32| passes & p != 0;
@@ -258,9 +276,10 @@ fn run<'a>(
     if on(pass::THREAD) && thread::tails(&mut func) { layout = None; trace("tails", &func) }
     if on(pass::THREAD) && !o.overflow_checks && thread::states(&mut func) { layout = None; clean::dead(&mut func); trace("states", &func) }
     if on(pass::GROUP) && !o.overflow_checks && group::group(&mut func, x64) { layout = None; trace("group", &func) }
+    if on(pass::PAIRS) && !o.overflow_checks && sums::sums(&mut func, &lent, x64, layout.is_some()) { layout = None; trace("sums", &func) }
     if on(pass::PAIRS) && !o.overflow_checks && pairs::pairs(&mut func, &lent, x64) { trace("pairs", &func) }
     if on(pass::SOON) && clean::soon(&mut func) { trace("soon", &func) }
     cfg::finish(&mut func, layout);
     trace("finish", &func);
-    Optimized { func, consulted }
+    Optimized { func, consulted, sizes, lent }
 }

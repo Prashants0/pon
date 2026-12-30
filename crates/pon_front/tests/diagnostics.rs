@@ -179,7 +179,7 @@ fn unsupported_features_are_named() {
 
         ("fn f() { let a = const { 5 + 1 }; }", "`const`"),
         ("#[target_feature(enable = \"neon\")] fn f() {}", "#[test]"),
-        ("fn f(v: &Vec<i32>) -> usize { v.capacity() }", "capacity"),
+        ("fn f(v: &String) -> usize { v.capacity() }", "capacity"),
         ("fn f() { let a = c\"x\"; }", "C strings"),
     ] {
         let d = compile(src).err().unwrap_or_else(|| panic!("accepted {src}"));
@@ -210,7 +210,6 @@ fn unsupported_refusals_give_help() {
         ("fn f() -> ! { panic!() }", "return `()` or the expected type"),
         ("fn f(v: &[i32]) -> impl Iterator<Item = impl Copy> { v.iter().copied() }", "use a concrete type"),
         ("use std::collections::HashMap; fn f(m: &HashMap<i32, i32>) -> usize { m.capacity() }", "leave it out"),
-        ("fn f() { let _ = Option::<i32>::None; }", "write `None` directly"),
         ("use std::ops::Deref; struct W(Box<W>); impl Deref for W { type Target = W; fn deref(&self) -> &W { &self.0 } } fn f(w: W) { w.f() }", "import `std::ops::Deref` or `DerefMut` and call `.deref().f(..)` or `.deref_mut().f(..)` instead"),
         ("enum E {}", "no direct replacement"),
         ("struct P<T = i32>(T);", "remove `= ..` and write the type arguments"),

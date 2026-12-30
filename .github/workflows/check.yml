@@ -3,14 +3,42 @@ on: [push]
 permissions:
   contents: read
 jobs:
-  ctime:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
+  speed:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, part: 0 }
+          - { os: ubuntu-24.04, part: 1 }
+          - { os: ubuntu-24.04, part: 2 }
+          - { os: ubuntu-24.04, part: 3 }
+          - { os: ubuntu-24.04-arm, part: 0 }
+    runs-on: ${{ matrix.os }}
+    name: all ${{ matrix.os }} ${{ matrix.part }}
+    timeout-minutes: 90
     env:
-      PON_DAEMON: '0'
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 1
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1; (sudo apt-get update && sudo apt-get install -y valgrind) > /dev/null 2>&1; valgrind --version
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1; lscpu | grep Model
       - run: CARGO_TARGET_DIR=$RUNNER_TEMP/t cargo build --release -p pon && cp $RUNNER_TEMP/t/release/pon now
-      - run: git apply speed/back.patch && CARGO_TARGET_DIR=$RUNNER_TEMP/t cargo build --release -p pon && cp $RUNNER_TEMP/t/release/pon before
-      - run: python3 speed/ctime.py
+      - run: |
+          p() { printf '#!/bin/sh\n%s exec ./now "$@"\n' "$2" > $1; chmod +x $1; }
+          p base 'PON_NO_BACK=1'; p base_s 'PON_NO_BACK=1 PON_SHIFT=1'; p back ''; p back_s 'PON_SHIFT=1'
+      - run: LAYOUTS=1 python3 speed/shift.py 15 base=./base base_s=./base_s back=./back back_s=./back_s -- programs/large/*.rs crates/pon_fuzz/bench/*.pon
+      - run: python3 speed/run.py 11 base=./base back=./back -- crates/pon_fuzz/bench/scanner.pon speed/direct.pon
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: cargo test --no-fail-fast -p pon_opt; PON_CASES=3000 PON_SEED=70000 cargo test --release -p pon_opt --test states --test random --test memory
+      - run: cargo build --release -p pon && python3 tools/programs.py target/release/pon 1/2
+        if: success() || failure()

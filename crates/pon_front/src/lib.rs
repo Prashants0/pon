@@ -42,6 +42,7 @@ mod type_text;
 mod types;
 mod written;
 pub use instance::set_target;
+pub use library::{in_release, stays_alone};
 pub use parse::{clearer, stripped, stripped_made};
 use instance::is_std;
 pub use modules::{path as item_path, short as item_short};
@@ -935,6 +936,11 @@ pub fn origin_line(sym: SymId, sigs: &Sigs) -> Option<(SymId, u32)> {
     Some((owner, above))
 }
 
+/// Is it wrong that a program needs some functions of the library together? Gives the one whose call shows it.
+pub fn together(needs: impl Fn(SymId) -> bool) -> Option<(SymId, Diag)> {
+    let why = "`capacity` is not supported in a program that also collects what comes from a list of closures, iterators or other values of which Pon does not know how large they are in Rust; leave it out";
+    (needs(library::f::room_told) && needs(library::f::room_unsure)).then(|| (library::f::room_told, diag("unsupported", 0, 0, why.into())))
+}
 /// Why a function of a program without errors could not be provided: because a constant has no value with these types, or
 /// because a generic function needs itself for ever larger types. Gives the name of the one at fault, if it is in the
 /// program, and the error, whose place counts from its beginning. It has no end if it is the whole.

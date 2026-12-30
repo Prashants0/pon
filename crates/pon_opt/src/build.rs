@@ -293,10 +293,10 @@ fn rotatable(ir: &IrFn, b: u32, tails: &[Tail]) -> bool {
     true
 }
 
-pub fn build<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> crate::Use>, checks: bool, inline: bool, rotate: bool, tail: bool) -> (Func, Vec<SymId>, Vec<Lent>, Vec<Begin>) {
+pub fn build<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> crate::Use>, known: Option<&dyn crate::Known>, checks: bool, inline: bool, rotate: bool, tail: bool) -> (Func, Vec<SymId>, Vec<(SymId, crate::Size)>, Vec<Lent>, Vec<Begin>) {
     let size = f.insts.len();
     let mut b = Build {
-        inl: Inliner::new(f, body, uses, inline, tail.then_some(checks)), checks, rotate, tail,
+        inl: Inliner::new(f, body, uses, known, inline, tail.then_some(checks)), checks, rotate, tail,
         nodes: Vec::with_capacity(size + size / 2), pool: vec![],
         blocks: Vec::with_capacity(f.blocks.len() + 4), changed_cfg: false,
         joins: Joins::take(), slots: vec![], mixes: false, strs: vec![], tables: vec![], str_maps: vec![], undefined: vec![], begins: vec![],
@@ -541,7 +541,7 @@ impl<'a> Build<'a, '_> {
                         }
                         self.inl.sometimes = sometimes;
                         // Constants and other numbers lead nowhere.
-                        if args.iter().any(|a| { let n = self.nodes[vals[a.0 as usize].0 as usize]; n.ty == Ty::Usize && !matches!(n.op, Op::Const(_)) }) { self.inl.lend(callee, 1); }
+                        if args.iter().any(|a| { let n = self.nodes[vals[a.0 as usize].0 as usize]; n.ty == Ty::Usize && !matches!(n.op, Op::Const(_)) }) { self.inl.lend(callee); }
                         let start = self.pool.len() as u32;
                         self.pool.extend(args.iter().map(v));
                         (Op::Call { callee, caller, args: Args { start, len: args.len() as u32 } }, *ret)
@@ -742,7 +742,7 @@ impl<'a> Build<'a, '_> {
         v
     }
 
-    fn finish(mut self, f: &IrFn) -> (Func, Vec<SymId>, Vec<Lent>, Vec<Begin>) {
+    fn finish(mut self, f: &IrFn) -> (Func, Vec<SymId>, Vec<(SymId, crate::Size)>, Vec<Lent>, Vec<Begin>) {
         let mut rep = vec![];
         let any = if self.joins.is_empty() {
             false
@@ -760,6 +760,6 @@ impl<'a> Build<'a, '_> {
         if any { rewrite(&mut out, &rep) }
         if !rep.is_empty() { crate::cfg::recycle(rep) }
         if self.changed_cfg { crate::cfg::reorder(&mut out); }
-        (out, self.inl.consulted, self.inl.lent, self.begins)
+        (out, self.inl.consulted, self.inl.sizes, self.inl.lent, self.begins)
     }
 }
