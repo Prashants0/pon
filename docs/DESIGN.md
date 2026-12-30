@@ -476,6 +476,9 @@ from a constant, while the Rust and C files start from the number of arguments);
   eviction and copy hints. Allocation quality is the largest single gain.
 - **Left out until measurements ask for them:** vectorization beyond `group` and `pairs`, general unrolling,
   instruction scheduling, profile guidance.
+- **Tried and not kept:** fewer range tests for a number whose ends are known (`among`): chess needed 0.3 % fewer instructions, nothing else changed.
+  0 instead of an argument that no way reads with the variant that is known, and one parameter for two that always get the same: a sum over an enum
+  of numbers and decimals needed 7 % fewer instructions but the same time, and `scanner` took 7 % longer on two AMD processors.
 - **Jump tables:** a `match` of many numbers is a tree of comparisons for every pass before the last one. The code generators
   replace a tree that does nothing but compare one number by one comparison and one jump through a table behind the code:
   `pon_codegen/src/table.rs` finds it in `IrFn`, for debug, and `pon_emit/src/table.rs` once registers are known. LLVM does so

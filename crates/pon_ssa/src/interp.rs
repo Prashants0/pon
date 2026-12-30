@@ -478,6 +478,8 @@ impl<'a> Interp<'a> {
                 }
                 let mut bad = None;
                 node.op.operands(&f.pool, |x| if undefined[x.0 as usize] { bad = Some(x) });
+                // The side that is not chosen does not matter.
+                if let Op::Select { cond, a, b } = node.op && !undefined[cond.0 as usize] { bad = Some(if g(cond) != 0 { a } else { b }).filter(|x| undefined[x.0 as usize]) }
                 // Sums and the like may be hoisted above the check that makes them pointless.
                 if bad.is_some() && !node.op.has_effect(node.ty) && !matches!(node.op, Op::Load { .. } | Op::CallC { .. }) {
                     undefined[v.0 as usize] = true;
