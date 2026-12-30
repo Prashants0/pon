@@ -771,12 +771,15 @@ fn random_mixed_values() {
     assert!(returned > cases * 3);
 }
 
-/// A side that `select` does not choose may be a part of a variant that is not there. The judge took the result for unset too.
+/// A side that `select` does not choose may be a part of a variant that is not there. The judge took the result for unset too,
+/// and also `false & x` with such an `x`.
 #[test]
 fn what_is_not_chosen_may_be_unset() {
     for (body, input) in [
         ("for i in 0..4 { if let V::F(y) = t { d = y; } t = V::F(d + 1.0); } for i in 0..4 { t = V::I(n >> 1); if d > 1.5 { t = match s { V::G(g) if d < 2.0 => V::F(g as f64), V::U(u) => V::I(u as i64 * 3), _ => V::F(d) }; if let V::F(y) = s { d = y; } } else { t = V::U(n as u32 & 8); t = match s { V::U(u) => V::I(u as i64 * 3), _ => V::N }; } t = V::U(n as u32 & 6); } t = match v[i % 4] { V::U(u) if d < 2.0 => V::I(u as i64 * 3), V::U(u) => V::I(u as i64 * 3), _ => s };", [121135263031083106, 2]),
         ("t = match t { V::I(x) => V::I(x + 3), V::G(g) => V::F(g as f64), _ => t }; s = V::U(n as u32 & 0); s = add(v[i % 4], v[i % 4]); for i in 0..3 { if let V::I(x) = s { n = x; } v[3] = t; s = match s { V::I(x) => V::I(n), V::U(u) => V::I(u as i64 * 3), _ => V::I(n) }; } if matches!(s, V::F(_)) { for i in 0..1 { if let V::I(x) = t { n = x; } } s = match s { V::I(x) if d < 2.0 => V::F((x ^ n) as f64), V::F(y) => V::I((n as f64) as i64), _ => V::F(d) }; t = match v[i % 4] { V::I(x) => V::I(n), _ => s }; } else { t = match s { V::U(u) => V::I(u as i64 * 3), _ => V::I(n) }; s = v[i % 4]; }", [5324839240209107457, 3]),
+        // Two tests in a row become `t is F & y > 1.5`, where `y` is a part of a variant that is not there.
+        ("for j in 0..4 { if let V::F(y) = t { if y > 1.5 { d = y; } } t = V::F(d + 1.0); } for j in 0..4 { t = V::I(n >> 1); if d > 1.5 { if let V::F(y) = s { if y != 2.0 { d = y; } } } else { t = V::U(n as u32 & 8); } t = V::U(n as u32 & 6); } t = match v[i % 4] { V::U(u) if d < 2.0 => V::I(u as i64 * 3), _ => s };", [121135263031083106, 2]),
     ] {
         let fns = front(&format!("{MIXED}fn f(a: u64, m: usize) -> u64 {{
     let (mut n, mut d, mut h) = (a as i64 >> 20, (a & 1023) as f64 * 0.25, 7u64);
@@ -787,4 +790,117 @@ fn what_is_not_chosen_may_be_unset() {
 }}"));
         check(&fns, &[input.to_vec(), vec![input[0], 0], vec![1, 3], vec![2, 1]]);
     }
+}
+
+/// Divisions behind a test of what they divide by. Whatever becomes of the branch, they may not happen without it.
+struct Guarded { r: Rng, ty: &'static str }
+impl Guarded {
+    fn number(&mut self) -> String {
+        let k = self.r.below(20) + 1;
+        ["x".into(), "y".into(), "a".into(), "v[i % 4]".into(), format!("{k}"), format!("x.wrapping_add({k})"), format!("a ^ {k}"), format!("(i as {} & 7)", self.ty)][self.r.below(8)].clone()
+    }
+    /// What to divide by, often 0, and a test that says it is not (and not -1, if there is such a number).
+    fn by(&mut self) -> (String, String) {
+        let ty = self.ty;
+        let d = ["b".into(), "(b & 3)".into(), format!("b.wrapping_sub(i as {ty})"), "v[i % 4]".into(), "y".into(), format!("(i as {ty} & 3)")][self.r.below(6)].clone();
+        let k = self.r.below(3) + 1;
+        let sure = if ty.starts_with('i') { [format!("{d} > 0"), format!("{d} > {k}"), format!("{d} < -1"), format!("{d} != 0 && {d} != -1")][self.r.below(4)].clone() }
+            else { [format!("{d} != 0"), format!("{d} > {k}"), format!("{d} >= {k}"), format!("0 < {d}")][self.r.below(4)].clone() };
+        let more = ["a > 9".into(), "x != y".into(), "i % 2 == 0".into(), format!("y < {}", self.number())][self.r.below(4)].clone();
+        (d, match self.r.below(5) { 0 => format!("{sure} && {more}"), 1 => format!("{more} && {sure}"), _ => sure })
+    }
+    fn line(&mut self) -> String {
+        let (n, other, (d, sure)) = (self.number(), self.number(), self.by());
+        let q = format!("({n}) {} {d}", ["/", "%"][self.r.below(2)]);
+        let q = [q.clone(), q.clone(), format!("({q}).wrapping_add(x)"), format!("({q}) ^ {other}")][self.r.below(4)].clone();
+        let to = ["x", "y", "v[i % 4]", "v[1]"][self.r.below(4)];
+        match self.r.below(8) {
+            0..3 => format!("if {sure} {{ {to} = {q}; }} "),
+            3 | 4 => format!("{to} = if {sure} {{ {q} }} else {{ {other} }}; "),
+            5 => format!("if !({sure}) {{ {to} = {other}; }} else {{ {to} = {q}; }} "),
+            6 => format!("if {sure} {{ let q = {q}; if q > y {{ {to} = q; }} }} "),
+            _ => format!("if {sure} && {q} > {other} {{ {to} = {other}; }} "),
+        }
+    }
+}
+#[test]
+fn random_guarded_divisions() {
+    let number = |name: &str, default: u64| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (cases, first) = (number("PON_CASES", if cfg!(debug_assertions) { 200 } else { 4000 }), number("PON_SEED", 1));
+    let mut behind = 0;
+    for seed in first..first + cases {
+        let mut g = Guarded { r: Rng(seed ^ 0xD17), ty: "" };
+        g.ty = g.r.pick(&["u8", "u16", "u32", "u64", "usize", "i8", "i32", "i64"]);
+        let body: String = (0..g.r.below(3) + 1).map(|_| g.line()).collect();
+        let last = { let (n, (d, sure)) = (g.number(), g.by()); format!("if {sure} {{ ({n}) / {d} }} else {{ y }}") };
+        // Without a loop too, where both sides may return at once.
+        let looped = if g.r.one_in(4) { body } else { format!("for i in 0..m {{ {body}}}") };
+        let ty = g.ty;
+        let src = format!("fn f(a: {ty}, b: {ty}, m: usize) -> u64 {{
+    let (mut x, mut y, mut v, i) = (a, b & 15, [b, a, 0, 3], m);
+    {looped}
+    let last = {last};
+    let mut h = last as u64 ^ (x as u64).rotate_left(9) ^ (y as u64).rotate_left(21); for z in v {{ h = h.wrapping_mul(31) ^ z as u64; }} h
+}}\n");
+        let fns = front(&src);
+        let mask = match ty { "u8" | "i8" => 0xFF, "u16" => 0xFFFF, "u32" | "i32" => 0xFFFF_FFFF, _ => !0 };
+        let inputs: Vec<Vec<u64>> = (0..6).map(|k| vec![g.r.next() >> (k * 9) & mask, [0, 1, 2, 3, !0, g.r.next()][k] & mask, g.r.below(6) as u64]).collect();
+        for passes in [u32::MAX, g.r.next() as u32 | pass::PROMOTE | pass::SIMPLIFY | pass::RANGES | pass::SELECT, !pass::SELECT] {
+            for overflow_checks in [true, false] {
+                compare(&fns, fns[0].sym, &inputs, Options { overflow_checks, passes }, 20_000).unwrap_or_else(|e| panic!("seed {seed} passes {passes:#x} checks {overflow_checks}\n{src}\n{e}"));
+            }
+        }
+        // Is there one that `select` has to leave where it is?
+        let f = optimize(&fns[0], &|s| fns.iter().find(|f| f.sym == s), Options { overflow_checks: false, ..Options::default() }).func;
+        behind += f.blocks.iter().skip(1).flat_map(|b| &b.nodes).any(|v| matches!(f.node(*v).op, Op::DivUnchecked { .. } | Op::RemUnchecked { .. })) as u64;
+    }
+    eprintln!("{behind} of {cases} programs divide without a check in a block of its own");
+    assert!(behind > cases / 2);
+}
+
+/// `S::Code` has no field, so the slot for the result of `step` keeps those of the last turn. They must not go around the loop
+/// as values of their own, next to those of the state.
+#[test]
+fn old_results_stay_behind() {
+    let (fns, f) = best("
+        #[derive(Clone, Copy, PartialEq)]
+        enum S { Code, Word { from: usize }, Number { value: u32, dots: u8 }, Block { depth: u32, last: char } }
+        fn step(s: S, c: char) -> S {
+            match (s, c) { (S::Number { value, dots: 0 }, '.') => S::Number { value, dots: 1 }, _ => S::Code }
+        }
+        fn f(n: u64) -> u64 {
+            let mut s = S::Code;
+            for _ in 0..4 { for i in 0..n { s = step(s, if i % 3 == 0 { '.' } else { 'a' }); } }
+            if s == S::Code { 0 } else { 9 }
+        }");
+    check(&fns, &[vec![0], vec![1], vec![2], vec![40]]);
+    let most = f.blocks.iter().filter(|b| b.loop_depth > 0).map(|b| b.params.len()).max().unwrap();
+    assert!(most <= 3, "{most}\n{}", pon_opt::print(&f));
+}
+
+/// The arms for the rest look at the state once more, which each way there knows from its own test: it goes on to where that leads.
+#[test]
+fn failed_guards_know_the_state() {
+    let (fns, f) = best("fn f(n: u64, k: u64) -> u64 {
+        let (mut s, mut h) = (k % 5, k);
+        for i in 0..n {
+            let c = h % 11;
+            if s == 0 && c > 5 { h = h * 3 + i; s = c % 3; }
+            else if s == 1 && c > 3 { h = h * 5 + i; s = c % 4; }
+            else if s == 2 && c > 7 { h = h * 7 ^ i; s = c % 5; }
+            else {
+                if s == 1 { h = h * 9 + 1; } else if s == 2 { h = h * 13 + 5; }
+                s = h % 5;
+            }
+        }
+        h ^ s
+    }");
+    check(&fns, &[vec![0, 3], vec![1, 0], vec![40, 1], vec![40, 2], vec![90, 4]]);
+    let mut uses = vec![0; f.nodes.len()];
+    for b in f.blocks.iter().filter(|b| b.loop_depth > 0) {
+        for v in &b.nodes { f.node(*v).op.operands(&f.pool, |u| uses[u.0 as usize] += 1) }
+        if let T::Branch { cond, .. } = b.term { uses[cond.0 as usize] += 1 }
+    }
+    let tests: Vec<u32> = f.blocks.iter().flat_map(|b| &b.nodes).filter(|v| matches!(f.node(**v).op, Op::Cmp { op: CmpOp::Eq, .. })).map(|v| uses[v.0 as usize]).collect();
+    assert_eq!(tests, [1; 3], "{}", pon_opt::print(&f));
 }

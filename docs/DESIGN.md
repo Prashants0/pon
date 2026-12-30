@@ -181,7 +181,12 @@ instantly after an edit.
 - `String`: `new`, `from`, `with_capacity`, `to_string` (on text and scalars), `to_owned`, `push`, `push_str`, `insert`, `insert_str`, `+`, `+=`, `len`,
   `is_empty`, `clear`, `truncate`, `clone`, comparisons with text, `contains`, `starts_with`, `ends_with` (text or char),
   `trim` and its `_start` and `_end` forms, `repeat`, `replace`, `to_uppercase` and `to_lowercase` only as their `to_ascii_` forms. Cutting inside a character panics as in Rust.
-- `capacity`, addresses and anything else that shows how memory is managed are refused.
+- `capacity` of `Vec`, `VecDeque` and `BinaryHeap` gives the number that Rust gives: lists grow, shrink and are collected
+  with the same room, also where Rust collects in place (`pon_source`). Text and maps get other room than in Rust, so `capacity`
+  of a `String`, a `HashMap` or a `HashSet` is refused, and that of a list of single bytes,
+  which may come from one, or of elements that are larger in Pon than in Rust (`exact`), when the copy for that type is made (`sure_room`). A program is refused, too,
+  if it asks for the capacity of any list and also collects in place what comes from elements of which nobody here knows how large they are in Rust, such as closures (`together`).
+  `clone` of a value that nobody else has hands it over as it is only if it has no such list. Addresses and anything else that shows how memory is managed are refused.
 - A vector or String is three Usize: address, capacity, length. An empty one owns nothing. Growing doubles
   the capacity, so `push` is constant on average.
 - Values are freed when Rust would drop them: at the end of the scope or statement, when overwritten, when an owner is
@@ -485,10 +490,15 @@ from a constant, while the Rust and C files start from the number of arguments);
   rows of a matrix, a complex number) is done on two or four at once (`Ty::F64x2`, `F32x4`, `F32x2`). It begins at stores to neighbouring
   places and at the terms of a sum, and keeps a tree of operations only if it saves clearly more than
   the moves between lanes cost (`Op::Join`, `Op::Half`). Numbers that were written one by one just before are not read together: the
-  processor would have to wait for the stores. Vectors stay within a block and never cross a call.
+  processor would have to wait for the stores.
+- **`sums`**, just before it: numbers that a loop works on in the same way from turn to turn, such as `fx += dx * f; fy += dy * f; fz += dz * f;`, are
+  lanes of one vector for as long as the loop runs, over branches and `continue` too. That saves registers above all: ten running sums leave
+  none on x86-64 for the rest of the loop. Nothing else in the loop may look at such a number. Before the loop and behind it the lanes are
+  put together and taken apart on ways that are not part of any loop. Behind the loop a vector may be in use across a call: on ARM64 only 8 bytes of a register
+  survive one, so the allocator gives such a vector a place on the stack.
 - **Back end:** instruction selection, then a register allocator with live-range
   eviction and copy hints. Allocation quality is the largest single gain.
-- **Left out until measurements ask for them:** vectorization beyond `group` and `pairs`, general unrolling,
+- **Left out until measurements ask for them:** vectorization beyond `group`, `pairs` and `sums`, general unrolling,
   instruction scheduling, profile guidance.
 - **Tried and not kept:** fewer range tests for a number whose ends are known (`among`): chess needed 0.3 % fewer instructions, nothing else changed.
   0 instead of an argument that no way reads with the variant that is known, and one parameter for two that always get the same: a sum over an enum
@@ -505,10 +515,13 @@ from a constant, while the Rust and C files start from the number of arguments);
   `pon_ir`); the first turn of a loop may be split off so that checks and loads can leave it (`peel`).
 - **Memory:** slots whose address does not escape become scalars, after inlining (`promote`),
   also where variants of an enum have whole numbers of different types at the same bytes (then those are one word; of a decimal, its bits: `Op::Bits`),
-  and a place that a loop reads and writes is kept in a register (`carry`). Loads are
+  and a place that a loop reads and writes is kept in a register (`carry`). Where a call in a loop is inlined, its slots and that of its result
+  begin anew (`Begin`), so that bytes that a result does not have, such as those of another variant, do not go around the loop. Loads are
   shared and stores forwarded within what `Op::writes` allows.
 - **Known branches:** a way into a block that already knows its branch goes around it (`thread`); in `while let Some(p) = at { .. at = next(p) }`
   each turn goes straight to the next or out, if all ways back know which.
+  What a way knows can also come from the branches behind it, up to where ways meet: after `match (state, c)` the arms for the rest look at
+  the state again, and each failed guard already knows it.
 - **Late reads:** what is needed on one side of a branch only is read there (`clean::late`), if nothing writes in between; what is the same in
   all turns of a loop stays where it is, for `hoist`.
 - **Decimals:** never reassociated, fused or approximated: results are bit for bit those of rustc.

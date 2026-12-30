@@ -17,6 +17,7 @@
 //! get the same cells first. Then what cannot be promoted is found, passed on
 //! along the copies, and the variables that are left are put into SSA form as
 //! `build` does it.
+use crate::build::Begin;
 use crate::cfg::*;
 use crate::mem::*;
 use pon_ir::{BinOp, CmpOp, Ty};
@@ -194,9 +195,9 @@ impl Cells {
 }
 
 /// Returns whether anything changed.
-pub fn promote(f: &mut Func) -> bool { promote_as(f, None).unwrap_or_else(|w| promote_as(f, Some(w)).unwrap_or(false)) }
+pub fn promote(f: &mut Func, begins: &[Begin]) -> bool { promote_as(f, None, begins).unwrap_or_else(|w| promote_as(f, Some(w), begins).unwrap_or(false)) }
 /// The cells are given if that is worth another try.
-fn promote_as(f: &mut Func, words: Option<Words>) -> Result<bool, Words> {
+fn promote_as(f: &mut Func, words: Option<Words>, begins: &[Begin]) -> Result<bool, Words> {
     if f.slots.is_empty() || !f.blocks.iter().any(|b| b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::SlotAddr(_)))) { return Ok(false) }
     let slots = Slots::new(f);
     let count = f.slots.len();
@@ -330,7 +331,7 @@ fn promote_as(f: &mut Func, words: Option<Words>) -> Result<bool, Words> {
         }
     }
     f.mixes |= c.words.as_ref().is_some_and(|w| w.1);
-    rename(f, &c, &moves, &uses, &full, vars as usize);
+    rename(f, &c, &moves, &uses, &full, vars as usize, begins);
     Ok(true)
 }
 
@@ -348,7 +349,7 @@ pub struct Rename<'f> {
 }
 
 /// Replace the loads and stores of all good cells.
-fn rename(f: &mut Func, c: &Cells, moves: &[Move], uses: &[(Value, u32, u32)], full: &[bool], vars: usize) {
+fn rename(f: &mut Func, c: &Cells, moves: &[Move], uses: &[(Value, u32, u32)], full: &[bool], vars: usize, begins: &[Begin]) {
     let mut types = vec![Ty::Unit; vars];
     for cell in c.list.iter().filter(|c| c.good) { types[cell.var as usize] = cell.ty }
     let preds = Preds::new(f);
@@ -388,6 +389,15 @@ fn rename(f: &mut Func, c: &Cells, moves: &[Move], uses: &[(Value, u32, u32)], f
                                 out.push(Value(r.f.nodes.len() as u32 - 1));
                             }
                         }
+                    }
+                }
+                (Op::SlotAddr(s), _) => {
+                    out.push(v);
+                    let Ok(k) = begins.binary_search_by_key(&v, |b| b.at) else { continue };
+                    for cell in c.of[s.0 as usize].iter().map(|&i| &c.list[i as usize]).filter(|c| c.good) {
+                        let old = begins[k].from.and_then(|from| c.find(from.0, cell.off, cell.ty)).filter(|c| c.good);
+                        let a = if let Some(old) = old { r.read(b, old.var, 0) } else { r.nothing(cell.var) };
+                        r.defs.set(b, cell.var, a);
                     }
                 }
                 _ => out.push(v),
@@ -448,6 +458,12 @@ impl<'f> Rename<'f> {
         let rest = self.bin(out, BinOp::And, old, pon_ssa::interp::mask(ty, !(((1u64 << (8 * size)) - 1) << at)));
         self.add(out, Op::Bin { op: BinOp::Or, a: rest, b: a, trap: false, loc: NOWHERE }, ty)
     }
+    /// What is undefined, and only copied.
+    fn nothing(&mut self, l: u32) -> Value {
+        let v = self.node(Op::Const(0), self.types[l as usize]);
+        self.undefined.push(v);
+        v
+    }
     fn node(&mut self, op: Op, ty: Ty) -> Value { self.f.nodes.push(Node { op, ty }); Value(self.f.nodes.len() as u32 - 1) }
 
     /// Value of a variable at the end of a block as far as it has been done.
@@ -460,10 +476,7 @@ impl<'f> Rename<'f> {
             path.push(b);
             let preds = self.preds.of(b as usize);
             if preds.is_empty() {
-                // Undefined, and only copied.
-                let v = self.node(Op::Const(0), self.types[l as usize]);
-                self.undefined.push(v);
-                break v;
+                break self.nothing(l);
             }
             if preds.iter().any(|&e| e / 2 >= b) || nest > 200 && preds.len() > 1 {
                 let v = self.node(Op::Param, self.types[l as usize]);
