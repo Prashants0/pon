@@ -593,7 +593,7 @@ impl<'s> Flow<'_, '_, 's> {
 
     /// If an `impl` is the reason for a trait: which, and what its lifetimes and types stand for.
     #[allow(clippy::type_complexity)]
-    fn proven(&mut self, is: &Trait, runs: &[Vec<u32>], at: (u32, u32), depth: u32) -> Option<(SymId, Vec<Tv>, Vec<u32>, Vec<Vec<u32>>)> {
+    pub(super) fn proven(&mut self, is: &Trait, runs: &[Vec<u32>], at: (u32, u32), depth: u32) -> Option<(SymId, Vec<Tv>, Vec<u32>, Vec<Vec<u32>>)> {
         let (sym, env) = match self.tt.ask(is, 0) {
             Answer::Yes(Reason::Impl(sym, env)) => (sym, env),
             Answer::Yes(Reason::Given) => { self.by_bound(is, runs, at); return None }
@@ -974,7 +974,15 @@ impl<'s> Flow<'_, '_, 's> {
             }
         }
         for (a, b) in self.implied(s.types.0) { let [a, b] = [a, b].map(|i| params[i]); self.l.flow(a, b, at) }
-        self.pooled(&ret)
+        let (t, given) = (self.tt.vars.settle(s.types.1), self.pooled(&ret));
+        if ret.len() < 2 || given.n as usize != self.slots(t) { return given }
+        // Its type demands something of what the lifetimes became for this value, if they can become shorter.
+        let new = self.fresh(t, NONE);
+        self.defines(new);
+        self.relate(given, new, t, false, at);
+        let run = self.regions_of(new).to_vec();
+        self.well_formed(t, &run, at);
+        new
     }
     /// The first of these regions in a type lasts at least as long as the second, because a reference
     /// leads to it.

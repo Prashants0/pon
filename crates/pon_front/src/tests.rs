@@ -162,3 +162,19 @@ fn marks_are_only_between_tokens() {
         }
     }
 }
+
+#[test]
+fn a_trial_forgets_special_impls_with_their_types() {
+    let mut sigs = Sigs::new();
+    let sym = sigs.intern("Trait");
+    let mut tt = crate::types::Types::new(&sigs);
+    let bit = crate::Known::Debug.bit();
+    tt.attempt(|tt| {
+        tt.new_object(sym, vec![], None, bit, bit, 0);
+        assert!(tt.custom_for_some());
+        tt.attempt(|tt| { tt.new_object(sym, vec![], None, bit, 0, 0); });
+        assert!(tt.custom_for_some());
+    });
+    tt.new_object(sym, vec![], None, bit, 0, 0);
+    assert!(!tt.custom_for_some());
+}

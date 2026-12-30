@@ -20,7 +20,7 @@ const FILES: &[(&str, &str)] = &[
     ("asked_calls", include_str!("features/asked_calls.txt")),
     ("used_up", include_str!("features/used_up.txt")),
     ("seen", include_str!("features/seen.txt")),
-    ("kept", include_str!("features/kept.txt")),
+    ("other_names", include_str!("features/other_names.txt")),
     ("said_twice", include_str!("features/said_twice.txt")),
     ("own_in_lists", include_str!("features/own_in_lists.txt")),
     ("well_formed", include_str!("features/well_formed.txt")),

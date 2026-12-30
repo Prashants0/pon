@@ -21,8 +21,8 @@ You need [Rust](https://rustup.rs) 1.100 or newer to build Pon itself, and one o
 
 - a Mac with an Apple or 64-bit Intel chip and Apple's command line tools (`xcode-select --install`),
 - Linux on a 64-bit ARM or Intel/AMD computer, with glibc (Debian, Ubuntu, Fedora, Amazon Linux and others),
-- Windows 10 or newer on an Intel/AMD computer, with the C++ build tools that Rust asks for. Pon has no background
-  process there yet, so each command compiles everything.
+- Windows 10 or newer on an Intel/AMD computer, with the C++ build tools that Rust asks for. Use `pon stop` before
+  you replace `pon.exe`: Windows refuses that while the background process runs.
 
 ```sh
 git clone https://github.com/Prashants0/pon

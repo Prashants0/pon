@@ -1222,6 +1222,8 @@ fn bad_usage_and_help() {
         let r = with(before, after);
         assert!(r.code == Some(2) && r.out.is_empty() && r.err.contains("not valid Unicode"), "{before} {after:?} {r:?}");
     }
+    let r = with("build -o -- --json", &[]);
+    assert!(r.code == Some(2) && r.err.is_empty() && r.out.starts_with("{\"type\":\"error\",\"code\":\"usage\""), "{r:?}");
     assert!(!e.path("--").exists() && !e.path("a").exists());
     // The output may have any name, if the disk allows it; on a Mac it does not.
     let r = with("build x\u{fffd}.pon -o", &[]);
@@ -1475,6 +1477,31 @@ fn a_test_is_too_slow_while_the_background_process_is_busy() {
     kill("-CONT", d);
     let r = finish(c);
     assert!(r.code == Some(1) && r.out.contains("FAILED t at t.pon:2: still running after 0.6 s") && r.out.contains("FAILED fast at t.pon:4: panicked"), "{r:?}");
+}
+
+#[test]
+fn the_time_of_a_test_is_its_own() {
+    let e = Env::new();
+    e.write("t.pon", "#[test]\nfn t() { std::fs::write(\"started\", \"1\").unwrap(); std::thread::sleep(std::time::Duration::from_millis(150)); }\n");
+    let many = |n: usize| (0..n).map(|i| format!("fn f{i}() -> i32 {{ {i} }}\n")).collect::<String>() + "fn main() {}\n";
+    e.pon("check t.pon");
+    // As much as takes long enough on this computer.
+    let mut n = 50_000;
+    loop {
+        e.write("many.pon", &many(n));
+        let start = Instant::now();
+        e.pon("check many.pon");
+        if start.elapsed() > Duration::from_millis(1000) { break }
+        n *= 2;
+        assert!(n < 10_000_000);
+    }
+    e.write("many.pon", &many(n + 1).replace("i32", "i64"));
+    let c = e.cmd("test t.pon --json").stdout(Stdio::piped()).spawn().unwrap();
+    until("the test to start", || e.path("started").exists());
+    e.pon("check many.pon");
+    let r = finish(c);
+    let ms: f64 = r.out.split_once("\"ms\":").unwrap().1.split(',').next().unwrap().parse().unwrap();
+    assert!(r.code == Some(0) && (149.0..700.0).contains(&ms), "{r:?}");
 }
 
 #[test]

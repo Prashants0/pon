@@ -175,6 +175,7 @@ impl<T> Cell<T> {
     pub fn set(&self, value: T) { drop(self.replace(value)); }
     pub fn get_mut(&mut self) -> &mut T { &mut self.value }
     pub fn into_inner(self) -> T { self.value }
+    pub fn from_mut(it: &mut T) -> &Cell<T> { refer(address(it)) }
 }
 impl<T: Copy> Cell<T> { pub fn get(&self) -> T { read(address(self)) } }
 impl<T: Default> Cell<T> { pub fn take(&self) -> T { self.replace(T::default()) } }
@@ -257,6 +258,24 @@ impl<'a, T> Ref<'a, T> {
         Ref { at, data, marker: [] }
     }
 }
+impl<'a, T> Ref<'a, T> {
+    pub fn clone(orig: &Ref<'a, T>) -> Ref<'a, T> { store_usize(orig.at, load_usize(orig.at) + 1); Ref { at: orig.at, data: orig.data, marker: [] } }
+    pub fn filter_map<U, F: FnOnce(&T) -> Option<&U>>(mut orig: Self, f: F) -> Result<Ref<'a, U>, Self> {
+        let data = match f(&*orig) { Some(x) => address(x), None => 0 };
+        if data == 0 { return Err(orig) }
+        let at = orig.at;
+        orig.at = 0;
+        Ok(Ref { at, data, marker: [] })
+    }
+    pub fn map_split<U, V, F: FnOnce(&T) -> (&U, &V)>(mut orig: Self, f: F) -> (Ref<'a, U>, Ref<'a, V>) {
+        let (a, b) = f(&*orig);
+        let (a, b) = (address(a), address(b));
+        let at = orig.at;
+        orig.at = 0;
+        store_usize(at, load_usize(at) + 1);
+        (Ref { at, data: a, marker: [] }, Ref { at, data: b, marker: [] })
+    }
+}
 impl<T> Deref for Ref<'_, T> { type Target = T; fn deref(&self) -> &T { refer(self.data) } }
 impl<'a, T> RefMut<'a, T> {
     pub fn map<U, F: FnOnce(&mut T) -> &mut U>(mut orig: Self, f: F) -> RefMut<'a, U> {
@@ -264,6 +283,15 @@ impl<'a, T> RefMut<'a, T> {
         let at = orig.at;
         orig.at = 0;
         RefMut { at, data, marker: [] }
+    }
+}
+impl<'a, T> RefMut<'a, T> {
+    pub fn filter_map<U, F: FnOnce(&mut T) -> Option<&mut U>>(mut orig: Self, f: F) -> Result<RefMut<'a, U>, Self> {
+        let data = match f(&mut *orig) { Some(x) => address(x), None => 0 };
+        if data == 0 { return Err(orig) }
+        let at = orig.at;
+        orig.at = 0;
+        Ok(RefMut { at, data, marker: [] })
     }
 }
 impl<T> Deref for RefMut<'_, T> { type Target = T; fn deref(&self) -> &T { refer(self.data) } }

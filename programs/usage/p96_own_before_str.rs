@@ -1,0 +1,3 @@
+trait Q { fn make_ascii_lowercase(self) -> u8; fn split_at_mut(self, n: usize) -> (u8, u8); } impl Q for &str { fn make_ascii_lowercase(self) -> u8 { 7 } fn split_at_mut(self, n: usize) -> (u8, u8) { (1, 2) } }
+trait P { fn make_ascii_uppercase(&self) -> u8; } impl P for str { fn make_ascii_uppercase(&self) -> u8 { 9 } }
+fn main() { println!("{} {:?}", "a".make_ascii_lowercase(), "b".split_at_mut(0)); println!("{}", "x".make_ascii_uppercase()); let mut s = String::from("ab"); println!("{}", s.make_ascii_uppercase()); let r: &mut str = &mut s; println!("{:?}", r.make_ascii_uppercase()); println!("{s}"); }

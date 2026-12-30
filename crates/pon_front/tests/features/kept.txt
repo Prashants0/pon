@@ -55,3 +55,21 @@ ok | pub struct N; pub fn f(x: std::iter::TakeWhile<N, char>) {}
 ok | pub struct N; pub fn f(x: std::ops::RangeToInclusive<N>) {}
 ok | pub struct N; pub fn f(x: std::io::Bytes<N>) {}
 ok | pub struct N; pub fn f(x: std::vec::ExtractIf<'static, u8, N>) {}
+borrowed-too-short | pub struct U<'a, T>(std::cell::Cell<&'a T>); pub fn f(g: for<'z> fn(&'z String) -> U<'static, &'z str>) { let x; let s = String::new(); x = g(&s); }
+borrowed-too-short | pub struct U<'a, T>(std::cell::Cell<&'a T>); pub fn f(g: for<'z> fn(&'z String) -> U<'static, &'z str>) { let s = String::new(); let x = g(&s); }
+borrowed-too-short | pub struct U<'a, T>(std::cell::Cell<&'a T>); pub fn f(g: for<'z> fn(&'z String) -> U<'static, &'z str>) { let s = String::new(); g(&s); }
+borrowed-too-short | pub struct U<'a, T>(std::cell::Cell<&'a T>); pub fn g<'z>(s: &'z String) -> U<'static, &'z str> { loop {} } pub fn f() { let s = String::new(); g(&s); }
+borrowed-too-short | pub fn f(g: for<'z> fn(&'z String) -> std::collections::btree_set::Union<'static, &'z str>) { let s = String::new(); let x = g(&s); }
+ok | pub fn f(g: for<'z> fn(&'z String) -> std::slice::IterMut<'static, &'z str>) { let s = String::new(); let x = g(&s); }
+ok | pub fn f(g: for<'z> fn(&'z String) -> std::cell::RefMut<'static, &'z str>) { let s = String::new(); let x = g(&s); }
+ok | pub fn f(g: for<'z> fn(&'z String) -> &'static mut &'z str) { let s = String::new(); let x = g(&s); }
+ok | pub fn f(g: for<'z> fn(&'z String) -> &'static &'z str) { let s = String::new(); let x = g(&s); }
+borrowed-too-short | pub struct U<'a, T>(std::cell::Cell<&'a T>); pub fn f(g: impl for<'z> Fn(&'z String) -> U<'static, &'z str>) { let s = String::new(); let x = g(&s); }
+ok | pub struct U<'a, T>(std::cell::Cell<&'a T>); pub fn f<'q>(g: impl for<'z> Fn(&'z String) -> U<'z, &'q str>) { let s = String::new(); let x = g(&s); }
+borrowed-too-short | pub struct U<'a, T>(std::cell::Cell<&'a T>); pub fn f(g: Box<dyn for<'z> Fn(&'z String) -> U<'static, &'z str>>) { let s = String::new(); let x = g(&s); }
+ok | pub struct U<'a, T>(std::cell::Cell<&'a T>); pub fn f<'q>(g: fn(&'q String) -> U<'q, &'q str>, s: &'q String) -> U<'q, &'q str> { let x = g(&s); x }
+ok | pub fn f<'q>(g: fn(&'q String) -> &'q mut &'q str, s: &'q String) -> &'q str { let x = g(&s); *x = "a"; x }
+ok | pub fn f(g: fn(&mut Vec<u8>) -> (&mut u8, &'static str)) { let mut v = vec![1]; let (a, b) = g(&mut v); *a = 2; v.push(1); println!("{b}"); }
+borrow-conflict | pub fn f(g: fn(&mut Vec<u8>) -> (&mut u8, &'static str)) { let mut v = vec![1]; let (a, b) = g(&mut v); v.push(1); *a = 2; println!("{b}"); }
+ok | pub fn f<'q>(g: &dyn Fn(&'q str) -> std::collections::HashMap<&'q str, &'q str>, s: &'q str) -> &'q str { let mut m = g(s); m.insert("a", s); m[s] }
+ok | pub fn f(g: fn(&str, &str) -> Option<(&'static str, String)>) -> &'static str { let a = String::new(); g(&a, "b").unwrap().0 }

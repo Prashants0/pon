@@ -416,7 +416,7 @@ fn absolute(s: &str, (mods, home): (&Modules, u16), this: Option<&str>, at: (u32
                     Err(Wrong::Vague(n)) => return Err(("?vague", n)),
                     Ok(Is::Item(is)) => { hides(&is)?; Some(is) }
                     Ok(Is::Module(_)) => None,
-                    Err(Wrong::Unknown) => {
+                    Err(Wrong::Unknown | Wrong::Later) => {
                         let first = crate::names::cut(&name).map_or(&*name, |p| p.0);
                         // These say themselves that it is a module, in which there is nothing of this name.
                         if mods.module(home) != 0 && matches!(first, "self" | "super") { return Err(("", name.into())) }

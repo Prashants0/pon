@@ -64,6 +64,8 @@ pub(super) struct Loans {
     outer: Vec<Outer>,
     /// The regions of what the result hides, which are for the caller too.
     pub hidden: Vec<u32>,
+    /// A region that is in the type of something hidden, although that lasts for longer, and the one that says how long.
+    pub veiled: Vec<(u32, u32, (u32, u32))>,
     /// The regions of lifetimes that can be any, and where they are needed.
     pub any: Vec<(u32, (u32, u32))>,
 }
@@ -234,6 +236,7 @@ struct Gone {
 impl Flow<'_, '_, '_> {
     /// Check every use of a place against the loans that are active there.
     pub(super) fn solve_loans(&mut self) {
+        if !self.l.veiled.is_empty() { self.unveil() }
         let mut sets = Table::new(self.l.marks.len(), self.l.loans.len());
         for &(r, l) in &self.l.own { put(sets.row_mut(r as usize), l, true) }
         self.l.close(&mut sets);
@@ -464,6 +467,22 @@ impl Flow<'_, '_, '_> {
         all
     }
 
+    /// What the result hides is of a type that has all lifetimes in it, also those of something that lasts for longer.
+    #[cold]
+    fn unveil(&mut self) {
+        let mut all = self.l.hidden.clone();
+        let mut i = 0;
+        while let Some(&r) = all.get(i) {
+            i += 1;
+            for e in &self.l.edges { if e.1 == r && !all.contains(&e.0) { all.push(e.0) } }
+        }
+        for (r, new, at) in std::mem::take(&mut self.l.veiled) {
+            if !all.contains(&new) { continue }
+            let own = self.l.region(NONE);
+            self.l.hidden.push(own);
+            self.l.flow(r, own, at);
+        }
+    }
     /// Check what gets a lifetime of the header, for which a loan of this function's own is not
     /// good enough, nor another lifetime that may be shorter.
     fn check_outer(&mut self) {
@@ -577,6 +596,8 @@ impl Flow<'_, '_, '_> {
                 (None, Some(g)) if returned => ("returns-local-reference", g, "this returns a reference to a temporary value, which is gone when the function ends; return the value itself".into()),
                 (Some(p), _) if next.is_none() && reached.contains(&ALWAYS) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but a `'static` reference to it is needed here, which lasts for ever, as a literal does")),
                 (Some(p), _) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but is borrowed here {later}; {}", if next.is_some() || returned { "declare it further out" } else { "use a new variable instead of the parameter" })),
+                (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && n.op & PASS_MUT == 0 && (n.start, n.end) == borrow && self.c.inner.iter().any(|i| i.node == n.a && i.keeps.is_empty())) =>
+                    ("unsupported", borrow, "Rust keeps a closure that uses no variables from around it for ever, but Pon does not; put it into a variable first, with `let`".into()),
                 // In Rust it lasts.
                 (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && (n.start, n.end) == borrow && n.op & SOMETIMES != 0) =>
                     ("unsupported", borrow, super::ONLY_SOMETIMES.into()),
@@ -585,6 +606,7 @@ impl Flow<'_, '_, '_> {
             self.diags.push(diag(code, at.0, at.1, m));
             return;
         }
+        if self.c.coarse.iter().any(|c| *c == borrow || *c == at) { return self.diags.push(diag("unsupported", at.0, at.1, format!("{}; put the part that it uses into a variable before it", super::MORE))) }
         let name = self.text(at);
         let since = if by_loop { String::new() } else { format!(" on line {}", self.line(borrow.0)) };
         let (code, m) = if how == How::Write {
