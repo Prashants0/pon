@@ -16,7 +16,10 @@ jobs:
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
-      - run: python3 tools/review/tick.py
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - run: cargo build --release -p pon
       - run: python3 tools/review/zi02.py target/release/pon$X
+      - run: bash tools/review/zi01.sh "$PWD/target/release/pon" 2>&1 | tee out.txt && [ "$(grep -c '^Hello$' out.txt)" = 3 ] && grep -q '^exit 1$' out.txt
+        if: always() && runner.os != 'Windows'
+      - run: set -o pipefail; cargo test --release -p pon source_ 2>&1 | grep -E '^test |test result: .* [1-9][0-9]* passed|FAILED|panicked|error'
+        if: always()

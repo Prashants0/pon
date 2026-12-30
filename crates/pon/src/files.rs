@@ -170,6 +170,8 @@ fn read_once(path: Option<&Path>, file: &std::fs::File, read: impl FnOnce(&std::
         file.take(i32::MAX as u64).read_to_end(&mut bytes)?;
     }
     let same = unchanged && (before.size == 0 || bytes.len() as u64 == before.size);
+    // The extra byte tells us to retry. It must never become part of the program on the last try.
+    if !same { bytes.truncate(before.size as usize) }
     Ok((bytes, same))
 }
 
@@ -276,6 +278,13 @@ fn source_beside_a_writer() {
     }).unwrap();
     assert_eq!(attempts, TRIES + 1);
     assert_eq!(last, format!("new name{}", "!".repeat(TRIES)).as_bytes());
+    // Grow between the stat and the read on every attempt. No stray slash from the next line.
+    let start = fs::read_to_string(&path).unwrap();
+    let last = retry(&path, &File::open(&path).unwrap(), |f, size| {
+        File::options().append(true).open(&path)?.write_all(b"// more\n")?;
+        read_bytes(f, size)
+    }).unwrap();
+    assert_eq!(last, format!("{start}{}", "// more\n".repeat(TRIES)).as_bytes());
     // A writer that keeps appending cannot make one attempt read forever.
     let current = File::open(&path).unwrap();
     assert_eq!(read_bytes(&current, 3).unwrap(), b"new ");
