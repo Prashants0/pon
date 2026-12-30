@@ -28,7 +28,7 @@ ok | pub trait Q { fn unwrap(&self) -> u8 { 1 } } impl Q for Option<i32> {} pub 
 ok | pub trait Q { fn abs(self) -> u8; } impl Q for &i32 { fn abs(self) -> u8 { 1 } } pub fn t(y: i32, z: &i32) { let _: u8 = z.abs(); let _: i32 = y.abs(); }
 ok | pub trait Q { fn len(&self) -> u8 { 1 } } impl Q for [i32] {} impl Q for str {} pub fn t(y: &[i32], z: &str) { let _: usize = y.len(); let _: usize = z.len(); }
 ok | pub trait Q { fn len(self) -> u8; } impl Q for Vec<i32> { fn len(self) -> u8 { 1 } } pub fn t(y: Vec<i32>) { let _: usize = (&y).len(); let _: u8 = y.len(); }
-rust unsupported | use std::collections::*; pub struct M; pub trait Q { fn split_off_mut(&self) -> M; } impl Q for &[u8] { fn split_off_mut(&self) -> M { M } } pub fn f(x: &[u8]) { let _: M = x.split_off_mut(); }
+ok | use std::collections::*; pub struct M; pub trait Q { fn split_off_mut(&self) -> M; } impl Q for &[u8] { fn split_off_mut(&self) -> M { M } } pub fn f(x: &[u8]) { let _: M = x.split_off_mut(); }
 ok | use std::collections::*; pub struct M; pub trait Q { fn intersection(self) -> M; } impl Q for HashSet<u8> { fn intersection(self) -> M { M } } pub fn f(x: HashSet<u8>) { let _: M = x.intersection(); }
 ok | use std::collections::*; pub struct M; pub trait Q { fn clear(self) -> M; } impl Q for BTreeMap<u8, u8> { fn clear(self) -> M { M } } pub fn f(x: BTreeMap<u8, u8>) { let _: M = x.clear(); }
 ok | use std::collections::*; pub struct M; pub trait Q { fn trim(&self) -> M; } impl Q for String { fn trim(&self) -> M { M } } pub fn f(x: String) { let _: M = x.trim(); }

@@ -22,6 +22,7 @@ mod hoist;
 mod group;
 mod inline;
 mod lend;
+mod lookup;
 mod lower;
 mod mem;
 mod peel;
@@ -79,11 +80,16 @@ pub mod pass {
     pub const SOON: u32 = 524288;
     /// Fewer tests for a number that is to be one of several.
     pub const AMONG: u32 = 1048576;
-    pub const ALL: [(u32, &str); 21] = [
+    /// Read memory only behind the branch that asks for what is there.
+    pub const LATE: u32 = 2097152;
+    /// Constants that a number decides between, from a table.
+    pub const LOOKUP: u32 = 4194304;
+    pub const ALL: [(u32, &str); 23] = [
         (INLINE, "inline"), (ROTATE, "rotate"), (SIMPLIFY, "simplify"), (RANGES, "ranges"), (CLEAN, "clean"),
         (SELECT, "select"), (HOIST, "hoist"), (DIVISION, "division"), (STRENGTH, "strength"), (TAIL, "tail"),
         (PROMOTE, "promote"), (MEMORY, "memory"), (CARRY, "carry"), (PEEL, "peel"),
-        (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"), (SOON, "soon"), (AMONG, "among"),
+        (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"), (SOON, "soon"), (AMONG, "among"), (LATE, "late"),
+        (LOOKUP, "lookup"),
     ];
 }
 
@@ -183,8 +189,11 @@ fn run<'a>(
     // that kept a slot in memory, so there is a second chance. `carry` makes
     // new slots for it.
     for round in 0..2 {
-        if on(pass::PROMOTE) && promote::promote(&mut func) { trace("promote", &func) } else if round > 0 { break }
-        if round == 0 && on(pass::SETTLE) && settle::settle(&mut func, &lent) { trace("settle", &func) }
+        // Not in the first: a slot is free sooner once reads of it are replaced by what was written, and
+        // once it is known that what was moved out of it needs no drop.
+        let settled = round > 0 && on(pass::SETTLE) && settle::settle(&mut func, &lent);
+        if settled { trace("settle", &func) }
+        if on(pass::PROMOTE) && promote::promote(&mut func) { trace("promote", &func) } else if round > 0 && !settled { break }
         simplify(&mut func, &mut ranges, trace);
         // Each round can decide the next branch of a `match`.
         for _ in 0..MAX_THREAD {
@@ -210,6 +219,9 @@ fn run<'a>(
         }
         if round == 0 && on(pass::CARRY) && on(pass::PROMOTE) && carry::carry(&mut func, &lent, &ranges) { trace("carry", &func) }
     }
+    clean::unmark(&mut func);
+    if on(pass::LATE) && clean::late(&mut func) { trace("late", &func) }
+    if on(pass::LOOKUP) && lookup::lookup(&mut func, &ranges) { trace("lookup", &func) }
     if on(pass::SELECT) && select::select(&mut func, &lent, &ranges) { trace("select", &func) }
     // On ARM64 one instruction adds a test to the one before it.
     let x64 = !matches!(platform, Platform::MacArm64 | Platform::LinuxArm64);

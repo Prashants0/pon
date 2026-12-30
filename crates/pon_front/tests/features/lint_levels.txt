@@ -1,0 +1,93 @@
+// Levels of lints: what stands further inside counts, except under `forbid`; statements and the items in them.
+unsupported | fn main(){#[forbid(unsafe_code)]#[allow(unsafe_code)]let x=1;}
+unsupported | fn main(){#[allow(unsafe_code)]#[forbid(unsafe_code)]let x=1;}
+ok | #[allow(unsafe_code)]#[forbid(unsafe_code)]fn main(){}
+unsupported | #[forbid(unsafe_code)]#[allow(unsafe_code)]fn main(){}
+ok | #[forbid(unsafe_code)]#[deny(unsafe_code)]fn main(){}
+ok | #[deny(unsafe_code)]#[forbid(unsafe_code)]fn main(){}
+unsupported | #[forbid(unsafe_code)]#[warn(unsafe_code)]fn main(){}
+ok | #[forbid(unsafe_code)]fn main(){#[deny(unsafe_code)]fn f(){}}
+ok | #![forbid(unsafe_code)]#[deny(unsafe_code)]fn main(){}
+unsupported | #![forbid(unsafe_code)]#[expect(unsafe_code)]fn main(){}
+unsupported | fn main(){#[forbid(unsafe_code)]let x={#[allow(unsafe_code)]fn f(){}f()};}
+ok | fn main(){#[forbid(unsafe_code)]let x={#[deny(unsafe_code)]fn f(){}f()};}
+unsupported | fn main(){#![forbid(unsafe_code)]{#[allow(unsafe_code)]fn f(){}}}
+unsupported | fn main(){#[forbid(unsafe_code)]let x={#[allow(unsafe_code)]let y=1;y};}
+ok | fn main(){#[forbid(unsafe_code)]let x=1;#[allow(unsafe_code)]let y=1;}
+ok | fn main(){{#[allow(unsafe_code)]fn f(){}}#[forbid(unsafe_code)]fn g(){}}
+ok | fn main(){let x=||{#[forbid(unsafe_code)]let y=1;#[allow(unsafe_code)]fn g(){}};}
+ok | fn main(){#[allow(overflowing_literals)]let x={const N:u8=300;N};println!("{x}");}
+ok | fn main(){#[allow(overflowing_literals)]let x={fn n()->u8{300}n()};println!("{x}");}
+ok | fn main(){#[allow(arithmetic_overflow)]let x={fn n()->u8{let a=255u8;if false{a+1}else{3}}n()};println!("{x}");}
+ok | #[allow(overflowing_literals)]fn main(){{fn n()->u8{300}println!("{}",n());}}
+ok | #[allow(overflowing_literals)]fn main(){{fn n()->u8{let y={const K:u8=300;K};y}println!("{}",n());}}
+ok | #![deny(overflowing_literals)]#[allow(overflowing_literals)]fn main(){let x:u8=300;}
+literal-out-of-range | #![allow(overflowing_literals)]#[deny(overflowing_literals)]fn main(){let x:u8=300;}
+ok | #![allow(overflowing_literals)]#[warn(overflowing_literals)]fn main(){let x:u8=300;println!("{x}");}
+literal-out-of-range | #![allow(overflowing_literals)]#[forbid(overflowing_literals)]fn main(){let x:u8=300;}
+literal-out-of-range | #![allow(overflowing_literals)]fn main(){#[deny(overflowing_literals)]let x:u8=300;}
+unsupported | #![forbid(overflowing_literals)]#[allow(overflowing_literals)]fn main(){let x:u8=300;}
+ok | #![forbid(overflowing_literals)]fn main(){let x:u8=30;}
+ok | #![deny(overflowing_literals)]fn main(){let x:u8=30;}
+ok | #[deny(overflowing_literals)]#[allow(overflowing_literals)]fn main(){let x:u8=300;println!("{x}");}
+literal-out-of-range | #[allow(overflowing_literals)]#[deny(overflowing_literals)]fn main(){let x:u8=300;}
+ok | #![deny(arithmetic_overflow,unconditional_panic)]fn main(){#[allow(arithmetic_overflow)]let x=if false{255u8+1}else{2};println!("{x}");}
+ok | #![deny(arithmetic_overflow,unconditional_panic)]fn main(){#[allow(unconditional_panic)]let x=if false{255u8+1}else{2};println!("{x}");}
+ok | #![warn(arithmetic_overflow)]fn main(){let x=if false{255u8+1}else{2};println!("{x}");}
+ok | #![warn(unconditional_panic)]fn main(){let x=if false{1/0}else{2};println!("{x}");}
+unsupported | #![deny(warnings)]#![warn(unconditional_panic)]fn main(){let x=if false{1/0}else{2};println!("{x}");}
+unsupported | #![deny(warnings)]fn main(){let x=2;println!("{x}");}
+unsupported | #![deny(unused)]fn main(){let x=2;println!("{x}");}
+unsupported | #![forbid(unused)]fn main(){let x=2;println!("{x}");}
+unsupported | #![deny(missing_docs)]fn main(){let x=2;println!("{x}");}
+ok | #![deny(clippy::all)]fn main(){let x=2;println!("{x}");}
+rust unsupported | #![deny(nonsense_lint)]fn main(){let x=2;println!("{x}");}
+rust unsupported | #![deny(unsafe_code,unused_must_use)]fn main(){let x=2;println!("{x}");}
+unsupported | #[forbid(overflowing_literals)]mod m{#[allow(overflowing_literals)]pub fn f(){}}fn main(){m::f();}
+unsupported | #[forbid(unsafe_code)]mod m{#![allow(unsafe_code)]pub fn f(){}}fn main(){m::f();}
+ok | #[allow(unsafe_code)]mod m{#![forbid(unsafe_code)]pub fn f(){}}fn main(){m::f();}
+unsupported | #[forbid(unsafe_code)]struct S;#[allow(unsafe_code)]impl S{#[forbid(unsafe_code)]fn f(&self){#[allow(unsafe_code)]let x=1;}}fn main(){}
+unsupported | fn main(){#[forbid(unsafe_code)]{#[allow(unsafe_code)]fn f(){}}}
+ok | const fn f<T:Copy>(a:T)->T{let x=std::mem::needs_drop::<T>();a}const K:i32=f(3);fn main(){println!("{K:?}");}
+ok | const fn f<T>()->bool{std::mem::needs_drop::<T>()}const K:bool=f::<String>();fn main(){println!("{K:?} {}",f::<u8>());}
+ok | const K:bool=std::mem::needs_drop::<Vec<i32>>();fn main(){println!("{K:?}");}
+unsupported | fn main(){#[allow(unsafe_code)]#[forbid(unsafe_code)]{let x=1;}}
+unsupported | fn main(){#[allow(unsafe_code)]#[forbid(unsafe_code)]if true{}}
+unsupported | fn main(){#[allow(unsafe_code)]#[forbid(unsafe_code)]match 1{_=>{}}}
+unsupported | fn main(){#[allow(unsafe_code)]#[forbid(unsafe_code)]for _ in 0..1{}}
+unsupported | fn main(){#[allow(unsafe_code)]#[forbid(unsafe_code)]loop{break}}
+unsupported | fn main(){#[allow(unsafe_code)]#[forbid(unsafe_code)]while false{}}
+unsupported | fn main(){#[forbid(unsafe_code)]#[allow(unsafe_code)]loop{break}}
+ok | fn main(){#[deny(unsafe_code)]#[forbid(unsafe_code)]let x=1;}
+literal-out-of-range | fn main(){#[allow(overflowing_literals)]#[deny(overflowing_literals)]let x:u8=300;}
+ok | fn main(){#[deny(overflowing_literals)]#[allow(overflowing_literals)]let x:u8=300;println!("{x}");}
+ok | #![forbid(clippy::all)]#[allow(clippy::all)]fn main(){}
+ok | #![forbid(rustdoc::all)]#[allow(rustdoc::all)]fn main(){}
+ok | #![deny(rustdoc::broken_intra_doc_links)]fn main(){}
+ok | #![deny(clippy::all,clippy::pedantic)]#![allow(clippy::x)]fn main(){}
+always-fails | #[allow(arithmetic_overflow)]fn main(){#[deny(arithmetic_overflow)]let x=255u8+1;}
+always-fails | #[allow(arithmetic_overflow,unconditional_panic)]fn main(){#[deny(arithmetic_overflow)]let x=255u8+1;}
+always-fails | fn main(){#[allow(arithmetic_overflow)]{let y=255u8+1;#[deny(arithmetic_overflow)]let x=255u8+1;}}
+ok | fn main(){#[deny(arithmetic_overflow)]{#[allow(arithmetic_overflow)]let x=255u8+1;}}
+literal-out-of-range | fn main(){#[allow(overflowing_literals)]{#[deny(overflowing_literals)]{let x=300u8;}}}
+ok | fn main(){#[allow(overflowing_literals)]{#[deny(overflowing_literals)]{let x=30u8;}let y=300u8;println!("{y}");}}
+ok | fn main(){#[allow(overflowing_literals)]{const A:u8=300;println!("{A}");}const B:u8=30;println!("{B}");}
+literal-out-of-range | fn main(){#[allow(overflowing_literals)]{const A:u8=300;println!("{A}");}const B:u8=300;println!("{B}");}
+literal-out-of-range | fn main(){#[allow(overflowing_literals)]if true{const A:u8=300;println!("{A}");}else{const A:u8=301;println!("{A}");}{const B:u8=300;}}
+ok | fn main(){#[allow(overflowing_literals)]if true{const A:u8=300;println!("{A}");}else{const A:u8=301;println!("{A}");}}
+ok | fn main(){#[allow(overflowing_literals)]let x=if true{const A:u8=300;A}else{const A:u8=301;A};println!("{x}");}
+ok | fn main(){#![allow(overflowing_literals)]let x=if true{const A:u8=300;A}else{const A:u8=301;A};println!("{x}");}
+literal-out-of-range | fn main(){#[allow(overflowing_literals)]{#[deny(overflowing_literals)]const A:u8=300;}}
+ok | fn main(){#[allow(overflowing_literals)]{#[warn(dead_code)]const A:u8=300;println!("{A}");}}
+ok | fn main(){#[allow(overflowing_literals)]{struct S;impl S{const A:u8=300;fn f()->u8{301}}println!("{}{}",S::A,S::f());}}
+literal-out-of-range | fn main(){#[allow(overflowing_literals)]let f=||{fn g()->u8{300}g()};println!("{}",f());fn h()->u8{300}}
+literal-out-of-range | fn main(){#[allow(overflowing_literals)]let f=||{fn g()->u8{#[deny(overflowing_literals)]let x=300;x}g()};println!("{}",f());}
+literal-out-of-range | #[deny(overflowing_literals)]fn main(){let x:u8=300;}
+literal-out-of-range | #[allow(overflowing_literals)]mod m{#![deny(overflowing_literals)]pub fn f()->u8{300}}fn main(){m::f();}
+ok | #[deny(overflowing_literals,reason="x")]fn main(){let x:u8=30;}
+ok | #[deny(overflowing_literals)]fn main(){let x:u8=30;}
+unsupported | #[forbid(overflowing_literals)]fn main(){#[allow(overflowing_literals)]let x:u8=30;}
+unsupported | #[forbid(overflowing_literals)]fn main(){{#[allow(overflowing_literals)]const X:u8=30;}}
+ok | #[forbid(overflowing_literals)]fn main(){{#[allow(arithmetic_overflow)]const X:u8=30;}}
+ok | #[allow(clippy::all)]#[deny(clippy::correctness)]fn main(){}
+literal-out-of-range | fn main(){#![allow(overflowing_literals)]#[deny(overflowing_literals)]{const A:u8=300;}}

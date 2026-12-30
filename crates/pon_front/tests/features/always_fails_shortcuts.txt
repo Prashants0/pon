@@ -1,0 +1,31 @@
+// What comes after && and || whose right side always runs and never ends is never reached
+ok | fn f()->usize{let v=(3f64==1.)||{assert!(false);true};(0<<77)<<77} fn main(){}
+ok | fn f()->usize{let v=(3==1)||{assert!(false);true};(0<<77)<<77} fn main(){}
+ok | fn f()->usize{let v=false||{assert!(false);true};(0<<77)<<77} fn main(){}
+ok | fn f()->usize{let v={assert!(false);true};(0<<77)<<77} fn main(){}
+always-fails | fn f()->usize{(0<<77)<<77} fn main(){}
+always-fails | fn f()->usize{let v=(3f64==3.)||{assert!(false);true};(0<<77)<<77} fn main(){}
+always-fails | fn f()->usize{if 3f64==1.{assert!(false);}(0<<77)<<77} fn main(){}
+ok | fn f()->usize{if 3f64!=1.{assert!(false);}(0<<77)<<77} fn main(){}
+ok | fn f()->usize{if 3f32<1.{}else{panic!()}(0<<77)<<77} fn main(){}
+ok | #[derive(PartialEq)]struct Q(i32); fn f()->usize{let v=(3f64==1.)||{assert!(false);Q(1)}==Q(2);(0<<77)<<77} fn main(){}
+ok | #[derive(PartialEq)]struct Q(i32); fn f()->usize{let v=(3==1)||{assert!(false);Q(1)}==Q(2);(0<<77)<<77} fn main(){}
+ok | #[derive(PartialEq)]struct Q(i32); fn f()->usize{let v={assert!(false);Q(1)}==Q(2);(0<<77)<<77} fn main(){}
+ok | #[derive(PartialEq,Clone,Copy)]struct P(i32,u8); #[derive(PartialEq)]struct Q{a:P,b:[i32;3],c:f64} fn f(p:P)->usize{let v=((3f64)==(1.))||({assert!(false);Q{b:[77,77,77i32],a:P(7,7),c:0.}}==Q{a:P(0,2),c:1.,b:[77,6,8]});((0<<77)<<(77))} fn main(){}
+always-fails | fn f(b:bool)->usize{let v=b||{assert!(false);true};(0<<77)<<77} fn main(){}
+always-fails | fn f(b:bool)->usize{let v=b&&{assert!(false);true};(0<<77)<<77} fn main(){}
+ok | fn f()->usize{let v=true&&{assert!(false);true};(0<<77)<<77} fn main(){}
+always-fails | fn f()->usize{let v=true||{assert!(false);true};(0<<77)<<77} fn main(){}
+always-fails | fn f()->usize{let v=false&&{assert!(false);true};(0<<77)<<77} fn main(){}
+ok | fn f()->usize{if false||{panic!()}{1}else{0<<77}} fn main(){}
+ok | fn f()->usize{if true||{panic!()}{1}else{0<<77}} fn main(){}
+ok | fn f(b:bool)->usize{if b&&{panic!()}{1<<77}else{0}} fn main(){}
+ok | fn f(b:bool)->usize{if b&&{return 0}{1<<77}else{0}} fn main(){}
+always-fails | fn f(b:bool)->usize{if b&&{return 0}{1}else{0<<77}} fn main(){}
+always-fails | fn f(b:bool)->usize{if b||{return 0}{1<<77}else{0}} fn main(){}
+ok | fn f(b:bool)->usize{while false||{return 0}{} 1<<77} fn main(){}
+ok | fn f(b:bool)->usize{loop{if false||{break 0}{} let x=[1][2];}} fn main(){}
+always-fails | fn f(b:bool)->usize{loop{let v=false||b&&{return 0}; return 1<<77}} fn main(){}
+ok | fn f(b:bool)->usize{let v=!(false||{return 0}); 1<<77} fn main(){}
+ok | fn f(b:bool)->usize{let v=(true&&false)||{return 0}; 1<<77} fn main(){}
+always-fails | fn f(b:bool)->usize{let v=(true&&false)&&{return 0}; 1<<77} fn main(){}

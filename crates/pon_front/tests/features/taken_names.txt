@@ -46,7 +46,7 @@ ok | mod m { pub struct S(pub i32); pub const K: i32 = 3; pub struct U; } fn mai
 reserved-name | mod m { pub struct S(pub i32); pub fn f() { let S = 3; } } fn main() { m::f(); }
 ok | fn K() {} fn main() { let K = 3; println!("{K}"); }
 ok | fn main() { { struct S(i32); } let S = 3; println!("{S}"); }
-rust unsupported | fn main() { let S = 3; println!("{S}"); { struct S(i32); println!("{}", S(4).0); } }
+ok | fn main() { let S = 3; println!("{S}"); { struct S(i32); println!("{}", S(4).0); } }
 reserved-name | struct S(i32); fn main() { let c = |a: (i32, i32)| { let (S, b) = a; b }; c((1, 2)); }
 ok | trait T { fn f(S: i32); } struct S(i32); fn main() { }
 reserved-name | trait T { fn f(&self, S: i32) {} } struct S(i32); fn main() { }
@@ -95,7 +95,7 @@ unsupported | struct s(i32); fn main() { println!("{s}"); }
 rust unsupported | struct s(i32); fn main() { println!("{}", s(3).0); }
 ok | fn g() { struct S(i32); } fn main() { let S = 3; println!("{S}"); }
 ok | fn main() { { struct S; } let S = 3; println!("{S}"); }
-rust unsupported | fn main() { { struct S; let S = S; } let S = 3; println!("{S}"); }
+ok | fn main() { { struct S; let S = S; } let S = 3; println!("{S}"); }
 type-mismatch | fn main() { { struct S; let S = 3; } }
 reserved-name | fn main() { { let S = 3; struct S(i32); } }
 reserved-name | fn main() { let c = |x: i32| { struct S(i32); let S = x; }; c(3); }
