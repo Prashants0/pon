@@ -23,8 +23,8 @@ pub struct Made {
     open: Vec<Group>,
     /// How many groups that are expressions this is in.
     within: u32,
-    /// Expressions so deep that a node has no room for it, and how deep.
-    pub(super) high: Vec<(u32, u16)>,
+    /// Expressions so deep that a node has no room for it, and in none of these: where they begin, and how deep.
+    high: Vec<(u32, u16)>,
     /// Where the last call in braces ended.
     braces: u32,
     /// Texts with a context, which the names in their `{}` have: from, to, context.
@@ -35,25 +35,35 @@ pub struct Made {
     matching: bool,
     /// Only see whether this is a fragment, and where it ends: names have no meaning yet.
     pub checking: bool,
-    /// Was the last item with `const` a function? And does the next block belong to a function?
+    /// Was the last item with `const` a function? And where does the block of the last function begin?
     pub(super) function: bool,
-    pub(super) body: bool,
+    pub(super) body: u32,
     /// Walk over a whole file for its `#[cfg(..)]`.
     pub(super) strip: Option<Box<super::strip::Strip>>,
 }
 impl Default for Made {
-    fn default() -> Self { Made { group: (NONE, 0), right: NONE, outer: false, through: false, places: Default::default(), wholes: Default::default(), ends: false, open: vec![], within: 0, high: vec![], braces: 0, texts: vec![], defined: vec![], matching: false, checking: false, function: false, body: false, strip: None } }
-}
-
-impl Made {
-    #[cold]
-    pub(super) fn height(&self, k: u32) -> u16 { self.high.binary_search_by_key(&k, |h| h.0).map_or(255, |i| self.high[i].1) }
+    fn default() -> Self { Made { group: (NONE, 0), right: NONE, outer: false, through: false, places: Default::default(), wholes: Default::default(), ends: false, open: vec![], within: 0, high: vec![], braces: 0, texts: vec![], defined: vec![], matching: false, checking: false, function: false, body: NONE, strip: None } }
 }
 
 impl Parser<'_> {
     /// Is this too deep also for what macros in macros made?
     #[cold]
     pub(super) fn no_room(&self) -> bool { self.nest > MAX_NEST + MORE * (self.made.within + self.made.open.len() as u32).min(MACROS) }
+    /// May the expression from `start` to here be deeper than `MAX_DEPTH`, since macros in macros made it?
+    #[cold]
+    pub(super) fn goes_deeper(&mut self, start: u32, depth: u8) -> bool {
+        if !self.lx.marked { return false }
+        if depth < u8::MAX { return true }
+        // The deepest one in it says how deep it is.
+        let mut most = depth as u16;
+        while let Some(&(at, deep)) = self.made.high.last() {
+            if at < start { break }
+            most = most.max(deep + 1);
+            self.made.high.pop();
+        }
+        self.made.high.push((start, most));
+        most as u32 <= MAX_DEPTH as u32 + MORE * MACROS
+    }
     /// Where the expression begins that what follows is a part of too.
     #[inline(always)]
     pub(super) fn start_of(&self, e: u32) -> u32 { if self.made.group.0 == e { self.made.group.1 } else { self.nodes[e as usize].start } }

@@ -56,7 +56,7 @@ impl Checker<'_, '_, '_> {
                 _ => return self.no_value_for(op, at, value, "is for an `Option` of a `String` or `Vec`"),
             },
             Gives::Owned => match self.pointee(value) {
-                Some((Kind::Ref, inner)) if !self.tt.is_unsized(inner) => {
+                Some((Kind::Ref | Kind::RefMut, inner)) if !self.tt.is_unsized(inner) => {
                     self.require(op, at, inner);
                     self.option(inner)
                 }

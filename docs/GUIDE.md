@@ -40,7 +40,7 @@ appear after a fix. A program is one file.
 - Closures, `Fn`, `FnMut`, `FnOnce`, `Box<dyn Fn(i32) -> i32>`, function pointers.
 - All integer types (`i8..i128`, `u8..u128`, `isize`, `usize`), `f32`, `f64`, `bool`, `char`, `String`, `&str`, arrays, slices, tuples, `Vec`, `Option`, `Result`, `Box`,
   references anywhere, also in fields (`struct P<'a> { text: &'a str }`).
-- `HashMap`, `HashSet`, `BTreeMap`, `BTreeSet`, `BinaryHeap` with `Reverse`, `VecDeque`: with `entry`, `range`, `retain` and the other usual methods.
+- `HashMap`, `HashSet`, `BTreeMap`, `BTreeSet`, `BinaryHeap` with `Reverse`, `VecDeque`, `LinkedList`: with `entry`, `range`, `retain` and the other usual methods.
 - Iterators with their usual methods: `map filter enumerate zip chain rev skip take windows chunks fold sum min_by_key collect ..`,
   `collect` into every collection, into `String` and into `Result<Vec<_>, _>`.
 - `match` with guards, nested patterns, ranges, `|`, `@`, slice patterns; `if let` with `&&`, `while let`, `let .. else`, `matches!`.
@@ -48,8 +48,9 @@ appear after a fix. A program is one file.
 - `impl Drop`, for own types: values go away where and in the order they do in Rust, also those that the library keeps. Two things differ:
   a panic runs no `drop`, as in Rust with `panic = "abort"`, and a `HashMap` drops its entries in an order of its own.
 - Errors: `?` with `From`, `Box<dyn std::error::Error>`, `map_err`, `ok_or`; `main` returning `ExitCode`, `Result<(), E>` or `Result<ExitCode, E>`, and `std::process::exit`.
-- Arithmetic that surely overflows, divides by zero or reads past the end is an error only where Rust needs a constant (constants, lengths of arrays,
-  patterns). Elsewhere rustc has a lint for it; Pon has no lints, and the program panics when it gets there.
+- Arithmetic that surely overflows, divides by zero or reads past the end is an error, as with the lints of rustc that are errors by default
+  (`arithmetic_overflow`, `unconditional_panic`): with constants, and with variables that surely hold a known number there. `#[allow(..)]` on a function
+  turns it off. Known fields of structs and tuples in variables are not followed; there the program panics when it gets to that place.
 - `println!`, `print!`, `eprintln!`, `format!`, `write!`, `panic!`, `assert!`, `assert_eq!`, `unreachable!`, `todo!` with `{name}`, `{:>8.2}`,
   `{:>width$}`, `{:?}`, `{:#?}`, `{:x?}`, `{:08b}`, `{:e}`, `{:E}` (`LowerExp`/`UpperExp` as trait bounds or own impls are not supported).
 - Implement `std::io::{Read, Write, BufRead}` or use them through generic parameters and trait objects.
@@ -68,7 +69,7 @@ appear after a fix. A program is one file.
 ### Macros
 
 `file!`, `line!`, `column!`, `module_path!`, `concat!`, `stringify!`, `include_str!`, `include_bytes!`, `compile_error!`, `cfg!`, `dbg!`, `vec!`, `matches!`,
-`format_args!` (as an argument) and those for printing, asserting (`debug_assert!` too) and stopping are there, with `(..)`, `[..]` or `{..}` and also as
+`format_args!` and those for printing, asserting (`debug_assert!` too) and stopping are there, with `(..)`, `[..]` or `{..}` and also as
 `std::name!(..)`. Not there: `env!`, `option_env!`, `include!`, `thread_local!`. Macros of your own work as in Rust: all kinds of fragments, repetitions, macros in macros, names that do not
 mix with those of the caller, `#[macro_use]`, `#[macro_export]`, `$crate` and `use name;`. Not there: `#[macro_use]` from other files, rules
 for attributes, procedural macros. What Pon cannot do surely right gives the error `unsupported` at the call.
@@ -81,7 +82,7 @@ or that a `use` is missing.
 | Instead of | Write |
 |---|---|
 | a constant of a type with an `impl Drop`, a `String`, a `Vec` or a function in it | a function that makes the value, or a `match` that calls the functions |
-| in a `fn`: an item or a `mod` with the name of any other in the file, one after a comment in the same line, one in the value of a constant; in a file with modules, a `use` in such a place too | a name of its own; the comment above it; the item before the constant |
+| in a `fn`: an item or a `mod` after a comment in the same line, or in the value of a constant; in a file with modules, a `use` in such a place too | the comment above it; the item before the constant |
 | a `move` closure that takes a part of a value with an `impl Drop` by a pattern | `let` before the closure |
 | `mod name;` for another file, `pub(in path)` | `mod name { .. }`, `pub(super)` |
 | in one module, one name for a type and something else that both stand there (a `use` may bring one of them), or a `pub fn` with a private type in it | two names; `pub` for the type |

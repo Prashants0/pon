@@ -42,7 +42,7 @@ ok | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: f64 = 1.5; const T: (
 ok | mod a { pub struct L<'a> { pub s: &'a str } impl<'a> L<'a> { pub const M: usize = 3; const P: usize = 2; pub fn p() -> usize { Self::P } } } use a::L; fn main() { println!("{} {}", L::M, a::L::M + L::p()); }
 unknown-constant | mod a { pub struct L<'a> { pub s: &'a str } impl<'a> L<'a> { const P: usize = 2; } } fn main() { println!("{}", a::L::P); }
 type-mismatch | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: i32 = "x"; } fn main() { }
-constant-overflow | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: i32 = 1 / 0; } fn main() { println!("{}", L { s: "a" }.s); }
+always-fails | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: i32 = 1 / 0; } fn main() { println!("{}", L { s: "a" }.s); }
 literal-out-of-range | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: u8 = 256; } fn main() { }
 duplicate-name | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: u8 = 1; const M: u8 = 2; } fn main() { }
 recursive-constant | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: u8 = Self::M; } fn main() { println!("{}", L::M); }
@@ -50,3 +50,10 @@ ok | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: u8 = 5; } fn main() {
 ok | enum E { A = L::M, B } struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: isize = 5; } fn main() { println!("{} {}", E::A as i32, E::B as i32); let _ = L { s: "" }.s; }
 ok | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: usize = 5; fn g<const N: usize>() -> usize { N } fn f() -> usize { Self::g::<{ L::M }>() } } fn main() { println!("{}", L::f()); }
 ok | struct L<'a> { s: &'a str } impl<'a> L<'a> { const F: usize = f(2); } const fn f(n: usize) -> usize { n * L::G } impl L<'_> { const G: usize = 7; } fn main() { println!("{}", L::F); }
+ok | struct A<'a>(&'a str); impl<'a> A<'a> { const X: &'a str = "ab"; fn g(&self) -> &'a str { Self::X } } fn main() { println!("{}", A("c").g()); println!("{}", A::X); }
+ok | struct A<'a>(&'a str); impl<'a> A<'a> { const X: Option<&'a str> = None; fn g(&self) -> &'a str { Self::X.unwrap_or(self.0) } } fn main() { println!("{}", A("c").g()); }
+unsupported | struct A<'a>(&'a str); impl<'a> A<'a> { const X: &'a str = "ab"; } fn f<'b>() -> &'static str { A::<'b>::X } fn main() { println!("{}", f()); }
+ok | struct A<'a>(&'a str); impl<'a> A<'a> { const X: &'a str = "ab"; } fn f() -> &'static str { A::X } fn main() { println!("{}", f()); }
+ok | struct A<'a>(&'a str); impl<'a> A<'a> { const X: &'a [&'a str] = &["ab"]; fn g(&self) -> &'a [&'a str] { Self::X } } fn main() { println!("{:?}", A("c").g()); }
+ok | use std::cell::Cell; struct A<T>(T); impl<T: Copy> A<T> { const N: Option<Cell<T>> = None; } fn f<'a>(s: &'a str) -> bool { let c: Option<Cell<&'a str>> = A::<&'a str>::N; c.is_none() } fn main() { println!("{}", f("a")); }
+ok | use std::cell::Cell; struct A<T>(T); impl<T: Copy> A<T> { const N: Option<Cell<T>> = None; } fn main() { let s = String::from("a"); let c = A::<&str>::N; if let Some(c) = &c { c.set(&s); } println!("{}", c.is_none()); }

@@ -247,8 +247,6 @@ pub mod range { pub const OPEN: u8 = 0; pub const CLOSED: u8 = 1; pub const OTHE
 pub mod print { pub const STDOUT: u8 = 0; pub const STDERR: u8 = 1; pub const STRING: u8 = 2; pub const PANIC: u8 = 3;
     /// What `write!` gives `write_fmt`, a value that leads to the arguments.
     pub const ARGS: u8 = 4;
-    /// The same for `format_args!`.
-    pub const GIVEN: u8 = 5;
 }
 /// What it means for a Make.
 pub mod make { pub const NEW: u8 = 0; pub const CAPACITY: u8 = 1; pub const TEXT: u8 = 2; pub const ARRAY: u8 = 3; }
@@ -385,16 +383,19 @@ pub struct Parser<'a> {
     pub inner: Vec<[u32; 4]>,
     /// A syntax error ended parsing early.
     pub fatal: bool,
+    /// Is there an operation that can fail with known values? `certain` looks for no others.
+    pub risky: bool,
+    /// The names of variables that got a tuple, array or struct written on the spot, whose parts `certain` may know, and
+    /// how many nodes have been looked at for that. Only where a part is read does anybody look.
+    made_of_parts: (Vec<u32>, usize),
     tmp: List<u32>,
     nest: u32,
     /// Directly inside a condition, where `{` starts the body.
     in_cond: bool,
     /// Where the `]` or `}` stands that ends the macro of the library which is read, and for what it is taken.
     closer: (u32, T),
-    /// Each `format_args!` that is no argument yet. Its text is made at once, so nothing may keep it.
-    loose: Vec<u32>,
     /// Attributes whose place is still read. Only while this walks over a file for its `#[cfg(..)]`.
-    given: Vec<strip::Given<'a>>,
+    given: Option<Box<Vec<strip::Given<'a>>>>,
     /// In the body of a function, whose items `scan` has found.
     in_function: bool,
     /// How many `let` conditions there are that are not known to stand in the right place.
@@ -412,9 +413,9 @@ pub struct Used { pub from: u32, pub to: u32, pub is: Import, pub spaces: [bool;
 
 /// Flags and height gathered from a node's children.
 #[derive(Clone, Copy)]
-struct Up { flags: u8, depth: u16 }
+struct Up { flags: u8, depth: u8 }
 
-enum Macro { Print(u8, bool), Panic(&'static str, &'static str), Assert, AssertCmp(u8), Vec, Matches, Cfg, Args }
+enum Macro { Print(u8, bool), Panic(&'static str, &'static str), Assert, AssertCmp(u8), Vec, Matches, Cfg }
 
 impl<'a> Parser<'a> {
     /// Where the `[` of an index stands: rustc reports it there when it is a call of `Index`.
@@ -438,12 +439,13 @@ impl<'a> Parser<'a> {
             strs: Vec::new(), trees: Vec::new(), big: Vec::new(), types: Vec::new(), pats: Vec::new(), specs: Vec::new(), holes: Vec::new(), scope: crate::written::Scope { owner, ..Default::default() },
             diags: Vec::new(), uses: Vec::new(), blocks: Vec::new(), homes: Vec::new(), inner: Vec::new(),
             fatal: false,
+            risky: false,
+            made_of_parts: (vec![], 0),
             tmp: List::with_room(16),
             nest: 0,
             in_cond: false,
             closer: (NONE, T::Eof),
-            loose: vec![],
-            given: vec![],
+            given: None,
             in_function: false,
             lets: 0,
             around: vec![],
@@ -491,12 +493,9 @@ impl<'a> Parser<'a> {
 
     fn mk(&mut self, kind: K, op: u8, start: u32, end: u32, abc: [u32; 3], up: Up) -> u32 {
         let id = self.nodes.len() as u32;
-        if up.depth > MAX_DEPTH as u16 {
-            if !self.lx.marked || up.depth as u32 > MAX_DEPTH as u32 + MORE * MACROS { return self.too_deep(start) }
-            if up.depth >= 255 { self.made.high.push((id, up.depth)) }
-        }
+        if up.depth > MAX_DEPTH && !self.goes_deeper(start, up.depth) { return self.too_deep(start) }
         let [a, b, c] = abc;
-        self.nodes.push(Node { start, end, a, b, c, kind, op, flags: up.flags, depth: up.depth.min(255) as u8 });
+        self.nodes.push(Node { start, end, a, b, c, kind, op, flags: up.flags, depth: up.depth });
         id
     }
     fn err(&mut self, start: u32, end: u32) -> u32 {
@@ -519,11 +518,8 @@ impl<'a> Parser<'a> {
     fn join(&self, u: &mut Up, k: u32) {
         let n = &self.nodes[k as usize];
         u.flags |= n.flags & UP;
-        u.depth = u.depth.max(self.height(k) + 1);
+        u.depth = u.depth.max(n.depth.saturating_add(1));
     }
-    /// How deep the expression `k` is.
-    #[inline(always)]
-    fn height(&self, k: u32) -> u16 { let d = self.nodes[k as usize].depth; if d < 255 { d as u16 } else { self.made.height(k) } }
 
     // -------------------------------------------- Statements
 
@@ -537,8 +533,7 @@ impl<'a> Parser<'a> {
         self.lx.next();
         self.in_function |= body;
         while body && self.lx.tok == T::InnerDoc { self.lx.next() }
-        if self.lx.tok == T::Hash && self.strips() { let of_fn = std::mem::take(&mut self.made.body); self.inner_attributes(if of_fn { Place::InFn } else { Place::InBlock }) }
-        if self.made.checking { self.made.body = false }
+        if self.lx.tok == T::Hash && self.strips() { self.inner_attributes(if self.made.body == start { Place::InFn } else { Place::InBlock }) }
         let base = self.tmp.len();
         let (types, known) = (self.types.len(), self.scope.known.len());
         let mut tail = NONE;
@@ -551,32 +546,35 @@ impl<'a> Parser<'a> {
             let inside = self.scope.mods.map(|(m, _)| (m, own));
             std::mem::replace(&mut self.scope.mods, inside)
         });
-        loop {
-            if self.made.checking && (matches!(self.lx.tok, T::OuterDoc | T::Hash | T::Fn | T::Struct | T::Const | T::Impl | T::Pub | T::ItemKw | T::OtherKw) || self.begins_rules()) && self.item_in_block() { continue }
-            let given = self.given_here();
-            if self.lx.tok == T::Hash && self.skip_allow() { continue }
-            if self.in_function && matches!(self.lx.tok, T::OuterDoc | T::Hash | T::Fn | T::Struct | T::Const | T::Impl | T::Pub | T::ItemKw) && self.skip_item(start) { items = true; continue }
-            match self.lx.tok {
-                T::RBrace => break,
-                T::Semi => { self.lx.next(); continue }
-                T::Close | T::Defined => { self.between_statements(); continue }
-                T::Open => if self.opens_statements() { continue },
-                T::ItemKw if text(&self.lx) == b"use" => {
-                    if !self.begins_statement() || self.scope.mods.is_some() && own.is_none() { hidden = Some((self.lx.start, self.lx.end)) }
-                    if !self.use_here(start, types) { break }
-                    continue;
+        'each: loop {
+            if self.made.checking && (matches!(self.lx.tok, T::OuterDoc | T::Hash | T::Fn | T::Struct | T::Const | T::Impl | T::Pub | T::ItemKw | T::OtherKw) || self.begins_rules()) && self.item_in_block() { continue 'each }
+            let (id, is_tail) = 'one: {
+                if self.lx.tok == T::Hash {
+                    if self.strips() { if let Some(s) = self.given_statement() { break 'one s } continue 'each }
+                    if self.skip_allow() { continue 'each }
                 }
-                T::Eof => {
-                    let d = diag("unclosed-brace", start, start + 1, "this `{` is never closed".into());
-                    self.stop(d);
-                    break;
+                if self.in_function && matches!(self.lx.tok, T::OuterDoc | T::Hash | T::Fn | T::Struct | T::Const | T::Impl | T::Pub | T::ItemKw) && self.skip_item(start) { items = true; continue 'each }
+                match self.lx.tok {
+                    T::RBrace => break 'each,
+                    T::Semi => { self.lx.next(); continue 'each }
+                    T::Close | T::Defined => { self.between_statements(); continue 'each }
+                    T::Open => if self.opens_statements() { continue 'each },
+                    T::ItemKw if text(&self.lx) == b"use" => {
+                        if !self.begins_statement() || self.scope.mods.is_some() && own.is_none() { hidden = Some((self.lx.start, self.lx.end)) }
+                        if !self.use_here(start, types) { break 'each }
+                        continue 'each;
+                    }
+                    T::Eof => {
+                        let d = diag("unclosed-brace", start, start + 1, "this `{` is never closed".into());
+                        self.stop(d);
+                        break 'each;
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
-            let (id, is_tail) = self.stmt();
-            if given != 0 { self.settle_statement(given, id) }
+                self.stmt()
+            };
             self.join(&mut up, id);
-            if is_tail && (self.lx.tok != T::Close || self.is_last(id)) { tail = id; break }
+            if is_tail && (self.lx.tok != T::Close || self.is_last(id)) { tail = id; break 'each }
             self.tmp.push(id);
         }
         if let Some((s, e)) = hidden.filter(|_| items || self.scope.mods.is_some()) { self.diags.push(diag("unsupported", s, e, "a `use` can only stand here in the body of a function, and with no comment before it in its line".into())) }
@@ -682,24 +680,9 @@ impl<'a> Parser<'a> {
         true
     }
 
-    /// What is on `tmp` from `base` on is given to a function or macro.
-    #[cold]
-    fn is_argument(&mut self, base: usize) { let args = &self.tmp[base..]; self.loose.retain(|id| !args.contains(id)) }
-    #[cold]
-    fn not_an_argument(&mut self) {
-        for id in std::mem::take(&mut self.loose) {
-            let n = self.nodes[id as usize];
-            if n.kind != K::Err { self.soft("unsupported", n.start, n.end, "`format_args!` is supported only where it is an argument of a function, a method or another macro; use `format!` here".into(), None) }
-        }
-    }
-
     /// One statement, and whether it is the block's final value.
+    #[inline(always)]
     fn stmt(&mut self) -> (u32, bool) {
-        let found = self.any_stmt();
-        if !self.loose.is_empty() { self.not_an_argument() }
-        found
-    }
-    fn any_stmt(&mut self) -> (u32, bool) {
         if self.lx.tok != T::OuterDoc { return self.plain_stmt() }
         let (s, e) = (self.lx.start, self.lx.end);
         while self.lx.tok == T::OuterDoc { self.lx.next() }
@@ -733,7 +716,7 @@ impl<'a> Parser<'a> {
             _ => {}
         }
         // A block-like expression that starts a statement ends it, unless `.` follows.
-        if matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match | T::Lifetime | T::Open) || self.lx.tok == T::Ident && self.is_braced() || self.is_unsafe_block() {
+        if matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match | T::Lifetime | T::Open | T::Ident | T::OtherKw) && (!matches!(self.lx.tok, T::Ident | T::OtherKw) || self.is_braced()) {
             let mut e = self.primary();
             if !matches!(self.lx.tok, T::Dot | T::Question) && self.has_ended(e) {
                 match self.lx.tok {
@@ -758,10 +741,16 @@ impl<'a> Parser<'a> {
         self.end_stmt(e)
     }
 
-    /// Is this the name of a macro with its arguments in `{ .. }`?
+    /// Is this name or word that of a macro with its arguments in `{ .. }`, or `unsafe` before a block?
     #[inline]
     fn is_braced(&self) -> bool {
-        self.lx.src.get(self.lx.pos) == Some(&b'!') && self.lx.src[self.lx.pos + 1..].trim_ascii_start().first() == Some(&b'{')
+        let ahead = |n: usize| self.lx.src.get(self.lx.pos + n);
+        (self.lx.tok == T::OtherKw || ahead(0) == Some(&b'!') && ahead(1) != Some(&b'(')) && self.is_block_after_all()
+    }
+    #[cold]
+    fn is_block_after_all(&self) -> bool {
+        if self.lx.tok == T::OtherKw { return self.is_unsafe_block() }
+        self.lx.src[self.lx.pos + 1..].trim_ascii_start().first() == Some(&b'{')
     }
 
     /// `{ .. } + 1` at the start of a statement.
@@ -1043,6 +1032,7 @@ impl<'a> Parser<'a> {
                 }
                 let up = self.up(ASG, &[lhs, rhs]);
                 let (k, op) = if t == T::Eq { (K::Assign, 0) } else { (K::AssignOp, t as u8 - T::PlusEq as u8) };
+                if k == K::AssignOp { self.risks(op, lhs, rhs, true) }
                 lhs = self.mk(k, op, start, end, [lhs, rhs, 0], up);
                 continue;
             }
@@ -1066,10 +1056,64 @@ impl<'a> Parser<'a> {
                 let mut up = self.up(0, &[lhs, rhs]);
                 let l = &self.nodes[lhs as usize];
                 if l.kind == K::Bin {
-                    up.depth = self.height(lhs).max(self.height(rhs) + 1);
+                    up.depth = l.depth.max(self.nodes[rhs as usize].depth.saturating_add(1));
                 }
+                self.risks(t as u8 - T::Plus as u8, lhs, rhs, false);
                 self.mk(K::Bin, t as u8 - T::Plus as u8, start, end, [lhs, rhs, op_start], up)
             };
+        }
+    }
+
+    /// Could `certain` know the value of this?
+    fn may_be_known(&mut self, id: u32) -> bool {
+        let n = self.nodes[id as usize];
+        match n.kind {
+            K::Deref | K::Ref | K::Str => false,
+            K::Field | K::Index => self.part_may_be_known(n.a),
+            _ => true,
+        }
+    }
+    /// The same for a part of this.
+    #[inline(never)]
+    fn part_may_be_known(&mut self, of: u32) -> bool {
+        let n = self.nodes[of as usize];
+        if n.kind != K::Path { return self.has_parts(of) }
+        for i in self.made_of_parts.1..self.nodes.len() {
+            let n = self.nodes[i];
+            match n.kind {
+                K::Let if n.b != NONE && self.has_parts(n.b) => self.made_of_parts.0.push(self.extra[n.a as usize + 2]),
+                K::Assign if self.nodes[n.a as usize].kind == K::Path && self.has_parts(n.b) => self.made_of_parts.0.push(self.nodes[n.a as usize].c),
+                _ => {}
+            }
+        }
+        self.made_of_parts.1 = self.nodes.len();
+        self.made_of_parts.0.contains(&n.c)
+    }
+    /// Is this a tuple, array or struct that is written here?
+    fn has_parts(&self, mut id: u32) -> bool {
+        loop {
+            let n = &self.nodes[id as usize];
+            match n.kind {
+                K::Block if n.c != NONE => id = n.c,
+                K::Tuple | K::Array | K::Struct => return true,
+                // Perhaps one with a `struct S(..);`.
+                K::Call => return self.lx.src[self.extra[n.b as usize - 3] as usize].is_ascii_uppercase(),
+                _ => return false,
+            }
+        }
+    }
+    /// Set `risky` if this operator can fail with known values. `assigns`: it changes what stands on its left.
+    fn risks(&mut self, op: u8, a: u32, b: u32, assigns: bool) {
+        self.risky |= match op {
+            // Of what is changed, only a variable may be known, and only if nothing but simple statements stand between that
+            // and where it got its value.
+            0..=2 if assigns => matches!(self.nodes[a as usize].kind, K::Path | K::Field) && self.may_be_known(a) && self.may_be_known(b) && !(a as usize).checked_sub(1).is_some_and(|i| {
+                matches!(self.nodes[i].kind, K::If | K::Bin | K::Method | K::Call | K::While | K::For | K::Loop | K::Match | K::Index | K::Invoke | K::Print)
+            }),
+            0..=2 => self.may_be_known(a) && self.may_be_known(b),
+            // Dividing by a small number that is not zero is always right, and so is shifting by one.
+            3 | 4 | 8 | 9 => self.may_be_known(b) && { let r = &self.nodes[b as usize]; !(r.kind == K::Lit && r.b == 0 && r.a.wrapping_sub(1) < 7) },
+            _ => false,
         }
     }
 
@@ -1116,7 +1160,9 @@ impl<'a> Parser<'a> {
                 self.nest -= 1;
                 let end = self.nodes[e as usize].end;
                 self.joins(start, end, &[start, self.right(e)]);
-                if t == T::Minus && self.nodes[e as usize].kind == K::Lit { self.nodes[e as usize].flags |= NEGLIT }
+                if t == T::Minus {
+                    if self.nodes[e as usize].kind == K::Lit { self.nodes[e as usize].flags |= NEGLIT } else { self.risky |= self.may_be_known(e) }
+                }
                 let up = self.up(if mutable { ASG } else { 0 }, &[e]);
                 let kind = match t { T::Minus => K::Neg, T::Not => K::Not, T::Star => K::Deref, _ => K::Ref };
                 if t != T::AndAnd { return self.mk(kind, mutable as u8, start, end, [e, 0, 0], up) }
@@ -1255,6 +1301,7 @@ impl<'a> Parser<'a> {
                         self.mk(K::Part, r.op, start, self.lx.prev_end, [e, r.a, r.b], up)
                     } else {
                         let up = self.up(0, &[e, i]);
+                        self.risky |= self.may_be_known(i);
                         self.mk(K::Index, 0, start, self.lx.prev_end, [e, i, 0], up)
                     };
                 }
@@ -1384,7 +1431,6 @@ impl<'a> Parser<'a> {
     /// where the arguments are and how many.
     fn named(&mut self, name: [u32; NAME], base: usize, up: &mut Up) -> (u32, u32) {
         for i in base..self.tmp.len() { self.join(up, self.tmp[i]) }
-        if !self.loose.is_empty() { self.is_argument(base) }
         self.extra.extend(name);
         let a = self.extra.len() as u32;
         let n = (self.tmp.len() - base) as u32;
@@ -1404,29 +1450,42 @@ impl<'a> Parser<'a> {
     }
     /// The rest of it, up to and with the `)`.
     fn arg_list(&mut self, format: bool) {
-        if format { self.ends() }
         while self.lx.tok != T::RParen && !self.fatal {
-            // A format argument can be named by a keyword, as in `loop = 0`.
-            if format && (self.lx.tok == T::Up || (T::As..=T::OtherKw).contains(&self.lx.tok)) {
-                let mut next = self.lx.clone();
-                next.next();
-                if next.tok == T::Eq { self.lx.tok = T::Ident }
+            if format {
+                self.ends();
+                if self.lx.tok == T::RParen { break }
+                // A format argument can be named by a keyword, as in `loop = 0`.
+                if self.lx.tok == T::Up || (T::As..=T::OtherKw).contains(&self.lx.tok) {
+                    let mut next = self.lx.clone();
+                    next.next();
+                    if next.tok == T::Eq { self.lx.tok = T::Ident }
+                }
             }
-            let given = self.given_here();
-            let e = self.expr(0);
-            if given != 0 { self.settle_value(given, Place::Element, e) }
+            let e = if self.lx.tok == T::Hash { self.given_element() } else { self.expr(0) };
             self.tmp.push(e);
-            if format { self.ends() }
             if self.lx.tok == T::Comma {
                 self.lx.next();
-                if format { self.ends() }
             } else if self.lx.tok != T::RParen {
-                self.unexpected("`,` or `)`");
+                if format { self.ends() }
+                if self.lx.tok != T::RParen { self.unexpected("`,` or `)`"); }
             }
         }
         self.lx.next();
     }
 
+    /// `::std::println!(..)`. No other name can begin with `std` or `core`, so the `::` says nothing.
+    #[cold]
+    fn absolute(&mut self, start: u32) -> u32 {
+        let mut ahead = self.lx.clone();
+        ahead.next();
+        let inside = ahead.clone();
+        if ahead.tok != T::Ident || !matches!(self.src(ahead.start, ahead.end), b"std" | b"core") { return self.unexpected("an expression") }
+        if ![T::PathSep, T::Ident, T::Not].iter().all(|t| { ahead.next(); ahead.tok == *t }) { return self.stop_unsupported("a path that begins with `::` is only supported for a macro here; leave out the `::`") }
+        self.lx = inside;
+        let id = self.name();
+        if let Some(n) = self.nodes.get_mut(id as usize) { n.start = start }
+        id
+    }
     fn primary(&mut self) -> u32 {
         let (start, end) = (self.lx.start, self.lx.end);
         let leaf = Up { flags: 0, depth: 0 };
@@ -1440,6 +1499,7 @@ impl<'a> Parser<'a> {
         }
         match self.lx.tok {
             T::Ident | T::SelfValue | T::SelfType | T::Up => self.name(),
+            T::PathSep => self.absolute(start),
             T::Int => {
                 let s = self.src(start, end);
                 self.lx.next();
@@ -1616,7 +1676,8 @@ impl<'a> Parser<'a> {
         if self.lx.tok != T::LParen {
             let a = self.extra.len() as u32;
             self.extra.extend(name);
-            return self.mk(K::Long, 0, start, e, [a, 0, 0], leaf);
+            self.extra.extend(typed);
+            return if typed[1] > 0 { self.mk(K::Long, TYPED, start, self.lx.prev_end, [a, 0, 0], leaf) } else { self.mk(K::Long, 0, start, e, [a, 0, 0], leaf) };
         }
         let base = self.args();
         let mut up = leaf;
@@ -1741,7 +1802,7 @@ impl<'a> Parser<'a> {
                 // Later passes loop over `else if`, so it adds no depth.
                 let l = &self.nodes[last as usize];
                 up.flags |= l.flags & UP;
-                up.depth = up.depth.max(self.height(last) + (l.kind != K::If) as u16);
+                up.depth = up.depth.max(l.depth.saturating_add((l.kind != K::If) as u8));
             }
             last = self.mk(K::If, 0, start, end, [c, t, last], up);
         }
@@ -1792,9 +1853,7 @@ impl<'a> Parser<'a> {
         let base = self.tmp.len();
         self.ends();
         while self.lx.tok != T::RBracket && !self.fatal {
-            let given = self.given_here();
-            let e = self.expr(0);
-            if given != 0 { if self.lx.tok == T::Semi { return self.stop_unsupported("stable Rust has no attributes here") } self.settle_value(given, Place::Element, e) }
+            let e = if self.lx.tok == T::Hash { self.given_element() } else { self.expr(0) };
             self.ends();
             if self.lx.tok == T::Semi && self.tmp.len() == base {
                 self.lx.next();
@@ -2016,7 +2075,6 @@ impl<'a> Parser<'a> {
             b"vec" => Macro::Vec,
             b"matches" => Macro::Matches,
             b"cfg" => Macro::Cfg,
-            b"format_args" => Macro::Args,
             b"debug_assert" => { only_debug = true; Macro::Assert }
             b"debug_assert_eq" => { only_debug = true; Macro::AssertCmp(CMP) }
             b"debug_assert_ne" => { only_debug = true; Macro::AssertCmp(CMP + 1) }
@@ -2025,6 +2083,8 @@ impl<'a> Parser<'a> {
                 self.lx.next();
                 skip_group(&mut self.lx);
                 let m = match name {
+                    // The expansion knows it.
+                    b"format_args" => "`format_args!` is not supported here; use `format!`".into(),
                     b"env" | b"option_env" => format!("macro `{}!` is not supported; read environment variables at run time with `std::env::var` instead", String::from_utf8_lossy(name)),
                     b"thread_local" => "macro `thread_local!` is not supported; Pon is single-threaded, so pass `&mut` or use a local variable instead".into(),
                     _ => format!("macro `{}!` is not supported", String::from_utf8_lossy(name)),
@@ -2035,18 +2095,19 @@ impl<'a> Parser<'a> {
         };
         self.lx.next();
         let around = self.closer;
-        if !self.opened(if let Macro::Vec = mac { T::LBracket } else { T::LParen }) { return self.err(start, name_end) }
+        self.closer.0 = NONE;
+        let usual = if let Macro::Vec = mac { T::LBracket } else { T::LParen };
+        if self.lx.tok != usual && !self.opened(usual) { return self.err(start, name_end) }
         let id = self.macro_of(mac, start);
         self.closer = around;
         if only_debug { self.if_debug(id, start, name_end) } else { id }
     }
 
-    /// The bracket behind the `!` of a macro. Any of the three will do, and is taken for the usual one, as is the one
-    /// that closes it: see `ends`.
+    /// The bracket behind the `!` of a macro, which is not the usual one. Any of the three will do, and is taken for that,
+    /// as is the one that closes it: see `ends`.
+    #[cold]
     fn opened(&mut self, usual: T) -> bool {
-        self.closer = (NONE, T::Eof);
         let (open, close) = match self.lx.tok {
-            t if t == usual => return true,
             T::LParen => (b'(', b')'),
             T::LBracket => (b'[', b']'),
             T::LBrace => (b'{', b'}'),
@@ -2114,11 +2175,6 @@ impl<'a> Parser<'a> {
                 id
             }
             Macro::Cfg => self.cfg(start),
-            Macro::Args => {
-                let id = self.print_from(start, print::GIVEN, false, "");
-                self.loose.push(id);
-                id
-            }
             Macro::Matches => self.matches(start),
             Macro::Print(op, newline) => self.print(start, op, newline),
             Macro::Panic(whole, before) => {
@@ -2277,7 +2333,6 @@ impl<'a> Parser<'a> {
         let end = self.lx.prev_end;
         let mut up = Up { flags: if op == print::PANIC { CF } else { 0 }, depth: 0 };
         let (mut names, given) = (vec![], self.tmp.len() - args);
-        if !self.loose.is_empty() { self.is_argument(args) }
         for i in args..self.tmp.len() {
             let n = self.nodes[self.tmp[i] as usize];
             let target = if n.kind == K::Assign && n.flags & PAREN == 0 { self.nodes[n.a as usize] } else { n };

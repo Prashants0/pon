@@ -3,7 +3,11 @@
 //! Request: u32 length, then the body, with five descriptors attached: stdin,
 //! stdout, stderr, working directory, source file. Answer: any number of
 //! frames, each a tag byte, a u32 length and that many bytes.
-use crate::exec::{Cmd, Request};
+//!
+//! On Windows there are no descriptors. After the request come the full name of the file and its text,
+//! each with its length before it.
+use crate::exec::{Cmd, Done, Request};
+use std::io;
 use std::time::Duration;
 
 /// Shared by every version of Pon, so that `pon stop` reaches old ones too.
@@ -17,6 +21,8 @@ pub const ERR: u8 = b'E';
 pub const BINARY: u8 = b'B';
 /// The program has started; carries its process id.
 pub const STARTED: u8 = b'S';
+/// Tests start now.
+pub const TESTING: u8 = b'T';
 /// Last frame; carries the exit code.
 pub const EXIT: u8 = b'X';
 
@@ -59,6 +65,47 @@ pub fn frame(out: &mut Vec<u8>, tag: u8, body: &[u8]) {
     out.push(tag);
     out.extend_from_slice(&(body.len() as u32).to_le_bytes());
     out.extend_from_slice(body);
+}
+
+/// All of an answer but `STARTED` and `TESTING`.
+pub fn answer(out: &mut Vec<u8>, d: &Done) {
+    for (tag, text) in [(OUT, d.out.as_bytes()), (ERR, d.err.as_bytes())] {
+        if !text.is_empty() { frame(out, tag, text); }
+    }
+    if let Some(b) = &d.binary { frame(out, BINARY, b); }
+    frame(out, EXIT, &d.code.to_le_bytes());
+}
+
+/// What had happened when an answer broke off.
+#[derive(Debug, PartialEq)]
+pub enum Cut { /** Nothing. */ Before, /** Tests had started, maybe. */ Testing, /** The program with this process id had. */ Running(i32) }
+
+/// Read an answer. Err if it is not whole.
+pub fn read_answer(mut read: impl FnMut(&mut [u8]) -> io::Result<usize>) -> Result<Done, Cut> {
+    let mut done = Done::default();
+    let mut so_far = Cut::Before;
+    let (mut buf, mut at) = (vec![], 0);
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        while let Some((tag, body)) = take_frame(&buf, &mut at) {
+            let b: &[u8] = &buf[body];
+            let number = || b.try_into().map(i32::from_le_bytes).unwrap_or(2);
+            match tag {
+                OUT => done.out.push_str(&String::from_utf8_lossy(b)),
+                ERR => done.err.push_str(&String::from_utf8_lossy(b)),
+                BINARY => done.binary = Some(b.to_vec()),
+                STARTED => so_far = Cut::Running(number()),
+                TESTING => so_far = Cut::Testing,
+                EXIT => { done.code = number(); return Ok(done); }
+                _ => {}
+            }
+        }
+        match read(&mut chunk) {
+            Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            _ => return Err(so_far),
+        }
+    }
 }
 
 /// Take one whole frame off the front of `buf`, if there is one.

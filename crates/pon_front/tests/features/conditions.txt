@@ -146,3 +146,107 @@ ok | fn main() { let t = (1, #[cfg(any())] 2); println!("{t:?}"); }
 ok | fn f() -> (i32, i32) { (#[cfg(all())] 1, #[cfg(any())] 5, 2,) } fn main() { println!("{:?}", f()); }
 rust unsupported | fn main() { let s = "a\\N   b"; #[cfg(any())] let s = "x\Ny"; println!("{s}"); let v: Vec<i32> = vec![]; #[cfg(any())] { let q = "é"; } v[0]; }
 unsupported | macro_rules! w { ($n:ident) => { fn $n() -> i32 { 1 } } }\N#![cfg_attr(any(), allow(unused))]\Nw!(g); fn main() { println!("{}", g()); #[cfg(any())] { nope } }
+
+// Conditions that are not on stable (zd02 to zd04)
+unsupported | fn main(){println!("{}",cfg!(overflow_checks));}
+unsupported | fn main(){println!("{}",cfg!(ub_checks));}
+unsupported | fn main(){println!("{}",cfg!(contract_checks));}
+unsupported | fn main(){println!("{}",cfg!(target_thread_local));}
+rust unsupported | fn main(){println!("{}",cfg!(target_has_atomic_equal_alignment));}
+unsupported | fn main(){println!("{}",cfg!(target_has_atomic_load_store));}
+rust unsupported | fn main(){println!("{}",cfg!(target_has_atomic_primitive_alignment));}
+unsupported | fn main(){println!("{}",cfg!(sanitize));}
+unsupported | fn main(){println!("{}",cfg!(version));}
+rust unsupported | fn main(){println!("{}",cfg!(accessible));}
+unsupported | fn main(){println!("{}",cfg!(relocation_model));}
+unsupported | fn main(){println!("{}",cfg!(sanitizer_cfi_generalize_pointers));}
+unsupported | fn main(){println!("{}",cfg!(sanitizer_cfi_normalize_integers));}
+unsupported | fn main(){println!("{}",cfg!(fmt_debug));}
+rust unsupported | fn main(){println!("{}",cfg!(emscripten_wasm_eh));}
+unsupported | fn main(){println!("{}",cfg!(target_has_reliable_f16));}
+unsupported | fn main(){println!("{}",cfg!(target_has_reliable_f16_math));}
+unsupported | fn main(){println!("{}",cfg!(target_has_reliable_f128));}
+unsupported | fn main(){println!("{}",cfg!(target_has_reliable_f128_math));}
+unsupported | fn main(){println!("{}",cfg!(target_object_format));}
+ok | fn main(){println!("{}",cfg!(target_has_atomic));}
+ok | fn main(){println!("{}",cfg!(target_abi));}
+ok | fn main(){println!("{}",cfg!(target_feature));}
+ok | fn main(){println!("{}",cfg!(panic));}
+ok | fn main(){println!("{}",cfg!(doc));}
+ok | fn main(){println!("{}",cfg!(doctest));}
+ok | fn main(){println!("{}",cfg!(miri));}
+ok | fn main(){println!("{}",cfg!(clippy));}
+unsupported | fn main(){println!("{}",cfg!(overflow_checks="a"));}
+unsupported | fn main(){println!("{}",cfg!(ub_checks="a"));}
+unsupported | fn main(){println!("{}",cfg!(contract_checks="a"));}
+unsupported | fn main(){println!("{}",cfg!(target_thread_local="a"));}
+rust unsupported | fn main(){println!("{}",cfg!(target_has_atomic_equal_alignment="a"));}
+unsupported | fn main(){println!("{}",cfg!(target_has_atomic_load_store="a"));}
+rust unsupported | fn main(){println!("{}",cfg!(target_has_atomic_primitive_alignment="a"));}
+unsupported | fn main(){println!("{}",cfg!(sanitize="a"));}
+unsupported | fn main(){println!("{}",cfg!(version="a"));}
+ok | fn main(){println!("{}",cfg!(accessible="a"));}
+unsupported | fn main(){println!("{}",cfg!(relocation_model="a"));}
+unsupported | fn main(){println!("{}",cfg!(sanitizer_cfi_generalize_pointers="a"));}
+unsupported | fn main(){println!("{}",cfg!(sanitizer_cfi_normalize_integers="a"));}
+unsupported | fn main(){println!("{}",cfg!(fmt_debug="a"));}
+rust unsupported | fn main(){println!("{}",cfg!(emscripten_wasm_eh="a"));}
+unsupported | fn main(){println!("{}",cfg!(target_has_reliable_f16="a"));}
+unsupported | fn main(){println!("{}",cfg!(target_has_reliable_f16_math="a"));}
+unsupported | fn main(){println!("{}",cfg!(target_has_reliable_f128="a"));}
+unsupported | fn main(){println!("{}",cfg!(target_has_reliable_f128_math="a"));}
+unsupported | fn main(){println!("{}",cfg!(target_object_format="a"));}
+ok | fn main(){println!("{}",cfg!(target_has_atomic="a"));}
+ok | fn main(){println!("{}",cfg!(target_abi="a"));}
+rust unsupported | fn main(){println!("{}",cfg!(target_feature="a"));}
+ok | fn main(){println!("{}",cfg!(panic="a"));}
+ok | fn main(){println!("{}",cfg!(doc="a"));}
+ok | fn main(){println!("{}",cfg!(doctest="a"));}
+ok | fn main(){println!("{}",cfg!(miri="a"));}
+ok | fn main(){println!("{}",cfg!(clippy="a"));}
+rust unsupported | fn main(){println!("{}",cfg!(target_compact));}
+rust unsupported | fn main(){println!("{}",cfg!(r#unix));}
+rust unsupported | fn main(){println!("{}",cfg!(r#target_os="macos"));}
+rust unsupported | fn main(){println!("{}",cfg!(r#not(unix)));}
+rust unsupported | fn main(){println!("{}",cfg!(r#any(r#unix)));}
+rust unsupported | fn main(){println!("{}",cfg!(r#true));}
+rust unsupported | fn main(){println!("{}",cfg!(r#test));}
+rust unsupported | fn main(){println!("{}",cfg!(r#fn));}
+unsupported | fn main(){println!("{}",cfg!(r#self));}
+unsupported | fn main(){println!("{}",cfg!(r #unix));}
+unsupported | fn main(){println!("{}",cfg!(r# unix));}
+unsupported | fn main(){println!("{}",cfg!(r#ub_checks));}
+rust unsupported | #[r#cfg(unix)] fn main(){println!("{}",1);}
+rust unsupported | #[cfg(r#unix)] fn main(){println!("{}",1);}
+rust unsupported | #[cfg(not(r#unix))] fn main(){println!("{}",2);} #[cfg(r#unix)] fn main(){println!("{}",1);}
+rust unsupported | #[cfg(r#test)] fn f(){} fn main(){println!("{}",1);}
+unsupported | fn main(){println!("{}",cfg!(r#version));}
+ok | fn main(){println!("{}",cfg!(unix="a"));}
+rust unsupported | fn main(){println!("{}",r#cfg!(unix));}
+rust unsupported | fn main(){println!("{}",cfg!(target_os=r"macos"));}
+rust unsupported | fn main(){println!("{}",cfg!(target_os=r#"macos"#));}
+rust unsupported | fn main(){println!("{}",cfg!(target_os="mac\x6fs"));}
+always-fails | #[cfg(unix)] fn g() {} fn f(x: i32) -> i32 { x / 0 } fn main() {}
+always-fails | #[cfg_attr(test, allow(unconditional_panic))] fn f(x: i32) -> i32 { x / 0 } fn main() {}
+always-fails | fn f(x: i32) { debug_assert!(x / 0 == 1); } fn main() {}
+always-fails | fn f(x: i32) { debug_assert_eq!(1, x / 0); } fn main() {}
+always-fails | fn main() { let s = format_args!("{}", 1 / 0).to_string(); }
+always-fails | fn main() { println!("{}", 255u8 + 1); }
+always-fails | macro_rules! m { ($e:expr) => { 1 / $e } } fn f() -> i32 { m!(0) } fn main() {}
+always-fails | macro_rules! m { ($e:expr) => { fn f() -> i32 { 1 / $e } } } #[allow(unconditional_panic)] m!(0); fn main() {}
+ok | #[allow(unconditional_panic)] mod m { pub fn f(x: i32) -> i32 { x / 0 } } fn main() { m::f(1); }
+ok | #[cfg(not(debug_assertions))] fn f(x: i32) -> i32 { x / 0 } fn main() {}
+ok | #[cfg(not(test))] #[allow(unconditional_panic)] fn f(x: i32) -> i32 { x / 0 } fn main() {}
+ok | #[cfg(unix)] fn g() {} #[allow(unconditional_panic, dead_code)] fn f(x: i32) -> i32 { x / 0 } fn main() {}
+ok | fn f(x: i32) -> i32 { if false { x / 0 } else { 1 } } fn main() {}
+ok | fn main() { #[cfg(unix)] #[allow(unconditional_panic)] fn f(x: i32) -> i32 { x / 0 } println!("{}", 2); }
+ok | fn main() { #[cfg(windows)] mod a { pub fn f() -> i32 { 1 } } #[cfg(not(windows))] mod a { pub fn f() -> i32 { 2 } } println!("{}", a::f()); }
+ok | fn main() { mod a { #[cfg(test)] pub fn f() -> i32 { 1 } #[cfg(not(test))] pub fn f() -> i32 { 2 } } println!("{}", a::f()); }
+ok | fn main() { mod m { macro_rules! k { () => { 3 } } pub(crate) use k; } println!("{}", m::k!()); }
+ok | fn main() { mod m { macro_rules! k { () => { 3 } } pub(crate) use k; } use m::k; println!("{}", k!()); }
+ok | fn main() { mod m { pub fn f() -> i32 { 1 } } fn g() -> i32 { mod m { pub fn f() -> i32 { 2 } } m::f() } println!("{} {}", m::f(), g()); }
+ok | macro_rules! m { ($e:expr) => { #[allow(unconditional_panic)] fn f() -> i32 { 1 / $e } } } m!(0); fn main() {}
+ok | mod m { pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); mod m { pub fn f() -> i32 { 2 } } }
+rust unsupported | fn f(x: i32) -> i32 { if !cfg!(debug_assertions) { x / 0 } else { 1 } } fn main() {}
+unsupported | fn f(x: i32) -> i32 { if cfg!(debug_assertions) { x / 0 } else { 1 } } fn main() {}
+ok | #[cfg_attr(not(windows), allow(unconditional_panic))] fn f(x: i32) -> i32 { x / 0 } fn main() {}

@@ -20,6 +20,9 @@ use std::sync::Arc;
 
 /// What stands between the modules and the name of an item.
 pub const SEP: char = '›';
+/// Two functions may each have an item of one name. Where that is so in a file, every item in a block stands behind the name of
+/// its function, this, and a number, as if the block were a module: `f²1›Name`. Only its whole name says that.
+pub const BLOCK: char = '²';
 /// Seen from everywhere.
 pub const PUBLIC: u16 = u16::MAX;
 /// Where a text stands that was read elsewhere, and in which every name begins at the root.
@@ -106,7 +109,14 @@ pub enum Wrong { Unknown, Private(String), Vague(String) }
 /// The name of an item without the modules around it.
 pub fn short(name: &str) -> &str { name.rfind(SEP).map_or(name, |i| &name[i + SEP.len_utf8()..]) }
 /// The name of an item as a program writes it, from the root on.
-pub fn path(name: &str) -> String { name.replace(SEP, "::") }
+pub fn path(name: &str) -> String {
+    let mut out = name.replace(SEP, "::");
+    while let Some(i) = out.find(BLOCK) {
+        let n = out[i + BLOCK.len_utf8()..].bytes().take_while(u8::is_ascii_digit).count();
+        out.replace_range(i..i + BLOCK.len_utf8() + n, "");
+    }
+    out
+}
 /// A message in which names are as short as they can be without two different ones looking the same.
 pub fn shown(m: &str) -> Cow<'_, str> {
     if !m.contains(SEP) { return m.into() }
@@ -138,7 +148,11 @@ impl Modules {
     pub fn home_of(&self, name: &str) -> u16 {
         let find = |n: &str| self.homes.binary_search_by(|h| (*h.0).cmp(n)).ok().map(|i| self.homes[i].1);
         if let Some(h) = find(name).or_else(|| find(crate::owner(name))) { return h }
-        self.numbered(name.rfind(SEP).map_or("", |i| &name[..i])).unwrap_or(0)
+        let mut of = name;
+        loop {
+            of = of.rfind(SEP).map_or("", |i| &of[..i]);
+            if !short(of).contains(BLOCK) { return self.numbered(of).unwrap_or(0) }
+        }
     }
     /// The module or block that the text of an item stands in.
     pub fn stands(&self, name: &str) -> u16 {
@@ -191,7 +205,7 @@ impl Modules {
             at = Some(match (first, at) {
                 ("crate", None) => 0,
                 ("self", None) => here,
-                ("super", _) => match at.unwrap_or(here) { 0 => return Err(Wrong::Unknown), m => self.list[m as usize].up },
+                ("super", _) => match at.unwrap_or(here) { 0 => return Err(Wrong::Unknown), m => self.module(self.list[m as usize].up) },
                 _ => return Ok((at, rest)),
             });
             rest = more;
@@ -227,6 +241,7 @@ impl Modules {
     }
     /// What an item can be called at `NOWHERE`.
     pub fn everywhere(&self, item: &str) -> String {
+        if item.contains(BLOCK) { return item.into() }
         let own = item.split("::").next().unwrap_or("");
         format!("{}{}", if self.inside.binary_search_by(|i| (*i.0).cmp(own)).is_ok() { "self::" } else { "crate::" }, path(item))
     }
@@ -368,14 +383,14 @@ pub fn explain(mut diags: Vec<Diag>) -> Vec<Diag> {
 /// What the first reading of a file finds. The blocks have numbers from `BLOCKS` on there.
 #[derive(Default)]
 pub struct Draft {
-    /// The path of a module, that around it, from where it is seen, its name, and where that is known: there, or in a block.
-    pub modules: Vec<(String, u16, u16, String, u16)>,
+    /// The path of a module, that around it or the block, from where it is seen, and its name.
+    pub modules: Vec<(String, u16, u16, String)>,
     /// What is around each block.
     pub blocks: Vec<u16>,
     pub items: Vec<Own>,
     pub imports: Vec<Brought>,
-    /// The paths of the modules, and whether they stand in a function.
-    pub known: HashMap<String, bool>,
+    /// The paths of the modules.
+    pub known: std::collections::HashSet<String>,
 }
 pub const BLOCKS: u16 = 0x8000;
 /// An item in `home`, with its short and its whole name, and from where it is seen as a type and as a value.
@@ -404,26 +419,20 @@ impl Draft {
     /// The table of all names. `items`: what was found, to look up variants.
     pub fn build(mut self, items: &[Item], src: &str, diags: &mut Vec<Diag>) -> Modules {
         let mut all = Modules { blocks: self.modules.len() as u16, ..Modules::default() };
-        let count = self.modules.len() as u16;
-        let number = |m: &mut u16| if (BLOCKS..NOWHERE).contains(m) { *m = *m - BLOCKS + count };
+        let blocks = all.blocks;
+        let number = |m: &mut u16| if (BLOCKS..NOWHERE).contains(m) { *m = *m - BLOCKS + blocks };
         for i in &mut self.items { number(&mut i.home); i.seen.iter_mut().flatten().for_each(number) }
         for i in &mut self.imports { number(&mut i.home); if all.is_block(i.home) { i.seen = i.home } }
-        self.blocks.iter_mut().for_each(number);
-        let mut hidden = vec![false; self.modules.len()];
-        for i in 1..self.modules.len() {
-            hidden[i] = self.modules[i].4 >= BLOCKS || hidden[self.modules[i].1 as usize];
-            number(&mut self.modules[i].2);
-            number(&mut self.modules[i].4);
-        }
+        self.blocks.iter_mut().chain(self.modules.iter_mut().map(|m| &mut m.1)).for_each(number);
         let module = |path: &str, up: u16| Module { path: path.into(), up, at: 0, names: vec![] };
         all.list = self.modules.iter().map(|m| module(&m.0, m.1)).chain(self.blocks.iter().map(|&up| module("", up))).collect();
         all.sort();
         let mut put = |m: u16, name: &str, space: Space, is: Is, seen: u16| all.list[m as usize].names.push(Name { name: name.into(), space, is, seen, star: false, vague: false });
-        for (i, (_, _, seen, name, at)) in self.modules.iter().enumerate().skip(1) { put(*at, name, Space::Type, Is::Module(i as u16), *seen) }
+        for (i, (_, up, seen, name)) in self.modules.iter().enumerate().skip(1) { put(*up, name, Space::Type, Is::Module(i as u16), *seen) }
         for i in &self.items { for (space, seen) in SPACES.into_iter().zip(i.seen) { if let Some(seen) = seen { put(i.home, &i.name, space, Is::Item((*i.whole).into()), seen) } } }
         for m in &mut all.list { m.names.sort_by(|a, b| a.name.cmp(&b.name)) }
         // `everywhere` needs it when the file is read again, after which `scan` knows more of them.
-        all.inside = self.items.iter().filter(|i| i.home >= all.blocks || hidden[i.home as usize]).map(|i| ((*i.whole).into(), i.home)).collect();
+        all.inside = self.items.iter().filter(|i| i.home >= all.blocks).map(|i| ((*i.whole).into(), i.home)).collect();
         all.inside.sort_unstable();
         all.inside.dedup_by(|a, b| a.0 == b.0);
         // The first of each name.
@@ -659,7 +668,7 @@ impl Draft {
             }
         }
         // Two things of one name.
-        let inside: std::collections::HashSet<(u16, &str)> = self.modules.iter().skip(1).map(|m| (m.4, &*m.3)).collect();
+        let inside: std::collections::HashSet<(u16, &str)> = self.modules.iter().skip(1).map(|m| (m.1, &*m.3)).collect();
         let twice = |name: &str, at: (u32, u32)| diag("duplicate-name", at.0, at.1, format!("`{name}` is defined more than once"));
         if !self.imports.is_empty() {
             let mut own: std::collections::HashSet<(u16, &str, Space)> = inside.iter().map(|m| (m.0, m.1, Space::Type)).collect();

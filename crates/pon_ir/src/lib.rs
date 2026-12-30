@@ -464,7 +464,7 @@ impl Import {
                     CFn::Malloc => "_malloc", CFn::Realloc => "_realloc", CFn::Free => "_free",
                     CFn::Memcpy => "_memcpy", CFn::Memmove => "_memmove", CFn::Memset => "_memset", CFn::Memcmp => "_memcmp",
                     CFn::Calloc => "_calloc", CFn::Write => "_write", CFn::Exit => "_exit", CFn::Strtod => "_strtod",
-                    CFn::Asin => "_asin", CFn::Acos => "_acos", CFn::Atan => "_atan", CFn::Sinh => "_sinh", CFn::Cosh => "_cosh", CFn::Tanh => "_tanh",
+                    CFn::Asin => "_asin", CFn::Acos => "_acos", CFn::Atan => "_atan", CFn::Sinh => "_sinh", CFn::Cosh => "_cosh", CFn::Tanh => "_tanh", CFn::Asinh => "_asinh", CFn::Acosh => "_acosh",
                     CFn::Exp2 => "_exp2", CFn::ExpM1 => "_expm1", CFn::Ln1p => "_log1p", CFn::Cbrt => "_cbrt", CFn::Hypot => "_hypot", CFn::Fma => "_fma",
                     CFn::CopyGet => "_copyfile_state_get",
                     CFn::CopyFree => "_copyfile_state_free",
@@ -545,7 +545,7 @@ impl Import {
                     CFn::Strtof => "_strtof",
                     CFn::PowF => "_powf", CFn::SinF => "_sinf", CFn::CosF => "_cosf", CFn::TanF => "_tanf", CFn::Atan2F => "_atan2f",
                     CFn::ExpF => "_expf", CFn::LnF => "_logf", CFn::Log2F => "_log2f", CFn::Log10F => "_log10f",
-                    CFn::AsinF => "_asinf", CFn::AcosF => "_acosf", CFn::AtanF => "_atanf", CFn::SinhF => "_sinhf", CFn::CoshF => "_coshf", CFn::TanhF => "_tanhf",
+                    CFn::AsinF => "_asinf", CFn::AcosF => "_acosf", CFn::AtanF => "_atanf", CFn::SinhF => "_sinhf", CFn::CoshF => "_coshf", CFn::TanhF => "_tanhf", CFn::AsinhF => "_asinhf", CFn::AcoshF => "_acoshf",
                     CFn::Exp2F => "_exp2f", CFn::ExpM1F => "_expm1f", CFn::Ln1pF => "_log1pf", CFn::CbrtF => "_cbrtf", CFn::HypotF => "_hypotf",
                 },
             },
@@ -563,7 +563,7 @@ impl Import {
                     CFn::Malloc => "malloc", CFn::Realloc => "realloc", CFn::Free => "free",
                     CFn::Memcpy => "memcpy", CFn::Memmove => "memmove", CFn::Memset => "memset", CFn::Memcmp => "memcmp",
                     CFn::Calloc => "calloc", CFn::Write => "write", CFn::Exit => "exit", CFn::Strtod => "strtod",
-                    CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
+                    CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh", CFn::Asinh => "asinh", CFn::Acosh => "acosh",
                     CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "hypot", CFn::Fma => "fma",
                     CFn::Mmap => "mmap", CFn::PosixGetline => "getline",
                     CFn::Fsync => "fsync", CFn::Readlink => "readlink", CFn::Syscall => "syscall",
@@ -592,7 +592,7 @@ impl Import {
                     CFn::Strtof => "strtof",
                     CFn::PowF => "powf", CFn::SinF => "sinf", CFn::CosF => "cosf", CFn::TanF => "tanf", CFn::Atan2F => "atan2f",
                     CFn::ExpF => "expf", CFn::LnF => "logf", CFn::Log2F => "log2f", CFn::Log10F => "log10f",
-                    CFn::AsinF => "asinf", CFn::AcosF => "acosf", CFn::AtanF => "atanf", CFn::SinhF => "sinhf", CFn::CoshF => "coshf", CFn::TanhF => "tanhf",
+                    CFn::AsinF => "asinf", CFn::AcosF => "acosf", CFn::AtanF => "atanf", CFn::SinhF => "sinhf", CFn::CoshF => "coshf", CFn::TanhF => "tanhf", CFn::AsinhF => "asinhf", CFn::AcoshF => "acoshf",
                     CFn::Exp2F => "exp2f", CFn::ExpM1F => "expm1f", CFn::Ln1pF => "log1pf", CFn::CbrtF => "cbrtf", CFn::HypotF => "hypotf",
                     CFn::Abort => "abort",
                     CFn::Socket => "socket",
@@ -631,13 +631,13 @@ impl Import {
                     CFn::Malloc => "malloc", CFn::Realloc => "realloc", CFn::Free => "free",
                     CFn::Memcpy => "memcpy", CFn::Memmove => "memmove", CFn::Memset => "memset", CFn::Memcmp => "memcmp",
                     CFn::Calloc => "calloc", CFn::Write => "_write", CFn::Exit => "exit", CFn::Strtod => "strtod",
-                    CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
+                    CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh", CFn::Asinh => "asinh", CFn::Acosh => "acosh",
                     CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "hypot", CFn::Fma => "fma",
                     CFn::Mmap => "VirtualAlloc", CFn::PosixGetline => "",
                     CFn::Strtof => "strtof",
                     CFn::PowF => "powf", CFn::SinF => "sinf", CFn::CosF => "cosf", CFn::TanF => "tanf", CFn::Atan2F => "atan2f",
                     CFn::ExpF => "expf", CFn::LnF => "logf", CFn::Log2F => "log2f", CFn::Log10F => "log10f",
-                    CFn::AsinF => "asinf", CFn::AcosF => "acosf", CFn::AtanF => "atanf", CFn::SinhF => "sinhf", CFn::CoshF => "coshf", CFn::TanhF => "tanhf",
+                    CFn::AsinF => "asinf", CFn::AcosF => "acosf", CFn::AtanF => "atanf", CFn::SinhF => "sinhf", CFn::CoshF => "coshf", CFn::TanhF => "tanhf", CFn::AsinhF => "asinhf", CFn::AcoshF => "acoshf",
                     CFn::Exp2F => "exp2f", CFn::ExpM1F => "expm1f", CFn::Ln1pF => "log1pf", CFn::CbrtF => "cbrtf", CFn::HypotF => "hypotf",
                     CFn::Abort => "abort",
                     CFn::Socket => "socket",
@@ -667,10 +667,10 @@ impl Import {
     pub fn is_math(self) -> bool {
         matches!(self, Import::Fmod | Import::Floor | Import::Ceil | Import::Trunc | Import::Round | Import::FmaF | Import::C(
             CFn::Pow | CFn::Sin | CFn::Cos | CFn::Tan | CFn::Atan2 | CFn::Exp | CFn::Ln | CFn::Log2 | CFn::Log10
-            | CFn::Asin | CFn::Acos | CFn::Atan | CFn::Sinh | CFn::Cosh | CFn::Tanh
+            | CFn::Asin | CFn::Acos | CFn::Atan | CFn::Sinh | CFn::Cosh | CFn::Tanh | CFn::Asinh | CFn::Acosh
             | CFn::Exp2 | CFn::ExpM1 | CFn::Ln1p | CFn::Cbrt | CFn::Hypot | CFn::Fma
             | CFn::PowF | CFn::SinF | CFn::CosF | CFn::TanF | CFn::Atan2F | CFn::ExpF | CFn::LnF | CFn::Log2F | CFn::Log10F
-            | CFn::AsinF | CFn::AcosF | CFn::AtanF | CFn::SinhF | CFn::CoshF | CFn::TanhF
+            | CFn::AsinF | CFn::AcosF | CFn::AtanF | CFn::SinhF | CFn::CoshF | CFn::TanhF | CFn::AsinhF | CFn::AcoshF
             | CFn::Exp2F | CFn::ExpM1F | CFn::Ln1pF | CFn::CbrtF | CFn::HypotF
         ))
     }
@@ -703,7 +703,7 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     Exit,
     /// strtod(text ending in NUL, 0): correctly rounded.
     Strtod,
-    Asin, Acos, Atan, Sinh, Cosh, Tanh, Exp2, ExpM1, Ln1p, Cbrt, Hypot, Fma, Argv, Getenv, Stdin, GetLine, Ferror, Flush, Errno,
+    Asin, Acos, Atan, Sinh, Cosh, Tanh, Asinh, Acosh, Exp2, ExpM1, Ln1p, Cbrt, Hypot, Fma, Argv, Getenv, Stdin, GetLine, Ferror, Flush, Errno,
     /// The stub returns the address of the stdout variable and changes only x0.
     Stdout, Fwrite, Signal, Strerror,
     Fgetc, Ungetc,
@@ -782,7 +782,7 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     /// strtof(text ending in NUL, 0): correctly rounded to f32.
     Strtof,
     PowF, SinF, CosF, TanF, Atan2F, ExpF, LnF, Log2F, Log10F,
-    AsinF, AcosF, AtanF, SinhF, CoshF, TanhF, Exp2F, ExpM1F, Ln1pF, CbrtF, HypotF,
+    AsinF, AcosF, AtanF, SinhF, CoshF, TanhF, AsinhF, AcoshF, Exp2F, ExpM1F, Ln1pF, CbrtF, HypotF,
     /// POSIX `getline(char **lineptr, size_t *n, FILE *stream) -> ssize_t` (Linux).
     PosixGetline,
     /// POSIX `fsync(int fd) -> int` (Linux).
@@ -898,15 +898,15 @@ impl CFn {
             _ => return None,
         })
     }
-    pub const ALL: [CFn; 227] = [
+    pub const ALL: [CFn; 231] = [
         CFn::Pow, CFn::Sin, CFn::Cos, CFn::Tan, CFn::Atan2, CFn::Exp, CFn::Ln, CFn::Log2, CFn::Log10,
         CFn::Malloc, CFn::Realloc, CFn::Free, CFn::Memcpy, CFn::Memmove, CFn::Memset, CFn::Memcmp,
         CFn::Calloc, CFn::Write, CFn::Exit, CFn::Strtod,
-        CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Fgetc, CFn::Ungetc, CFn::Open, CFn::Close, CFn::Read, CFn::Stat, CFn::Fstat, CFn::Lstat, CFn::Mkdir, CFn::Unlink, CFn::Rmdir, CFn::Rename, CFn::Opendir, CFn::Readdir, CFn::Closedir, CFn::Fchmod, CFn::Chmod, CFn::Realpath, CFn::Readlink, CFn::Linkat, CFn::Lseek, CFn::Ftruncate, CFn::Fcntl, CFn::ClockGetTime, CFn::Nanosleep, CFn::Environ, CFn::Getcwd, CFn::Chdir, CFn::Spawn, CFn::ActionsInit, CFn::ActionsDrop, CFn::ActionsDup, CFn::ActionsClose, CFn::ActionsCwd, CFn::Wait, CFn::Pipe, CFn::Poll, CFn::Kill, CFn::Getpid, CFn::Openat, CFn::Unlinkat, CFn::Fdopendir, CFn::CloneFile, CFn::CopyFile, CFn::CopyAlloc, CFn::CopyFree, CFn::CopyGet, CFn::AttrInit, CFn::AttrDrop, CFn::AttrDefault, CFn::AttrFlags, CFn::ExePath, CFn::Confstr, CFn::Abort, CFn::Mmap, CFn::Isatty,
+        CFn::Asin, CFn::Acos, CFn::Atan, CFn::Sinh, CFn::Cosh, CFn::Tanh, CFn::Asinh, CFn::Acosh, CFn::Exp2, CFn::ExpM1, CFn::Ln1p, CFn::Cbrt, CFn::Hypot, CFn::Fma, CFn::Argv, CFn::Getenv, CFn::Stdin, CFn::GetLine, CFn::Ferror, CFn::Flush, CFn::Errno, CFn::Stdout, CFn::Fwrite, CFn::Signal, CFn::Strerror, CFn::Fgetc, CFn::Ungetc, CFn::Open, CFn::Close, CFn::Read, CFn::Stat, CFn::Fstat, CFn::Lstat, CFn::Mkdir, CFn::Unlink, CFn::Rmdir, CFn::Rename, CFn::Opendir, CFn::Readdir, CFn::Closedir, CFn::Fchmod, CFn::Chmod, CFn::Realpath, CFn::Readlink, CFn::Linkat, CFn::Lseek, CFn::Ftruncate, CFn::Fcntl, CFn::ClockGetTime, CFn::Nanosleep, CFn::Environ, CFn::Getcwd, CFn::Chdir, CFn::Spawn, CFn::ActionsInit, CFn::ActionsDrop, CFn::ActionsDup, CFn::ActionsClose, CFn::ActionsCwd, CFn::Wait, CFn::Pipe, CFn::Poll, CFn::Kill, CFn::Getpid, CFn::Openat, CFn::Unlinkat, CFn::Fdopendir, CFn::CloneFile, CFn::CopyFile, CFn::CopyAlloc, CFn::CopyFree, CFn::CopyGet, CFn::AttrInit, CFn::AttrDrop, CFn::AttrDefault, CFn::AttrFlags, CFn::ExePath, CFn::Confstr, CFn::Abort, CFn::Mmap, CFn::Isatty,
         CFn::Socket, CFn::Bind, CFn::Listen, CFn::Accept, CFn::Connect, CFn::Shutdown, CFn::Setsockopt, CFn::Getsockopt, CFn::Getsockname, CFn::Getpeername, CFn::Recv, CFn::Send, CFn::Recvfrom, CFn::Sendto, CFn::Getaddrinfo, CFn::Freeaddrinfo, CFn::GaiStrerror,
         CFn::Strtof,
         CFn::PowF, CFn::SinF, CFn::CosF, CFn::TanF, CFn::Atan2F, CFn::ExpF, CFn::LnF, CFn::Log2F, CFn::Log10F,
-        CFn::AsinF, CFn::AcosF, CFn::AtanF, CFn::SinhF, CFn::CoshF, CFn::TanhF, CFn::Exp2F, CFn::ExpM1F, CFn::Ln1pF, CFn::CbrtF, CFn::HypotF,
+        CFn::AsinF, CFn::AcosF, CFn::AtanF, CFn::SinhF, CFn::CoshF, CFn::TanhF, CFn::AsinhF, CFn::AcoshF, CFn::Exp2F, CFn::ExpM1F, CFn::Ln1pF, CFn::CbrtF, CFn::HypotF,
         CFn::PosixGetline, CFn::Fsync, CFn::Syscall,
         CFn::PosixSpawn, CFn::Fork, CFn::Dup2, CFn::Execve, CFn::RawExit,
         CFn::ActionsCwdPtr, CFn::Pipe2, CFn::Accept4,
@@ -935,10 +935,10 @@ impl CFn {
         match self {
             CFn::Pow | CFn::Atan2 | CFn::Hypot => (&[F64, F64], F64),
             CFn::Fma => (&[F64, F64, F64], F64),
-            CFn::Sin | CFn::Cos | CFn::Tan | CFn::Exp | CFn::Ln | CFn::Log2 | CFn::Log10 | CFn::Asin | CFn::Acos | CFn::Atan | CFn::Sinh | CFn::Cosh | CFn::Tanh
+            CFn::Sin | CFn::Cos | CFn::Tan | CFn::Exp | CFn::Ln | CFn::Log2 | CFn::Log10 | CFn::Asin | CFn::Acos | CFn::Atan | CFn::Sinh | CFn::Cosh | CFn::Tanh | CFn::Asinh | CFn::Acosh
                 | CFn::Exp2 | CFn::ExpM1 | CFn::Ln1p | CFn::Cbrt => (&[F64], F64),
             CFn::PowF | CFn::Atan2F | CFn::HypotF => (&[F32, F32], F32),
-            CFn::SinF | CFn::CosF | CFn::TanF | CFn::ExpF | CFn::LnF | CFn::Log2F | CFn::Log10F | CFn::AsinF | CFn::AcosF | CFn::AtanF | CFn::SinhF | CFn::CoshF | CFn::TanhF
+            CFn::SinF | CFn::CosF | CFn::TanF | CFn::ExpF | CFn::LnF | CFn::Log2F | CFn::Log10F | CFn::AsinF | CFn::AcosF | CFn::AtanF | CFn::SinhF | CFn::CoshF | CFn::TanhF | CFn::AsinhF | CFn::AcoshF
                 | CFn::Exp2F | CFn::ExpM1F | CFn::Ln1pF | CFn::CbrtF => (&[F32], F32),
             CFn::Fwrite => (&[Usize, Usize, Usize, Usize], Usize),
             CFn::Signal => (&[I32, Usize], Usize),

@@ -17,6 +17,7 @@ pub fn condition(lx: &mut Lexer, depth: u32) -> Result<u8, &'static str> {
     if matches!(tok, T::True | T::False) { lx.next(); return Ok(if tok == T::True { ALWAYS } else { 0 }) }
     if tok != T::Ident { return Err(FORM) }
     lx.next();
+    if is_gated(of) && lx.tok != T::LParen { return Err("stable Rust has no such condition") }
     match lx.tok {
         T::LParen => {
             if !matches!(of, b"not" | b"all" | b"any") { return Err("only `not(..)`, `all(..)` and `any(..)` can have conditions in them") }
@@ -43,6 +44,16 @@ pub fn condition(lx: &mut Lexer, depth: u32) -> Result<u8, &'static str> {
     }
 }
 
+/// Conditions that rustc has, but not on stable, with a value or without: those of rustc 1.100, and whatever else begins
+/// with `target_`, as others will.
+fn is_gated(of: &[u8]) -> bool {
+    match of {
+        b"target_os" | b"target_env" | b"target_vendor" | b"target_family" | b"target_arch" | b"target_endian" | b"target_pointer_width" | b"target_abi" | b"target_has_atomic" | b"target_feature" => false,
+        b"overflow_checks" | b"ub_checks" | b"contract_checks" | b"sanitize" | b"sanitizer_cfi_generalize_pointers" | b"sanitizer_cfi_normalize_integers" | b"relocation_model"
+            | b"fmt_debug" | b"version" | b"emscripten_wasm_eh" => true,
+        _ => of.starts_with(b"target_"),
+    }
+}
 fn word(of: &[u8]) -> Result<u8, &'static str> {
     let is_windows = target_platform() == Platform::WinX64;
     Ok(match of {
@@ -50,9 +61,7 @@ fn word(of: &[u8]) -> Result<u8, &'static str> {
         b"debug_assertions" => DEBUG,
         b"unix" if !is_windows => ALWAYS,
         b"windows" if is_windows => ALWAYS,
-        b"overflow_checks" | b"ub_checks" | b"contract_checks" | b"sanitizer_cfi_generalize_pointers" | b"sanitizer_cfi_normalize_integers" | b"target_thread_local"
-            | b"target_has_atomic_load_store" | b"target_has_atomic_equal_alignment" | b"target_has_atomic_primitive_alignment" | b"emscripten_wasm_eh" => return Err("stable Rust has no such condition"),
-        b"r" | b"not" | b"all" | b"any" | b"version" | b"accessible" => return Err("this is no condition"),
+        b"r" | b"not" | b"all" | b"any" | b"accessible" => return Err("this is no condition"),
         // Nobody sets another one.
         _ => 0,
     })
@@ -80,8 +89,6 @@ fn given(of: &[u8], value: &[u8]) -> Result<bool, &'static str> {
         b"target_has_atomic" if value == b"128" && !is_arm => Err("this depends on the processor"),
         b"target_has_atomic" => Ok(matches!(value, b"8" | b"16" | b"32" | b"64" | b"128" | b"ptr")),
         b"target_feature" => Err("this depends on the processor"),
-        b"sanitize" | b"relocation_model" | b"fmt_debug" | b"target_has_atomic_load_store" | b"target_has_atomic_equal_alignment" | b"target_has_atomic_primitive_alignment" | b"target_object_format" =>
-            Err("stable Rust has no such condition"),
         // `feature = ".."` and names that nobody sets.
         _ => Ok(false),
     }

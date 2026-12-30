@@ -603,3 +603,45 @@ ok | #[must_use] #[must_use = "x"] #[cold] #[cold] #[inline] #[inline(always)] f
 ok | #[should_panic(expected = "x")] fn f() {} #[ignore = "x"] fn g() {} fn main() { #[cfg(any())] let x = 1; }
 ok | trait T { #[inline] const N: i32 = 1; } impl T for u8 { #[inline] const N: i32 = 2; } fn main() { println!("{}", u8::N); #[cfg(any())] { nope } }
 unsupported | struct S { #[deprecated] #[deprecated] a: i32 } fn main() { #[cfg(any())] { nope } }
+
+// `forbid(..)` cannot be weakened (zd01)
+unsupported | #[forbid(unsafe_code)]mod m{#[allow(unsafe_code)]pub fn f(){}} fn main(){println!("ok");}
+unsupported | #[forbid(unsafe_code)] #[allow(unsafe_code)] fn main(){}
+ok | #[allow(unsafe_code)] #[forbid(unsafe_code)] fn main(){}
+ok | #[forbid(unsafe_code)] #[deny(unsafe_code)] fn main(){}
+unsupported | #[forbid(unsafe_code)] #[warn(unsafe_code)] fn main(){}
+unsupported | #[forbid(unsafe_code)] #[expect(unsafe_code)] fn main(){}
+unsupported | #![forbid(unsafe_code)] #[allow(unsafe_code)] fn main(){}
+unsupported | #![forbid(unsafe_code)] fn main(){#[allow(unsafe_code)] let x=1;}
+ok | #![forbid(unsafe_code)] fn main(){println!("k");}
+ok | #![forbid(unsafe_code)] #![allow(unused)] fn main(){println!("k");}
+ok | #![allow(unsafe_code)] #![forbid(unsafe_code)] fn main(){println!("k");}
+unsupported | #![forbid(unsafe_code)] #![allow(unsafe_code)] fn main(){println!("k");}
+ok | #![deny(unsafe_code)] #[allow(unsafe_code)] fn main(){println!("k");}
+ok | #[forbid(unsafe_code)] mod m { #[allow(warnings)] fn f(){} } fn main(){}
+unsupported | #[forbid(unsafe_op_in_unsafe_fn)] mod m { #[allow(rust_2024_compatibility)] fn f(){} } fn main(){}
+ok | #[forbid(unsafe_op_in_unsafe_fn)] mod m { #[allow(unsafe_code)] fn f(){} } fn main(){}
+ok | #[forbid(unsafe_code)] mod m {} #[allow(unsafe_code)] mod n {} fn main(){}
+rust unsupported | mod m {#![forbid(unsafe_code)]} #[allow(unsafe_code)] mod n {} fn main(){}
+ok | #[cfg_attr(test,forbid(unsafe_code))] #[allow(unsafe_code)] fn main(){}
+unsupported | #[cfg_attr(not(test),forbid(unsafe_code))] #[allow(unsafe_code)] fn main(){}
+ok | #[forbid(unsafe_code)] #[cfg_attr(test,allow(unsafe_code))] fn main(){}
+unsupported | #[forbid(unsafe_code)] #[cfg_attr(unix,allow(unsafe_code))] fn main(){}
+ok | #[forbid(unsafe_code)] mod m{#[cfg(any())] #[allow(unsafe_code)] fn f(){}} fn main(){}
+ok | #[forbid(unsafe_code)] mod m{#[cfg(any())] mod n{#[allow(unsafe_code)] fn f(){}}} fn main(){}
+unsupported | #![forbid(unsafe_code)] macro_rules! m{()=>{#[allow(unsafe_code)] fn f(){}}} m!{} fn main(){f()}
+unsupported | #![forbid(unsafe_code)] macro_rules! m{($a:ident)=>{#[allow($a)] fn f(){}}} m!{unsafe_code} fn main(){f()}
+ok | #![forbid(unsafe_code)] macro_rules! m{()=>{fn f(){}}} m!{} fn main(){f()}
+ok | #![forbid(unsafe_code)] macro_rules! m{()=>{fn f(){}}} m!{} #[allow(unused)] fn main(){f()}
+ok | #[allow(unsafe_code)] mod a{} #[forbid(unsafe_code)] mod b{} macro_rules! m{()=>{fn f(){}}} m!{} fn main(){f()}
+unsupported | macro_rules! m{()=>{#[forbid(unsafe_code)] mod a{#[allow(unsafe_code)] fn f(){}}}} m!{} fn main(){}
+ok | macro_rules! m{()=>{#[forbid(unsafe_code)] mod a{}}} m!{} #[allow(unsafe_code)] fn main(){println!("k");}
+ok | #[forbid(clippy::all)] mod m { #[allow(clippy::all)] fn f(){} } fn main(){}
+unsupported | #[forbid(unsafe_code,reason="a ) b")] mod m { #[allow(unsafe_code)] fn f(){} } fn main(){}
+unsupported | #[forbid(unsafe_code)] mod m { #[allow(unused,unsafe_code)] fn f(){} } fn main(){}
+unsupported | #[forbid(clippy::all,unsafe_code)] mod m { #[allow(unused,unsafe_code,reason="x")] fn f(){} } fn main(){}
+unsupported | fn main(){#[forbid(unsafe_code)] {#[allow(unsafe_code)] let x=1;}}
+unsupported | fn main(){#[forbid(unsafe_code)] let y={#[allow(unsafe_code)] let x=1;};}
+ok | fn main(){#[forbid(unsafe_code)] let y=1; #[allow(unsafe_code)] let x=1;}
+ok | fn f(#[forbid(unsafe_code)] x:i32,#[allow(unsafe_code)] y:i32){} fn main(){}
+unsupported | #[forbid(unsafe_code)] fn f(#[allow(unsafe_code)] x: i32) {} fn main(){}

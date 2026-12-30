@@ -441,7 +441,7 @@ impl<'a> Parser<'a> {
         self.conditions();
         if self.eat(T::Semi) { return }
         if let Some(s) = &mut self.made.strip { s.inside += 1 }
-        self.made.body = true;
+        self.made.body = self.lx.start;
         self.block(false);
         if let Some(s) = &mut self.made.strip { s.inside -= 1 }
     }

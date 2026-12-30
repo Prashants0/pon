@@ -1012,10 +1012,10 @@ impl Prog {
         let mut done = HashSet::new();
         for f in &fns {
             match f.owner {
-                None => out.push((f.key, f.id, p.func(f))),
+                None => out.push((f.key, f.id, format!("{ALLOW}{}", p.func(f)))),
                 Some(o) if done.insert(o) => {
                     let all: Vec<&Func> = fns.iter().filter(|g| g.owner == Some(o)).copied().collect();
-                    out.push((f.key, f.id, p.implement(o.0, &all)));
+                    out.push((f.key, f.id, format!("{ALLOW}{}", p.implement(o.0, &all))));
                 }
                 _ => {}
             }
@@ -1060,6 +1060,9 @@ struct Maker {
     shape: Shape,
     fields: Vec<u32>,
 }
+
+/// What always fails is there to see that it does, which is an error without this.
+pub const ALLOW: &str = "#[allow(arithmetic_overflow, unconditional_panic)]\n";
 
 pub struct Printer {
     r: Rng,
@@ -1143,7 +1146,7 @@ impl Printer {
     }
     fn main(&mut self, name: &str, body: &Block) -> String {
         self.start(0);
-        format!("fn {name}() {}\n", self.block(body, 0))
+        format!("{ALLOW}fn {name}() {}\n", self.block(body, 0))
     }
     fn strukt(&mut self, s: &Struct) -> String {
         self.start(s.id);

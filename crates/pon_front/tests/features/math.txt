@@ -35,4 +35,4 @@ ok | fn f(x: i128) { println!("{}", x.saturating_div(0)); } fn main() { f(1); }
 ok | fn f(x: i64) { println!("{:?}", x.overflowing_div_euclid(0)); } fn main() { f(1); }
 ok | fn f(x: u32) { println!("{:?}", x.overflowing_rem_euclid(0)); } fn main() { f(1); }
 rust unsupported | struct A<const N: u128>; fn main() {}
-rust unsupported | fn f<T: std::fmt::LowerExp>(x: T) { println!("{x:e}"); } fn main() {}
+ok | fn f<T: std::fmt::LowerExp>(x: T) { println!("{x:e}"); } fn main() {}

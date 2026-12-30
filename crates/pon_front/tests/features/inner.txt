@@ -10,9 +10,9 @@ unknown-name | fn main() {\N struct P { x: i32 }\N let p = P { x: 1 }; println!(
 unknown-name | fn main() {\N struct P { x: i32 }\N let p = P { x: 1 }; println!("{}", p.x); }\Nfn q(p: &P) {}
 unknown-name | fn main() {\N struct P { x: i32 }\N let p = P { x: 1 }; println!("{}", p.x); }\Nfn q(p: Vec<P>) {}
 ok | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }
-unknown-name | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }\Nfn z() -> i32 { 5.t() }
-unknown-name | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }\Nfn z() -> i32 { i32::t(&5) }
-unknown-name | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }\Nfn z<X: T>(x: X) -> i32 { x.t() }
+unknown-method | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }\Nfn z() -> i32 { 5.t() }
+unknown-function | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }\Nfn z() -> i32 { i32::t(&5) }
+unknown-trait | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }\Nfn z<X: T>(x: X) -> i32 { x.t() }
 ok | fn a() -> i32 {\N const N: i32 = 5;\N N }\Nfn b() -> i32 {\N const N: i32 = 5;\N N + 1 }\Nfn main() { println!("{} {}", a(), b()); }
 unknown-name | fn a() -> i32 {\N const N: i32 = 5;\N N }\Nfn b() -> i32 {\N const N: i32 = 5;\N N + 1 }\Nfn main() { println!("{} {}", a(), N); }
 ok | fn a() -> i32 {\N const N: i32 = 5;\N N }\Nconst N: i32 = 5;\Nfn main() { println!("{} {}", a(), N); }
@@ -41,14 +41,14 @@ ok | fn main() { if true {\N fn f() {}\N f() } }
 ok | fn main() { fn f() {}\N f() }
 ok | use std::fmt;\Nfn main() {\N use std::fmt;\N struct A;\N impl fmt::Display for A {\N fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("A") }\N }\N println!("{A}"); }
 ok | fn main() {\N const A: [i32; 3] = [1, 2, 3];\N const P: (i32, i32) = (1, 2);\N println!("{} {}", A[1], P.1); }
-rust unsupported | fn f() -> i32 {\N struct Max;\N 1 }\Nfn main() { println!("{}", f()); struct Max { x: i32 } let m = Max { x: 1 }; println!("{}", m.x); }
+ok | fn f() -> i32 {\N struct Max;\N 1 }\Nfn main() { println!("{}", f()); struct Max { x: i32 } let m = Max { x: 1 }; println!("{}", m.x); }
 rust unknown-name | fn mk() -> impl std::fmt::Display {\N struct A;\N impl std::fmt::Display for A {\N fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("A") }\N }\N A }\Nfn main() { println!("{}", mk()); }
 ok | fn main() {\N #[allow(dead_code)]\N let x = 1; println!("{x}"); }
 type-mismatch | fn main() {\N fn f() { let x: i32 = "a"; }\N f() }
 ok | fn main() {\N fn f() { panic!("here") }\N f() }
 ok | fn main() {\N struct Stack<T> { items: Vec<T> }\N impl<T: Clone> Stack<T> {\N fn new() -> Self { Stack { items: vec![] } }\N fn push(&mut self, t: T) { self.items.push(t) }\N }\N let mut s = Stack::new(); s.push(1); println!("{}", s.items.len()); }
-unknown-name | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }\Nfn z() -> i32 { 5i32.t() }
-unknown-name | fn main() {\N trait T {\N fn t() -> i32;\N }\N impl T for i32 {\N fn t() -> i32 { 1 }\N }\N println!("{}", i32::t()); }\Nfn z() -> i32 { <i32 as T>::t() }
+unknown-method | fn main() {\N trait T {\N fn t(&self) -> i32;\N }\N impl T for i32 {\N fn t(&self) -> i32 { *self + 1 }\N }\N println!("{}", 5.t()); }\Nfn z() -> i32 { 5i32.t() }
+unknown-trait | fn main() {\N trait T {\N fn t() -> i32;\N }\N impl T for i32 {\N fn t() -> i32 { 1 }\N }\N println!("{}", i32::t()); }\Nfn z() -> i32 { <i32 as T>::t() }
 rust unknown-name | struct S;\Nfn main() {\N impl S {\N fn t() -> i32 { 1 }\N }\N println!("{}", S::t() + z()); }\Nfn z() -> i32 { S::t() }
 ok | fn main() { use std::collections::HashMap; let m: HashMap<i32, i32> = HashMap::new(); let v: Vec<HashMap<i32, i32>> = vec![m]; println!("{}", v.len()); }
 ok | fn main() { let k = 1; use std::collections::HashMap as M; let m: M<i32, i32> = M::new(); println!("{}", m.len() + k); }
@@ -98,9 +98,9 @@ ok | fn g() -> i32 { 1 } fn main() { mod b { pub fn g() -> i32 { 2 } } use b::g;
 private | fn main() { mod b { fn g() -> i32 { 1 } } use b::g; println!("{}", g()); }
 unknown-path | fn main() { mod b { pub const N: i32 = 3; } use self::b::N; println!("{}", N); }
 unknown-path | fn main() { mod b { pub const N: i32 = 3; } use crate::b::N; println!("{}", N); }
-rust unsupported | mod b { pub fn g() -> i32 { 1 } } fn main() { mod b { pub fn g() -> i32 { 2 } } use b::g; println!("{}", g()); }
-rust unsupported | fn a() { mod b { pub fn g() -> i32 { 1 } } use b::g; println!("{}", g()); } fn c() { mod b { pub fn g() -> i32 { 2 } } use b::g; println!("{}", g()); } fn main() { a(); c(); }
-rust unsupported | const N: i32 = 1; fn main() { const N: i32 = 2; mod b { pub fn g() -> i32 { super::N } } println!("{} {}", b::g(), N); }
+ok | mod b { pub fn g() -> i32 { 1 } } fn main() { mod b { pub fn g() -> i32 { 2 } } use b::g; println!("{}", g()); }
+ok | fn a() { mod b { pub fn g() -> i32 { 1 } } use b::g; println!("{}", g()); } fn c() { mod b { pub fn g() -> i32 { 2 } } use b::g; println!("{}", g()); } fn main() { a(); c(); }
+ok | const N: i32 = 1; fn main() { const N: i32 = 2; mod b { pub fn g() -> i32 { super::N } } println!("{} {}", b::g(), N); }
 unknown-method | fn main() { mod b { pub trait Shape { fn area(&self) -> i32; } impl Shape for i32 { fn area(&self) -> i32 { *self } } } println!("{}", 5.area()); }
 unknown-field | fn main() { mod b { pub struct P { x: i32 } impl P { pub fn new(x: i32) -> Self { P { x } } pub fn x(&self) -> i32 { self.x } } } use b::P; let p = P::new(3); println!("{}", p.x); }
 unknown-path | fn main() { struct Q; mod b { pub fn g() -> i32 { let q = super::Q; 1 } } let _q = Q; println!("{}", b::g()); }

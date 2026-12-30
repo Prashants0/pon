@@ -72,16 +72,28 @@ pub struct Machine<'s> {
     frames: Vec<u8>,
     fixed: Vec<u8>,
     turns: u32,
+    /// Is this as in a debug build, and did it matter?
+    checks: bool, asked: std::cell::Cell<bool>,
     /// What the value depends on.
     pub uses: Vec<SymId>,
 }
 
 impl<'s> Machine<'s> {
-    pub fn new(sigs: &'s Sigs) -> Self { Machine { sigs, code: HashMap::new(), placed: HashMap::new(), frames: vec![], fixed: vec![], turns: 0, uses: vec![] } }
+    pub fn new(sigs: &'s Sigs) -> Self { Machine { sigs, code: HashMap::new(), placed: HashMap::new(), frames: vec![], fixed: vec![], turns: 0, checks: true, asked: false.into(), uses: vec![] } }
 
     /// The value, of type `t`, that the function `of` without parameters gives.
     pub fn value_of(&mut self, of: SymId, tt: &Types, t: Tv) -> Run<Arc<Tree>> { let f = self.function(of)?; self.value(f, tt, t) }
     pub fn value(&mut self, f: Rc<IrFn>, tt: &Types, t: Tv) -> Run<Arc<Tree>> {
+        self.asked.set(false);
+        let v = self.once(f.clone(), tt, t)?;
+        if !self.asked.get() { return Ok(v) }
+        (self.checks, self.turns) = (false, 0);
+        let other = self.once(f, tt, t);
+        self.checks = true;
+        if other.as_ref() != Ok(&v) { return cannot("its value is not the same in `--release`") }
+        Ok(v)
+    }
+    fn once(&mut self, f: Rc<IrFn>, tt: &Types, t: Tv) -> Run<Arc<Tree>> {
         let vars = Vars::default();
         let layout = tt.layout(&vars, t);
         let to = self.room(layout.size, 16)?;
@@ -317,7 +329,7 @@ impl<'s> Machine<'s> {
         let float = |a: &Value| f64::from_bits(v(a));
         Ok(match inst {
             Inst::Const { bits, .. } => *bits,
-            Inst::Checked => 1,
+            Inst::Checked => { self.asked.set(true); self.checks as u64 }
             Inst::Get(l) => now.locals[l.0 as usize],
             Inst::Bin { op, ty, a, b, trap, .. } => binary(*op, *ty, v(a), v(b), *trap)?,
             Inst::Cmp { op, ty, a, b } => compare(*op, *ty, v(a), v(b)) as u64,

@@ -225,7 +225,7 @@ fn everything_goes_away_when_rustc_says() {
                 (Ok(_), Some(e)) => { wrong += 1; hunt.accepted(&e, src) }
                 (Err(_), Some(_)) => neither += 1,
                 (Err(d), None) => {
-                    if d[0].code == "unsupported" { refused += 1 } else { wrong += 1; hunt.note(&format!("refused {}", d[0].code), src) }
+                    if d[0].code == "unsupported" { refused += 1 } else { wrong += hunt.refused(d[0].code, src, &dir) as usize }
 
                 }
             }
