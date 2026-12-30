@@ -186,4 +186,85 @@ jobs:
             timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
             diff -u /tmp/expected /tmp/actual || failed=1
           done
+          echo ==== poison
+          cat >/tmp/t.rs <<'RS'
+          use std::sync::{Once, OnceLock, Arc, RwLock};
+          use std::panic::catch_unwind;
+          use std::thread;
+          fn main() {
+              let once = Once::new();
+              assert!(catch_unwind(|| once.call_once(|| panic!("poison"))).is_err());
+              println!("{}",once.is_completed());
+              once.call_once_force(|state|println!("{}",state.is_poisoned()));
+              println!("{}",once.is_completed());
+              let slot = OnceLock::new();
+              assert!(catch_unwind(|| slot.get_or_init(|| panic!("again"))).is_err());
+              println!("{}",slot.get_or_init(|| 81));
+              let lock = Arc::new(RwLock::new(3));
+              let l = lock.clone();
+              let _ = thread::spawn(move || {let _r=l.read().unwrap();panic!("reader");}).join();
+              println!("{}", lock.is_poisoned());
+          }
+          RS
+          if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi
+          for mode in "" --release; do
+            timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
+            diff -u /tmp/expected /tmp/actual || failed=1
+          done
+          echo ==== scfail
+          cat >/tmp/t.rs <<'RS'
+          use std::thread;
+          use std::panic::catch_unwind;
+          fn main(){
+              let fail=catch_unwind(||thread::scope(|s| {s.spawn(||panic!("child"));})).unwrap_err();
+              println!("{:?}",fail.downcast_ref::<&str>());
+              let fail=catch_unwind(||thread::scope(|s| {s.spawn(|| 22); panic!("parent");})).unwrap_err();
+              println!("{:?}",fail.downcast_ref::<&str>());
+          }
+          RS
+          if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi
+          for mode in "" --release; do
+            timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
+            diff -u /tmp/expected /tmp/actual || failed=1
+          done
+          echo ==== tls_exit
+          cat >/tmp/t.rs <<'RS'
+          struct A;
+          impl Drop for A { fn drop(&mut self) {println!("dropped");} }
+          std::thread_local!{static KEY:A=A;}
+          fn main(){KEY.with(|_|());println!("exiting");std::process::exit(0);}
+          RS
+          if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi
+          for mode in "" --release; do
+            timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
+            diff -u /tmp/expected /tmp/actual || failed=1
+          done
+          echo ==== neg
+          cat >/tmp/t.rs <<'RS'
+          use std::panic::catch_unwind;
+          fn main(){let mut x=0; let _=catch_unwind(||{x+=1;});}
+          RS
+          if timeout 15 target/release/pon check --no-daemon /tmp/t.rs; then echo WRONG_ACCEPT; failed=1; fi
+          echo ==== negref
+          cat >/tmp/t.rs <<'RS'
+          use std::panic::catch_unwind;
+          use std::cell::Cell;
+          fn main(){let x=Cell::new(0); let _=catch_unwind(||{x.set(3);});}
+          RS
+          if timeout 15 target/release/pon check --no-daemon /tmp/t.rs; then echo WRONG_ACCEPT; failed=1; fi
+          echo ==== nolocal
+          cat >/tmp/t.rs <<'RS'
+          fn main(){std::thread::scope(|s| {let x=String::from("hi");s.spawn(||println!("{}",x));});}
+          RS
+          if timeout 15 target/release/pon check --no-daemon /tmp/t.rs; then echo WRONG_ACCEPT; failed=1; fi
+          echo ==== noescape
+          cat >/tmp/t.rs <<'RS'
+          fn main(){let h=std::thread::scope(|s| s.spawn(|| 4));println!("{:?}",h.join());}
+          RS
+          if timeout 15 target/release/pon check --no-daemon /tmp/t.rs; then echo WRONG_ACCEPT; failed=1; fi
+          echo ==== norace
+          cat >/tmp/t.rs <<'RS'
+          fn main(){let mut x=0;std::thread::scope(|s| {s.spawn(||x+=1);s.spawn(||x+=1);});}
+          RS
+          if timeout 15 target/release/pon check --no-daemon /tmp/t.rs; then echo WRONG_ACCEPT; failed=1; fi
           exit $failed

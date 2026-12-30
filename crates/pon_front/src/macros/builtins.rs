@@ -335,10 +335,11 @@ fn local_keys(group: &Tree, site: u32, file: &str) -> Res<Vec<Tree>> {
         if let Some((base, rest)) = ty.split_once('<') && let Some(value) = rest.trim().strip_suffix('>') {
             let cell = base.trim().rsplit("::").next().unwrap().trim();
             if matches!(cell, "Cell" | "RefCell") {
+                let prefix = if cell == "RefCell" { "__ref_" } else { "" };
                 writeln!(text, "
-                    pub fn set(&self, v: {value}) {{ self.key().set(v) }}
-                    pub fn replace(&self, v: {value}) -> {value} {{ self.key().replace(v) }}
-                    pub fn take(&self) -> {value} {{ self.key().take() }}").unwrap();
+                    pub fn set(&self, v: {value}) {{ self.key().{prefix}set(v) }}
+                    pub fn replace(&self, v: {value}) -> {value} {{ self.key().{prefix}replace(v) }}
+                    pub fn take(&self) -> {value} {{ self.key().{prefix}take() }}").unwrap();
                 if cell == "Cell" {
                     writeln!(text, "pub fn get(&self) -> {value} {{ self.key().get() }}").unwrap();
                 } else {

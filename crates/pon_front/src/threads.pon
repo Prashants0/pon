@@ -1122,12 +1122,12 @@ impl<T: 'static> LocalKey<Cell<T>> {
 impl<T: 'static + Copy> LocalKey<Cell<T>> { pub fn get(&self) -> T { self.with(|c| c.get()) } }
 impl<T: 'static + Default> LocalKey<Cell<T>> { pub fn take(&self) -> T { self.with(|c| c.take()) } }
 impl<T: 'static> LocalKey<RefCell<T>> {
-    pub fn set(&self, value: T) {
+    pub fn __ref_set(&self, value: T) {
         if self.find_local() == 0 { self.put_local(RefCell::new(value)); }
         else { self.with(|c| { c.replace(value); }); }
     }
-    pub fn replace(&self, value: T) -> T { self.with(|c| c.replace(value)) }
+    pub fn __ref_replace(&self, value: T) -> T { self.with(|c| c.replace(value)) }
     pub fn with_borrow<F: FnOnce(&T) -> R, R>(&self, f: F) -> R { self.with(|c| f(&*c.borrow())) }
     pub fn with_borrow_mut<F: FnOnce(&mut T) -> R, R>(&self, f: F) -> R { self.with(|c| f(&mut *c.borrow_mut())) }
 }
-impl<T: 'static + Default> LocalKey<RefCell<T>> { pub fn take(&self) -> T { self.with(|c| c.take()) } }
+impl<T: 'static + Default> LocalKey<RefCell<T>> { pub fn __ref_take(&self) -> T { self.with(|c| c.take()) } }

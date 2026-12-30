@@ -2533,7 +2533,7 @@ fn tracks_sym(sigs: &Sigs, callee: SymId) -> bool {
 // with the same name on other types need not have the same contract.
 fn tracks(name: &str) -> bool {
     match name {
-        "bounds_ends" | "RefCell::borrow" | "RefCell::borrow_mut" |
+        "panic_any" | "scope" | "bounds_ends" | "RefCell::borrow" | "RefCell::borrow_mut" |
         "RefCell::replace" | "RefCell::replace_with" |
         "i8::clamp" | "i16::clamp" | "i32::clamp" | "i64::clamp" | "i128::clamp" | "isize::clamp" |
         "u8::clamp" | "u16::clamp" | "u32::clamp" | "u64::clamp" | "u128::clamp" | "usize::clamp" | "char::clamp" |
