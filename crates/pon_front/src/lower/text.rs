@@ -78,7 +78,15 @@ impl Lower<'_, '_, '_> {
             let base = self.operands(n, 0);
             for i in pieces {
                 let p = self.p.extra[i];
-                if p & PIECE != 0 { self.emit(Inst::PrintStr(p & !PIECE)); continue }
+                if p & PIECE != 0 {
+                    let text = &self.p.strs[(p & !PIECE) as usize];
+                    if text.contains('\0') {
+                        let len = text.len() as u64;
+                        let (addr, len) = (self.emit(Inst::StrAddr(p & !PIECE)), self.constant(Ty::Usize, len));
+                        self.emit(Inst::PrintBytes { addr, len });
+                    } else { self.emit(Inst::PrintStr(p & !PIECE)); }
+                    continue
+                }
                 let (k, spec) = ((p & ((1 << SPEC) - 1)) as usize, self.p.specs[(p >> SPEC) as usize]);
                 let t = self.ty(self.p.extra[args + k]);
                 match self.held[base + k] {
@@ -203,7 +211,7 @@ impl Lower<'_, '_, '_> {
     /// rustc takes texts and integers that stand there as part of the text around them.
     fn is_part_of_text(&self, arg: u32) -> bool {
         let node = self.p.nodes[arg as usize];
-        node.kind == K::Str || node.kind == K::Lit && self.p.src(node.start, node.end).first() != Some(&b'b')
+        node.kind == K::Str || node.kind == K::Lit && !self.p.raw(node.start, node.end).contains(&b'\'')
     }
     /// The same as `pieces`, and whether one could not be written, after which there is nothing more.
     fn pieces_or(&mut self, n: Node, out: Place, base: usize) -> Option<Local> {
@@ -1373,6 +1381,7 @@ impl Lower<'_, '_, '_> {
         let mut flags = self.flags | f.plus as u64 | (f.zero as u64) << 1 | (f.alternate as u64) << 2;
         if f.width > 0 || how.wide.is_some() { flags |= 8 }
         if f.digits.is_some() || how.exact.is_some() { flags |= 16 }
+        if f.debug { flags |= match f.radix { b'x' => 2048, b'X' => 4096, _ => 0 } }
         flags |= match f.align { b'<' => 32, b'^' => 64, b'>' => 128, _ => 0 };
         let words = [self.address(out), self.constant(Ty::Usize, flags), self.constant(Ty::Usize, f.fill.unwrap_or(' ') as u64),
             self.take(how.wide.unwrap_or(Held::Num(f.width as u64))), self.take(how.exact.unwrap_or(Held::Num(f.digits.unwrap_or(0) as u64)))];
@@ -1438,6 +1447,14 @@ impl Lower<'_, '_, '_> {
                     CHAR => self.run_by(f::fmt_char, f, &[v, is_debug], Ty::Unit),
                     F64 => self.run_by(f::fmt_f64, f, &[v, is_debug], Ty::Unit),
                     F32 => self.run_by(f::fmt_f32, f, &[v, is_debug], Ty::Unit),
+                    _ if debug => {
+                        let same = match ty { Ty::I8 => Ty::U8, Ty::I16 => Ty::U16, Ty::I32 => Ty::U32, _ => ty };
+                        let bits = if ty.is_signed() { if ty == same { v } else { self.emit(Inst::Cast { from: ty, to: same, a: v }) } } else { v };
+                        let as_u64 = |l: &mut Self, from: Ty, a: Value| if from == Ty::U64 { a } else { l.emit(Inst::Cast { from, to: Ty::U64, a }) };
+                        let (bits, v) = (as_u64(self, same, bits), as_u64(self, ty, v));
+                        let is_signed = self.constant(Ty::Bool, ty.is_signed() as u64);
+                        self.run_by(f::fmt_debug_int, f, &[v, bits, is_signed], Ty::Unit)
+                    }
                     _ => {
                         let (callee, to) = if ty.is_signed() { (f::fmt_i64, Ty::I64) } else { (f::fmt_u64, Ty::U64) };
                         let v = if ty == to { v } else { self.emit(Inst::Cast { from: ty, to, a: v }) };
@@ -1449,7 +1466,10 @@ impl Lower<'_, '_, '_> {
             Shown::List(v) => self.list_by(f, v, t, how),
             Shown::Place(p) if is_128_ty(t) => {
                 let (lo, hi) = self.load128(p);
-                self.run_by(if t == I128 { f::fmt_i128 } else { f::fmt_u128 }, f, &[lo, hi], Ty::Unit);
+                if debug {
+                    let is_signed = self.constant(Ty::Bool, (t == I128) as u64);
+                    self.run_by(f::fmt_debug_int128, f, &[lo, hi, is_signed], Ty::Unit);
+                } else { self.run_by(if t == I128 { f::fmt_i128 } else { f::fmt_u128 }, f, &[lo, hi], Ty::Unit); }
             }
             Shown::Place(p) => match self.tt.kind(t) {
                 Some(Kind::Array) => { let v = self.view_at(p, t); self.list_by(f, v, t, how) }

@@ -124,6 +124,45 @@ fn only_what_changed_is_compiled_again() {
     assert!(r.0 == 1 && r.1.contains("FAILED a at t.pon:3") && r.1.ends_with("FAILED: 0 passed, 1 failed, 1 skipped (passed before, nothing they use changed)\n"), "{r:?}");
 }
 
+/// The background process knows the folder of the file and the variables of each command.
+#[test]
+fn files_and_variables_are_taken_in() {
+    let f = Folder::new("taken");
+    std::fs::create_dir_all(f.0.join("in/deep")).unwrap();
+    f.put("in/deep/x.txt", "one");
+    f.put("in/a.pon", "fn main() { println!(\"{} {} {:?}\", include_str!(\"deep/x.txt\"), env!(\"Pon_Test_A\"), option_env!(\"PON_TEST_B\")); }\n");
+    let with = |more: &str, a: &str| result(f.command().args(["run", "in/a.pon", more]).env("PON_TEST_A", a).env_remove("PON_TEST_B").spawn().unwrap());
+    for (more, says) in [("--time", "(background process)"), ("--no-daemon", "")] {
+        for a in ["x", "é y", "x"] {
+            let r = with(more, a);
+            assert!(r.0 == 0 && r.1 == format!("one {a} None\n") && r.2.contains(says), "{r:?}");
+        }
+        f.put("in/deep/x.txt", "two");
+        let r = with(more, "x");
+        assert_eq!(r.1, "two x None\n", "{r:?}");
+        f.put("in/deep/x.txt", "one");
+    }
+    let r = f.pon(&["check", "in/a.pon"], "");
+    assert!(r.0 == 1 && r.2.contains("Pon_Test_A"), "{r:?}");
+    // Not only the letters of ASCII are the same in both cases.
+    f.put("in/b.pon", "fn main() { println!(\"{} {:?}\", env!(\"\u{fc}ber_\u{436}\"), option_env!(\"strasse_\u{df}\")); }\n");
+    // A link: the files are those next to it, not where it leads to.
+    f.put("in/deep/m.pon", "fn main() { println!(\"{}\", include_str!(\"n.txt\")); }\n");
+    f.put("in/deep/n.txt", "far");
+    f.put("in/n.txt", "\u{feff}near");
+    let linked = std::os::windows::fs::symlink_file("deep\\m.pon", f.0.join("in/m.pon")).is_ok();
+    for more in ["--time", "--no-daemon"] {
+        let r = result(f.command().args(["run", "in/b.pon", more]).env("\u{dc}BER_\u{416}", "xy").env("STRASSE_SS", "no").spawn().unwrap());
+        assert_eq!((r.0, &*r.1), (0, "xy None\n"), "{r:?}");
+    }
+    // Not everybody may make links.
+    if linked { assert_eq!(f.pon(&["run", "in/m.pon"], "").1, "\u{feff}near\n") }
+    assert_eq!(f.pon(&["run", "in/deep/m.pon"], "").1, "far\n");
+    // No program runs before the variables are there.
+    f.put("in/o.pon", "fn main() { println!(\"{:?}\", option_env!(\"PON_TEST_A\")); }\n");
+    for a in ["a", "b", "b", "a"] { assert_eq!(result(f.command().args(["run", "in/o.pon"]).env("PON_TEST_A", a).spawn().unwrap()).1, format!("Some(\"{a}\")\n")) }
+}
+
 #[test]
 fn commands_starting_together_share_one_background_process() {
     let f = Folder::with_own_pon("together");

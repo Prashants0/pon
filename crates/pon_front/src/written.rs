@@ -1081,7 +1081,7 @@ pub fn generics(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> boo
             } else if list.len() >= 32 {
                 diags.push(diag("unsupported", s, e, "more than 32 type parameters or lifetimes are not supported".into()));
                 return false;
-            } else if !life && (prim(name).is_some() || matches!(name, b"String" | b"Vec" | b"Option" | b"Result" | b"str")) {
+            } else if !life && (prim(name).is_some() || matches!(name, b"String" | b"Vec" | b"Option" | b"Result" | b"str" | b"std" | b"core")) {
                 diags.push(diag("reserved-name", s, e, format!("`{}` is the name of a built-in type", shown(name))));
             }
             list.push(shown(name).into());
