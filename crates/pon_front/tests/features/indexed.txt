@@ -1,0 +1,23 @@
+// What an index in an array of arrays may change
+ok | fn main() { let mut a = [[1, 2], [3, 4]]; let x = a[0][{ a[0][0] = 9; 0 }]; println!("{}", x); }
+ok | fn main() { let mut a = [[1, 2], [3, 4]]; let mut i = 0; let x = a[i][{ i = 1; a = [[5, 6], [7, 8]]; 1 }]; println!("{} {}", x, i); }
+ok | fn main() { let mut a = [[1, 2], [3, 4]]; let mut i = 0; a[i][{ i = 1; a = [[5, 6], [7, 8]]; 1 }] = 0; println!("{:?} {}", a, i); }
+ok | fn main() { let mut a = [[1, 2], [3, 4]]; let mut i = 0; a[i][{ i = 1; a = [[5, 6], [7, 8]]; 1 }] += 10; println!("{:?} {}", a, i); }
+ok | fn main() { let mut a = [[1, 2], [3, 4]]; let r = &a[0][{ a[0][0] = 9; 0 }]; println!("{}", r); }
+ok | fn main() { let mut a = [[1, 2], [3, 4]]; let r = &mut a[0][{ a[0][0] = 9; 0 }]; *r += 1; println!("{:?}", a); }
+borrow-conflict | fn main() { let mut a = [vec![1, 2], vec![3, 4]]; let x = a[0][{ a[0][0] = 9; 0 }]; println!("{}", x); }
+borrow-conflict | fn main() { let mut a = vec![[1, 2], [3, 4]]; let x = a[0][{ a[0][0] = 9; 0 }]; println!("{}", x); }
+rust assign-while-borrowed | fn main() { let mut a = [[1, 2], [3, 4]]; let s = &mut a; let x = s[0][{ s[0][0] = 9; 0 }]; println!("{}", x); }
+rust assign-while-borrowed | fn main() { let mut a = [[1, 2], [3, 4]]; let s = &mut a[..]; let x = s[0][{ s[0][0] = 9; 0 }]; println!("{}", x); }
+ok | struct P { a: [[i32; 2]; 2] } fn main() { let mut p = P { a: [[1, 2], [3, 4]] }; let x = p.a[1][{ p.a[1][1] = 9; 1 }]; println!("{}", x); }
+ok | fn main() { let mut a = [[1, 2], [3, 4]]; let x = a[5 - a.len()][{ a[0][0] = 9; println!("in"); 0 }]; println!("{}", x); }
+ok | fn main() { let mut a = [[1, 2], [3, 4]]; let n = a.len(); let x = a[n][{ a[0][0] = 9; println!("in"); 0 }]; println!("{}", x); }
+ok | fn main() { let mut a = [[[1, 2], [3, 4]], [[5, 6], [7, 8]]]; let x = a[0][{ a[0][1][0] = 9; 1 }][{ a[0][1][0] += 1; 0 }]; println!("{}", x); }
+ok | fn main() { let mut a = [[String::from("a"), String::from("b")], [String::from("c"), String::from("d")]]; let x = a[0][{ a[0][0].push('z'); 0 }].len(); println!("{}", x); let y = a[0][{ a[0] = [String::from("qqq"), String::new()]; 0 }].clone(); println!("{}", y); }
+ok | fn main() { let mut a = [[1, 2], [3, 4]]; let x = a[0][{ let r = &mut a; r[0][0] = 4; 0 }]; let y = a[0][{ let b = a; b[0][0] as usize - 4 }]; println!("{} {}", x, y); }
+ok | fn main() { let mut a = [[1, 2], [3, 4]]; let x = a[0][{ let r = &mut a; r[0][0] = 4; r[0][0] as usize - 4 }] + a[1][{ a[1][1] = 7; 1 }]; println!("{}", x); }
+use-after-move | fn main() { let a = [[String::from("a")]]; let x = &a[0][{ drop(a); 0 }]; println!("{}", x); }
+assign-while-borrowed | fn main() { let mut a = [[1, 2], [3, 4]]; let x = &a[0][..{ a[0][0] = 5; 1 }]; println!("{:?}", x); }
+ok | fn main() { let mut a = [[1, 2], [3, 4]]; a[0][{ a[0][0] = 9; 0 }] = { a[0][0] = 3; a[0][0] + 1 }; println!("{:?}", a); }
+ok | fn main() { let mut a = [[1u8, 2], [3, 4]]; for x in a[0][{ a[0][0] = 9; 0 }]..12 { println!("{}", x); } match a[1][{ a[1][0] = 9; 0 }] { 9 => println!("n"), _ => println!("o") } }
+ok | fn main() { let mut a = [[(1, 2), (3, 4)]]; let (x, y) = a[0][{ a[0][1].0 = 9; 1 }]; println!("{} {}", x, y); let z = a[0][{ a[0][1].1 = 8; 1 }].1; println!("{}", z); }

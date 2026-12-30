@@ -190,6 +190,57 @@ fn long_flat_code() {
 }
 
 #[test]
+fn long_patterns_and_many_names() {
+    let list = |n: usize, each: &dyn Fn(usize) -> String| (0..n).map(each).collect::<Vec<_>>().join(", ");
+    let n = 10_000;
+    let fine = [
+        format!("fn f(a: [u8; {n}]) -> u8 {{ let [{}] = a; x0 }}", list(n, &|i| format!("x{i}"))),
+        format!("fn f(a: [u8; {n}]) -> u8 {{ let [{}, x] = a; x }}", list(n - 1, &|_| "_".into())),
+        format!("fn f(a: [u8; 5000]) -> u8 {{ match a {{ [{}] => 1, _ => 2 }} }}", list(5000, &|_| "1".into())),
+        format!("fn f(a: [(u8, u8); 1000]) -> u8 {{ let [{}] = a; x0 }}", list(1000, &|i| format!("(_, x{i})"))),
+        // Memory once grew with the square of these.
+        format!("fn f(a: &str) -> i32 {{ match a {{ {}, _ => 0 }} }}", list(n, &|i| format!("\"k{i}\" => {i}"))),
+        format!("fn f(a: &str, b: i32) -> i32 {{ match (a, b) {{ {}, _ => 0 }} }}", list(3000, &|i| format!("(\"k{i}\", {}) => {i}", i % 5))),
+        format!("fn f(a: f64) -> i32 {{ match a {{ {}, _ => 0 }} }}", list(3000, &|i| format!("{i}.5 => {i}"))),
+        format!("enum E {{ {} }} fn f(e: E) -> i32 {{ match e {{ {} }} }}", list(n, &|i| format!("V{i}")), list(n, &|i| format!("E::V{i} => {i}"))),
+        format!("struct S {{ {} }} fn f(s: &S) -> i32 {{ s.v9 }}", list(n, &|i| format!("v{i}: i32"))),
+        format!("fn g(x: &str) -> &str {{ x }} fn h(x: &str) -> &str {{ x }} fn f() -> usize {{ let a = [h, {}]; a.len() }}", list(n, &|_| "g".into())),
+    ];
+    let refused = [
+        ("unsupported", format!("fn f(a: [(u8, u8); {n}]) -> u8 {{ let [{}] = a; x0 }}", list(n, &|i| format!("(_, x{i})")))),
+        ("unsupported", format!("fn f(a: [u8; 16384]) -> u8 {{ let [{}] = a; x0 }}", list(16384, &|i| format!("x{i}")))),
+        ("too-large", (0..=n).map(|i| format!("mod m{i} {{}}\n")).collect()),
+    ];
+    // As much stack as the first thread of a program has; without the optimizer the compiler needs more.
+    std::thread::Builder::new().stack_size(if cfg!(debug_assertions) { 64 << 20 } else { 8 << 20 }).spawn(move || {
+        let timed = |src: &str| {
+            let t = Clock::start();
+            let d = compile(src).err();
+            assert!(t.elapsed() < Duration::from_secs(10), "slow: {:.60} {:?}", src, t.elapsed());
+            d.map(|d| d[0].code)
+        };
+        for src in &fine { assert_eq!(timed(src), None, "{:.60}", src) }
+        for (code, src) in &refused { assert_eq!(timed(src), Some(*code), "{:.60}", src) }
+    }).unwrap().join().unwrap();
+}
+
+/// A function can have to do with 50,000 types. Whoever meets that limit says so, and not that a method is missing.
+#[test]
+fn too_many_types() {
+    let body = |start: &str, n: usize, each: &dyn Fn(usize) -> String| format!("fn main() {{ {start}\n{} }}", (0..n).map(each).collect::<String>());
+    for src in [
+        body("let mut m: std::collections::HashMap<u8, Vec<u8>> = Default::default(); let mut s = 0;", 3000, &|_| "m.entry(1).or_default().push(3); s += m[&1].iter().copied().max().unwrap_or(0) as u64;\n".into()),
+        body("let v = vec![1u64, 2]; let mut s = 0;", 5500, &|_| "s += v.iter().enumerate().map(|(i, x)| x + i as u64).filter(|x| x % 2 == 1).collect::<Vec<_>>().len();\n".into()),
+        body("let mut v: Vec<Box<dyn Fn(i32) -> i32>> = vec![];", 13_000, &|_| "v.push(Box::new(|x| x + 1));\n".into()),
+        format!("struct W<const N: usize>([u8; 2]); impl<const N: usize> W<N> {{ fn v(&self) -> usize {{ N }} }} {}", body("let mut s = 0;", 26_000, &|i| format!("s += W::<{i}>([1, 2]).v();\n"))),
+    ] {
+        let t = Clock::start();
+        assert_eq!(compile(&src).err().map(|d| d[0].code), Some("too-large"), "{:.200}", src);
+        assert!(t.elapsed() < Duration::from_secs(if cfg!(debug_assertions) { 60 } else { 10 }), "slow: {:?} {:.200}", t.elapsed(), src);
+    }
+}
+
+#[test]
 fn long_chains_of_declarations_and_huge_types() {
     let chain = |n: usize, each: &dyn Fn(usize) -> String| (1..n).rev().map(each).collect::<String>();
     let deep = format!("{}1{}", "(1 + ".repeat(40), ")".repeat(40));

@@ -43,6 +43,7 @@ impl Emitter {
         if !f.slots.is_empty() { return None; }
         // In functions that make calls, the frame may be set up after an
         // early exit. Decided now, so that values can be split there.
+        // The same for what is cleaned up after a panic: a Landing is a call too.
         let calls = |b: u32| f.blocks.get(b as usize).is_some_and(|b| b.nodes.iter().any(|&v| isel::is_call(f, v)));
         out::frame_block(&self.cfg, calls).filter(|&b| b != 0)
     }
@@ -90,8 +91,7 @@ fn x64_emit(f: &Func, platform: Platform) -> CompiledFn {
 pub fn emit_for(f: &Func, platform: Platform) -> CompiledFn {
     match platform {
         Platform::MacArm64 | Platform::LinuxArm64 => arm64(f, platform),
-        Platform::LinuxX64 | Platform::MacX64 => x64_emit(f, platform),
-        other => unimplemented!("pon_emit does not support target {} yet", other.triple()),
+        Platform::LinuxX64 | Platform::MacX64 | Platform::WinX64 => x64_emit(f, platform),
     }
 }
 

@@ -1,0 +1,286 @@
+// A fragment that a macro passes on, for each kind of it and each kind that the other macro asks for.
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+rust unsupported | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+rust unsupported | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x + 1)); }
+ok | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x + 1)); }
+ok | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x + 1)); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x + 1)); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x + 1)); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x + 1)); }
+rust unsupported | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x + 1)); }
+rust unsupported | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x + 1)); }
+macro | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x + 1)); }
+ok | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x + 1)); }
+macro | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x + 1)); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x + 1)); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x + 1)); }
+macro | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x + 1)); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x + 1)); }
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr_2021) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr_2021) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr_2021) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr_2021) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr_2021) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr_2021) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+rust unsupported | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr_2021) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+rust unsupported | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr_2021) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr_2021) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr_2021) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr_2021) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr_2021) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr_2021) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr_2021) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:expr_2021) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(i32)); }
+ok | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(i32)); }
+ok | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(i32)); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(i32)); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(i32)); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(i32)); }
+macro | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(i32)); }
+macro | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(i32)); }
+ok | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(i32)); }
+macro | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(i32)); }
+rust unsupported | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(i32)); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(i32)); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(i32)); }
+rust unsupported | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(i32)); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(i32)); }
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(a::B)); }
+ok | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(a::B)); }
+ok | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(a::B)); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(a::B)); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(a::B)); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(a::B)); }
+macro | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(a::B)); }
+macro | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(a::B)); }
+ok | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(a::B)); }
+macro | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(a::B)); }
+rust unsupported | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(a::B)); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(a::B)); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(a::B)); }
+rust unsupported | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(a::B)); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ty) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(a::B)); }
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ident) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ident) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ident) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ident) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ident) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ident) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ident) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ident) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ident) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ident) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ident) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ident) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ident) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ident) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:ident) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:tt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:tt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:tt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:tt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:tt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:tt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:tt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:tt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:tt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:tt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:tt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:tt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:tt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:tt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:tt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:literal) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:literal) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:literal) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:literal) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:literal) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:literal) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:literal) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:literal) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+macro | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:literal) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:literal) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+macro | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:literal) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:literal) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:literal) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+macro | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:literal) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:literal) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+macro | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+macro | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+macro | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(1)); }
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat_param) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat_param) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat_param) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat_param) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat_param) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat_param) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat_param) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat_param) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat_param) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat_param) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat_param) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat_param) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat_param) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat_param) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:pat_param) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:block) => { inner!($x) }; }\Nfn main() { println!("{}", outer!({ 1 })); }
+ok | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:block) => { inner!($x) }; }\Nfn main() { println!("{}", outer!({ 1 })); }
+ok | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:block) => { inner!($x) }; }\Nfn main() { println!("{}", outer!({ 1 })); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:block) => { inner!($x) }; }\Nfn main() { println!("{}", outer!({ 1 })); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:block) => { inner!($x) }; }\Nfn main() { println!("{}", outer!({ 1 })); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:block) => { inner!($x) }; }\Nfn main() { println!("{}", outer!({ 1 })); }
+ok | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:block) => { inner!($x) }; }\Nfn main() { println!("{}", outer!({ 1 })); }
+ok | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:block) => { inner!($x) }; }\Nfn main() { println!("{}", outer!({ 1 })); }
+ok | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:block) => { inner!($x) }; }\Nfn main() { println!("{}", outer!({ 1 })); }
+ok | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:block) => { inner!($x) }; }\Nfn main() { println!("{}", outer!({ 1 })); }
+ok | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:block) => { inner!($x) }; }\Nfn main() { println!("{}", outer!({ 1 })); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:block) => { inner!($x) }; }\Nfn main() { println!("{}", outer!({ 1 })); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:block) => { inner!($x) }; }\Nfn main() { println!("{}", outer!({ 1 })); }
+ok | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:block) => { inner!($x) }; }\Nfn main() { println!("{}", outer!({ 1 })); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:block) => { inner!($x) }; }\Nfn main() { println!("{}", outer!({ 1 })); }
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(let a = 1)); }
+ok | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(let a = 1)); }
+ok | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(let a = 1)); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(let a = 1)); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(let a = 1)); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(let a = 1)); }
+ok | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(let a = 1)); }
+ok | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(let a = 1)); }
+macro | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(let a = 1)); }
+ok | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(let a = 1)); }
+macro | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(let a = 1)); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(let a = 1)); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(let a = 1)); }
+macro | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(let a = 1)); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:stmt) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(let a = 1)); }
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:path) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:path) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:path) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:path) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:path) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:path) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:path) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:path) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:path) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:path) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:path) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:path) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:path) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+rust unsupported | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:path) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:path) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(x)); }
+unsupported | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:lifetime) => { inner!($x) }; }\Nfn main() { println!("{}", outer!('a)); }
+unsupported | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:lifetime) => { inner!($x) }; }\Nfn main() { println!("{}", outer!('a)); }
+unsupported | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:lifetime) => { inner!($x) }; }\Nfn main() { println!("{}", outer!('a)); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:lifetime) => { inner!($x) }; }\Nfn main() { println!("{}", outer!('a)); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:lifetime) => { inner!($x) }; }\Nfn main() { println!("{}", outer!('a)); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:lifetime) => { inner!($x) }; }\Nfn main() { println!("{}", outer!('a)); }
+ok | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:lifetime) => { inner!($x) }; }\Nfn main() { println!("{}", outer!('a)); }
+ok | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:lifetime) => { inner!($x) }; }\Nfn main() { println!("{}", outer!('a)); }
+macro | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:lifetime) => { inner!($x) }; }\Nfn main() { println!("{}", outer!('a)); }
+unsupported | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:lifetime) => { inner!($x) }; }\Nfn main() { println!("{}", outer!('a)); }
+ok | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:lifetime) => { inner!($x) }; }\Nfn main() { println!("{}", outer!('a)); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:lifetime) => { inner!($x) }; }\Nfn main() { println!("{}", outer!('a)); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:lifetime) => { inner!($x) }; }\Nfn main() { println!("{}", outer!('a)); }
+ok | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:lifetime) => { inner!($x) }; }\Nfn main() { println!("{}", outer!('a)); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:lifetime) => { inner!($x) }; }\Nfn main() { println!("{}", outer!('a)); }
+macro | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:vis) => { inner!($x) }; }\Nfn main() { println!("{}", outer!()); }
+macro | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:vis) => { inner!($x) }; }\Nfn main() { println!("{}", outer!()); }
+macro | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:vis) => { inner!($x) }; }\Nfn main() { println!("{}", outer!()); }
+macro | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:vis) => { inner!($x) }; }\Nfn main() { println!("{}", outer!()); }
+macro | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:vis) => { inner!($x) }; }\Nfn main() { println!("{}", outer!()); }
+macro | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:vis) => { inner!($x) }; }\Nfn main() { println!("{}", outer!()); }
+macro | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:vis) => { inner!($x) }; }\Nfn main() { println!("{}", outer!()); }
+macro | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:vis) => { inner!($x) }; }\Nfn main() { println!("{}", outer!()); }
+macro | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:vis) => { inner!($x) }; }\Nfn main() { println!("{}", outer!()); }
+macro | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:vis) => { inner!($x) }; }\Nfn main() { println!("{}", outer!()); }
+macro | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:vis) => { inner!($x) }; }\Nfn main() { println!("{}", outer!()); }
+macro | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:vis) => { inner!($x) }; }\Nfn main() { println!("{}", outer!()); }
+macro | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:vis) => { inner!($x) }; }\Nfn main() { println!("{}", outer!()); }
+macro | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:vis) => { inner!($x) }; }\Nfn main() { println!("{}", outer!()); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:vis) => { inner!($x) }; }\Nfn main() { println!("{}", outer!()); }
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:meta) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(inline)); }
+ok | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:meta) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(inline)); }
+ok | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:meta) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(inline)); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:meta) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(inline)); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:meta) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(inline)); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:meta) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(inline)); }
+macro | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:meta) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(inline)); }
+macro | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:meta) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(inline)); }
+ok | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:meta) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(inline)); }
+macro | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:meta) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(inline)); }
+macro | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:meta) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(inline)); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:meta) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(inline)); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:meta) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(inline)); }
+ok | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:meta) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(inline)); }
+macro | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:meta) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(inline)); }
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:item) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(fn f() {})); }
+ok | macro_rules! inner { ($y:expr_2021) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:item) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(fn f() {})); }
+ok | macro_rules! inner { ($y:ty) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:item) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(fn f() {})); }
+ok | macro_rules! inner { ($y:ident) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:item) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(fn f() {})); }
+ok | macro_rules! inner { ($y:tt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:item) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(fn f() {})); }
+ok | macro_rules! inner { ($y:literal) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:item) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(fn f() {})); }
+ok | macro_rules! inner { ($y:pat) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:item) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(fn f() {})); }
+ok | macro_rules! inner { ($y:pat_param) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:item) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(fn f() {})); }
+ok | macro_rules! inner { ($y:block) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:item) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(fn f() {})); }
+rust unsupported | macro_rules! inner { ($y:stmt) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:item) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(fn f() {})); }
+ok | macro_rules! inner { ($y:path) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:item) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(fn f() {})); }
+ok | macro_rules! inner { ($y:lifetime) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:item) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(fn f() {})); }
+ok | macro_rules! inner { ($y:vis) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:item) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(fn f() {})); }
+ok | macro_rules! inner { ($y:meta) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:item) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(fn f() {})); }
+ok | macro_rules! inner { ($y:item) => { 1 }; ($($t:tt)*) => { 2 }; }\Nmacro_rules! outer { ($x:item) => { inner!($x) }; }\Nfn main() { println!("{}", outer!(fn f() {})); }

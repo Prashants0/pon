@@ -75,7 +75,7 @@ BACKGROUND PROCESS
 static PRE_LIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pre_lib.bin"));
 
 pub(crate) fn install_pre() {
-    pon_front::pre::install(PRE_LIB);
+    if !PRE_LIB.is_empty() { pon_front::pre::install(PRE_LIB); }
 }
 
 fn main() {
@@ -90,9 +90,6 @@ fn main() {
     }
     if mode.as_deref() == Some(std::ffi::OsStr::new("__standby")) && raw.next().is_none() {
         pon_link::standby_main();
-    }
-    if std::env::var_os("PON_TEST_UNWIND").as_deref() == Some(std::ffi::OsStr::new("1")) {
-        pon_ir::enable_cleanup();
     }
     install_pre();
     let began = Instant::now();
@@ -188,7 +185,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         process.extend(split.to_le_bytes());
         pon_link::append_limits(&mut process);
     }
-    no_daemon |= pon_ir::cleanup();
+    no_daemon |= matches!(std::env::var("PON_TEST_UNWIND").as_deref(), Ok("1" | "0"));
     Ok(Options { req: Request { process, cmd, json, time, release, target, limit, file }, out, no_daemon })
 }
 

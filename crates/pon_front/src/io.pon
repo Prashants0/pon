@@ -192,12 +192,12 @@ impl Error for IoError {
 }
 
 pub struct Stdin(());
-pub struct StdinLock<'a> { fd: usize, marker: [&'a (); 0] }
-impl Drop for StdinLock<'_> { fn drop(&mut self) {} }
+pub struct StdinLock<'a> { file: usize, marker: [&'a (); 0] }
+impl Drop for StdinLock<'_> { fn drop(&mut self) { sys_unlock(self.file); } }
 pub fn stdin() -> Stdin { Stdin(()) }
 impl Stdin {
-    pub fn lock(&self) -> StdinLock<'static> { StdinLock { fd: 0, marker: [] } }
-    pub fn read_line(&self, buf: &mut String) -> Result<usize, IoError> { input(buf, true) }
+    pub fn lock(&self) -> StdinLock<'static> { StdinLock { file: sys_lock_stdin(), marker: [] } }
+    pub fn read_line(&self, buf: &mut String) -> Result<usize, IoError> { self.lock().read_line(buf) }
     pub fn lines(self) -> IoLines<StdinLock<'static>> { self.lock().lines() }
 }
 fn io_count(n: usize, available: usize) -> usize {
@@ -332,7 +332,7 @@ impl<R: Read + ?Sized> Read for &mut R {
 }
 impl Read for Stdin {
     fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> { self.lock().read(buf) }
-    fn read_to_string(&mut self, buf: &mut String) -> IoResult<usize> { input(buf, false) }
+    fn read_to_string(&mut self, buf: &mut String) -> IoResult<usize> { self.lock().read_to_string(buf) }
 }
 impl Read for StdinLock<'_> {
     fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> {
@@ -440,10 +440,10 @@ impl<R: BufRead> Iterator for IoLines<R> {
 }
 
 pub struct Stdout(());
-pub struct StdoutLock<'a> { fd: usize, marker: [&'a (); 0] }
-impl Drop for StdoutLock<'_> { fn drop(&mut self) {} }
+pub struct StdoutLock<'a> { file: usize, marker: [&'a (); 0] }
+impl Drop for StdoutLock<'_> { fn drop(&mut self) { sys_unlock(self.file); } }
 pub fn stdout() -> Stdout { Stdout(()) }
-impl Stdout { pub fn lock(&self) -> StdoutLock<'static> { StdoutLock { fd: 1, marker: [] } } }
+impl Stdout { pub fn lock(&self) -> StdoutLock<'static> { StdoutLock { file: sys_lock_stdout(), marker: [] } } }
 pub trait IoWrite {
     fn by_ref(&mut self) -> &mut Self where Self: Sized { self }
     fn flush(&mut self) -> Result<(), IoError>;
@@ -477,8 +477,8 @@ impl IoWrite for Vec<u8> {
 }
 impl IoWrite for Stdout {
     fn flush(&mut self) -> Result<(), IoError> { output_flush() }
-    fn write_all(&mut self, buf: &[u8]) -> IoResult<()> { output_all(buf) }
-    fn write(&mut self, buf: &[u8]) -> Result<usize, IoError> { output(buf) }
+    fn write_all(&mut self, buf: &[u8]) -> IoResult<()> { self.lock().write_all(buf) }
+    fn write(&mut self, buf: &[u8]) -> Result<usize, IoError> { self.lock().write(buf) }
 }
 impl IoWrite for StdoutLock<'_> {
     fn flush(&mut self) -> Result<(), IoError> { output_flush() }
@@ -602,12 +602,12 @@ impl<W: IoWrite> IoWrite for LineWriter<W> {
 }
 
 pub trait IsTerminal { fn is_terminal(&self) -> bool; }
-impl IsTerminal for Stdin { fn is_terminal(&self) -> bool { sys_is_terminal(0) } }
-impl IsTerminal for StdinLock<'_> { fn is_terminal(&self) -> bool { sys_is_terminal(self.fd as i32) } }
-impl IsTerminal for Stdout { fn is_terminal(&self) -> bool { sys_is_terminal(1) } }
-impl IsTerminal for StdoutLock<'_> { fn is_terminal(&self) -> bool { sys_is_terminal(self.fd as i32) } }
-impl IsTerminal for Stderr { fn is_terminal(&self) -> bool { sys_is_terminal(2) } }
-impl IsTerminal for StderrLock<'_> { fn is_terminal(&self) -> bool { sys_is_terminal(self.fd as i32) } }
+impl IsTerminal for Stdin { fn is_terminal(&self) -> bool { sys_is_terminal_at(0) } }
+impl IsTerminal for StdinLock<'_> { fn is_terminal(&self) -> bool { sys_is_terminal_at(0) } }
+impl IsTerminal for Stdout { fn is_terminal(&self) -> bool { sys_is_terminal_at(1) } }
+impl IsTerminal for StdoutLock<'_> { fn is_terminal(&self) -> bool { sys_is_terminal_at(1) } }
+impl IsTerminal for Stderr { fn is_terminal(&self) -> bool { sys_is_terminal_at(2) } }
+impl IsTerminal for StderrLock<'_> { fn is_terminal(&self) -> bool { sys_is_terminal_at(2) } }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Cursor<T> { inner: T, pos: u64 }
@@ -849,13 +849,13 @@ impl<R: BufRead> BufRead for IoTake<R> {
     }
 }
 pub struct Stderr(());
-pub struct StderrLock<'a> { fd: usize, marker: [&'a (); 0] }
-impl Drop for StderrLock<'_> { fn drop(&mut self) {} }
+pub struct StderrLock<'a> { file: usize, marker: [&'a (); 0] }
+impl Drop for StderrLock<'_> { fn drop(&mut self) { sys_unlock(self.file); } }
 pub fn stderr() -> Stderr { Stderr(()) }
-impl Stderr { pub fn lock(&self) -> StderrLock<'static> { StderrLock { fd: 2, marker: [] } } }
+impl Stderr { pub fn lock(&self) -> StderrLock<'static> { StderrLock { file: sys_lock_stderr(), marker: [] } } }
 impl IoWrite for Stderr {
     fn flush(&mut self) -> IoResult<()> { Ok(()) }
-    fn write(&mut self, buf: &[u8]) -> IoResult<usize> { sys_stderr(buf) }
+    fn write(&mut self, buf: &[u8]) -> IoResult<usize> { self.lock().write(buf) }
 }
 impl IoWrite for StderrLock<'_> {
     fn flush(&mut self) -> IoResult<()> { Ok(()) }

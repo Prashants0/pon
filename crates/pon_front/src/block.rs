@@ -7,7 +7,7 @@ use crate::instance::{self, is_std};
 use crate::parse::Parser;
 use crate::traits::{Answer, Trait, Want};
 use crate::types::*;
-use crate::written::{ANON, BOUND, FIRST, Generics, LINK, Lt, STATIC};
+use crate::written::{ANON, BOUND, ALWAYS_SO, FIRST, Generics, LINK, Lt, STATIC};
 use crate::{flow, AliasSig, FnSig, ImplSig, Known, Prim, Sig, Sigs, StructSig, TraitSig, Type, diag, lex};
 use pon_ir::SymId;
 use std::collections::{HashMap, HashSet};
@@ -197,6 +197,12 @@ impl<'s> Block<'_, 's> {
         }
         if instance::calls(is.of).is_some() { return Err(Trouble::Report("unsupported", format!("`{trait_}` cannot be implemented; use a method, or a closure"), None)) }
         self.may_implement(&is)?;
+        let marker = self.tt.auto_trait(is.of) != 0;
+        if s.danger != marker {
+            let m = if marker { format!("`{trait_}` promises something that the compiler cannot check, so this must be an `unsafe impl`") } else { format!("`{trait_}` is not an unsafe trait, so this is just an `impl`") };
+            self.say("unsafe-impl", m);
+        }
+        if marker && !is_std(sym) && !self.is_own(this) { self.say("foreign-impl", format!("`{trait_}` can only be implemented for a struct or enum of this file")) }
         self.is_by_name(sym, &is, s)?;
         // What copies, compares or prints a value looks only at its type.
         let lives = instance::lifetimes_named(self.tt.sigs, is_std(sym), &s.around.this);
@@ -347,9 +353,6 @@ impl<'s> Block<'_, 's> {
     /// Either the trait or the type must be of this file, so that no two files can say it.
     fn may_implement(&mut self, is: &Trait) -> Result<(), Trouble> {
         if !is_std(is.of) || self.tt.frame.std { return Ok(()) }
-        if self.tt.auto_trait(is.of) != 0 {
-            return Err(Trouble::Report("unsupported", "implementing Send or Sync requires an unsafe impl".into(), None));
-        }
         for a in &is.args {
             let mut t = self.tt.find(*a);
             loop {
@@ -450,6 +453,8 @@ impl<'s> Block<'_, 's> {
         }
         for (i, (a, b)) in found.iter().zip(&wanted).enumerate() {
             if self.tt.same(*a, *b) { continue }
+            // Then only the lifetimes that a function in it declares are others.
+            if self.tt.show(&self.tt.vars, *a) == self.tt.show(&self.tt.vars, *b) { return self.unclear(name) }
             let what = if i == f.params.len() { "gives".to_string() } else if i == 0 && f.has_self { "has `self` as".into() } else { format!("takes, as number {},", i + 1 - f.has_self as usize) };
             let m = format!("`{name}` {what} `{}` here, but `{}` in the trait", self.tt.show(&self.tt.vars, *a), self.tt.show(&self.tt.vars, *b));
             return self.say("wrong-signature", m);
@@ -542,7 +547,7 @@ impl<'s> Block<'_, 's> {
                 v.behind.extend(out[from + 1..].iter().map(|x| (x.0, l)));
             }
             Type::Dyn(of) => {
-                let l = if of.1 == LINK { STATIC as Life } else { life(v, of.1) };
+                let l = if matches!(of.1, LINK | ALWAYS_SO) { STATIC as Life } else { life(v, of.1) };
                 out.push((l, v.exact));
                 if !of.0.is_call() { return all(self, v, &mut of.0.parts(), out) }
                 for l in of.0.parts().flat_map(Type::lifetimes).filter(|l| *l < BOUND) { let l = life(v, l); out.push((l, true)) }

@@ -722,9 +722,9 @@ impl<T: ToSocketAddrs + ?Sized> ToSocketAddrs for &T {
     fn to_socket_addrs(&self) -> IoResult<T::Iter> { (**self).to_socket_addrs() }
 }
 
-pub struct TcpStream { live: usize, fd: i32 }
+pub struct TcpStream { live: usize, fd: SysSocket }
 impl Drop for TcpStream {
-    fn drop(&mut self) { if self.live != 0 { self.live = 0; sys_close(self.fd); } }
+    fn drop(&mut self) { if self.live != 0 { self.live = 0; sys_net_close(self.fd); } }
 }
 impl TcpStream {
     pub fn connect<A: ToSocketAddrs>(addr: A) -> IoResult<TcpStream> {
@@ -733,7 +733,7 @@ impl TcpStream {
             match sys_net_open(a.is_ipv6(), false) {
                 Ok(fd) => match sys_net_connect(fd, a) {
                     Ok(()) => return Ok(TcpStream { live: 1, fd }),
-                    Err(e) => { sys_close(fd); last = Some(e); }
+                    Err(e) => { sys_net_close(fd); last = Some(e); }
                 },
                 Err(e) => last = Some(e),
             }
@@ -744,7 +744,7 @@ impl TcpStream {
         let fd = sys_net_open(addr.is_ipv6(), false)?;
         match sys_net_connect_timeout(fd, *addr, timeout) {
             Ok(()) => Ok(TcpStream { live: 1, fd }),
-            Err(e) => { sys_close(fd); Err(e) }
+            Err(e) => { sys_net_close(fd); Err(e) }
         }
     }
     pub fn peer_addr(&self) -> IoResult<SocketAddr> { sys_net_peer_addr(self.fd) }
@@ -782,13 +782,13 @@ impl Debug for TcpStream {
         let mut s = f.debug_struct("TcpStream");
         if let Ok(a) = self.local_addr() { s.field("addr", &a); }
         if let Ok(p) = self.peer_addr() { s.field("peer", &p); }
-        s.field("fd", &self.fd).finish()
+        s.field(sys_socket_name(), &self.fd).finish()
     }
 }
 
-pub struct TcpListener { live: usize, fd: i32 }
+pub struct TcpListener { live: usize, fd: SysSocket }
 impl Drop for TcpListener {
-    fn drop(&mut self) { if self.live != 0 { self.live = 0; sys_close(self.fd); } }
+    fn drop(&mut self) { if self.live != 0 { self.live = 0; sys_net_close(self.fd); } }
 }
 impl TcpListener {
     pub fn bind<A: ToSocketAddrs>(addr: A) -> IoResult<TcpListener> {
@@ -802,7 +802,7 @@ impl TcpListener {
                     };
                     match bound {
                         Ok(()) => return Ok(TcpListener { live: 1, fd }),
-                        Err(e) => { sys_close(fd); last = Some(e); }
+                        Err(e) => { sys_net_close(fd); last = Some(e); }
                     }
                 }
                 Err(e) => last = Some(e),
@@ -826,7 +826,7 @@ impl Debug for TcpListener {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         let mut s = f.debug_struct("TcpListener");
         if let Ok(a) = self.local_addr() { s.field("addr", &a); }
-        s.field("fd", &self.fd).finish()
+        s.field(sys_socket_name(), &self.fd).finish()
     }
 }
 
@@ -843,9 +843,9 @@ impl Debug for Incoming<'_> {
     }
 }
 
-pub struct UdpSocket { live: usize, fd: i32 }
+pub struct UdpSocket { live: usize, fd: SysSocket }
 impl Drop for UdpSocket {
-    fn drop(&mut self) { if self.live != 0 { self.live = 0; sys_close(self.fd); } }
+    fn drop(&mut self) { if self.live != 0 { self.live = 0; sys_net_close(self.fd); } }
 }
 impl UdpSocket {
     pub fn bind<A: ToSocketAddrs>(addr: A) -> IoResult<UdpSocket> {
@@ -854,7 +854,7 @@ impl UdpSocket {
             match sys_net_open(a.is_ipv6(), true) {
                 Ok(fd) => match sys_net_bind(fd, a, false) {
                     Ok(()) => return Ok(UdpSocket { live: 1, fd }),
-                    Err(e) => { sys_close(fd); last = Some(e); }
+                    Err(e) => { sys_net_close(fd); last = Some(e); }
                 },
                 Err(e) => last = Some(e),
             }
@@ -900,7 +900,7 @@ impl Debug for UdpSocket {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         let mut s = f.debug_struct("UdpSocket");
         if let Ok(a) = self.local_addr() { s.field("addr", &a); }
-        s.field("fd", &self.fd).finish()
+        s.field(sys_socket_name(), &self.fd).finish()
     }
 }
 

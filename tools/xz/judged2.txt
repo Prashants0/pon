@@ -1,0 +1,99 @@
+d000	E	E0502	error[E0502]: cannot borrow `v` as immutable because it is also borrowed as mutable
+d001	E	E0499	error[E0499]: cannot borrow `v` as mutable more than once at a time
+d002	E	E0502	error[E0502]: cannot borrow `v` as immutable because it is also borrowed as mutable
+d003	E	E0373	error[E0373]: closure may outlive the current function, but it borrows `n`, which is owned by the current func
+d004	V	0	'5\n'
+d005	E		error: lifetime may not live long enough
+d006	V	0	'2\n'
+d007	V	0	'[1, 1, 3]\n'
+d008	E	E0499	error[E0499]: cannot borrow `v` as mutable more than once at a time
+d009	E	E0373	error[E0373]: closure may outlive the current function, but it borrows `i`, which is owned by the current func
+d010	V	0	'6\n'
+d011	V	0	'3\n'
+d012	V	0	'2\n'
+d013	E		error: lifetime may not live long enough
+d014	E	E0277	error[E0277]: `Rc<i32>` cannot be shared between threads safely
+d015	E	E0277	error[E0277]: `std::cell::Cell<i32>` cannot be shared between threads safely
+d016	V	0	'ok\n'
+d017	V	0	'Cell { value: 2 }\n'
+d018	E	E0521	error[E0521]: borrowed data escapes outside of closure
+d019	E	E0521	error[E0521]: borrowed data escapes outside of closure
+d020	V	0	'[2, 4, 6, 8]\n'
+d021	V	0	'[9, 2, 3, 8]\n'
+d022	E	E0373 E0505	error[E0373]: closure may outlive the current function, but it borrows `s0`, which is owned by the current fun
+d023	E	E0506	error[E0506]: cannot assign to `n` because it is borrowed
+d024	V	0	'2\n'
+d025	E	E0499	error[E0499]: cannot borrow `v` as mutable more than once at a time
+d026	E	E0499	error[E0499]: cannot borrow `v` as mutable more than once at a time
+d027	E	E0499	error[E0499]: cannot borrow `v` as mutable more than once at a time
+d028	V	0	'[1, 1]\n'
+d029	E	E0521	error[E0521]: borrowed data escapes outside of closure
+d030	V	0	'Some("a scoped thread panicked")\n'
+d031	V	0	'7\n'
+d032	V	0	'late\nSome("own")\n'
+d033	V	0	'in 1\nd2\nafter\nend\nd1\n'
+d034	V	0	'1\nSome("a")\n'
+d035	V	0	'Some(7)\n'
+d036	V	0	'true\n'
+d037	V	0	'd3\nSome("nothing") None\nSome("called `Result::unwrap()` on an `Err` value: \\"q\\"")\n'
+d038	V	0	'Some("index out of bounds: the len is 3 but the index is 7") None\nNone Some("attempt to divide by zero")\nSome("internal error: entered unreachable code: u2") None\nSome("assertion `left == right` failed\\n  left: 1\\n right: 3") None\nNone Some("not yet implemented")\nSome("RefCell already borrowed") None\n'
+d039	V	0	'd1\ngot\nd2\nend\n'
+d040	V	0	'd9\nSome(1)\n'
+d041	V	0	'in drop Some(5) true\nSome(6) false\n'
+d042	V	0	'false\n4 true\nNone\n'
+d043	V	0	'3\n'
+d044	V	0	'true 2\n'
+d045	E	E0277	error[E0277]: the type `&mut i32` may not be safely transferred across an unwind boundary
+d046	E	E0277 E0277	error[E0277]: the type `UnsafeCell<i32>` may contain interior mutability and a reference may not be safely tra
+d047	V	0	'true true\n'
+d048	E	E0277	error[E0277]: the type `dyn Fn() -> i32` may contain interior mutability and a reference may not be safely tra
+d049	V	0	'false\n'
+d050	V	0	'ok\n'
+d051	E	E0277	error[E0277]: the type `UnsafeCell<{integer}>` may contain interior mutability and a reference may not be safe
+d052	E	E0277	error[E0277]: the type `&mut {integer}` may not be safely transferred across an unwind boundary
+d053	E	E0277	error[E0277]: the type `UnsafeCell<{integer}>` may contain interior mutability and a reference may not be safe
+d054	E	E0277	error[E0277]: the type `&mut i32` may not be safely transferred across an unwind boundary
+d055	E	E0277	error[E0277]: the type `T` may not be safely transferred across an unwind boundary
+d056	V	0	'ok\n'
+d057	E	E0277	error[E0277]: the type `UnsafeCell<Option<{integer}>>` may contain interior mutability and a reference may not
+d058	E	E0277	error[E0277]: the type `&mut {integer}` may not be safely transferred across an unwind boundary
+d059	V	0	'2\n5\n'
+d060	V	0	'[1, 2, 3] 0 [4]\n'
+d061	V	0	'1 11 2 12\n'
+d062	V	0	'1 11 2 12\n'
+d063	V	0	'1 2\n'
+d064	V	0	'c sees 2\nc3\nend\nd3\nd2\nd1\njoined\n'
+d065	V	0	'a1\nend\nd1\n'
+d066	V	3	'a1\nd1\n'
+d067	V	101	'a1\nd7\nd1\n'
+d068	V	0	'k true true\n'
+d069	V	0	'd5\nd1\ntrue\n'
+d070	E	E0515	error: lifetime may not live long enough
+d071	E		error: lifetime may not live long enough
+d072	V	0	'3 2\n'
+d073	V	0	'true\ntrue\n'
+d074	V	0	'1 2 3\n'
+d075	V	0	'10\n'
+d076	V	0	'x1\nx2\n'
+d077	V	0	'2 false\n1 true\ntrue\n'
+d078	V	0	'2 true true\ntrue\ntrue\n'
+d079	V	0	'false\ntrue true 5\nRwLock { data: 5, poisoned: false, .. }\n'
+d080	V	0	'true\ntrue\ntrue\ntrue\n'
+d081	V	0	'true\nNone 4 Err(5) OnceLock(4)\n'
+d082	V	0	'true\nSome("LazyLock instance has previously been poisoned") None\n'
+d083	V	0	'true\nSome("LazyCell instance has previously been poisoned") None\n'
+d084	V	0	'once\n5 [9, 2, 3] Some("o")\n'
+d085	V	0	'start\nmade\nv0\nv1\nv2\n'
+d086	V	0	'["0", "1", "2"]\n'
+d087	V	0	'a {1: 2} 3\n'
+d088	V	0	'Err(TrySendError::Full(..))\n(Ok(4), Err(Timeout), Err(Empty))\nErr(SendError { .. })\nErr(TrySendError::Disconnected(..))\n'
+d089	V	0	'd1\nd2\ndropped\ntrue\nd3\nend\n'
+d090	V	0	'x\ngot 1\nd1\ny\nd2\nz\n'
+d091	V	0	'[0, 1, 2]\ntrue\n'
+d092	V	0	'd2\nd3\ntrue\n4\nd4\n'
+d093	V	0	'main ends\n'
+d094	V	0	'Some("w")\n(2001000, Some("w"))\n'
+d095	V	0	'd2\ntrue 2\nd1\nd10\n'
+d096	V	0	'true\n1 2\nd1\nd2\n'
+d097	V	0	'd2\nd1\ntrue\nd7\nd6\nd5\ntrue\n'
+d098	V	0	'd1\nd2\nd3\ntrue\ntrue 1\nd8\n'

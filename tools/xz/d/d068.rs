@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+struct K; impl Drop for K { fn drop(&mut self){ println!("k {:?} {:?}", B.try_with(|b| b.get()).is_ok(), A.try_with(|_|()).is_err()); } } thread_local!{ static A: K = K; static B: Cell<i32> = Cell::new(4); } fn main(){ thread::spawn(||A.with(|_|())).join().unwrap(); }
