@@ -799,7 +799,8 @@ impl<'a> Plan<'a> {
             let v = self.all[i];
             let g = self.group(v);
             if self.stays(v) { self.visit(v.0, &mut out, &mut stack, &mut list)? }
-            if g != NONE && self.groups[g as usize].mine().all(|(_, u)| self.pos[u.0 as usize] <= i as u32) { self.visit(n + g, &mut out, &mut stack, &mut list)? }
+            // A lane that is only multiplied by 1 may come from elsewhere.
+            if g != NONE && self.groups[g as usize].mine().all(|(_, u)| self.pos[u.0 as usize] <= i as u32 || !self.here(u)) { self.visit(n + g, &mut out, &mut stack, &mut list)? }
         }
         Some(out)
     }

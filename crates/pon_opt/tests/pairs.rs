@@ -314,6 +314,16 @@ fn sums_of_two_loops() {
         c[0] = s; c[1] = q; c[2] = x; c[3] = y; z");
 }
 
+/// Four sums that begin with two numbers of the loop before and two products behind it: one operation with a factor of 1.
+#[test]
+fn sums_that_begin_elsewhere() {
+    let step = "let x = i % 6; let mut s0 = b[1]; let mut s1 = b[2]; let mut j = 0; while j < i { s0 = s0 * a[j]; s1 = a[j] - s1; j += 1; }
+        let mut s2 = t * ((a[x] * b[x] - c[x]) * a[x + 2] + c[x + 4]); let mut s3 = t * ((a[x + 1] * b[x + 1] - c[x + 1]) * a[x + 3] + c[x + 5]);
+        j = 0; while j < 13 { s0 += a[j]; s1 += a[j + 1]; s2 += a[j + 2]; s3 += a[j + 3]; j += 1; }
+        c[0] = s0; c[1] = s1; c[2] = s2; c[3] = s3; t";
+    for f in arrays_of("f32", step) { assert!(stays(&f)) }
+}
+
 /// Random loops with sums, some of which can go together.
 #[test]
 fn random_sums() {
@@ -338,6 +348,15 @@ fn random_sums() {
             if r.one_in(2) { body += &each(&|g, k| format!("c[(i + {}) % 16] = s{g}{k}; ", g * 4 + k)) }
             if r.one_in(3) { body += &format!("b[5] = bits(b[6]) as {ty}; ") }
             if r.one_in(3) { body += "let t = t + (s00 + s01) * 0.5; " }
+            // Some of them get something new, perhaps in a block of their own. The others are the same, or that times 1.
+            if r.one_in(3) {
+                let deep = r.one_in(2);
+                let test = r.pick(&["if a[2] > t { return t; } ", "if b[4] < t { ", ""]);
+                body += test;
+                body += &each(&|g, k| if (k < 2) == (g == 1) { format!("s{g}{k} = t * {}; ", if deep { format!("((a[{}] * b[{}] - c[{}]) * a[{k}] + b[{k}])", k + 6, k + 8, k + 4) } else { ["a[1]", "b[2]", "a[7]", "l00"][k].into() }) } else { String::new() });
+                if r.one_in(2) { body += "c[8] = t * a[3]; c[13] = b[9] * t; b[12] = t * b[1]; " }
+                if test.ends_with("{ ") { body += "} " }
+            }
         }
         if outer { body += "k += 1; } " }
         body += &each(&|g, k| format!("c[{}] += s{g}{k}; a[{}] -= l{g}{k}; ", g * 4 + k, g * 4 + k));

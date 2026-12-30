@@ -17,13 +17,17 @@ jobs:
         shell: bash
   other:
     runs-on: ${{ matrix.os }}
-    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm], part: [1, 2] } }
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm], part: [1, 2, 3] } }
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
+      - run: for s in 7613666 8612058 8614801; do python3 tools/sumrev/sums.py target/release/pon $s 1 1 arm 100 | cut -c1-600 | tail -3; done
+        shell: bash
       - run: python3 tools/sumrev/sums.py target/release/pon $((${{ matrix.part }} * 1000000 + ${{ github.run_number }} * 10000)) 9000 4 arm 720 | cut -c1-600 | tail -30
+        shell: bash
+      - run: python3 tools/sumrev/turns.py target/release/pon $((${{ matrix.part }} * 100000)) 5000 4 240 | cut -c1-600 | tail -30
         shell: bash
   random:
     runs-on: ${{ matrix.os }}
