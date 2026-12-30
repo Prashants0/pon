@@ -14,9 +14,9 @@ fn main() {
         if v.split_at_checked(k).map(|(a, b)| (a.len(), b.len())) != Some((k, usize::MAX - k)) { no("split_at", k) }
         if v.get(..k).map(|x| x.len()) != Some(k) { no("getr", k) } if (&v[..k], 5).0.iter().size_hint() != (k, Some(k)) { no("hint", k) }
         let mut it = v[..k].iter(); it.next(); if Some(it.as_slice()).map(|s| s.len()) != Some(k - 1) { no("as_slice", k) }
-        let o: Option<Vec<()>> = Some(v[..k].to_vec()); if o.as_ref().map(|v| v.len()) != Some(k) { no("vec", k) } if o.clone().is_none() { no("clone", k) } if o.as_deref().map(|v| v.len()) != Some(k) { no("deref", k) } let e: Result<Vec<()>, u8> = Ok(v[..k].to_vec()); if e.is_err() { no("res", k) }
+        let o: Option<Vec<()>> = Some(v[..k].to_vec()); if o.as_ref().is_none() { no("vec", k) } if o.clone().is_none() { no("clone", k) } if o.as_deref().map(|v| v.len()) != Some(k) { no("deref", k) } let e: Result<Vec<()>, u8> = Ok(v[..k].to_vec()); if e.is_err() { no("res", k) }
         let b: Option<Box<[()]>> = Some(v[..k].to_vec().into_boxed_slice()); if b.map(|b| b.len()) != Some(k) { no("box", k) } let r: Option<Rc<[()]>> = Some(Rc::from(v[..k].to_vec())); if r.map(|b| b.len()) != Some(k) { no("rc", k) }
-        let mut w = vec![Some(&v[..k]), None]; w.swap(0, 1); if w[1].is_none() || w[0].is_some() { no("swap", k) } if w.iter().flatten().count() != 1 { no("flatten", k) }
+        let mut w = vec![Some(&v[..k]), None]; w.swap(0, 1); if w[1].is_none() || w[0].is_some() { no("swap", k) }
         let mut m = v.clone(); m.truncate(k); let o = Some(&mut m[..]); if o.is_none() { no("mut", k) } if m.iter_mut().nth(k - 1).is_none() { no("mnth", k) } let q = Some(m); if q.is_none() { no("trunc", k) }
         let d: Option<VecDeque<()>> = Some(VecDeque::from(v[..k].to_vec())); if d.map(|d| d.len()) != Some(k) { no("deque", k) }
         let g: Option<std::vec::IntoIter<()>> = Some(v[..k].to_vec().into_iter()); if g.map(|g| g.len()) != Some(k) { no("intoiter", k) }

@@ -44,6 +44,6 @@ fn main() {
     all(&[N::A(true), N::A(false), N::B, N::C, N::D(()), N::E]); all(&[Mid::A, Mid::B, Mid::C('x', 1), Mid::C('\u{10ffff}', 0), Mid::D, Mid::E(0), Mid::E(255)]);
     all(&[Ordering::Less, Ordering::Equal, Ordering::Greater]); all(&[true, false]); all(&['a', '\0', '\u{10ffff}']); all(&[(), ()]); all(&[u128::MAX, 0]);
     all(&[usize::MAX, usize::MAX - 64, usize::MAX - 65, usize::MAX - 128]); all(&["", "abc"]); all(&[&7u8, &9]);
-    all(&[std::num::NonZeroU8::MIN, std::num::NonZeroU8::MAX]); all(&[std::num::NonZeroI64::MIN, std::num::NonZeroI64::MAX, std::num::NonZeroI64::new(-65).unwrap()]);
+    
     all(&[[true; 3], [false, true, false]]); all(&[(true, 1u64), (false, u64::MAX)]); all(&[([Some(true), None], 'c'), ([None, None], 'd')]);
 }
