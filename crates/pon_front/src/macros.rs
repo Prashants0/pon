@@ -84,7 +84,7 @@ fn trees(l: &mut Lexer, open: u32, until: &str, depth: u32, all: Read) -> Result
         let s = std::str::from_utf8(&l.src[start as usize..l.end as usize]).unwrap_or("");
         if kind == T::Bad { return Err(diag(l.bad.code, start, l.end, l.bad.msg.into())) }
         // rustc says so even where nothing uses it.
-        if kind == T::Int && let Err(("bad-literal", m)) = crate::lex::parse_int(s.as_bytes()) { return Err(diag("bad-literal", start, l.end, m.into())) }
+        if let Some(d) = crate::parse::unreadable(l) { return Err(d) }
         if s == until { return Ok(out) }
         if matches!(kind, T::Eof | T::RParen | T::RBrace | T::RBracket) { return Err(unbalanced(l, open, until)) }
         if depth > 128 { return Err(diag("too-deep", start, l.end, "this code is nested too deeply".into())) }
@@ -423,7 +423,8 @@ impl Expander<'_> {
                 let here = self.here();
                 Rc::make_mut(&mut self.modules).insert(here, seen_in);
             }
-            let first = t.kind != T::Open || self.is_first(ts, i, 1);
+            // Of brackets, only those that a macro gets can have a format string in them.
+            let first = if t.kind == T::Open { self.is_first(ts, i, 1) } else { i >= 2 && text(ts, i - 1) == "!" && ts[i - 2].kind == T::Ident && !matches!(text(ts, i - 2), "vec" | "matches") };
             let first = std::mem::replace(&mut self.first, first);
             let attribute = self.attribute;
             let compares = self.compares;
@@ -496,7 +497,7 @@ impl Expander<'_> {
         Ok(())
     }
     /// Can the `n` trees from `at` on be a format string? What they stand in may say no.
-    fn is_first(&self, ts: &[Tree], at: usize, n: usize) -> bool { builtins::may_be_format(&ts[..at], self.compares) && matches!(text(ts, at + n), "" | ",") && (n < ts.len() || self.first) }
+    fn is_first(&self, ts: &[Tree], at: usize, n: usize) -> bool { builtins::may_be_format(&ts[..at], self.compares) && self.first && matches!(text(ts, at + n), "" | ",") }
     fn test_attribute(&mut self, t: &Tree) {
         for (kind, s) in [(T::Hash, "#"), (T::LBracket, "["), (T::Ident, "cfg"), (T::LParen, "("), (T::Ident, "test"), (T::RParen, ")"), (T::RBracket, "]")] {
             self.push(What::Token(kind), &Tree { at: t.at, end: t.end, call: t.call, ..Tree::new(kind, s, t.at) });

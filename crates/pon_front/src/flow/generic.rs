@@ -233,7 +233,7 @@ impl<'s> Flow<'_, '_, 's> {
         if is_param(t) { if !self.tt.is_opaque(t) && let Some(r) = self.rigid.get((t - PARAM) as usize) { self.l.flow(*r, run[0], at) } return }
         let (parts, from): (Vec<Tv>, usize) = if let Some(s) = self.tt.as_struct(t) {
             if s.closure.is_some() { return }
-            (s.args.clone(), if s.object { 1 } else { s.lives as usize })
+            (s.args.clone(), s.lives as usize)
         } else if let Some(d) = self.tt.get(t) {
             if d.kind.is_compound() { (self.tt.parts_of(d).to_vec(), 0) } else { (vec![d.elem], self.tt.is_ref(t) as usize) }
         } else { return };
@@ -246,10 +246,10 @@ impl<'s> Flow<'_, '_, 's> {
         if run.is_empty() { return }
         let parts = if let Some(s) = self.tt.as_struct(t) {
             if s.object {
-                // What it is about, after its own lifetime.
+                // What it is about, after its lifetimes.
                 if s.closure.is_some() { return }
                 let args = s.args.clone();
-                let runs = self.split(&args, &run[1..]);
+                let runs = self.split(&args, &run[s.lives as usize..]);
                 return for (a, run) in args.iter().zip(&runs) { self.well_formed(*a, run, at) };
             }
             if s.closure.is_some() { self.tt.fields_of(s).iter().map(|f| f.ty).collect() } else {
@@ -373,7 +373,7 @@ impl<'s> Flow<'_, '_, 's> {
         runs
     }
     /// How many lifetimes a trait has as parameters.
-    fn lives_of(&self, of: SymId) -> usize { self.tt.trait_sig(of).map_or(0, |s| s.around.gen_.lives.len()) }
+    pub(super) fn lives_of(&self, of: SymId) -> usize { self.tt.trait_sig(of).map_or(0, |s| s.around.gen_.lives.len()) }
     /// If something has the trait `is` with the regions `runs`, those of `to`, which is that or one that it asks for.
     /// `by`: the bound that says so, if it is not the first one.
     #[allow(clippy::type_complexity)]
@@ -553,12 +553,12 @@ impl<'s> Flow<'_, '_, 's> {
             return (ERR, vec![]);
         };
         let t = self.tt.vars.settle(t);
-        // A `dyn` says it itself, after its lifetime and the arguments.
-        if self.tt.is_object(self.tt.vars.settle(is.args[0])) {
+        // A `dyn` says it itself, after its lifetimes and the arguments.
+        if let Some(lives) = self.tt.as_struct(self.tt.vars.settle(is.args[0])).filter(|s| s.object).map(|s| s.lives as usize) {
             self.object_arguments(&is, runs, at);
             let names = self.tt.object_names(&is);
             let before = is.args[1..].iter().copied().chain(names.iter().take_while(|n| &***n != name).filter_map(|n| self.tt.object_assoc(&is, n)));
-            let from = 1 + before.map(|t| self.slots(t)).sum::<usize>();
+            let from = lives + before.map(|t| self.slots(t)).sum::<usize>();
             return (t, runs[0].get(from..from + self.slots(t)).unwrap_or(&[]).to_vec());
         }
         // In a long chain of iterators each one asks for what all those before it give.
@@ -596,19 +596,19 @@ impl<'s> Flow<'_, '_, 's> {
         (t, vec![])
     }
 
-    /// A dyn value carries its trait arguments after the object lifetime. A
+    /// A dyn value carries the lifetimes and then the arguments of its trait after the object lifetime. A
     /// supertrait can reorder or wrap these arguments, just like a written bound.
     fn object_arguments(&mut self, is: &Trait, runs: &[Vec<u32>], at: (u32, u32)) {
-        if is.args.len() < 2 || instance::calls(is.of).is_some() { return }
+        if is.args.len() < 2 && self.lives_of(is.of) == 0 || instance::calls(is.of).is_some() { return }
         let Some(root) = self.tt.object_traits(self.tt.vars.settle(is.args[0])).into_iter().next() else { return self.unknown(at) };
         let mut stored = vec![runs[0].clone()];
-        let mut rest = runs[0].get(1..).unwrap_or_default();
+        let Some((lives, mut rest)) = runs[0].get(1..).and_then(|r| r.split_at_checked(self.lives_of(root.of))) else { return self.unknown(at) };
         for t in &root.args[1..] {
             let Some((part, more)) = rest.split_at_checked(self.slots(*t)) else { return self.unknown(at) };
             stored.push(part.to_vec());
             rest = more;
         }
-        stored.push(vec![]);
+        stored.push(lives.to_vec());
         let mut paths = vec![];
         self.climb(&root, stored, None, is, &mut paths, 0, &mut vec![]);
         if paths.is_empty() { return self.unknown(at) }
@@ -810,7 +810,11 @@ impl<'s> Flow<'_, '_, 's> {
                 for i in 0..lives { life(self, of.lives.get(i as usize).copied().unwrap_or(ANON), run) }
                 of.args.iter().collect()
             }
-            Type::Dyn(of) if self.tt.is_object(is) => { life(self, of.1, run); self.tt.object_parts(&of.0) }
+            Type::Dyn(of) if self.tt.is_object(is) => {
+                life(self, of.1, run);
+                for l in self.tt.lives_of_trait(&of.0) { life(self, l, run) }
+                self.tt.object_parts(&of.0)
+            }
             _ => {
                 let n = self.slots(is);
                 found.loose |= n > 0;
@@ -927,12 +931,14 @@ impl<'s> Flow<'_, '_, 's> {
         }
         let Some(mut is) = self.tt.object_traits(o).into_iter().next() else { self.unknown(at); return to };
         is.args[0] = x;
-        let (mut runs, mut rest) = (vec![has], &want[1..]);
+        let (lives, mut rest) = want[1..].split_at(self.lives_of(is.of).min(want.len() - 1));
+        let mut runs = vec![has];
         for a in &is.args[1..] {
             let (this, more) = rest.split_at(self.slots(*a).min(rest.len()));
             runs.push(this.to_vec());
             rest = more;
         }
+        runs.push(lives.to_vec());
         self.proven(&is, &runs, at, 0);
         for name in self.tt.object_names(&is) {
             let (_, found) = self.projected(is.clone(), &runs, &name, at, 0);
