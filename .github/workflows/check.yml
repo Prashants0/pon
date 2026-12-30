@@ -11,18 +11,19 @@ jobs:
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.os }}
     timeout-minutes: 60
+    env: {X: "${{ startsWith(matrix.os, 'windows') && '.exe' || '' }}"}
     defaults: {run: {shell: bash}}
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
-      - run: cargo build --release -p pon && mkdir a b && cp target/release/pon$([ "$RUNNER_OS" = Windows ] && echo .exe) b/
+      - run: cargo build --release -p pon && mkdir a b && cp target/release/pon$X b/
       - run: cargo test --release -p pon --bins 2>&1 | tail -40
-      - run: git apply tools/review/base.patch && cargo build --release -p pon && cp target/release/pon$([ "$RUNNER_OS" = Windows ] && echo .exe) a/
-      - run: X=$([ "$RUNNER_OS" = Windows ] && echo .exe); python3 tools/review/stable.py a/pon$X b/pon$X time
-      - run: X=$([ "$RUNNER_OS" = Windows ] && echo .exe); python3 tools/review/stable.py a/pon$X b/pon$X save
+      - run: git apply tools/review/base.patch && cargo build --release -p pon && cp target/release/pon$X a/
+      - run: python3 tools/review/stable.py a/pon$X b/pon$X time
+      - run: python3 tools/review/stable.py a/pon$X b/pon$X save
         if: always()
-      - run: X=$([ "$RUNNER_OS" = Windows ] && echo .exe); python3 tools/review/stable.py a/pon$X b/pon$X gone
+      - run: python3 tools/review/stable.py a/pon$X b/pon$X gone
         if: always()
       - run: python3 tools/review/stable.py a/pon b/pon odd
         if: always() && runner.os != 'Windows'
