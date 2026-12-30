@@ -34,7 +34,9 @@ try:
   print(how,delay,c.returncode,o,e,flush=True)
   assert c.returncode==2 and b'interrupted' in o and not e
   P('ran').unlink()
- assert test(0)
+ for args in [[],['--no-daemon']]:
+  assert go('test','t.rs',*args)[0]==0
+  P('ran').unlink()
  put(src[30])
  c=start()
  waitfile('started')

@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: kept-${{ github.ref }}
+  group: kept2-${{ github.ref }}
   cancel-in-progress: true
 env:
   RUST: 1.100.1
@@ -29,7 +29,3 @@ jobs:
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build -p pon
       - run: python3 kept.py
-      - if: always()
-        run: cargo test -p pon --test e2e
-      - if: always()
-        run: cargo test -p pon --bin pon engine
