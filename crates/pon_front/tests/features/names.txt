@@ -9,8 +9,8 @@ ok | struct S { a: std::cell::RefCell<i32> } fn main() { let t = S { a: std::cel
 unknown-type | fn main() { let t = Rc::new(5); println!("{}", t); }
 ok | fn main() { let x: f32 = 1.0; let y: i128 = 5; println!("{x} {y}"); }
 ok | fn main() { let v = vec![1, 2, 3]; for c in v.rchunks(2) { println!("{c:?}"); } }
-rust unsupported | fn main() { let v = vec![1, 2, 3]; println!("{}", v.is_sorted_by_key(|x| -x)); println!("{}", v.iter().is_sorted_by(|a, b| a < b)); }
-unsupported | fn main() { let mut v = vec![1, 2, 3]; v.sort_by_cached_key(|x| -x); v.reserve(4); println!("{:?}", v.lenght()); }
+ok | fn main() { let v = vec![1, 2, 3]; println!("{}", v.is_sorted_by_key(|x| -x)); println!("{}", v.iter().is_sorted_by(|a, b| a < b)); }
+unknown-method | fn main() { let mut v = vec![1, 2, 3]; v.sort_by_cached_key(|x| -x); v.reserve(4); println!("{:?}", v.lenght()); }
 ok | fn main() { let mut v = String::from("abc"); v.replace_range(0..1, "x"); println!("{v}"); }
 ok | fn main() { let v = String::from_utf16_lossy(&[65]); println!("{v}"); }
 ok | fn main() { let v: Vec<i32> = Vec::from_iter([1, 2]); println!("{v:?} {}", i32::from_be_bytes([0, 0, 0, 1])); }
@@ -29,7 +29,7 @@ unknown-path | use std::nothing::Foo; fn main() { println!("1"); }
 unknown-path | use std::collections::Foo; fn main() { println!("1"); }
 rust unsupported | fn f(x: &dyn std::any::Any) -> i32 { 1 } fn main() { println!("{}", f(&1)); }
 ok | use std::borrow::Cow; fn main() { let c: Cow<str> = Cow::Borrowed("a"); println!("{c}"); }
-unsupported | #[derive(Debug, Clone, Copy)] struct P(i32); impl std::hash::BuildHasher for P { } fn main() { println!("1"); }
+missing-item | #[derive(Debug, Clone, Copy)] struct P(i32); impl std::hash::BuildHasher for P { } fn main() { println!("1"); }
 ok | fn main() { let a = [1, 2, 3]; println!("{:?}", a.each_ref()); let b = Some(4); println!("{:?}", b.as_slice()); let c: Result<i32, i32> = Ok(1); println!("{:?}", c.iter().count()); }
 unknown-method | struct I(i32); impl Iterator for I { type Item = i32; fn next(&mut self) -> Option<i32> { None } } fn main() { println!("{}", I(1).is_sorted()); println!("{}", I(1).cmp_by(I(2), |a, b| a.cmp(&b)) as i32); }
 ok | struct A; impl Drop for A { fn drop(&mut self) { println!("x"); } } fn main() { let a = A; }
@@ -37,7 +37,7 @@ rust unsupported | use std::mem::size_of; fn main() { println!("{}", size_of::<i
 rust unsupported | fn main() { println!("{}", size_of::<i32>()); }
 unknown-method | use std::collections::HashMap; fn main() { let m: HashMap<i32, i32> = HashMap::new(); println!("{}", m.length()); }
 unknown-method | use std::collections::BTreeMap; fn main() { let mut m: BTreeMap<i32, i32> = BTreeMap::new(); m.shrink_to_fit(); m.reserve(1); let c = m.lower_bound(4); }
-unsupported | use std::collections::HashMap; fn main() { let m: HashMap<i32, i32> = HashMap::with_capacity_and_hasher(1, 2); }
+type-mismatch | use std::collections::HashMap; fn main() { let m: HashMap<i32, i32> = HashMap::with_capacity_and_hasher(1, 2); }
 unknown-method | fn main() { let o = Some(4); println!("{}", o.count()); }
 unknown-method | fn main() { let v = vec![1, 2]; println!("{:?}", v.map(|x| x + 1)); }
 unknown-method | fn main() { let v = vec![1, 2]; let s: i32 = v.sum(); println!("{}", v.min()); }

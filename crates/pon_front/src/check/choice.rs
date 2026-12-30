@@ -186,9 +186,7 @@ impl<'s> Checker<'_, '_, 's> {
         let (path, name) = self.real(full);
         if !path.is_empty() { return self.way(full, Exp::None).filter(|w| w.form != Form::Named) }
         // An alias is the name of a type alone.
-        let Some((sym, Sig::Struct(_))) = self.global(full) else { return None };
-        // One of a function is known only in its block.
-        if self.sigs.is_inner(sym) && !self.p.inner.iter().any(|i| (i[0]..i[1]).contains(&s) && self.p.src(i[2], i[3]) == self.p.src(s, e)) { return None }
+        if !matches!(self.global(full), Some((_, Sig::Struct(_)))) { return None }
         self.struct_value(full, &name, Exp::None)
     }
     /// A variable cannot have the name of a tuple struct or variant. That of one without fields is no variable
@@ -547,7 +545,7 @@ impl<'s> Checker<'_, '_, 's> {
                 }
                 if ty != ERR && !unknown && p.flags & OPEN == 0 && seen.contains(&false) {
                     let s = self.tt.as_struct(ty).map_or(&[][..], |s| &self.tt.fields_of(s)[first as usize..]);
-                    let missing: Vec<String> = s.iter().zip(&seen).filter(|f| !f.1 && !f.0.private).map(|f| format!("`{}`", f.0.name)).collect();
+                    let missing: Vec<String> = s.iter().zip(&seen).filter(|f| !f.1 && !self.tt.is_private(f.0)).map(|f| format!("`{}`", f.0.name)).collect();
                     let m = format!("the pattern leaves out {}; name it, or write `..` at the end", if missing.is_empty() { "what is private".into() } else { missing.join(", ") });
                     let before = self.p.raw(p.start, p.end - 1).trim_ascii_end();
                     let text = match before.last() { Some(b'{') => " .. ", Some(b',') => " ..", _ => ", .." };
@@ -589,7 +587,7 @@ impl<'s> Checker<'_, '_, 's> {
     pub(super) fn field_number(&self, t: Tv, at: (u32, u32), first: u32, count: u32) -> Option<u32> {
         let s = self.tt.as_struct(t)?;
         let name = self.p.src(at.0, at.1);
-        self.tt.fields_of(s)[first as usize..][..count as usize].iter().position(|f| f.name.as_bytes() == name && (!f.private || self.tt.frame.std)).map(|k| k as u32)
+        self.tt.fields_of(s)[first as usize..][..count as usize].iter().position(|f| f.name.as_bytes() == name && !self.tt.is_private(f)).map(|k| k as u32)
     }
     fn no_pattern(&mut self, id: u32) {
         self.c.pats[id as usize] = Taken { ty: ERR, refs: 0 };

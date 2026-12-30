@@ -428,8 +428,7 @@ impl Infer<'_> {
         }
         x.or(y)
     }
-    /// The receiver of a method on numbers. rustc must know its type by now, or it says
-    /// "ambiguous numeric type".
+    /// The receiver must be known at the method call, before later uses can constrain it.
     fn receiver(&mut self, a: &Expr) -> Option<usize> {
         let x = self.expr(a)?;
         self.need(x);
@@ -783,7 +782,8 @@ impl Infer<'_> {
                     }
                     Iter::Text(name, args, n) => {
                         first = *n;
-                        for a in args {
+                        self.receiver(&args[0]);
+                        for a in &args[1..] {
                             self.expr(a);
                         }
                         Some(self.of(match *name {
@@ -917,4 +917,23 @@ fn hint(e: &Expr, n: &mut usize, f: &mut dyn FnMut(usize, Ty)) {
         }),
         other => skip(other, n),
     }
+}
+
+#[test]
+fn text_iterator_needs_its_receiver_before_the_return_type() {
+    // As in seed 417523, the later use of s cannot resolve s.split_whitespace().
+    let none = Expr::Variant { ty: option(Ty::Text), id: NONE, parts: vec![], typed: false };
+    let init = Expr::Meth("unwrap", vec![none]);
+    let words = Iter::Text("split_whitespace", vec![Expr::Var(0)], None);
+    let mut body = Block {
+        stmts: vec![
+            Stmt::Let { v: 0, mutable: false, ty: Ty::Text, typed: false, init: Some(init) },
+            Stmt::Expr(Expr::For(1, words, Block::default()), false),
+        ],
+        tail: Some(Box::new(Expr::Var(0))),
+    };
+    let d = Decls { fns: HashMap::new(), fields: HashMap::new(), consts: HashMap::new(), variants: HashMap::new() };
+    settle(&[], Ty::Text, &mut body, &d);
+    let Stmt::Let { init: Some(Expr::Meth(_, args)), .. } = &body.stmts[0] else { unreachable!() };
+    assert!(matches!(args[0], Expr::Variant { typed: true, .. }));
 }

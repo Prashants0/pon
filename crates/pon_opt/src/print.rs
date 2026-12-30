@@ -25,6 +25,7 @@ pub fn print(f: &Func) -> String {
                 Op::Not(a) => format!("Not {}", val(a)),
                 Op::Neg { a, trap, loc } => format!("Neg{} {}{}", checked(trap), val(a), if trap { at(loc) } else { String::new() }),
                 Op::Cast(a) => format!("Cast {:?} {}", f.ty(a), val(a)),
+                Op::Bits(a) => format!("Bits {:?} {}", f.ty(a), val(a)),
                 Op::Select { cond, a, b } => format!("Select {}, {}, {}", val(cond), val(a), val(b)),
                 Op::MulHi { a, b } => format!("MulHi {}, {}", val(a), val(b)),
                 Op::Fma { a, b, c } => format!("Fma {}, {}, {}", val(a), val(b), val(c)),

@@ -6,7 +6,7 @@ use crate::enc::*;
 use crate::isel::{Isel, K, Mi, Span};
 use crate::ra::{Ra, SLOT};
 use crate::x64::XOp;
-use pon_ir::table::{MAX_TESTS, Plan, Test, plan};
+use pon_ir::table::{Plan, Test, Tree, is_sparse, plan};
 use pon_ir::{BinOp, CmpOp};
 
 /// Fewer parts than this are found as fast by comparing, as in debug, where the comparisons are slower.
@@ -95,6 +95,9 @@ pub struct Tables {
     tests: Vec<(u32, Test)>,
     /// Per block: its place in `tests`.
     test_of: Vec<u32>,
+    tree: Tree,
+    /// Per block: a table that starts there was looked for with one before it.
+    as_bad: Vec<bool>,
     borders: Vec<u64>,
     reads: Vec<u32>,
     /// See `FEW_ARM64`.
@@ -102,8 +105,8 @@ pub struct Tables {
 }
 
 impl Tables {
-    /// `moves`: whether an edge has moves. `keep`: a block that must stay.
-    pub fn find(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, keep: Option<u32>, none: bool, moves: impl Fn(Edge) -> bool) {
+    /// `moves`: those of an edge. `keep`: a block that must stay.
+    pub fn find(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, keep: Option<u32>, none: bool, moves: impl Fn(Edge) -> (u32, u32)) {
         let n = cfg.blocks.len();
         self.at.clear();
         self.at.resize(n, NONE);
@@ -115,13 +118,15 @@ impl Tables {
         if none || cfg.rpo.len() < self.few { return; }
         self.test_of.clear();
         self.test_of.resize(n, NONE);
+        self.as_bad.clear();
+        self.as_bad.resize(n, false);
         for &b in &cfg.rpo {
-            if cfg.blocks[b as usize].end != End::Branch || self.gone[b as usize] { continue; }
+            if cfg.blocks[b as usize].end != End::Branch || self.gone[b as usize] || self.as_bad[b as usize] { continue; }
             self.tree(cfg, is, ra, keep, &moves, b);
         }
     }
 
-    fn tree(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, keep: Option<u32>, moves: &impl Fn(Edge) -> bool, root: u32) {
+    fn tree(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, keep: Option<u32>, moves: &impl Fn(Edge) -> (u32, u32), root: u32) {
         let Some((mut first, mut v, mut cut, from)) = test(is, is.spans[root as usize]) else { return };
         self.tests.clear();
         // The first block may compute something from the number it compares, which others need.
@@ -130,14 +135,17 @@ impl Tables {
             else if self.is_private(is, from) && self.is_still(ra, from + 1, cut + 1) { cut = from; }
         }
         self.tests.push((root, first));
+        self.tree.root();
         let mut i = 0;
-        while i < self.tests.len() && self.tests.len() < MAX_TESTS {
+        while i < self.tests.len() {
+            if !self.tree.goes_on(i) { i += 1; continue; }
             let b = self.tests[i].0;
             for k in 0..2 {
                 if !self.belongs(cfg, is, ra, keep, moves, (b, k), first.bits, v) { continue; }
                 let s = cfg.blocks[b as usize].succ[k];
                 self.test_of[s as usize] = self.tests.len() as u32;
                 self.tests.push((s, test(is, is.spans[s as usize]).unwrap().0));
+                self.tree.add(i);
             }
             i += 1;
         }
@@ -145,10 +153,8 @@ impl Tables {
         // It is needed further on, so it is somewhere. Only x86-64 has room to load it.
         if is.x64_ops.is_empty() && ra.at(v, is.spans[root as usize].end * 2 - 1) >= SLOT { self.forget(); return; }
         // Which numbers lead where.
-        let place = |e: Edge| {
-            let s = cfg.blocks[e.0 as usize].succ[e.1];
-            if moves(e) && cfg.preds(s).len() > 1 { e } else { (s, 2) }
-        };
+        let to = |e: Edge| cfg.blocks[e.0 as usize].succ[e.1];
+        let does = |e: Edge| { let (from, to) = moves(e); ra.edge_moves[from as usize..to as usize].iter().map(|m| (m.src, m.dst, m.c)) };
         let go = |n: u64| {
             let mut at = 0;
             loop {
@@ -160,11 +166,14 @@ impl Tables {
         self.borders.clear();
         for (_, t) in &self.tests { t.borders(&mut self.borders); }
         let mut borders = std::mem::take(&mut self.borders);
-        let plan = plan(self.few, first.bits, &mut borders, go, |a, b| place(a) == place(b));
+        let plan = plan(self.few, first.bits, &mut borders, go, |a, b| a == b || to(a) == to(b) && does(a).eq(does(b)));
         self.borders = borders;
         self.forget();
         // If it is None, a part of the tree may still be one.
-        let Some(plan) = plan else { return };
+        let Some(plan) = plan else {
+            for i in self.tree.as_bad(is_sparse(self.few, first.bits, &self.borders)) { self.as_bad[self.tests[i].0 as usize] = true; }
+            return;
+        };
         for &(b, _) in &self.tests[1..] { self.gone[b as usize] = true; }
         self.at[root as usize] = self.list.len() as u32;
         self.list.push(Table { v, bits: first.bits, plan, cut });
@@ -188,10 +197,10 @@ impl Tables {
     }
 
     /// Whether an edge leads to another test of the same number that does nothing else.
-    fn belongs(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, keep: Option<u32>, moves: &impl Fn(Edge) -> bool, e: Edge, bits: u32, v: u32) -> bool {
+    fn belongs(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, keep: Option<u32>, moves: &impl Fn(Edge) -> (u32, u32), e: Edge, bits: u32, v: u32) -> bool {
         let b = cfg.blocks[e.0 as usize].succ[e.1];
         let s = is.spans[b as usize];
-        if keep == Some(b) || cfg.blocks[b as usize].end != End::Branch || b == cfg.rpo[0] || cfg.preds(b) != [e.0] || moves(e) { return false; }
+        if keep == Some(b) || cfg.blocks[b as usize].end != End::Branch || b == cfg.rpo[0] || cfg.preds(b) != [e.0] || moves(e).0 != moves(e).1 { return false; }
         if self.test_of[b as usize] != NONE { return false; }
         let Some((t, of, _, from)) = test(is, s) else { return false };
         if from != s.start || (of, t.bits) != (v, bits) { return false; }

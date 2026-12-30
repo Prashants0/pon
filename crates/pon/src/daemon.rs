@@ -182,13 +182,20 @@ impl Daemon {
         let t = Instant::now();
         sys::alarm(COMPILE_LIMIT_SECS);
         let path = sys::fd_path(file.as_raw_fd());
-        let mut source = vec![];
-        if io::Read::read_to_end(&mut File::from(file), &mut source).is_err() { c.gone = true; sys::alarm(0); return; }
+        // Check the name as the caller gave it, even if the open file has since been renamed.
+        // If it changed, leave the retry to the caller before doing any work or keeping any answer.
+        let name = Path::new(&req.file);
+        let full = if name.is_absolute() { Some(name.to_owned()) } else { sys::fd_path(cwd.as_raw_fd()).map(|d| d.join(name)) };
+        let Ok(Some(source)) = crate::files::background(full.as_deref(), &File::from(file)) else {
+            c.gone = true; sys::alarm(0); return;
+        };
         let mut spare = None;
         let engine = match &path {
             Some(p) => self.files.engine(p),
             None => spare.insert(Engine::new(Real::HOST)),
         };
+        let folder = sys::fd_path(cwd.as_raw_fd()).and_then(|p| Some(p.join(&req.file).parent()?.to_path_buf()));
+        engine.outside = proto::outside(&mut req, folder);
         let io = [stdin.as_raw_fd(), stdout.as_raw_fd(), stderr.as_raw_fd()];
         // Tests run here even if some limits of the caller cannot be had here.
         let limits = pon_link::prepare_limits(&mut req.process);
@@ -198,8 +205,12 @@ impl Daemon {
         });
         let step = exec::execute(engine, &req, source, t.elapsed(), run_target);
         sys::alarm(0);
-
         match step {
+            Step::Asks => {
+                proto::frame(&mut c.out, proto::ASKING, &[]);
+                c.job = Job::Answered;
+                c.flush(&self.queue);
+            }
             Step::Done(d) => c.answer(d, &self.queue),
             Step::Test(run) => {
                 self.standby = None;

@@ -15,7 +15,7 @@ impl Lower<'_, '_, '_> {
 
     /// The trait by which the program itself writes a `t` in this way.
     pub(super) fn own_way(&self, t: Tv, spec: &crate::parse::Spec) -> Option<&'static str> {
-        if spec.radix != 0 { return (!is_int_ty(t) && !is_float_ty(t)).then(|| crate::check::radix_trait(spec.radix)) }
+        if spec.radix != 0 && !spec.debug { return (!is_int_ty(t) && !is_float_ty(t)).then(|| crate::check::radix_trait(spec.radix)) }
         let k = if spec.debug { Known::Debug } else { Known::Display };
         self.has_own(t, k).then_some(Known::NAMES[k as usize])
     }
@@ -101,10 +101,10 @@ impl Lower<'_, '_, '_> {
             _ => {
                 let shape = self.shape(t);
                 if shape.ways.len() > 1 {
-                    let tag = self.load(p, shape.tag);
+                    let (way, tag) = self.way_at(p, &shape);
                     // The numbers of `Ordering` are of a smaller type.
                     let of = if self.is_std_type(t, "Ordering") { I8 } else { self.tt.as_struct(t).map_or(ISIZE, |s| self.tt.numbers_of(s)) };
-                    let v = if self.tt.as_struct(t).is_some() { self.variant_number(tag, t, machine(of)) } else { self.emit(Inst::Cast { from: shape.tag, to: Ty::I64, a: tag }) };
+                    let v = if self.tt.as_struct(t).is_some() { self.variant_number((way, tag), t, machine(of)) } else { self.emit(Inst::Cast { from: tag, to: Ty::I64, a: way }) };
                     self.hash_scalar(v, of, state, h);
                 }
                 self.for_ways(p, t, |l, ty| l.layout(ty).scalars > 0 || ty != UNIT, |l, (first, count)| {
@@ -181,7 +181,7 @@ impl Lower<'_, '_, '_> {
             if self.has_own(t, k) {
                 let (p, ret) = self.ask_trait(k, if total { "cmp" } else { "partial_cmp" }, t, &[a, b], None);
                 let one = self.constant(Ty::I32, 1);
-                let (p, some) = if total { (p, None) } else { let some = self.second(p); (self.field(p, ret, 0).0, Some(some)) };
+                let (p, some) = if total { (p, None) } else { let some = self.second(p, ret); (self.field(p, ret, 0).0, Some(some)) };
                 if let Some(some) = some {
                     let (fine, none) = (self.label(), self.label());
                     self.end(Term::Branch { cond: some, then: fine, els: none });
@@ -244,26 +244,26 @@ impl Lower<'_, '_, '_> {
         self.unless_equal(v, out, done);
     }
     pub(super) fn order_fields(&mut self, a: Place, b: Place, t: Tv, total: bool, out: Local, done: Label) {
-        let tag = self.shape(t).tag;
+        let shape = self.shape(t);
         // Deriving both traits makes partial_cmp delegate to cmp only when there are no type parameters.
         let total = total || self.tt.as_struct(t).is_some_and(|s| matches!(self.sigs.signature(s.sym),
             Some(Sig::Struct(d)) if d.derives & Known::Ord.bit() != 0 && d.derives & Known::PartialOrd.bit() != 0
                 && d.generics.as_ref().is_none_or(|g| g.types.len() == g.numbers.len())));
-        if tag != Ty::Unit {
+        if shape.tag != Ty::Unit {
             // Only non-monotone discriminants need the conversion, which may branch.
             let of = self.tt.as_struct(t).map_or(Ty::I64, |s| if machine(self.tt.numbers_of(s)).is_signed() { Ty::I64 } else { Ty::U64 });
             let unordered = self.tt.as_struct(t).is_some_and(|s| self.tt.variants_of(s).windows(2).any(|w| consts::wide(of, w[0].number) > consts::wide(of, w[1].number)));
             let v = if unordered {
-                let x = self.load(a, tag);
+                let x = self.way_at(a, &shape);
                 let x = self.variant_number(x, t, of);
                 let x = self.keep_as(x, of);
-                let y = self.load(b, tag);
+                let y = self.way_at(b, &shape);
                 let y = self.variant_number(y, t, of);
                 let x = self.take(x);
                 self.order_of(x, y, of)
             } else {
-                let (x, y) = (self.load(a, tag), self.load(b, tag));
-                self.order_of(x, y, tag)
+                let ((x, ty), (y, _)) = (self.way_at(a, &shape), self.way_at(b, &shape));
+                self.order_of(x, y, ty)
             };
             self.unless_equal(v, out, done);
         }
@@ -400,6 +400,7 @@ impl Lower<'_, '_, '_> {
             let way = sig.variants.iter().flatten().position(|v| v.usual && v.form == Form::Plain).unwrap_or(0);
             return self.set_way(p, t, way as u32);
         }
+        if self.tt.kind(t) == Some(Kind::Option) { return self.set_way(p, t, 0) }
         let parts = if self.tt.as_struct(t).is_some() || self.tt.kind(t) == Some(Kind::Tuple) { self.shape(t).parts.len() as u32 } else { 0 };
         if parts > 0 || self.tt.as_struct(t).is_some_and(|s| s.marked()) {
             let shape = self.shape(t);
@@ -485,7 +486,8 @@ impl Lower<'_, '_, '_> {
                 self.finish(v, to)
             }
             special::STEP => {
-                let size = self.layout(self.c.ty(n.a)).size.max(1);
+                // Elements without size are all at one address. There may be so many of them that others would be the number of a niche.
+                let size = self.layout(self.c.ty(n.a)).size;
                 let v = self.constant(Ty::Usize, size);
                 self.finish(v, to)
             }
@@ -528,6 +530,7 @@ impl Lower<'_, '_, '_> {
                 let held = self.number(arg(self, 0), if n.c > 1 { self.flags(arg(self, 1)) } else { 0 });
                 let len = if n.c > 1 { let l = self.number(arg(self, 1), 0); Some(self.take(l)) } else { None };
                 let at = self.take(held);
+                let at = self.emit(Inst::Cast { from: Ty::Usize, to: Ty::Usize, a: at });
                 let p = self.new_place(t, false);
                 self.set_word(p, 0, at);
                 if let Some(len) = len { self.set_word(p, 1, len) }
@@ -559,16 +562,12 @@ impl Lower<'_, '_, '_> {
                 let a = arg(self, 0);
                 let rt = self.c.ty(a);
                 let t = self.tt.get(rt).map_or(rt, |d| self.c.vars.settle(d.elem));
-                let v = if let Some(s) = self.tt.as_struct(t) && s.variants.is_some() {
+                let user = self.tt.as_struct(t).is_some_and(|s| s.variants.is_some());
+                let v = if user || matches!(self.tt.kind(t), Some(Kind::Option | Kind::Result)) {
                     let p = self.place(a, true);
-                    let tag = self.shape(t).tag;
-                    let raw = self.load(p, tag);
-                    self.variant_number(raw, t, Ty::I64)
-                } else if matches!(self.tt.kind(t), Some(Kind::Option | Kind::Result)) {
-                    let p = self.place(a, true);
-                    let tag = self.shape(t).tag;
-                    let raw = self.load(p, tag);
-                    self.emit(Inst::Cast { from: tag, to: Ty::I64, a: raw })
+                    let shape = self.shape(t);
+                    let (way, tag) = self.way_at(p, &shape);
+                    if user { self.variant_number((way, tag), t, Ty::I64) } else { self.emit(Inst::Cast { from: tag, to: Ty::I64, a: way }) }
                 } else {
                     self.constant(Ty::I64, 0)
                 };
