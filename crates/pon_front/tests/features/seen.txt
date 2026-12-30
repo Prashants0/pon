@@ -1,0 +1,162 @@
+// Functions of the library that are private, or of a trait in Rust
+ambiguous-method | pub trait Q { fn as_mut(&mut self) -> i32 { 99 } } impl Q for Box<i32> {} pub fn f() { let mut b = Box::new(5); let _ = Box::as_mut(&mut b); }
+ambiguous-method | pub trait Q { fn as_ref(&self) -> i32 { 99 } } impl Q for Box<i32> {} pub fn f() { let b = Box::new(5); let _ = Box::as_ref(&b); }
+ok | pub trait Q { fn as_ref(&self) -> i32 { 99 } } impl Q for i32 {} pub fn f() { let b = Box::new(5); let _: &i32 = b.as_ref(); }
+ok | pub trait Q { fn as_ref(self) -> i32; } impl Q for Box<i32> { fn as_ref(self) -> i32 { 9 } } pub fn f() { let b = Box::new(5); let _: i32 = b.as_ref(); }
+ambiguous-method | pub trait Q { fn clone(&self) -> i32 { 1 } } impl Q for Vec<u8> {} pub fn f() { let b = vec![1u8]; let _: Vec<u8> = Vec::clone(&b); }
+ok | pub trait Q { fn clone(&self) -> i32 { 1 } } impl Q for Vec<u8> {} pub fn f() { let b = vec![1u8]; let _: Vec<u8> = Clone::clone(&b); }
+ambiguous-method | pub trait Q { fn to_string(&self) -> i32 { 1 } } impl Q for i32 {} pub fn f() { let _ = i32::to_string(&1); }
+ok | pub fn f(x: Option<Box<u8>>) { let mut b = Box::new(5); *b.as_mut() += *b.as_ref(); let _ = x.as_ref().map(|b| b.as_ref()); let _ = Box::as_ref(&b); }
+unknown-type | pub trait Q { fn as_ref(&mut self)->i32 { 99 } } impl Q for Vec<i32> {} pub fn f() { let mut v = vec![1i32]; let _ = v.as_ref(); }
+ok | use std::rc::Rc; pub fn f() { let w; let mut v = vec![1]; w = { let r = Rc::new(v.splice(.., 1..3)); Rc::downgrade(&r) }; println!("{}", w.strong_count()); }
+rust unsupported | pub trait Q { fn as_mut(&self) -> i32 { 99 } } impl Q for String {} pub fn f() { let mut v = String::from("hi"); let x = &mut v; let _: &mut str = x.as_mut(); }
+ambiguous-method | pub trait Q: Sized { fn clamp(self, lo: Self, hi: Self) -> i32; } impl Q for i32 { fn clamp(self, lo: Self, hi: Self) -> i32 { 99 } } pub fn f() { println!("{}", 5i32.clamp(1, 9)); }
+ok | pub trait Q { fn as_mut(&self) -> i32 { 99 } } impl Q for [i32; 2] {} pub fn f() { let mut x = [5, 6]; println!("{:?}", (&mut x).as_mut()); }
+ambiguous-method | pub trait Q: Sized { fn clamp(self, lo: Self, hi: Self) -> i32; } impl Q for i32 { fn clamp(self, lo: Self, hi: Self) -> i32 { 99 } } pub fn f() { println!("{}", i32::clamp(5, 1, 9)); }
+ok | pub fn f() { println!("{} {} {}", 5i32.clamp(1, 3), 'x'.clamp('a', 'c'), u8::clamp(4, 5, 6)); let c = i32::clamp; c(1, 2, 3); }
+private | pub fn f() { let mut v = std::collections::VecDeque::from([1]); v.drop_all(); }
+unknown-method | pub fn f() { let v = vec![1u8]; v.is_full(); }
+private | pub fn f() { let mut v = std::collections::HashMap::from([(1, 2)]); let _ = v.find(&1); }
+private | pub fn f() { let _ = std::collections::VecDeque::<u8>::alloc_exact; }
+ok | pub trait Q { fn find(&self, x: u8) -> u8 { x } } impl Q for std::collections::HashMap<u8, u8> {} pub fn f() { let v = std::collections::HashMap::from([(1u8, 2u8)]); let _: u8 = v.find(1); }
+rust unsupported | pub fn f() { let mut v = vec![1, 2]; let s: &mut [i32] = v.as_mut(); s[0] = 3; let w: &mut Vec<i32> = v.as_mut(); w.push(1); let mut a = [1, 2]; let s: &mut [i32] = a.as_mut(); s[1] = 1; let mut t = String::from("a"); let u: &mut str = t.as_mut(); u.make_ascii_uppercase(); println!("{v:?} {a:?} {t}"); }
+ok | pub fn g<T: AsMut<[u8]>>(mut t: T) -> usize { t.as_mut().len() } pub fn f() { println!("{} {}", g(vec![1u8]), g([1u8, 2])); let mut b = [3u8]; println!("{} {}", g(&mut b), g(&mut b[..])); }
+unknown-type | pub fn g<T: AsRef<[u8]>>(t: T) -> usize { t.as_ref().len() } pub fn f() { println!("{} {} {}", g(vec![1u8]), g([1u8, 2]), g("ab")); let v = vec![1]; let l = v.as_ref().len(); }
+ok | pub fn f() { let v = vec![1u8]; let r: &[u8] = v.as_ref(); let q: &Vec<u8> = v.as_ref(); println!("{} {}", r.len(), q.len()); }
+ok | pub fn g(t: impl AsRef<Vec<u8>>) -> usize { t.as_ref().len() } pub fn f() { println!("{}", g(vec![1u8])); }
+ok | pub fn f(b: Box<dyn Fn(u8) -> u8>, mut c: Box<[u8]>) -> u8 { c.as_mut()[0] = 1; b.as_ref()(c.as_ref()[0]) }
+ok | pub trait T { fn go(&mut self) -> u8; } pub fn f(mut b: Box<dyn T>, v: &mut Vec<Box<dyn T>>) -> u8 { for x in v.iter_mut() { x.as_mut().go(); } b.as_mut().go() }
+ok | pub fn f(r: Result<u8, u8>, mut o: Option<u8>) { for x in &r { println!("{x}"); } for x in &mut o { *x += 1; } let mut r = r; for x in &mut r { *x += 1; } println!("{o:?} {r:?}"); }
+ok | pub fn f() { let x: Option<u8> = (3 > 2).then_some(1).or((1 > 2).then(|| 2)); println!("{x:?}"); }
+ok | pub struct N(Vec<u8>); impl AsMut<[u8]> for N { fn as_mut(&mut self) -> &mut [u8] { self.0.as_mut() } } pub fn f() { let mut n = N(vec![1]); n.as_mut()[0] = 2; }
+unsupported | pub fn f() { let p = std::path::PathBuf::from("a"); let _ = p.bytes(); }
+ok | pub fn f() { let mut b: Option<Box<u8>> = Some(Box::new(1)); if let Some(x) = b.as_mut() { **x = 2; } if let Some(x) = b.as_mut().map(|b| b.as_mut()) { *x = 3; } let c: &u8 = b.as_ref().unwrap().as_ref(); println!("{c}"); }
+ok | pub struct Node { v: u8, next: Option<Box<Node>> } pub fn f(mut n: Node) { let mut cur = &mut n; while cur.next.is_some() { cur = cur.next.as_mut().unwrap().as_mut(); } cur.v = 1; let mut c = &n; while let Some(x) = c.next.as_ref() { c = x.as_ref(); } println!("{}", c.v); }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m(f: impl Fn(<S as Tr<'_>>::A) -> &u8) { f(&3); }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m(f: impl for<'a> Fn(<S as Tr<'a>>::A) -> &'a u8) { f(&3); }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m(f: fn(<S as Tr<'_>>::A) -> &u8) { f(&3); }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m(f: &dyn Fn(<S as Tr<'_>>::A) -> &u8) { f(&3); }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m<F>(f: F) where F: Fn(<S as Tr<'_>>::A) -> &u8 { f(&3); }
+ok | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m(f: impl Fn(<S as Tr<'_>>::A) -> u8) { f(&3); }
+ok | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m<'a>(f: impl Fn(<S as Tr<'a>>::A) -> &'a u8) { f(&3); }
+missing-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m(f: impl Fn(&u8, <S as Tr<'_>>::A) -> &u8) { }
+missing-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m(f: impl Fn(<&u8 as Tr<'static>>::A) -> &u8) { }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub type Al<'a> = <S as Tr<'a>>::A; pub fn m(f: impl Fn(Al<'_>) -> &u8) { f(&3); }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub trait U: Fn(<S as Tr<'_>>::A) -> &u8 {}
+ok | pub type Al<'a> = (u8, &'a u8); pub fn m(f: impl Fn(Al<'_>) -> &u8) { f((1, &3)); }
+unknown-lifetime | pub type Al<'a> = u8; pub fn m(f: impl Fn(Al<'_>) -> &u8) { f(3); }
+unknown-lifetime | pub fn m(f: impl Fn(<Vec<&u8> as IntoIterator>::Item) -> &u8) { f(&3); }
+ok | pub fn m(f: impl Fn(<Vec<&u8> as IntoIterator>::Item)) { f(&3); }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub fn m() -> impl Fn(<S as Tr<'_>>::A) -> &u8 { |x| x }
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub struct Z<F: Fn(<S as Tr<'_>>::A) -> &u8>(F);
+unknown-lifetime | pub trait Tr<'a> { type A; } pub struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } pub type Al<'a> = <S as Tr<'a>>::A; pub fn m(f: impl for<'a> Fn(Al<'a>) -> &'a u8) { f(&3); }
+ok | pub type Al<'a> = (u8, &'a u8); pub fn m(f: impl for<'a> Fn(Al<'a>) -> &'a u8) { f((1, &3)); }
+ok | pub struct R<'a>(&'a u8); pub fn m(f: impl Fn(R) -> &u8, g: impl Fn(Option<R>) -> R) { f(R(&1)); g(None); }
+ok | pub struct R<'a>(&'a u8); pub fn m(f: impl Fn(Vec<fn(&u8)>, &u8) -> &u8, g: impl Fn(&dyn Fn(&u8)) -> &u8) { f(vec![], &2); }
+ok | pub struct R<'a>(&'a u8); pub type Q<'x, T> = (T, R<'x>); pub fn m(f: impl Fn(Q<'_, u8>) -> R, h: fn(Q<u8>) -> R) { f((1, R(&1))); h((1, R(&1))); }
+ok | pub fn m(f: impl Fn(<Vec<u8> as IntoIterator>::Item) -> <Vec<u8> as IntoIterator>::Item) -> u8 { f(3) + 1 }
+ok | pub fn m<F, T: Iterator>(f: F, mut t: T) where F: Fn(<Vec<T::Item> as IntoIterator>::Item) -> <Vec<u8> as IntoIterator>::Item { if let Some(x) = t.next() { let _: u8 = f(x); } }
+ok | pub fn m<I: Iterator<Item = <Vec<u8> as IntoIterator>::Item>>(i: I) -> u8 { i.map(|x| x + 1).sum() }
+ok | pub fn m(f: impl Fn(&str) -> std::borrow::Cow<str>, g: impl Fn(&str) -> std::str::Chars) { f("a"); g("b"); }
+ok | pub fn m(f: Box<dyn Fn(&mut Vec<u8>) -> Option<&mut u8>>, g: impl for<'a, 'b> Fn(&'a u8, &'b u8) -> &'b u8) { f(&mut vec![]); g(&1, &2); }
+unknown-function | type X = std::path::PathBuf; pub fn f(x: X) { let _ = X::exists(&x); }
+ok | type X = std::path::PathBuf; pub fn f(x: X) { let _ = std::path::Path::exists(&x); let _ = x.exists(); }
+unknown-function | type X = std::ffi::OsString; pub fn f(x: X) { let _ = X::len(&x); }
+ok | type X = std::ffi::OsString; pub fn f(x: X) { let _ = x.len(); let _ = x.to_ascii_lowercase(); }
+ok | pub fn f(mut x: String) { x.make_ascii_uppercase(); }
+unknown-function | pub fn f(mut x: String) { String::make_ascii_uppercase(&mut x); }
+unknown-function | type X = Vec<u8>; pub fn f(mut x: X) { X::sort(&mut x); }
+ok | type X = Vec<u8>; pub fn f(mut x: X) { <[u8]>::sort(&mut x); x.sort(); let _ = Vec::len(&x); }
+ok | pub fn f(v: Vec<Vec<u8>>) -> Vec<bool> { v.iter().map(Vec::is_empty).collect() }
+ok | pub fn f(v: Vec<Vec<u8>>) -> Vec<Option<u8>> { v.iter().map(|v| v.first().copied()).collect() }
+unsupported | pub fn f(v: Vec<Vec<u8>>) { v.iter().map(Vec::first).count(); }
+unsupported | pub fn f(v: Vec<String>) { v.iter().map(String::trim).count(); }
+ok | pub fn f(v: Vec<&str>) { v.iter().map(|s| s.trim()).count(); v.into_iter().map(str::trim).count(); }
+unsupported | pub fn f(mut x: [u8; 3]) { <[u8; 3]>::reverse(&mut x); }
+ok | trait Q { fn sort(&mut self) -> u8 { 7 } } impl Q for Vec<u8> {} type X = Vec<u8>; pub fn f(mut x: X) -> u8 { X::sort(&mut x) }
+unknown-function | type X = Box<[u8]>; pub fn f(x: X) { let _ = X::into_vec(x); }
+ok | type X = Box<[u8]>; pub fn f(x: X) -> Vec<u8> { x.into_vec() }
+unknown-function | type X = Box<str>; pub fn f(x: X) { let _ = X::into_string(x); }
+ok | type X = Box<str>; pub fn f(x: X, y: X) -> String { let _ = y.into_boxed_bytes(); x.into_string() }
+unknown-function | type X = Box<std::path::Path>; pub fn f(x: X) { let _ = X::into_path_buf(x); }
+ok | type X = Box<std::path::Path>; pub fn f(x: X) -> std::path::PathBuf { x.into_path_buf() }
+ok | trait Q { fn into_vec(self) -> u8; } impl Q for Box<[u8]> { fn into_vec(self) -> u8 { 7 } } pub fn f(x: Box<[u8]>) -> Vec<u8> { x.into_vec() }
+ok | trait Q { fn into_vec(self) -> u8; } impl Q for Box<[u8]> { fn into_vec(self) -> u8 { 7 } } pub fn f(x: Box<[u8]>) -> u8 { <Box<[u8]>>::into_vec(x) }
+unsupported | type X = String; trait Q { fn as_mut(&mut self) -> u8 { 42 } } impl Q for String {} fn main() { let mut x = X::new(); let _ = X::as_mut(&mut x); }
+unsupported | type X = String; trait Q { fn as_mut(&mut self) -> u8 { 42 } } impl Q for String {} fn main() { let mut x = X::new(); let f = X::as_mut; f(&mut x); }
+type-mismatch | fn main() { let mut x = Some(1u8); let _: std::iter::Once<&mut u8> = (&mut x).into_iter(); }
+type-mismatch | fn main() { let x = Some(1u8); let _: std::iter::Once<&u8> = x.iter(); }
+type-mismatch | fn main() { let x: Result<u8, u8> = Ok(1); let _: std::iter::Once<u8> = x.into_iter(); }
+ok | fn main() { let mut x = Some(1u8); let _: std::option::IterMut<u8> = x.iter_mut(); let _: std::option::Iter<u8> = x.iter(); let _: std::option::IntoIter<u8> = x.into_iter(); }
+ok | fn main() { let mut x: Result<u8, u8> = Ok(1); let _: std::result::IterMut<u8> = x.iter_mut(); let _: std::result::Iter<u8> = x.iter(); let _: std::result::IntoIter<u8> = x.into_iter(); }
+ok | fn main() { let x = Some(1u8); let _: std::option::Iter<'_, u8> = x.iter(); }
+borrow-conflict | struct S<'a> { i: std::option::Iter<'a, String> } fn m(o: &Option<String>) -> S<'_> { S { i: o.iter() } } fn main() { let o = Some(String::new()); let s = m(&o); drop(o); s.i.count(); }
+type-mismatch | fn main() { let x = Some(1u8); let mut a = x.iter(); a = std::iter::once(&3); }
+type-mismatch | use std::collections::BinaryHeap; fn main() { let h = BinaryHeap::from([1u8]); let _: std::slice::Iter<u8> = h.iter(); }
+type-mismatch | use std::collections::BinaryHeap; fn main() { let h = BinaryHeap::from([1u8]); let _: std::vec::IntoIter<u8> = h.into_iter(); }
+ok | use std::collections::{BinaryHeap, binary_heap}; fn main() { let mut h = BinaryHeap::from([1u8]); let _: binary_heap::Iter<u8> = h.iter(); let _: binary_heap::Drain<u8> = h.drain(); let _: binary_heap::IntoIter<u8> = h.into_iter(); }
+borrow-conflict | use std::collections::BinaryHeap; fn main() { let mut h = BinaryHeap::from([1u8]); let d = h.drain(); h.push(1); d.count(); }
+type-mismatch | fn main() { let s = "a b"; let _: std::str::Split<char> = s.split_inclusive(' '); }
+type-mismatch | fn main() { let s = "a b"; let mut x = s.split(' '); x = s.split_terminator(' '); }
+ok | fn main() { let s = "a b"; let _: std::str::SplitInclusive<char> = s.split_inclusive(' '); let _: std::str::SplitTerminator<char> = s.split_terminator(' '); let _: std::str::RSplit<char> = s.rsplit(' '); }
+ok | trait Q { fn is_absolute(&self) -> bool { true } } impl Q for std::path::PathBuf {} pub fn f(p: std::path::PathBuf) -> bool { p.is_absolute() }
+unknown-method | pub fn f() { let _ = 5u8.up(); }
+unknown-method | pub fn f() { let _ = 5u8.plus(3); }
+unknown-method | pub fn f() { let v = vec![1u8]; let _ = v.list(); }
+unknown-method | pub fn f() { let _ = "a".first("b"); }
+unknown-method | pub fn f() { let v = vec![1u8]; let _ = v.cut(1..2); }
+unknown-method | pub fn f() { let _ = (1..2usize).ends(3); }
+unknown-method | pub fn f() { let _ = Some(1u8).split(); }
+unknown-method | pub fn f() { let _ = 'a'.times("b"); }
+unknown-method | pub fn f() { let _ = 5u8.steps_to(7); }
+ok | pub fn f() { let _ = (7u32.div_ceil(2), 7u32.next_multiple_of(4), 7u32.checked_next_multiple_of(4), 6u32.is_multiple_of(2), 7u32.is_power_of_two(), 7u32.next_power_of_two(), 7u32.cast_signed(), 7u32.checked_add_signed(1), 7u32.checked_signed_diff(1), 7u32.wrapping_add_signed(1), 7u32.saturating_add_signed(1)); }
+ok | pub trait Q { fn exists(&self) -> bool; } impl Q for std::path::PathBuf { fn exists(&self) -> bool { println!("mine"); true } } pub fn f() { let p = std::path::PathBuf::from("/zz"); println!("{}", p.exists()); }
+ok | pub trait Q { fn len(&self) -> usize; } impl Q for std::ffi::OsString { fn len(&self) -> usize { 77 } } pub fn f() { let p = std::ffi::OsString::from("/zz"); println!("{}", p.len()); }
+ok | pub trait Q { fn join(&self, x: &str) -> std::path::PathBuf; } impl Q for std::path::PathBuf { fn join(&self, x: &str) -> std::path::PathBuf { std::path::PathBuf::from("mine") } } pub fn f() { let p = std::path::PathBuf::from("/zz"); println!("{}", p.join("a").display()); }
+ok | pub trait Q { fn push(&mut self, x: &str); } impl Q for std::path::PathBuf { fn push(&mut self, x: &str) { println!("mine") } } pub fn f() { let mut p = std::path::PathBuf::from("/zz"); p.push("a"); println!("{}", p.display()); }
+ok | pub trait Q { fn exists(self) -> bool; } impl Q for &std::path::PathBuf { fn exists(self) -> bool { println!("mine"); true } } pub fn f() { let p = std::path::PathBuf::from("/zz"); println!("{}", p.exists()); }
+unknown-function | pub fn f() { let _ = std::path::PathBuf::exists; }
+unknown-function | pub fn f() { let p = std::path::PathBuf::from("/zz"); let _ = std::path::PathBuf::join(&p, "a"); }
+ok | pub fn f() { let p = std::path::PathBuf::from("/zz"); let q = std::path::Path::join(&p, "a"); println!("{} {}", q.display(), p.join("b").exists()); }
+unknown-function | pub fn f() { let v = [std::path::PathBuf::from("/zz")]; let n: Vec<bool> = v.iter().map(|p| p.exists()).collect(); let m: Vec<bool> = v.iter().map(std::path::PathBuf::exists).collect(); }
+unknown-method | use std::num::*; pub fn f(a: NonZeroI32) { let _ = a.checked_add(1); }
+unknown-method | use std::num::*; pub fn f(a: NonZeroI32) { let _ = a.saturating_add(1); }
+unknown-method | use std::num::*; pub fn f(a: NonZeroI32) { let _ = a.is_power_of_two(); }
+ok | use std::num::*; pub fn f(a: NonZeroU32) { let _ = a.checked_add(1); let _ = a.saturating_add(1); let _ = a.is_power_of_two(); }
+unknown-function | use std::num::*; pub fn f(a: NonZeroI32) { let _ = NonZeroI32::checked_add(a, 1); }
+ok | use std::cell::*; pub fn f(a: &mut OnceCell<u8>) { let _ = a.take(); let _ = a.get_or_init(|| 1); let _ = a.get(); }
+ok | use std::cell::*; pub fn f<'a>(c: &'a OnceCell<String>) -> &'a str { c.get_or_init(|| String::new()) }
+returns-local-reference | use std::cell::*; pub fn f<'a>() -> &'a str { let c: OnceCell<String> = OnceCell::new(); c.get_or_init(|| String::new()) }
+borrowed-too-short | use std::cell::*; fn main() { let c: OnceCell<&str> = OnceCell::new(); { let s = String::from("a"); c.set(&s); } c.get(); }
+wrong-lifetime | use std::cell::*; fn f<'a>(c: OnceCell<&'static str>, d: &'a str) -> OnceCell<&'a str> { c }
+wrong-lifetime | use std::cell::*; fn f<'a, 'b>(c: &'b OnceCell<&'static str>, d: &'a str) -> &'b OnceCell<&'a str> { c }
+unsupported | use std::cell::*; fn f<'a, 'b>(c: &'b LazyCell<&'static str>, d: &'a str) -> &'b LazyCell<&'a str> { c }
+borrowed-too-short | use std::cell::*; struct D<'a>(&'a str); impl Drop for D<'_> { fn drop(&mut self) { println!("{}", self.0) } } fn main() { let c: OnceCell<D> = OnceCell::new(); let s = String::from("a"); c.set(D(&s)); }
+ok | use std::cell::*; fn main() { let c: OnceCell<&str> = OnceCell::new(); let s = String::from("a"); c.set(&s); }
+ok | use std::cell::*; fn main() { let c: OnceCell<Vec<&str>> = OnceCell::new(); let s = String::from("a"); c.set(vec![&s]); }
+uninitialised | use std::cell::*; fn main() { let s; let c = LazyCell::new(|| &s); s = String::from("a"); }
+ok | use std::cell::*; struct S<'a> { c: OnceCell<&'a S<'a>> } fn main() { let a = S { c: OnceCell::new() }; let b = S { c: OnceCell::new() }; a.c.set(&b); b.c.set(&a); }
+ok | use std::cell::*; fn main() { let mut n = 1; let c = LazyCell::new(|| { n += 1; n }); println!("{}", *c); println!("{n}"); }
+borrow-conflict | use std::cell::*; fn main() { let mut n = 1; let c = LazyCell::new(|| { n += 1; n }); println!("{n}"); println!("{}", *c); }
+borrowed-too-short | use std::io::*; fn main() { let mut w; let mut v: Vec<u8> = vec![]; w = LineWriter::new(&mut v); }
+borrowed-too-short | use std::io::*; fn main() { let mut w; let mut v: Vec<u8> = vec![]; w = BufWriter::new(&mut v); }
+borrow-conflict | use std::collections::*; fn main() { let mut m: HashMap<u8, String> = HashMap::new(); let e = m.extract_if(|_, _| true); m.clear(); drop(e); }
+ok | use std::collections::*; fn main() { let mut m: HashMap<u8, String> = HashMap::new(); let e = m.extract_if(|_, _| true); m.clear(); }
+ok | use std::collections::*; fn main() { let mut m: BTreeMap<u8, String> = BTreeMap::new(); let e = m.extract_if(.., |_, _| true); m.clear(); }
+ok | use std::collections::*; fn main() { let e; let mut m: BTreeSet<u8> = BTreeSet::new(); e = m.extract_if(.., |_| true); }
+ok | use std::collections::*; fn main() { let e; let mut m: HashSet<u8> = HashSet::new(); e = m.extract_if(|_| true); }
+borrowed-too-short | use std::collections::*; fn main() { let e; let mut m: BinaryHeap<u8> = BinaryHeap::new(); e = m.drain(); }
+ok | use std::collections::*; fn main() { let e; let m: BinaryHeap<u8> = BinaryHeap::new(); e = m.iter(); }
+ok | use std::collections::*; fn main() { let s; let mut h = BinaryHeap::new(); s = String::from("a"); h.push(&s[..]); let i = h.into_iter(); }
+ok | use std::net::*; fn main() { let a: Vec<SocketAddr> = "127.0.0.1:80".to_socket_addrs().unwrap().collect(); println!("{a:?}"); }
+borrow-conflict | use std::net::*; fn main() { let l = TcpListener::bind("127.0.0.1:0").unwrap(); let i = l.incoming(); drop(l); i.count(); }
+ok | use std::net::*; fn main() { let i; let l = TcpListener::bind("127.0.0.1:0").unwrap(); i = l.incoming(); }
+ok | use std::net::*; trait Q { fn port(&self) -> u8 { 1 } } impl Q for SocketAddr {} pub fn f(a: SocketAddr) -> u16 { a.port() }
+ok | use std::net::*; pub fn f(a: &TcpStream) { let mut v = vec![0]; use std::io::Read; let mut b = a; b.read(&mut v); }
+ok | fn main() { let x = std::mem::discriminant(&Some(1)); let y: std::mem::Discriminant<Option<i32>> = x; println!("{}", x == y); }
+wrong-lifetime | fn f<'a>(x: std::mem::Discriminant<Option<&'static str>>) -> std::mem::Discriminant<Option<&'a str>> { x }
+ok | use std::ops::ControlFlow; fn f<'a>(x: ControlFlow<&'a str, u8>) -> Option<&'a str> { x.break_value() }
+wrong-lifetime | use std::ops::ControlFlow; fn f<'a>(x: ControlFlow<&'a str, u8>) -> Option<&'static str> { x.break_value() }
+ok | use std::num::Wrapping; pub fn f(a: Wrapping<u8>) -> u8 { (a + Wrapping(1)).0 }
+borrow-conflict | use std::env; fn main() { let p = std::ffi::OsString::from("a:b"); let i = env::split_paths(&p); drop(p); i.count(); }
+ok | use std::env; fn main() { let i; let p = std::ffi::OsString::from("a:b"); i = env::split_paths(&p); }

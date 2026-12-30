@@ -135,8 +135,7 @@ fn realloc() -> CompiledFn {
     ret(a.buf());
 
     a.land(more);
-    push(a.buf(), RBP);
-    mov_rr(a.buf(), true, RBP, RSP);
+    a.enter();
     alu_ri(a.buf(), Alu::Sub, true, RSP, 32);
     mov_mr(a.buf(), true, Mem::base(RBP, -8), RDI);
     mov_mr(a.buf(), true, Mem::base(RBP, -16), A);
@@ -174,8 +173,7 @@ const SAVED_ALWAYS: [u8; 9] = [RCX, RDX, R8, R9, RBX, R12, R13, R14, R15];
 /// Saves all registers required by the light-call ABI plus callee-saved registers,
 /// keeping `rsp % 16 == 0` for outgoing C calls without altering `rdi`/`rsi`/`rax`.
 fn save(a: &mut XAsm) {
-    push(a.buf(), RBP);
-    mov_rr(a.buf(), true, RBP, RSP);
+    a.enter();
     alu_ri(a.buf(), Alu::Sub, true, RSP, FRAME);
     for (i, &r) in SAVED_ALWAYS.iter().enumerate() {
         mov_mr(a.buf(), true, Mem::base(RBP, -((i as i32 + 1) * 8)), r);

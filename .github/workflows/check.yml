@@ -267,4 +267,26 @@ jobs:
           fn main(){let mut x=0;std::thread::scope(|s| {s.spawn(||x+=1);s.spawn(||x+=1);});}
           RS
           if timeout 15 target/release/pon check --no-daemon /tmp/t.rs; then echo WRONG_ACCEPT; failed=1; fi
+          echo ==== private
+          cat >/tmp/t.rs <<'RS'
+          fn main(){let l=std::sync::RwLock::new(0); println!("{}",l.acquire(true,false));}
+          RS
+          if timeout 15 target/release/pon check --no-daemon /tmp/t.rs; then echo WRONG_ACCEPT; failed=1; fi
+          echo ==== private2
+          cat >/tmp/t.rs <<'RS'
+          fn main(){let t=std::thread::current();println!("{:?}",t.of);}
+          RS
+          if timeout 15 target/release/pon check --no-daemon /tmp/t.rs; then echo WRONG_ACCEPT; failed=1; fi
+          echo ==== private3
+          cat >/tmp/t.rs <<'RS'
+          fn main(){let _=std::thread::LocalKey::__pon_local_key(0usize, || 1);}
+          RS
+          if timeout 15 target/release/pon check --no-daemon /tmp/t.rs; then echo WRONG_ACCEPT; failed=1; fi
           exit $failed
+      - if: success() || failure()
+        run: |
+          test -x target/release/pon || exit 1
+          echo 'fn main(){println!("hello");}' >/tmp/hello.rs
+          target/release/pon build --target x86_64-pc-windows-msvc --no-daemon /tmp/hello.rs -o /tmp/out.exe
+          target/release/pon build --target x86_64-pc-windows-msvc --no-daemon tools/compat/thread.rs -o /tmp/out.exe 2>&1 | grep unsupported
+          cargo test --release -p pon --test unwind thread_boundaries

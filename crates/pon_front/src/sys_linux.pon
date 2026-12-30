@@ -749,7 +749,7 @@ fn sys_fork_spawn(
     let stdin = input.map(|file| ChildStdin { file });
     let stdout = output.map(|file| ChildStdout { file });
     let stderr = errors.map(|file| ChildStderr { file });
-    Ok(Child { pid, status: None, stdin, stdout, stderr })
+    Ok(Child { pid, status: None, handle: None, stdin, stdout, stderr })
 }
 // posix_spawnp launches the executable directly, with no shell interpolation.
 fn sys_spawn(cmd: &Command, capture: bool) -> IoResult<Child> {
@@ -797,13 +797,13 @@ fn sys_spawn(cmd: &Command, capture: bool) -> IoResult<Child> {
     let stdin = input.map(|file| ChildStdin { file });
     let stdout = output.map(|file| ChildStdout { file });
     let stderr = errors.map(|file| ChildStderr { file });
-    Ok(Child { pid, status: None, stdin, stdout, stderr })
+    Ok(Child { pid, status: None, handle: None, stdin, stdout, stderr })
 }
 // WNOHANG=1 leaves a running child untouched.
-fn sys_wait(pid: i32, nonblocking: bool) -> IoResult<Option<ExitStatus>> {
+fn sys_wait(child: &Child, nonblocking: bool) -> IoResult<Option<ExitStatus>> {
     let mut status = 0i32;
     loop {
-        let r = c_waitpid(pid, address(&mut status), if nonblocking { 1 } else { 0 });
+        let r = c_waitpid(child.pid, address(&mut status), if nonblocking { 1 } else { 0 });
         if r == 0 { return Ok(None); }
         if r > 0 { return Ok(Some(ExitStatus { status })); }
         let e = IoError::last_os_error();
@@ -811,7 +811,7 @@ fn sys_wait(pid: i32, nonblocking: bool) -> IoResult<Option<ExitStatus>> {
     }
 }
 // SIGKILL=9 targets only the process ID returned by posix_spawnp.
-fn sys_kill(pid: i32) -> IoResult<()> { assert!(pid > 0); sys_status(c_kill(pid, 9)) }
+fn sys_kill(child: &Child) -> IoResult<()> { assert!(child.pid > 0); sys_status(c_kill(child.pid, 9)) }
 // The high byte is the exit code when no signal was reported.
 fn sys_code(status: i32) -> Option<i32> {
     if status & 127 == 0 { Some((status >> 8) & 255) } else { None }
@@ -1302,4 +1302,34 @@ fn sys_key() -> usize {
     key as usize
 }
 fn sys_set_key(key: usize, value: usize) { c_pthread_setspecific(key, value); }
-fn sys_processors() -> usize { c_sysconf(84).max(1) as usize }
+// Restrict the online count to the calling thread's affinity mask and
+// the least CPU quota on its path through the cgroup v2 hierarchy.
+fn sys_processors() -> usize {
+    let mut mask = [0usize; 16];
+    let n = c_syscall(sys_nr_affinity(), 0, 128, address(&mut mask), 0, 0);
+    let mut count = 0usize;
+    if n > 0 {
+        for word in mask { count += word.count_ones() as usize; }
+    }
+    if count == 0 { count = c_sysconf(84).max(1) as usize; }
+    if let Ok(groups) = fs_string("/proc/self/cgroup") {
+        for line in groups.lines() {
+            if let Some(path) = line.strip_prefix("0::/") {
+                let mut dir = PathBuf::from("/sys/fs/cgroup");
+                if !path.split('/').any(|part| part == "..") { dir.push(path); }
+                loop {
+                    if let Ok(text) = fs_string(dir.join("cpu.max")) {
+                        let mut it = text.split_whitespace();
+                        if let (Some(q), Some(p)) = (it.next(), it.next()) {
+                            if let (Ok(quota), Ok(period)) = (q.parse::<usize>(), p.parse::<usize>()) {
+                                if period != 0 { count = count.min((quota / period).max(1)); }
+                            }
+                        }
+                    }
+                    if dir == PathBuf::from("/sys/fs/cgroup") || !dir.pop() { break }
+                }
+            }
+        }
+    }
+    count
+}

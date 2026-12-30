@@ -22,6 +22,7 @@ appear after a fix. A program is one file.
   `#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]`.
 - Tests: `#[test]`, `#[should_panic]`, `#[should_panic(expected = "part of the message")]`, `#[ignore]`, and `#[cfg(test)]` before any item.
   Ordinary code cannot use what is only for tests. One difference, on purpose: `run` and `build` also report errors inside such code, which rustc leaves out there.
+  For `test`, as for `rustc --test`, ordinary code sees traits and `impl` blocks with `#[cfg(test)]` too; if that would change what it means, `test` reports an error.
 - `#[repr(u8)]` and other integers for the numbers of an enum, `#[repr(C)]`, `align`, `transparent`; not `packed`. `#[allow(..)]`, `#[must_use]`, `#[doc(hidden)]`,
   `#[inline]`, `#[cold]`, `#[deprecated]` and the like are read, and change nothing.
 - Generics with bounds and `where`, `const N: usize`, `impl Trait` for parameters and results, associated types, operators
@@ -61,7 +62,9 @@ appear after a fix. A program is one file.
 ### Macros
 
 `file!`, `line!`, `column!`, `concat!`, `stringify!`, `dbg!`, `vec!`, `matches!` and those for printing, asserting and
-stopping are there. Macros of your own (`macro_rules!`) are not, so far.
+stopping are there. Macros of your own work as in Rust: all kinds of fragments, repetitions, macros in macros, names that do not
+mix with those of the caller, `#[macro_use]`, `#[macro_export]`, `$crate` and `use name;`. Not there: `#[macro_use]` from other files, rules
+for attributes, procedural macros. What Pon cannot do surely right gives the error `unsupported` at the call.
 
 ## Not there yet, and what to write instead
 
@@ -80,10 +83,9 @@ or that a `use` is missing.
 | `use m::*` where `m` has a private type with `#[derive(..)]` and gets another of that name from a `*` | a `use` that writes out the names |
 | `use Option::Some as S`: the names `Some`, `None`, `Ok` and `Err` in a `use` | the names themselves; they are known everywhere |
 | `x as Name` where `Name` is another name of a reference, a `fn` pointer or a `Box`, and `x as T` where `T` is no number, `bool`, `char` or pointer but the type that `x` has, as a tuple | the type itself after `as`, or `let y: Name = x;` |
-| `macro_rules!` | a function, a generic function or a trait; or the code itself |
-| `static mut`, `unsafe trait`, an `unsafe fn` in a trait or as a value, threads | functions; `&mut` for what changes; a closure with an `unsafe` block |
-| `size_of` of an enum with fields, or of a type with an `impl Drop`; `transmute`; raw pointers to slices | the size as a number; `to_bits` or a cast of a pointer; an address and a length |
-| `std::time`, `std::fs` and other files, own `impl Read` or `Write` | input through `stdin()` and arguments, output through `print!` |
+| a `struct`, `enum`, `trait` or `impl` that a macro puts into a function, used more than once | the item outside of the function |
+| `#[derive]` macros and attributes of your own | the code itself, or a `macro_rules!` |
+| `static mut`, `unsafe`, threads | functions; `&mut` for what changes |
 | `Cow` | `String`, `Vec<T>` |
 | `ne`, `lt`, `max` or `nth`, `count` in an `impl` of `PartialEq`, `PartialOrd`, `Ord`, `Iterator` | only `eq`, `partial_cmp`, `cmp`, `next` and `size_hint` |
 | a function whose parameters need more than 8 registers (a `&str`, slice, `i128` or `u128` needs 2) | a struct for some of them |

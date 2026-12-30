@@ -66,7 +66,7 @@ fn greets_by_name() {
 | `pon test hello.pon` | runs the `#[test]` functions |
 | `pon build --release hello.pon -o hello` | writes a program that runs without Pon |
 | `pon build --target x86_64-apple-darwin hello.pon -o hello` | writes a program for an Intel Mac (`aarch64-apple-darwin` for Apple silicon) |
-| `pon build --target aarch64-unknown-linux-gnu hello.pon -o hello` | writes a program for Linux, on a Mac too (`x86_64-unknown-linux-gnu` for Intel/AMD) |
+| `pon build --target aarch64-unknown-linux-gnu hello.pon -o hello` | writes a program for Linux, on a Mac too (`x86_64-unknown-linux-gnu` for Intel/AMD); `x86_64-pc-windows-msvc` for Windows, without networking and other programs yet |
 | `pon stop` | ends the background process |
 
 The first command starts a small background process that remembers what is compiled already, so only what you
@@ -105,14 +105,14 @@ An error with the code `unsupported` means that Rust has it but Pon does not yet
 
 | Works | Not yet |
 |---|---|
-| structs, enums, `match`, generics, traits, `dyn`, closures, iterators | macros of your own (`macro_rules!`) |
-| ownership, borrowing and lifetimes, checked as in Rust; raw pointers and `unsafe` | threads, `async` |
+| structs, enums, `match`, generics, traits, `dyn`, closures, iterators, `macro_rules!` | procedural macros |
+| ownership, borrowing and lifetimes, checked as in Rust | threads, `async`, `unsafe` |
 | `Vec`, `String`, `HashMap`, `BTreeMap`, `VecDeque`, `BinaryHeap`, `Rc`, `RefCell` | several files, packages |
-| all number types, formatting, `Result` and `?`, constants, modules in the file | Windows |
+| all number types, formatting, `Result` and `?`, constants, modules in the file | networking and other programs on Windows |
 | files and folders, time, networking (TCP and UDP), other programs, arguments, standard input and output, tests | the web |
 
-Everything on the right is planned. [docs/GUIDE.md](docs/GUIDE.md) lists the differences from Rust
-and what to write instead of what is missing.
+Everything on the right is planned. A few things differ from Rust on purpose, for example that a panic runs no
+`drop`. [docs/GUIDE.md](docs/GUIDE.md) lists them, and what to write instead of what is missing.
 
 ## Speed
 
@@ -143,7 +143,7 @@ hello.pon -> pon_front -> pon_ir -+-> pon_codegen ------------------------> pon_
 | `crates/pon_front` | reading, types, borrow checks, and the library, which is written in Pon |
 | `crates/pon_ir`, `pon_codegen` | the simple form of a program, and machine code from it in one pass |
 | `crates/pon_ssa`, `pon_opt`, `pon_emit` | the optimizer and its code generator, for `--release` |
-| `crates/pon_link` | writes executables for macOS and Linux, and loads code into memory |
+| `crates/pon_link` | writes executables for macOS, Linux and Windows, and loads code into memory |
 | `crates/pon_fuzz` | random programs that are compared with rustc, and speed tests |
 
 ## Work on Pon

@@ -112,6 +112,20 @@ pub fn limit128(t: Tv) -> (u128, bool) {
 /// The low bits of `v` that a value of this type has.
 pub fn mask(t: Tv, v: u64) -> u64 { match machine(t).bits() { 64 => v, n => v & ((1 << n) - 1) } }
 
+/// What was met in a list, to find what is there twice.
+enum Met<T> {
+    /// The library has nothing twice; only a compiler with its own checks looks.
+    Sure,
+    Few,
+    /// A table is only worth it for a long list.
+    Many(std::collections::HashSet<T>),
+}
+impl<T: Eq + std::hash::Hash + Copy> Met<T> {
+    fn new(of: SymId, count: usize) -> Self { if is_std(of) && !cfg!(debug_assertions) { Met::Sure } else if count > 256 { Met::Many(Default::default()) } else { Met::Few } }
+    /// Is number `k` of the list one of those before it?
+    fn again(&mut self, k: usize, t: T, of: impl Fn(usize) -> T) -> bool { match self { Met::Sure => false, Met::Few => (0..k).any(|j| of(j) == t), Met::Many(met) => !met.insert(t) } }
+}
+
 /// A value of at most this many scalars is passed as those.
 pub const BY_SCALARS: u64 = 4;
 /// Larger values are refused, so that every offset fits in an i32.
@@ -350,7 +364,12 @@ pub struct Lambda {
     pub binds: Vec<u32>,
     /// It is written where this pointer to a function is wanted, which says what is new for each call.
     pub points: Option<Tv>,
+    /// It is this function by its name, with these types: all of those are of one type.
+    pub names: Option<(Names, Vec<Tv>)>,
 }
+/// What a name as a value stands for: a function, a built-in method, or a constructor as it is written.
+#[derive(PartialEq)]
+pub enum Names { Function(SymId), Method(u8), Path(Box<[u8]>) }
 
 /// A declared struct or enum, with these arguments.
 pub struct Struct {
@@ -1012,7 +1031,8 @@ impl<'s> Types<'s> {
             let Some(s) = self.as_struct(from).filter(|s| crate::is_std(s.sym)) else { return 0 };
             let name = self.sigs.name(s.sym);
             match name {
-                "IntoIter" => {
+                "IntoIter" | "HeapIntoIter" => {
+                    counted &= name == "IntoIter";
                     let [has, gives] = [s.args[0], item].map(|t| self.layout(vars, t));
                     let fits = has.align == gives.align && has.size >= gives.size && gives.size > 0;
                     return if !fits { 0 } else if counted && self.has(vars, s.args[0], Known::Copy) { 128 } else { 64 };
@@ -1079,8 +1099,8 @@ impl<'s> Types<'s> {
             "Chain" => of(0) & of(1) & 1,
             "Rev" | "Take" | "Peekable" => of(0) & 1,
             "FlatMap" if self.width_of(s.args[1]) < u64::MAX - 1 => of(0) & 1,
-            "RangeInclusive" | "RangeFrom" | "Once" | "OnceWith" | "RepeatN" | "Repeat" | "RepeatWith" | "Empty" | "IntoIter" | "ArrayIter" | "Drain"
-            | "HeapIter" | "HeapIntoIter"
+            "RangeInclusive" | "RangeFrom" | "Once" | "OptionIter" | "OptionIterMut" | "OptionIntoIter" | "ResultIter" | "ResultIterMut" | "ResultIntoIter" | "OnceWith" | "RepeatN" | "Repeat" | "RepeatWith" | "Empty" | "IntoIter" | "ArrayIter" | "Drain"
+            | "HeapIter" | "HeapIntoIter" | "HeapDrain"
             | "DequeIntoIter" | "BTreeIter" | "BTreeIterMut" | "BTreeIntoIter" | "BTreeKeys" | "BTreeValues" | "BTreeValuesMut" | "BTreeSetIter"
             | "BTreeSetIntoIter" => 1,
             _ => 0,
@@ -1933,7 +1953,15 @@ impl<'s> Types<'s> {
         for p in &of.args { self.lifetimes(p, &mut all) }
         if crate::written::sources(&all) != 1 && let Some(t) = of.assoc.iter().find_map(|a| self.leaves_in(&a.1, false, true)) { return Err(t) }
         for a in &of.assoc { self.lifetimes(&a.1, &mut all) }
-        if !all.contains(&ANON) { return Ok(Cow::Borrowed(of)) }
+        // One that is new for each call must be certain by what is given: not only in what an associated type follows from.
+        let certain = |of: &crate::TraitRef| {
+            let (mut given, mut types, mut own) = (vec![], vec![], vec![]);
+            for a in &of.assoc { self.lifetimes(&a.1, &mut own) }
+            own.retain(|l| *l >= crate::written::BOUND);
+            if !own.is_empty() { for p in &of.args { crate::instance::components(self.sigs, self.frame.std, p, &mut given, &mut types) } }
+            if own.iter().all(|l| given.contains(l)) { Ok(()) } else { Err(Report("unknown-lifetime", "a lifetime in the result that is new for each call must be in one of the parameters, and not only in what an associated type follows from; if this lasts for ever, write `'static`".into(), None)) }
+        };
+        if !all.contains(&ANON) { certain(of)?; return Ok(Cow::Borrowed(of)) }
         let mut of = of.clone();
         let (mut next, mut met) = (Lt::MAX, vec![]);
         let count = |name: &str| self.lives_of(name);
@@ -1941,6 +1969,7 @@ impl<'s> Types<'s> {
         let mut missing = false;
         for a in &mut of.assoc { each_life(&mut a.1, &count, &mut |l| if *l == ANON { if let [one] = met[..] { *l = one } else { missing = true } }) }
         if missing { return Err(Report("missing-lifetime", format!("the result of `{0}(..)` has a lifetime, and nothing says which one; name it, as in `for<'a> {0}(&'a str, &str) -> &'a str`", of.name), None)) }
+        certain(&of)?;
         Ok(Cow::Owned(of))
     }
     /// The lifetimes that are new ones for each call of `fn(A) -> B`, as a number: for each slot of the
@@ -2147,7 +2176,7 @@ impl<'s> Types<'s> {
         let mut bits = self.number_of(self.vars.find(args[2])).unwrap_or(0);
         let mut binds = vec![];
         while bits != 0 { binds.push(bits as u32 & 15); bits >>= 4 }
-        self.closures.push(Lambda { params: args[0], ret: args[1], kind: Some(kind), needed: kind, wanted: None, fixed: kind == Calls::Shared, binds, points: None });
+        self.closures.push(Lambda { params: args[0], ret: args[1], kind: Some(kind), needed: kind, wanted: None, fixed: kind == Calls::Shared, binds, points: None, names: None });
     }
     /// The type of a `dyn` of the trait `sym`, which was not met before. `calls`: it is `Fn` or the like.
     pub fn new_object(&mut self, sym: SymId, mut args: Vec<Tv>, calls: Option<Calls>, known: u16, special: u16, markers: u8) -> Tv {
@@ -2174,7 +2203,7 @@ impl<'s> Types<'s> {
         let params: Vec<Tv> = c.params.iter().map(|t| self.known(t)).collect();
         let fields: Vec<Tv> = c.fields.iter().map(|t| self.known(t)).collect();
         let (params, ret) = (self.compound(Kind::Tuple, &params), self.known(&c.ret));
-        self.closures.push(Lambda { params, ret, kind: Some(c.kind), needed: c.kind, wanted: None, fixed: c.fixed, binds: vec![], points: None });
+        self.closures.push(Lambda { params, ret, kind: Some(c.kind), needed: c.kind, wanted: None, fixed: c.fixed, binds: vec![], points: None, names: None });
         self.closure(sym, &fields)
     }
     /// The type of a closure of the function that is copied, as the plan says it.
@@ -2192,7 +2221,7 @@ impl<'s> Types<'s> {
         let sym = self.sigs.make(Made::Closure(made));
         (self.vars, self.wants) = (vars, wants);
         let params = self.compound(Kind::Tuple, &params);
-        self.closures.push(Lambda { params, ret, kind: Some(c.kind), needed: c.kind, wanted: None, fixed: c.fixed, binds: vec![], points: None });
+        self.closures.push(Lambda { params, ret, kind: Some(c.kind), needed: c.kind, wanted: None, fixed: c.fixed, binds: vec![], points: None, names: None });
         let t = self.closure(sym, &fields);
         if let Some(c) = &mut self.copying { c.made.resize(plan.closures.len(), ERR); c.made[i as usize] = t }
         t
@@ -2258,6 +2287,7 @@ impl<'s> Types<'s> {
     }
     /// The bound that something is because of.
     pub fn bound_at(&self, by: &Origin) -> Option<&'s crate::TraitRef> {
+        if let Some(t) = self.trait_sig(by.0) { return t.supers.get(by.1) }
         let g = self.generics_of(by.0)?;
         if by.1 >= BY_RESULT { g.opaque.get((by.1 - BY_RESULT) >> 8)?.get(by.1 & 255) } else { g.bounds.get(by.1).map(|b| &b.of) }
     }
@@ -2548,15 +2578,21 @@ impl<'s> Types<'s> {
     fn fill(&mut self, i: usize, sym: SymId) -> Result<(), Fault> {
         let Some(Sig::Struct(s)) = self.sigs.signature(sym) else { return Err(Fault::Itself("unknown-type", "this is not a type".into())) };
         let mut fields = Vec::with_capacity(s.fields.len());
-        let mut variants = vec![];
+        let mut variants: Vec<Variant> = vec![];
         // The number of what is looked at, as in the list of places that `item` makes.
         let mut n = 0;
         // What a `Box` holds may contain the same type again.
         self.in_vec += is_box(sym) as u32;
         self.fill_list(i, s, &s.fields, &mut n, &mut fields)?;
         let mut number = 0i128;
-        for v in s.variants.iter().flatten() {
-            number = self.variant_number(sym, s, &variants, v, number, n)?;
+        let all = s.variants.as_deref().unwrap_or_default();
+        let (mut names, mut numbers) = (Met::new(sym, all.len()), Met::new(sym, all.len()));
+        for (k, v) in all.iter().enumerate() {
+            let again = names.again(k, v.name.as_bytes(), |j| all[j].name.as_bytes());
+            number = self.variant_number(sym, s, variants.is_empty(), v, number, n, again)?;
+            if numbers.again(k, number as u64, |j| variants[j].number) && let Some(o) = variants.iter().find(|o| o.number == number as u64) {
+                return Err(Fault::Field(n, Report("duplicate-name", format!("this variant has the same number as `{}`, which is {number}", o.name), None)));
+            }
             n += 1;
             variants.push(Variant { name: &v.name, form: v.form, first: fields.len() as u32, count: v.fields.len() as u32, number: number as u64 });
             self.fill_list(i, s, &v.fields, &mut n, &mut fields)?;
@@ -2568,6 +2604,7 @@ impl<'s> Types<'s> {
     fn fill_list(&mut self, i: usize, s: &'s StructSig, list: &'s [FieldSig], n: &mut usize, fields: &mut Vec<Field<'s>>) -> Result<(), Fault> {
         let sym = self.structs[i].sym;
         let open = !is_std(sym) && self.sees_all(sym);
+        let mut met = Met::new(sym, list.len());
         for (k, f) in list.iter().enumerate() {
             let resolved = if is_box(sym) { self.resolve_unsized(&f.ty) } else { self.resolve(&f.ty, self.sigs.name(sym), At::Field) };
             let ty = match resolved {
@@ -2582,20 +2619,20 @@ impl<'s> Types<'s> {
                 Err(t) => return Err(Fault::Field(*n, t)),
             };
             let ty = self.lasting(ty);
-            if let Err((code, m)) = self.field_fits(i, s, list, k, ty) { return Err(Fault::Field(*n, Report(code, m, None))) }
+            if let Err((code, m)) = self.field_fits(i, s, f, met.again(k, f.name.as_bytes(), |j| list[j].name.as_bytes()), ty) { return Err(Fault::Field(*n, Report(code, m, None))) }
             fields.push(Field { name: &f.name, ty, private: s.variants.is_none() && !f.public && !open });
             *n += 1;
         }
         Ok(())
     }
-    /// Can this one of the fields be of this type, with what is derived?
+    /// Can this one of the fields be of this type, with what is derived? `again`: one before it has its name.
     #[cfg_attr(debug_assertions, inline(never))]
-    fn field_fits(&mut self, i: usize, s: &StructSig, list: &[FieldSig], k: usize, ty: Tv) -> Result<(), (&'static str, String)> {
-        let (f, tt) = (&list[k], self);
+    fn field_fits(&mut self, i: usize, s: &StructSig, f: &FieldSig, again: bool, ty: Tv) -> Result<(), (&'static str, String)> {
+        let tt = self;
         let own = tt.is_own(i);
         let vars = Vars::default();
         let fault = |code, m: String| Err((code, m));
-        if list[..k].iter().any(|g| g.name == f.name) {
+        if again {
             return fault("duplicate-name", format!("field `{}` is declared twice", f.name));
         }
         for (k, trait_) in Known::NAMES.into_iter().enumerate().filter(|(k, _)| own && s.derives >> k & 1 != 0) {
@@ -2634,24 +2671,21 @@ impl<'s> Types<'s> {
     }
     /// With other arguments than parameters, only what is in it has to be known.
     fn is_own(&self, i: usize) -> bool { self.structs[i].args.is_empty() || self.declaring == Some(self.structs[i].sym) }
-    /// The number of a variant after these, of which the last has the number `before`.
+    /// The number of a variant, where the one before has the number `before`. `again`: another has its name.
     #[cfg_attr(debug_assertions, inline(never))]
-    fn variant_number(&mut self, sym: SymId, s: &StructSig, variants: &[Variant], v: &crate::VariantSig, before: i128, n: usize) -> Result<i128, Fault> {
+    fn variant_number(&mut self, sym: SymId, s: &StructSig, first: bool, v: &crate::VariantSig, before: i128, n: usize, again: bool) -> Result<i128, Fault> {
         let mut number = before;
         let fault = |code, m: String| Err(Fault::Field(n, Report(code, m, None)));
-        if variants.iter().any(|o| *o.name == *v.name) { return fault("duplicate-name", format!("variant `{}` is declared twice", v.name)) }
+        if again { return fault("duplicate-name", format!("variant `{}` is declared twice", v.name)) }
         if let Some(text) = &v.number {
             let bits = match text {
                 ConstValue::Bits(b) => *b,
                 ConstValue::Text(t) => consts::value(self, t, s.numbers as Tv, (self.sigs.name(sym), instance::NOBODY)).map_err(|e| Fault::Number(n, e))?,
             };
             number = consts::wide(machine(s.numbers as Tv), bits);
-        } else if !variants.is_empty() {
+        } else if !first {
             if number == limit(s.numbers as Tv).0 as i128 { return fault("literal-out-of-range", "the number of this variant would be too large".into()) }
             number += 1;
-        }
-        if let Some(o) = variants.iter().find(|o| o.number == number as u64) {
-            return fault("duplicate-name", format!("this variant has the same number as `{}`, which is {number}", o.name));
         }
         Ok(number)
     }
@@ -2711,14 +2745,16 @@ impl<'s> Types<'s> {
     }
     /// Is it used in the declaration of the type `name`? If only as the argument of a type where it
     /// is not used, that does not count.
-    fn shows(&self, name: &str, p: Parameter, seen: &mut Vec<(String, Parameter)>) -> bool {
+    fn shows(&self, name: &str, p: Parameter, seen: &mut Vec<(String, Parameter, bool)>) -> bool {
         let Some((sym, Sig::Struct(s))) = self.look(name) else { return true };
         if crate::is_std(sym) && self.sigs.name(sym) == "PhantomData" { return true }
-        if seen.iter().any(|x| x.0 == name && x.1 == p) { return false }
-        seen.push((name.into(), p));
-        s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)).any(|f| self.mentions(&f.ty, p, seen))
+        if let Some(x) = seen.iter().find(|x| x.0 == name && x.1 == p) { return x.2 }
+        let at = seen.len();
+        seen.push((name.into(), p, false));
+        seen[at].2 = s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)).any(|f| self.mentions(&f.ty, p, seen));
+        seen[at].2
     }
-    fn mentions(&self, t: &Type, p: Parameter, seen: &mut Vec<(String, Parameter)>) -> bool {
+    fn mentions(&self, t: &Type, p: Parameter, seen: &mut Vec<(String, Parameter, bool)>) -> bool {
         match t {
             Type::Param(i) => p == Parameter::Type(*i),
             Type::Number(n) => matches!(**n, Len::Param(i) if p == Parameter::Type(i)),
@@ -3017,14 +3053,14 @@ impl Types<'_> {
                     "DequeIterMut" | "Drain" | "DrainText" | "Enumerate" | "EscapeAscii" | "ExtractIf" | "Filter" | "FilterMap" | "FlatMap" |
                     "Flatten" | "FmtError" | "FromFn" | "FromUtf8Error" | "Fuse" | "HashDifference" | "HashDrain" |
                     "HashEntry" | "HashIndex" | "HashIntersection" | "HashMap" | "HashOccupied" | "HashSet" |
-                    "HashSetDrain" | "HashSymmetricDifference" | "HashUnion" | "HashVacant" | "HeapIntoIter" | "HeapIter" | "Infallible" | "Inspect" | "IntErrorKind" |
+                    "HashSetDrain" | "HashSymmetricDifference" | "HashUnion" | "HashVacant" | "HeapIntoIter" | "HeapIter" | "HeapDrain" | "Infallible" | "Inspect" | "IntErrorKind" |
                     "IntoIter" | "IoError" | "IoLines" | "Iter" | "IterMut" | "LazyState" | "LineWriter" | "Lines" | "Map" | "MapWhile" |
                     "MatchIndices" | "Matches" | "NonZeroI8" | "NonZeroI16" | "NonZeroI32" | "NonZeroI64" | "NonZeroI128" | "NonZeroIsize" |
                     "NonZeroU8" | "NonZeroU16" | "NonZeroU32" | "NonZeroU64" | "NonZeroU128" | "NonZeroUsize" |
-                    "Once" | "OnceWith" | "Ordering" | "OsString" | "Overflow" | "PeekMut"
+                    "Once" | "OptionIter" | "OptionIterMut" | "OptionIntoIter" | "ResultIter" | "ResultIterMut" | "ResultIntoIter" | "OnceWith" | "Ordering" | "OsString" | "Overflow" | "PeekMut"
                     | "Peekable" | "RChunks" | "RChunksExact" | "RChunksExactMut" | "RChunksMut" | "RMatchIndices" | "RMatches" | "RSplit" | "RSplitN" | "RSplitTerminator" | "Range" | "RangeFrom" | "RangeFull" |
                     "RangeInclusive" | "RangeTo" | "RangeToInclusive" | "Repeat" | "RepeatN" | "RepeatWith" | "Rev" |
-                    "Reverse" | "Saturating" | "Scan" | "Skip" | "SkipWhile" | "SliceRSplit" | "SliceRSplitMut" | "SliceRSplitN" | "SliceRSplitNMut" | "SliceSplit" | "SliceSplitInclusive" | "SliceSplitInclusiveMut" | "SliceSplitMut" | "SliceSplitN" | "SliceSplitNMut" | "Splice" | "Split" | "SplitAsciiWhitespace" | "SplitN" | "SplitWhitespace" | "Stdin" |
+                    "Reverse" | "Saturating" | "Scan" | "Skip" | "SkipWhile" | "SliceRSplit" | "SliceRSplitMut" | "SliceRSplitN" | "SliceRSplitNMut" | "SliceSplit" | "SliceSplitInclusive" | "SliceSplitInclusiveMut" | "SliceSplitMut" | "SliceSplitN" | "SliceSplitNMut" | "Splice" | "Split" | "SplitTerminator" | "SplitInclusive" | "SplitAsciiWhitespace" | "SplitN" | "SplitWhitespace" | "Stdin" |
                     "Stdout" | "StepBy" | "StrEscapeDebug" | "StrEscapeDefault" | "StrEscapeUnicode" | "Successors" | "Take" | "TakeWhile" | "TextError" | "ToLowercase" |
                     "ToUppercase" | "TryFromCharError" | "TryFromIntError" | "TryFromSliceError" | "Utf8Error" |
                     "VarError" | "VecDeque" | "Walk" | "Windows" | "Wrapping" | "Zip" => {}

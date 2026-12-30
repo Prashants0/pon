@@ -91,8 +91,7 @@ fn x64_emit(f: &Func, platform: Platform) -> CompiledFn {
 pub fn emit_for(f: &Func, platform: Platform) -> CompiledFn {
     match platform {
         Platform::MacArm64 | Platform::LinuxArm64 => arm64(f, platform),
-        Platform::LinuxX64 | Platform::MacX64 => x64_emit(f, platform),
-        other => unimplemented!("pon_emit does not support target {} yet", other.triple()),
+        Platform::LinuxX64 | Platform::MacX64 | Platform::WinX64 => x64_emit(f, platform),
     }
 }
 

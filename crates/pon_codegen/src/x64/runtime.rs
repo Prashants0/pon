@@ -15,6 +15,7 @@
 //! - `FindCaller`: `r10` = return PC, `r11` = caller's `rbp` -> `esi` = line, `edx` = col (with bit 31 set if nonzero).
 use crate::runtime::pow10_table;
 use crate::x64::enc::*;
+use crate::x64::win;
 use crate::{FORMAT_F32, FORMAT_F64, FORMAT_FIXED, FORMAT_I32, FORMAT_UNSIGNED, TRAP_MESSAGES};
 use pon_ir::*;
 use std::sync::Arc;
@@ -23,14 +24,14 @@ pub const FORMAT_ROOM: u32 = 352;
 
 pub fn all_for(platform: Platform, report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
     let linux = platform.os() == Os::Linux;
+    let windows = platform.os() == Os::Windows;
     let mut all = vec![
-        (Runtime::Start, start(linux)),
-        (Runtime::StartIo, start_io(linux)),
+        (Runtime::Start, if windows { win::start() } else { start(linux) }),
         (Runtime::Panic, panic(linux, report)),
         (Runtime::PanicBounds, panic_bounds(linux, report)),
         (Runtime::PrintBytes, print_bytes()),
         (Runtime::PrintError, print_error()),
-        (Runtime::Abort, abort()),
+        (Runtime::Abort, if windows { win::abort() } else { abort() }),
         (Runtime::PrintF64, print_float(FORMAT_F64)),
         (Runtime::PrintF32, print_float(FORMAT_F32)),
         (Runtime::PanicBytes, panic_bytes(linux, report)),
@@ -39,6 +40,9 @@ pub fn all_for(platform: Platform, report: Option<u32>) -> Vec<(Runtime, Compile
         (Runtime::FindSite, find_site()),
         (Runtime::FindCaller, find_caller()),
     ];
+    if !windows {
+        all.insert(1, (Runtime::StartIo, start_io(linux)));
+    }
     if cleanup() {
         all.extend([(Runtime::Unwind, unwind()), (Runtime::Block, block()), (Runtime::Attempt, attempt())]);
     }
@@ -56,6 +60,15 @@ impl Default for XAsm {
 impl XAsm {
     #[inline]
     pub(crate) fn buf(&mut self) -> &mut Vec<u8> { self.0.code.x64_mut() }
+    /// The beginning of a frame that does not stand from the first instruction to the last.
+    pub(crate) fn enter(&mut self) {
+        let at = self.here() as u32;
+        self.0.frames.push((at, u32::MAX));
+        push(self.buf(), RBP);
+        mov_rr(self.buf(), true, RBP, RSP);
+    }
+    /// What follows runs without it.
+    pub(crate) fn left(&mut self) { let at = self.here() as u32; self.0.frames.last_mut().unwrap().1 = at }
     #[inline]
     pub(crate) fn here(&self) -> usize { self.0.code.x64().len() }
 
@@ -966,6 +979,7 @@ fn format() -> CompiledFn {
     a.land(to_schub2);
     a.land(to_schub3);
     write_shortest(&mut a);
+    a.left();
 
     // Special values: NaN / inf / -inf.
     a.land(f32_special);
@@ -995,8 +1009,7 @@ fn format() -> CompiledFn {
     shift_imm(a.buf(), Shift::Shr, true, R9, 53);
     alu_ri(a.buf(), Alu::Cmp, true, R9, 0x7FF);
     let fixed_special = a.skip_jcc(Cc::E);
-    push(a.buf(), RBP);
-    mov_rr(a.buf(), true, RBP, RSP);
+    a.enter();
     alu_ri(a.buf(), Alu::Sub, false, RDX, FORMAT_FIXED as i32);
     mov_rr(a.buf(), false, RCX, RDX); // digits
     lea(a.buf(), true, RSI, Mem::base(RCX, FORMAT_ROOM as i32)); // max size
@@ -1006,6 +1019,7 @@ fn format() -> CompiledFn {
     mov_rr(a.buf(), false, RAX, RAX); // zero-extend int -> usize
     pop(a.buf(), RBP);
     ret(a.buf());
+    a.left();
 
     a.land(fixed_special);
     a.back_jmp(special);
@@ -1016,8 +1030,7 @@ fn format() -> CompiledFn {
 /// Entry: `rdi=buf`, `edx=debug(0/1)`, `ecx=neg(0/1)`, `r8=c`, `r9=q`, `r10=lower_b`.
 fn write_shortest(a: &mut XAsm) {
     // Save callee-saved regs so we have plenty of registers alongside rax/rdx/rcx for mul1/shifts.
-    push(a.buf(), RBP);
-    mov_rr(a.buf(), true, RBP, RSP);
+    a.enter();
     push(a.buf(), RBX);
     push(a.buf(), R12);
     push(a.buf(), R13);

@@ -41,3 +41,5 @@ found/by04 refused: a `Weak` of a value that is used late, being repaired
 found/by05 refused: `as_mut` on a `&mut String`, being repaired
 found/by06 `clamp` of integers and of a trait of the program, being repaired
 found/by07 refused: `as_mut` on an array, being repaired
+found/mn07 text that a macro throws away and that Rust refuses, being repaired
+found/mn08 text that a macro throws away and that Rust refuses, being repaired

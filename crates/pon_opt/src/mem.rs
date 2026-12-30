@@ -440,6 +440,7 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
                 CFn::ThreadNumber => at(1, None, false, true),
                 CFn::KeyCreate => at(0, None, false, true),
                 CFn::SigAction | CFn::SigAltStack => out(Write::All, true, true),
+                c if c.windows().is_some() => out(Write::All, true, true),
                 _ => {}
             }
         }

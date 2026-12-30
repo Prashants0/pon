@@ -291,7 +291,7 @@ fn new_thread(name: Option<String>) -> Thread {
     let id = atomic_add::<usize>(main_block() + 112, 1, 0) as u64 + 2;
     Thread { of: Arc::new(ThreadInner { id: ThreadId { number: id }, name, token: AtomicU32::new(0) }) }
 }
-fn current_thread() -> Thread {
+pub fn current_thread() -> Thread {
     let block = c_block();
     if load_usize(block + 32) == 0 {
         // Only the main thread has not got it from who made it.
