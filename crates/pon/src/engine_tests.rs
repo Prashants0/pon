@@ -26,7 +26,7 @@ impl Stages for &Fake {
         SymId(i as u32)
     }
     fn set(&self, s: &mut FakeSigs, sym: SymId, sig: Option<Sig>) { s.sigs[sym.0 as usize] = sig; }
-    fn scan(&self, src: &str, _: &Parts, _: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> {
+    fn scan(&self, src: &str, _: &Parts, _: bool, _: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> {
         self.scans.fetch_add(1, Relaxed);
         let (mut items, mut at, mut test_at) = (vec![], 0u32, None);
         for (n, line) in src.split('\n').enumerate() {
@@ -372,7 +372,7 @@ impl Stages for &Front {
     fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId { Real::HOST.intern(sigs, name) }
     fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>) { Real::HOST.set(sigs, sym, sig) }
     fn set_order(&self, sigs: &mut Self::Sigs, sym: SymId, order: u32) { Real::HOST.set_order(sigs, sym, order) }
-    fn scan(&self, src: &str, parts: &Parts, kept: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> { Real::HOST.scan(src, parts, kept) }
+    fn scan(&self, src: &str, parts: &Parts, made: bool, kept: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> { Real::HOST.scan(src, parts, made, kept) }
     fn lower(&self, text: &str, item: &Item, sigs: &Self::Sigs) -> Result<Lowered, Vec<Diag>> {
         self.redone.lock().unwrap().push(item.name.clone());
         let mut low = Real::HOST.lower(text, item, sigs)?;
@@ -694,7 +694,7 @@ fn built(e: &mut Engine<Real>, release: bool) -> Result<Vec<u8>, Vec<Diag>> {
     if !d.is_empty() { return Err(d) }
     let Some(main) = e.main() else { return Ok(vec![]) };
     if release { e.optimize(main); } else { e.ensure_debug_code() }
-    Ok(e.with_program(main, release, &pon_codegen::runtime(), |p, nums| pon_link::link(p, Some(&e.labels(nums)), pon_ir::Platform::host())).unwrap())
+    Ok(e.with_program(main, release, &pon_codegen::runtime(), |p, nums| pon_link::link(p, Some(&e.labels(nums)), pon_ir::Platform::host(), &pon_codegen::shims_for(pon_ir::Platform::host()))).unwrap())
 }
 /// Files that are only in here.
 #[derive(Default)]
@@ -1059,6 +1059,49 @@ fn main() {{
     for t in e.tests() { e.record_pass(t.sym, at); }
     e.update(&tests.replace(others[0].0, others[0].1));
     assert_eq!(e.tests().iter().map(|t| t.cached).collect::<Vec<_>>(), [false, true]);
+}
+
+/// A file or a variable can have changed since a test passed, and nothing in the source says so (xl10).
+#[test]
+fn passes_count_only_without_anything_outside() {
+    let outside = [
+        "std::fs::read_to_string(\"x\").is_err()", "std::path::Path::new(\"x\").exists()", "std::fs::read_dir(\".\").is_ok()", "std::fs::write(\"x\", \"\").is_ok()",
+        "std::env::var(\"X\").is_ok()", "std::env::vars().count() > 0", "std::env::args().count() > 0", "std::env::current_dir().is_ok()",
+        "std::time::Instant::now().elapsed().as_secs() < 9", "std::time::SystemTime::now() > std::time::UNIX_EPOCH", "std::io::stdin().read_line(&mut String::new()).is_ok()",
+        "std::process::Command::new(\"x\").status().is_err()", "std::process::id() > 0", "std::net::TcpStream::connect(\"127.0.0.1:1\").is_err()",
+        "[1].iter().map(|_| deep()).all(|x| x)", "{ let f: Box<dyn Fn() -> bool> = Box::new(deep); f() }", "{ let l: &dyn Look = &1; l.look() }",
+    ];
+    let mut src = String::from("use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write;
+fn deep() -> bool { std::env::var(\"X\").is_ok() }
+trait Look { fn look(&self) -> bool; }
+impl Look for i32 { fn look(&self) -> bool { std::fs::metadata(\"x\").is_ok() } }
+#[test]
+fn pure() -> Result<(), Box<dyn std::error::Error>> {
+    println!(\"{:?}\", 1.5);
+    eprintln!(\"{:>5}\", \"é\");
+    let mut m: HashMap<String, Vec<i32>> = HashMap::new();
+    m.entry(\"a\".to_string()).or_default().push(\"12\".parse()?);
+    let (sorted, set): (BTreeMap<_, _>, HashSet<_>) = (m.iter().collect(), m.keys().cloned().collect());
+    let mut s = String::new();
+    write!(s, \"{sorted:?} {set:?} {:.2}\", \"2.5\".parse::<f64>()?.sqrt().sin())?;
+    let add: Box<dyn Fn(usize) -> usize> = Box::new(move |x| x + m.len());
+    let mut v: Vec<_> = s.chars().rev().collect();
+    v.sort();
+    assert_eq!(add(v.len()), s.chars().count() + 1, \"{v:?}\");
+    Ok(())
+}
+#[test]
+#[should_panic(expected = \"no\")]
+fn panics() { let v: Vec<i32> = vec![]; let r: Result<i32, String> = Err(format!(\"no {v:?}\")); r.unwrap(); }
+");
+    for (i, o) in outside.iter().enumerate() { src += &format!("#[test]\nfn t{i}() {{ assert!({o}); }}\n"); }
+    let mut e = Engine::new(Real::HOST);
+    e.update(&src);
+    assert_eq!(e.diags(), []);
+    let at = e.generation();
+    for t in e.tests() { e.record_pass(t.sym, at); }
+    assert_eq!(e.tests().into_iter().filter(|t| t.cached).map(|t| t.name).collect::<Vec<_>>(), ["pure", "panics"]);
 }
 
 /// `use .. as` can make an `impl` one for another type or trait, without a change to its text (o02).

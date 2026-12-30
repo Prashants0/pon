@@ -96,7 +96,8 @@ pub enum XOp {
     RotateImm { left: bool, ty: Ty, count: u8 },
     /// Rotate by variable count (`a`, `b`). Clobbers RCX.
     RotateVar { left: bool, ty: Ty },
-    /// Integer comparison (`a`, `b`) -> Bool (`0` or `1`).
+    /// Integer comparison (`a`, `b`) -> Bool (`0` or `1`). With a nonzero `Mi::n` only the low byte
+    /// of the result counts, here and in `IntCmpImm`.
     IntCmp { op: CmpOp, ty: Ty },
     /// Integer comparison against 32-bit immediate (`a`, `imm`) -> Bool (`0` or `1`).
     IntCmpImm { op: CmpOp, ty: Ty, imm: i32 },
@@ -153,9 +154,26 @@ pub enum XOp {
     BranchAnd { invert: bool },
     /// Fused `K::Branch` float compare (`a <op> b`), NaN-safe via `ucomisd`/`ucomiss`.
     BranchFpCmp { op: CmpOp, single: bool },
+    /// Integer Add/Sub/Mul/And/Or/Xor of `a` and 32 or 64 bits in memory (`b`, `c` belong to `at`).
+    BinMem { op: BinOp, ty: Ty, at: MemAt, trap: Option<u32> },
+    /// Float Add/Sub/Mul/Div of `a` and a float in memory.
+    FpBinMem { op: BinOp, single: bool, at: MemAt },
+    /// `K::Branch`: integer compare of `a` with memory.
+    BranchCmpMem { op: CmpOp, ty: Ty, at: MemAt },
+    /// `K::Branch`: integer compare of memory with an immediate; `a` is NONE.
+    BranchCmpMemImm { op: CmpOp, ty: Ty, imm: i32, at: MemAt },
+    /// `K::Branch`: float compare (Eq, Ne, Gt, Ge) of `a` with memory.
+    BranchFpCmpMem { op: CmpOp, single: bool, at: MemAt },
     /// Addressing metadata for `K::Packet` (`Op::Packet` / `Op::Vector`).
     Packet(PacketAddr),
+    /// `K::Packet` for eight widening sums (`U32` to 64 bits) of the 128 bytes from this address on.
+    Sums(PacketAddr),
 }
+
+/// The place of an operand in memory: `[b + c*(1<<scale) + off]`, where the address of the stack
+/// slot takes the place of `b` if `slot` is not NONE. `c` is NONE without an index.
+#[derive(Clone, Copy, Debug)]
+pub struct MemAt { pub slot: u32, pub scale: u8, pub off: i32 }
 
 /// Folded SIB / slot addressing metadata for `K::Packet` (`Op::Packet` and `Op::Vector`).
 #[derive(Clone, Copy, Debug)]

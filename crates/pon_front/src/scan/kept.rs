@@ -82,7 +82,7 @@ struct Table {
 
 impl First {
     fn read(text: &str, around: Around, testing: bool) -> First {
-        let mut s = Scanner::new(text, false, None, true);
+        let mut s = Scanner::new(text, (false, false), None, true);
         s.draft.modules.push((around.path.into(), 0, PUBLIC, String::new()));
         (s.file, s.testing) = (Some(around), testing);
         if testing { s.tested.push((0, text.len() as u32)) }
@@ -107,7 +107,7 @@ impl Second {
     fn read(text: &str, around: Around, testing: bool, mods: &Modules) -> Result<Second, Vec<Diag>> {
         modules::ASKED.with_borrow_mut(Vec::clear);
         let (base, blocks) = (around.base, mods.blocks + around.before);
-        let mut s = Scanner::new(text, false, Some(mods), true);
+        let mut s = Scanner::new(text, (false, false), Some(mods), true);
         s.draft.modules.push((around.path.into(), 0, PUBLIC, String::new()));
         (s.file, s.testing) = (Some(around), testing);
         s.items(None, false);
@@ -263,7 +263,7 @@ fn read(src: &str, parts: &Parts, old: &mut Map<String, File>, files: &mut Vec<(
     if !diags.is_empty() { return Err(explain(diags)) }
 
     // All together, as if one scanner had read them.
-    let mut s = Scanner::new("", false, Some(&mods), true);
+    let mut s = Scanner::new("", (false, false), Some(&mods), true);
     let count = files.iter().map(|f| f.1.second.as_ref().map_or(0, |s| s.items.len())).sum();
     (s.names, s.items) = (Names::new(count), Vec::with_capacity(count + 1));
     let mut more = More::default();

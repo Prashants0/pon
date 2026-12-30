@@ -22,9 +22,10 @@ impl Parts {
 #[derive(PartialEq, Eq, Debug)]
 pub struct Ask { pub at: (u32, u32), pub name: Box<str>, pub inside: Vec<Box<str>> }
 
-/// At the first token of a file.
-pub(crate) fn begin(src: &str, at: usize) -> Lexer<'_> {
+/// At the first token of a file. `made`: there can be marks of macros in it.
+pub(crate) fn begin(src: &str, at: usize, made: bool) -> Lexer<'_> {
     let mut lx = Lexer::new(src, false);
+    lx.marked = made;
     lx.pos = at;
     let bytes = src.as_bytes();
     if bytes[lx.pos..].starts_with(b"\xEF\xBB\xBF") { lx.pos += 3 }
@@ -63,7 +64,7 @@ fn may_ask(src: &str) -> bool {
 pub fn asks(src: &str) -> Vec<Ask> {
     let mut all = vec![];
     if !may_ask(src) { return all }
-    let (mut lx, mut inside, mut skipped) = (begin(src, 0), Vec::<Box<str>>::new(), vec![]);
+    let (mut lx, mut inside, mut skipped) = (begin(src, 0, true), Vec::<Box<str>>::new(), vec![]);
     loop {
         match lx.tok {
             T::Eof | T::Bad => return all,

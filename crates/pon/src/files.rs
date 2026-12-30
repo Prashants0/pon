@@ -9,7 +9,6 @@ use pon_ir::Diag;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -121,12 +120,23 @@ pub fn gather(text: String, place: &mut Place) -> (Source, Shown) {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct Stamp { dev: u64, ino: u64, size: u64, modified: i128, changed: i128 }
 impl Stamp {
+    /// Windows tells the number of a file only through a handle; the time when it was made stands for it.
+    #[cfg(windows)]
     fn of(m: &std::fs::Metadata) -> Stamp {
+        use std::os::windows::fs::MetadataExt;
+        // From 1601 on, in steps of 100 ns.
+        let modified = (m.last_write_time() as i128 - 116_444_736_000_000_000) * 100;
+        Stamp { dev: 0, ino: m.creation_time(), size: m.file_size(), modified, changed: modified }
+    }
+    #[cfg(unix)]
+    fn of(m: &std::fs::Metadata) -> Stamp {
+        use std::os::unix::fs::MetadataExt;
         let time = |s: i64, ns: i64| s as i128 * 1_000_000_000 + ns as i128;
         Stamp { dev: m.dev(), ino: m.ino(), size: m.size(), modified: time(m.mtime(), m.mtime_nsec()), changed: time(m.ctime(), m.ctime_nsec()) }
     }
-    /// Would every change after the time `now` give another stamp? A time ahead of our clock says nothing.
-    fn is_old(&self, now: i128) -> bool { self.changed.max(self.modified) + TICK < now }
+    /// Would every change after the time `now` give another stamp? A time ahead of our clock says nothing. On Windows
+    /// another file can have the same one, so there all is read again.
+    fn is_old(&self, now: i128) -> bool { cfg!(unix) && self.changed.max(self.modified) + TICK < now }
 }
 fn now() -> i128 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as i128) }
 
@@ -216,7 +226,7 @@ fn read(path: &Path) -> io::Result<(Stamp, bool, Vec<u8>)> {
     Err(io::Error::other("the file changes all the time"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;

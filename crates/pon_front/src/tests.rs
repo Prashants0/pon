@@ -1,4 +1,4 @@
-use crate::{FnSig, Names, Prim, Sig, Sigs, Type, lex, scan, suggest};
+use crate::{FnSig, Names, Prim, Sig, Sigs, Type, lex, lower_fn, marks, scan, suggest};
 
 #[test]
 fn fast_body_skipping_agrees_with_the_simple_loop() {
@@ -94,5 +94,71 @@ fn the_quick_search_for_a_few_names_finds_the_same() {
         let mut slowly = vec![];
         names.find(&text, |i, w| { slowly.push((i as u32, w)); false });
         assert_eq!(names.places(&text), slowly, "{text:?}");
+    }
+}
+
+/// One of each kind of token, and what could run together with others.
+const TOKENS: [&str; 86] = [
+    "a", "r", "b", "br", "c", "cr", "e", "x1", "_", "_a", "'a", "'r", "'_", "1", "0", "1_", "1u8", "0x1", "0b1", "1.0", "1.", "1e3", "1f32", "\"s\"", "b\"s\"", "r\"s\"", "r#\"s\"#", "br#\"s\"#",
+    "'c'", "b'c'", "'\\n'", "fn", "self", "crate", "as", "where", "true", "(", ")", "[", "]", "{", "}", ",", ";", ":", "::", ".", "..", "...", "..=", "->", "=>", "<-", "#", "?", "@", "$", "~",
+    "=", "!", "&&", "||", "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>", "==", "!=", "<", "<=", ">", ">=", "+=", "-=", "/=", "<<=", ">>=", "&=", "|=",
+];
+fn lexed(s: &str) -> Vec<(lex::T, &str, u32)> {
+    let (mut lx, mut all) = (lex::Lexer::new(s, false), vec![]);
+    loop {
+        lx.next();
+        if lx.tok == lex::T::Eof { return all }
+        assert!(lx.tok != lex::T::Bad && all.len() < 99, "{s:?}");
+        all.push((lx.tok, &s[lx.start as usize..lx.end as usize], marks::context_of(s.as_bytes(), lx.start)));
+    }
+}
+#[test]
+fn tokens_stay_apart() {
+    for a in TOKENS {
+        for b in TOKENS {
+            for (x, y) in [(0, 0), (1, 0), (0, 16), (17, 1), (0x1234, 0xFFFF)] {
+                for group in [false, true] {
+                    let mut s = String::new();
+                    for (t, c) in [(a, x), (b, y)] {
+                        if group { marks::open(&mut s, marks::Group::Expr) }
+                        if c != 0 { marks::context(&mut s, c) }
+                        marks::token(&mut s, t);
+                        if group { marks::close(&mut s) }
+                    }
+                    let all = lexed(&s);
+                    let tokens: Vec<_> = all.iter().filter(|t| !matches!(t.0, lex::T::Open | lex::T::Close)).map(|t| (t.1, t.2)).collect();
+                    assert_eq!(tokens, [(a, x), (b, y)], "{s:?}");
+                    assert_eq!(all.len(), if group { 6 } else { 2 });
+                    assert_eq!(lexed(std::str::from_utf8(&marks::plain(s.as_bytes())).unwrap()).iter().map(|t| t.1).collect::<Vec<_>>(), [a, b], "{s:?}");
+                }
+            }
+        }
+    }
+}
+#[test]
+fn marks_are_only_between_tokens() {
+    let mut s = String::new();
+    marks::defined(&mut s, &[(1, 0), (0x20, 0x1F)]);
+    marks::context(&mut s, 5);
+    marks::token(&mut s, "x");
+    let all = lexed(&s);
+    assert_eq!(all.iter().map(|t| (t.0, t.2)).collect::<Vec<_>>(), [(lex::T::Defined, 0), (lex::T::Semi, 0), (lex::T::Ident, 5)]);
+    assert_eq!(marks::pairs(all[0].1.as_bytes()), [(1, 0), (0x20, 0x1F)]);
+    // The same bytes in a text, a character or a comment are nobody's marks.
+    for c in ['\u{1}', '\u{2}', '\u{3}', '\u{4}', '\u{10}', '\u{1f}'] {
+        for t in [format!("\"{c}\u{10}a\""), format!("r#\"{c}\"#"), format!("b\"{c}\""), format!("'{c}'")] {
+            let s = format!("/* {c}\u{10} */ {t} a // {c}\u{10}\n a");
+            assert_eq!(lexed(&s).iter().map(|t| (t.1, t.2)).collect::<Vec<_>>(), [(&*t, 0), ("a", 0), ("a", 0)]);
+            assert_eq!(marks::plain(t.as_bytes()), t.as_bytes());
+        }
+        // Elsewhere they are an error in what someone wrote.
+        for s in [format!("fn main() {{ {c}\u{10} let a = 1; }}"), format!("{c}fn main() {{}}"), format!("fn main() {{ let {c}\u{11}a = 1; }}")] {
+            let found = scan::scan(&s, false).and_then(|items| {
+                let mut sigs = Sigs::new();
+                for i in &items { let id = sigs.intern(&i.name); sigs.set(id, Some(i.sig.clone())) }
+                items.iter().try_for_each(|i| lower_fn(&s[i.start as usize..i.end as usize], i, &sigs).map(|_| ()))
+            });
+            assert!(found.is_err_and(|d| d[0].message.contains("unexpected character")), "{s:?}");
+        }
     }
 }

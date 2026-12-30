@@ -198,8 +198,10 @@ impl Daemon {
         // Nothing is there if we cannot say where the caller is, who does the work then.
         let base = sys::fd_path(cwd.as_raw_fd()).unwrap_or("/dev/null".into()).join(Path::new(&req.file).parent().unwrap_or(Path::new("")));
         let io = [stdin.as_raw_fd(), stdout.as_raw_fd(), stderr.as_raw_fd()];
+        // Tests run here even if some limits of the caller cannot be had here.
+        let limits = pon_link::prepare_limits(&mut req.process);
         let run_target = (req.cmd == exec::Cmd::Run).then(|| exec::RunTarget {
-            client: !pon_link::prepare_limits(&mut req.process),
+            client: !limits,
             pool: &mut self.pool, standby: &mut self.standby, io, cwd: cwd.as_raw_fd(),
         });
         disk.begin();
@@ -259,7 +261,9 @@ impl Daemon {
             if !run.is_done() { continue; }
             let Job::Tests { run, path, .. } = std::mem::replace(&mut c.job, Job::Answered) else { unreachable!() };
             if let Some((_, kept)) = self.files.iter_mut().find(|(p, _)| Some(p) == path.as_ref()) {
-                for sym in run.passed() { kept.engine.record_pass(sym, run.generation); }
+                // Each has numbers of its own. If the other one is a newer one, its generations are too.
+                let engine = if run.another { kept.engine.for_tests.as_deref_mut() } else { Some(&mut kept.engine) };
+                if let Some(engine) = engine { for sym in run.passed() { engine.record_pass(sym, run.generation); } }
             }
             c.answer(run.finish(), &self.queue);
         }
