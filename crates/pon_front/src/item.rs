@@ -16,7 +16,7 @@ const PRIMS: [(&str, Prim); 17] = [
     ("isize", Prim::Isize), ("char", Prim::Char), ("f32", Prim::F32), ("i128", Prim::I128), ("u128", Prim::U128),
 ];
 /// Name of a primitive type given its number.
-pub fn prim_name(t: Tv) -> &'static str { PRIMS[t as usize].0 }
+pub fn prim_name(t: Tv) -> &'static str { PRIMS.get(t as usize).map_or("!", |p| p.0) }
 pub fn prim_of(t: Tv) -> Option<Prim> { PRIMS.get(t as usize).map(|p| p.1) }
 
 pub fn prim(s: &[u8]) -> Option<Prim> {
@@ -415,7 +415,7 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
         lx.next();
         let start = lx.start;
         h.scope.hidden = 2;
-        if let Some(t) = ty(lx, diags, true, &mut h.scope, 0) { h.ret = t }
+        if let Some(t) = crate::written::result_type(lx, diags, &mut h.scope, 0) { h.ret = t }
         h.ret_at = (start, lx.prev_end);
     }
     h.scope.hidden = 0;
@@ -972,7 +972,7 @@ pub fn const_decl(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, at: 
     let ty = ty?;
     let expr = marks::bare(&lx.src[at.expr.0 as usize..at.expr.1 as usize]);
     let known = match ty { Type::Prim(p) => simple_const(p as Tv, expr), _ => None };
-    Some(ConstSig { ty, value: known.map_or_else(|| ConstValue::Text(shown(expr).into()), ConstValue::Bits), place })
+    Some(ConstSig { ty, value: known.map_or_else(|| ConstValue::Text(shown(expr).into()), ConstValue::Bits), place, at: (0, 0) })
 }
 
 /// The rest of `type Name<T> = ..;` after `type`, which ends just after its `;`.

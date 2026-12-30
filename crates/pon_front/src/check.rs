@@ -224,6 +224,9 @@ impl Checked {
     /// Final type of a node; `!` counts as unit.
     #[inline]
     pub fn ty(&self, node: u32) -> Tv { self.vars.settle(self.tys[node as usize]) }
+    /// Is it a call that never comes back?
+    #[inline]
+    pub fn never(&self, node: u32, n: &Node) -> bool { matches!(n.kind, K::Call | K::Method | K::Invoke) && self.vars.find(self.tys[node as usize]) == NEVER }
 }
 
 pub struct Checker<'p, 'a, 's> {
@@ -3390,7 +3393,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             }
             special::ADDRESS | special::EXTENT => USIZE,
             special::REFER | special::READ | special::PEEK => { self.made.push(id); self.new_var(ANY) }
-            special::WRITE | special::HASHED | special::EMPTIED | special::ON_PANIC | special::FORGET | special::RESUME => UNIT,
+            special::WRITE | special::HASHED | special::EMPTIED | special::ON_PANIC | special::FORGET => UNIT,
+            special::RESUME => NEVER,
             _ => of,
         })
     }
@@ -3587,7 +3591,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if callee.f.body.is_some() || crate::is_std(callee.sym) { return self.pass(id, n, &callee, 0, name, exp) }
         let (sym, f) = (callee.sym, callee.f);
         if self.c.callees.add(sym) {
-            if f.ret != crate::Type::Prim(crate::Prim::Unit) && self.sigs.starts(sym) {
+            if !matches!(f.ret, crate::Type::Prim(crate::Prim::Unit | crate::Prim::Never)) && self.sigs.starts(sym) {
                 let m = format!("`{}` cannot be called, because it tells about an error itself; put what it does in another function", self.text((name[2], name[3])));
                 self.report("unsupported", (name[2], name[3]), m, None);
             }

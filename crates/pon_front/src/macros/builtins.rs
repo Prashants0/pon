@@ -43,7 +43,11 @@ fn only_text(format: &str, args: &[(Option<Rc<str>>, Option<String>)]) -> Option
 
 impl Expander<'_> {
     pub(super) fn builtin(&mut self, name: &str, args: &[Tree], site: &Tree) -> Res<Vec<Tree>> {
-        if name == "thread_local" { return local_keys(args, site, self.file) }
+        if name == "thread_local" {
+            let number = self.expansion(u32::MAX);
+            let context = self.mark(number);
+            return local_keys(args, site, self.file, (number, context))
+        }
         if name == "dbg" { return self.debug_values(args, site) }
         if name == "format_args" { return self.format_args(args, site) }
         if name == "option_env" { return self.option_env(args, site) }
@@ -432,9 +436,9 @@ pub(super) fn literal(t: &Tree) -> Res<String> {
     }
 }
 
-/// Until a static can hold a function pointer, generate a zero-sized key
-/// whose methods construct the real LocalKey with the initializer at use.
-fn local_keys(args: &[Tree], site: &Tree, file: &str) -> Res<Vec<Tree>> {
+/// Each key is a static, which holds a function that makes the first value. `number`: that of this
+/// expansion, since one call of a macro may make several keys of one name. `context`: that of a name that no one can write.
+fn local_keys(args: &[Tree], site: &Tree, file: &str, (number, context): (u32, u32)) -> Res<Vec<Tree>> {
     use std::fmt::Write;
     let mut text = String::new();
     let args = if args.last().is_some_and(|t| t.kind == T::Semi) { &args[..args.len()-1] } else { args };
@@ -470,41 +474,19 @@ fn local_keys(args: &[Tree], site: &Tree, file: &str) -> Res<Vec<Tree>> {
             [c, g] if &*c.text == "const" && &*g.text == "{" => (format!("{{ {} }}", stringify(&g.kids)?), true),
             expr => (stringify(expr)?, false),
         };
-        let id = format!("{file}/{}/{name}", site.at).bytes().fold(14695981039346656037u64, |h, b| (h ^ b as u64).wrapping_mul(1099511628211));
-        let proxy = format!("Pon__pon_tls_proxy{id}");
+        let id = format!("{file}/{}/{number}/{name}", site.at).bytes().fold(14695981039346656037u64, |h, b| (h ^ b as u64).wrapping_mul(1099511628211));
         let constant = if eager { "const " } else { "" };
+        // In brackets, as the text of a value begins at its first name, and not at the mark before that.
         writeln!(text, "
-            {cfg}{vis}struct {proxy};
-            {cfg}{vis}static {name}: {proxy} = {proxy};
-            {cfg}{constant}fn __pon_tls_init{id}() -> {ty} {{ return {init} }}
-            {cfg}impl {proxy} {{
-                pub fn __pon_tls_key{id}(&self) -> std::thread::LocalKey<{ty}> {{ std::thread::LocalKey::__pon_local_key({id}usize, __pon_tls_init{id}) }}
-                pub fn with<F: FnOnce(&{ty}) -> R, R>(&self, f: F) -> R {{ self.__pon_tls_key{id}().with(f) }}
-                pub fn try_with<F: FnOnce(&{ty}) -> R, R>(&self, f: F) -> Result<R, std::thread::AccessError> {{ self.__pon_tls_key{id}().try_with(f) }}").unwrap();
-        if let Some((base, rest)) = ty.split_once('<') && let Some(value) = rest.trim().strip_suffix('>') {
-            let cell = base.trim().rsplit("::").next().unwrap().trim();
-            if matches!(cell, "Cell" | "RefCell") {
-                let prefix = if cell == "RefCell" { "__ref_" } else { "" };
-                // A const key already holds its initial value when set first runs.
-                let set = if eager { "replace" } else { "set" };
-                writeln!(text, "
-                    pub fn set(&self, v: {value}) {{ self.__pon_tls_key{id}().{prefix}{set}(v); }}
-                    pub fn replace(&self, v: {value}) -> {value} {{ self.__pon_tls_key{id}().{prefix}replace(v) }}").unwrap();
-                if cell == "RefCell" {
-                    writeln!(text, "
-                        pub fn with_borrow<F: FnOnce(&{value}) -> R, R>(&self, f: F) -> R {{ self.__pon_tls_key{id}().with_borrow(f) }}
-                        pub fn with_borrow_mut<F: FnOnce(&mut {value}) -> R, R>(&self, f: F) -> R {{ self.__pon_tls_key{id}().with_borrow_mut(f) }}").unwrap();
-                }
-            }
-        }
-        text.push_str("}\n");
+            {cfg}{vis}static {name}: std::thread::LocalKey<{ty}> = (__formed_key({id}usize, __pon_tls_init{id}, {eager}));
+            {cfg}{constant}fn __pon_tls_init{id}() -> {ty} {{ return {init} }}").unwrap();
     }
     let made = trees(&mut written(&text), 0, "", 0, true).map_err(|d| d.message)?;
-    fn mark(tokens: &[Tree], site: &Tree) -> Rc<[Tree]> {
+    fn mark(tokens: &[Tree], site: &Tree, context: u32) -> Rc<[Tree]> {
         tokens.iter().map(|t| Tree {
-            kids: mark(&t.kids, site), at: site.at, end: site.end, call: site.call,
-            context: site.context, ..t.clone()
+            kids: mark(&t.kids, site, context), at: site.at, end: site.end, call: site.call,
+            context: if &*t.text == "__formed_key" { context } else { site.context }, ..t.clone()
         }).collect()
     }
-    Ok(mark(&made, site).to_vec())
+    Ok(mark(&made, site, context).to_vec())
 }

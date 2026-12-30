@@ -103,7 +103,7 @@ constant-overflow | const fn f(x: i32) -> i32 { x / 0i32.wrapping_add(x) } const
 constant-overflow | const fn f(x: usize) -> i32 { [1, 2, 3][x] } const X: i32 = f(3); fn main() { println!("{X}"); }
 unsupported | const fn f(x: i32) -> i32 { x + 1 } const X: i32 = f(i32::MAX); fn main() { println!("{X}"); }
 ok | const fn f(x: i32) -> i32 { x + 1 } fn main() { let y = f(i32::MAX); println!("{y}"); }
-rust unsupported | const fn f() -> ! { panic!("never") } fn main() { if std::env::args().count() > 5 { f() } }
+ok | const fn f() -> ! { panic!("never") } fn main() { if std::env::args().count() > 5 { f() } }
 ok | const fn f(x: i32) -> i32 { if x < 0 { unreachable!() } else if x == 0 { unimplemented!() } else if x == 1 { todo!() } x } const X: i32 = f(3); fn main() { println!("{X}"); }
 ok | const fn f(x: i32) -> i32 { debug_assert!(x > 0); x } const X: i32 = f(3); fn main() { println!("{X}"); }
 not-constant | const fn f(x: i32) -> i32 { assert_eq!(x, 3); x } fn main() {}

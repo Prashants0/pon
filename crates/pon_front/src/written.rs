@@ -636,7 +636,7 @@ pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scop
             let elem = ty(lx, diags, generic, scope, nest + 1)?;
             return Some(Type::Of(Box::new(Of { name: name.into(), lives: vec![], args: vec![elem] })));
         }
-        T::Not => "the type `!` is not supported; return `()` or the expected type, or use `std::convert::Infallible` in `Result`",
+        T::Not => "the type `!` is only supported as what a function gives, as in `fn stop() -> !`; return `()` or the expected type, or use `std::convert::Infallible` in `Result`",
         T::Underscore => "the type `_` is not supported; leave the type out",
         T::Open => return group(lx, diags, scope, nest, link),
         T::OtherKw if text(lx) == b"dyn" => return object(lx, diags, scope, nest, link),
@@ -952,6 +952,12 @@ fn bound_trait(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u
     }
     Some(base)
 }
+/// What a function gives, after `->`: a type or `!`.
+pub fn result_type(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32) -> Option<Type> {
+    if lx.tok != T::Not { return ty(lx, diags, true, scope, nest) }
+    lx.next();
+    Some(Type::Prim(crate::Prim::Never))
+}
 /// `(A, B) -> C` after `Fn`, or after `fn`, where the parameters may have names.
 fn called(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, name: Box<str>, names: bool) -> Option<TraitRef> {
     lx.next();
@@ -975,7 +981,8 @@ fn called(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, n
     if lx.tok == T::Arrow {
         lx.next();
         let from = lx.start;
-        result = ty(lx, diags, true, scope, nest + 1)?;
+        // Rust allows `!` for a pointer, but not yet for `Fn() -> !`.
+        result = if names { result_type(lx, diags, scope, nest + 1)? } else { ty(lx, diags, true, scope, nest + 1)? };
         // A reference in the result borrows from the only parameter that is one.
         let inner: Vec<Lt> = args.iter().flat_map(Type::lifetimes).collect();
         let one = match inner[..] { [l] => l, _ => ANON };

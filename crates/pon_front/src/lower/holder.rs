@@ -246,7 +246,7 @@ impl Lower<'_, '_, '_> {
                 return self.end(Term::Unreachable);
             }
             let msg = match what { Some(s) => self.string(s), None => self.p.nodes[arg as usize].a };
-            return if what.is_none() && pon_ir::threads() { self.panic_with_text(msg, pos) } else { self.panic(msg, pos) };
+            return if what.is_none() && pon_ir::cleanup() { self.panic_with_text(msg, pos) } else { self.panic(msg, pos) };
         }
         let out = self.new_text();
         match (what, text) {
@@ -256,7 +256,8 @@ impl Lower<'_, '_, '_> {
         }
         if what.is_none() { self.say_text(out, ": ") }
         let ty = self.field(p, t, part).1;
-        self.show_at(out, from, self.c.vars.settle(ty), text::DEBUG);
+        let ty = self.c.vars.settle(ty);
+        self.message(self.own_debug(ty), pos, |l| l.show_at(out, from, ty, text::DEBUG));
         self.panic_with(out, pos);
     }
 

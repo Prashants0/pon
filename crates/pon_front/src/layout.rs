@@ -137,8 +137,10 @@ pub struct Said {
     /// It is an enum, `Option` or `Result`.
     pub choice: bool,
     pub marked: bool,
-    /// The library knows where the fields are.
+    /// The library knows where the fields are, or the program says it with `#[repr(C)]`.
     pub fixed: bool,
+    /// An enum with `#[repr(C)]`: first a number as large as an `int`, then all variants from the same place on.
+    pub c: bool,
     /// The type of the numbers, by `#[repr(..)]`.
     pub number: Option<Ty>,
     /// The least and the highest number of a variant, if they are not just counted.
@@ -192,7 +194,8 @@ fn place(pieces: &[Piece], fixed: bool, offs: &mut [u64]) -> Placed {
     let mut other = offs.to_vec();
     let late = place_in(pieces, fixed, None, true, &mut other);
     let Some((_, m)) = late.niche else { return all };
-    if head <= late.size - m.off as u64 - m.ty.size() as u64 { return all }
+    // If it is not, only fields without a size stand in another order.
+    if m.off as u64 <= head || head <= late.size - m.off as u64 - m.ty.size() as u64 { return all }
     offs.copy_from_slice(&other);
     late
 }
@@ -336,7 +339,8 @@ impl<'s> Types<'s> {
             let parts = (0..words as u32).map(|i| Part { ty: USIZE, off: 8 * i, scalar: i }).collect();
             return Some(Shape { ways: vec![(0, words as u32)], parts, niche: Some(ADDRESS), ..Shape::empty(Layout { size: 8 * words, align: 8, scalars: words }) });
         }
-        let mut said = Said { choice: variants.is_some(), marked: s.marked(), fixed: is_std(s.sym) || s.closure.is_some(), ..Said::default() };
+        let c = !is_std(s.sym) && matches!(self.sigs.signature(s.sym), Some(crate::Sig::Struct(d)) if d.laid & crate::item::C != 0);
+        let mut said = Said { choice: variants.is_some(), marked: s.marked(), fixed: c || is_std(s.sym) || s.closure.is_some(), c, ..Said::default() };
         let (whole, list): (_, Vec<&[Tv]>) = ([types], match variants {
             None => vec![],
             Some(all) => {
@@ -418,7 +422,7 @@ impl<'s> Types<'s> {
         let mut there = (0..ways.len()).filter(|&w| !said.choice || !absent(w));
         let (way, more) = (there.next(), there.next().is_some());
         shape.never = (0..ways.len()).all(never);
-        let several = said.choice && (more || said.number.is_some() && way.is_some());
+        let several = said.choice && (more || (said.number.is_some() || said.c) && way.is_some());
         let (size, align, mut data);
         // The scalars before those of the parts: the tag.
         let mut first = 0;
@@ -434,14 +438,15 @@ impl<'s> Types<'s> {
             // What is moved away needs a number, unless some variant has nothing that could be.
             let all_own = (0..ways.len()).all(|w| parts[range(w)].iter().any(|p: &Part| self.owns(vars, p.ty)));
             let mute = |w: usize| all_own && parts[range(w)].iter().any(|p: &Part| self.is_mute(vars, p.ty));
-            let niched = if said.number.is_some() { None } else { self.fill_niche(&pieces, &spans, &absent, &mute, said.fixed, &offs) };
+            let niched = if said.number.is_some() || said.c { None } else { self.fill_niche(&pieces, &spans, &absent, &mute, said.fixed, &offs) };
             // With a tag.
             let (low, high) = said.range.unwrap_or((0, ways.len() as i64 - 1));
             let fits = |bytes: u32| { let bits = 8 * bytes; bits == 64 || if low >= 0 { high < 1 << bits } else { low >= -(1 << (bits - 1)) && high < 1 << (bits - 1) } };
             let least = [1u32, 2, 4].into_iter().find(|&n| fits(n)).unwrap_or(8);
-            let least = said.number.map_or(least, |t| t.size());
+            let least = said.number.map_or(if said.c { least.max(4) } else { least }, |t| t.size());
             let fixed = said.fixed || said.number.is_some();
-            let from = (least as u64, least);
+            let mut from = (least as u64, least);
+            if said.c { from.0 = from.0.next_multiple_of(pieces.iter().map(|p| p.l.align as u64).max().unwrap_or(1)) }
             let (mut most, mut widest, mut room) = (from.0, from.1, 8);
             for w in 0..ways.len() {
                 let placed = place_in(&pieces[range(w)], fixed, Some(from), false, &mut offs[range(w)]);
@@ -450,7 +455,7 @@ impl<'s> Types<'s> {
                 if let Some(i) = first { room = room.min(pieces[i].l.align) }
             }
             // The tag may take all the room up to the first field.
-            if said.number.is_some() || pieces.iter().all(|p| p.l.size == 0) { room = least }
+            if said.number.is_some() || said.c || pieces.iter().all(|p| p.l.size == 0) { room = least }
             let tag = tag_type(least.max(room) as u64);
             most = most.next_multiple_of(widest as u64);
             let gone = (all_own && ways.len() as u64 <= highest(tag)).then_some(ways.len() as u64);

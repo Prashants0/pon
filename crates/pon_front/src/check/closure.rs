@@ -116,8 +116,10 @@ impl Checker<'_, '_, '_> {
         self.c.inner.push(Inner { node: id, planned, ty: t, decls: (first, 0), count: count as u32, moves: n.op != 0, body: n.b, named: false, params: n.a + 3, keeps: vec![], flows: vec![] });
         // Its body is a function of its own.
         let outer = (std::mem::replace(&mut self.ret, ret), std::mem::take(&mut self.loops), std::mem::replace(&mut self.owning, false), self.heavy, self.diverges);
+        let constant = std::mem::replace(&mut self.is_const, false);
         let r = self.expr(n.b, Exp::Has(ret));
         self.coerce(n.b, r, ret);
+        self.is_const = constant;
         self.p.nodes[n.b as usize].flags |= CF;
         (self.ret, self.loops, self.owning, self.heavy, self.diverges) = outer;
         self.scope.truncate(base);

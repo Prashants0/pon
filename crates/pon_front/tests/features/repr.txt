@@ -143,3 +143,7 @@ ok | #[repr(transparent)] struct S { a: (), b: Vec<i32>, c: () } fn main() { let
 rust unsupported | #[derive(Clone, Copy)] enum E { A = 5, B = E::A as isize + 1 } fn main() { println!("{}", E::B as u8); }
 unsupported | #[derive(Clone, Copy)] enum E { A = E::B as isize, B } fn main() { println!("{}", E::B as u8); }
 rust unsupported | const N: isize = E::A as isize; #[derive(Clone, Copy)] enum E { A = 5, B = N + 1 } fn main() { println!("{}", E::B as u8); }
+ok | #[repr(C)] struct B { a: u8, z: [u64; 0], y: u8 } fn main() { let b = B { a: 1, z: [], y: 2 }; println!("{} {}", &raw const b.y as usize - &raw const b as usize, size_of::<B>()); }
+ok | #[repr(C)] struct B { a: u8, b: u32, c: u8 } fn main() { let b = B { a: 1, b: 2, c: 3 }; let at = &raw const b as usize; println!("{} {} {}", &raw const b.a as usize - at, &raw const b.b as usize - at, &raw const b.c as usize - at); }
+ok | #[repr(C)] struct B { a: u32, x: (), c: u32 } fn main() { let b = B { a: 1, x: (), c: 2 }; println!("{} {}", &raw const b.x as usize == &raw const b as usize + 4, std::ptr::addr_eq(&b.x, &b.c)); }
+ok | #[repr(C)] #[derive(Clone, Copy)] enum E { A, B } #[repr(C)] enum F { A(u8), B(u64) } fn main() { let (e, f) = ([E::A, E::B], [F::A(1), F::B(2)]); println!("{} {} {}", e[1] as u8, &raw const e[1] as usize - &raw const e[0] as usize, &raw const f[1] as usize - &raw const f[0] as usize); for f in &f { println!("{}", match f { F::A(x) => x as *const u8 as usize - f as *const F as usize, F::B(x) => x as *const u64 as usize - f as *const F as usize }); } }

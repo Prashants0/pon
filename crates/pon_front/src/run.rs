@@ -216,6 +216,10 @@ impl<'s> Machine<'s> {
             return Ok(Tree::Text(String::from_utf8_lossy(self.bytes(from, len)?).into_owned()).into());
         }
         if tt.is_object(t) { return odd() }
+        if tt.is_pointer(t) {
+            let Some(sym) = self.load(at, Ty::Usize)?.checked_sub(FUNCTIONS).and_then(|s| u32::try_from(s).ok()) else { return odd() };
+            return Ok(Tree::Fn(SymId(sym)).into())
+        }
         let Some(d) = tt.get(t) else {
             let Some(s) = tt.as_struct(t).filter(|s| s.closure.is_none()) else { return odd() };
             // Where something stands while compiling is not where it stands in the program.

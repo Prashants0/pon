@@ -5,7 +5,7 @@ use crate::marks::{self, Group};
 use crate::names::{self, Import};
 use crate::written::{Around, Bound, FIRST, Scope, TraitRef, bounds, generics, trait_ref, ty, where_clauses};
 use crate::modules::{self, BLOCKS, Draft, Modules, PUBLIC, SEP, Space, explain};
-use crate::{AssocSig, Body, Fixed, FnSig, ImplSig, Item, MethodSig, Prim, Sig, TraitSig, Type, diag, diag_fix};
+use crate::{AssocSig, Body, ConstValue, Fixed, FnSig, ImplSig, Item, MethodSig, Prim, Sig, TraitSig, Type, diag, diag_fix};
 use pon_ir::{Diag, Fix};
 use std::cell::Cell;
 use std::sync::Arc;
@@ -655,7 +655,15 @@ impl<'a> Scanner<'a> {
                 Start::Const | Start::Static => {
                     let mut at = ConstAt::default();
                     let mut scope = Scope { mods: self.at(), ..Scope::inside(owner.map(|o| o.name), owner.and_then(|o| o.around).map(|a| &**a)) };
-                    item::const_decl(&mut self.lx, &mut self.diags, &mut scope, &mut at, kind == Start::Static).map(|c| (at.name, at.hash, Sig::Const(c)))
+                    item::const_decl(&mut self.lx, &mut self.diags, &mut scope, &mut at, kind == Start::Static).map(|mut c| {
+                        // Only the code of a closure has places.
+                        if let ConstValue::Text(t) = &c.value && t.contains('|') {
+                            let before = &self.src.as_bytes()[..at.expr.0 as usize];
+                            let lines = before[at.name.0 as usize..].iter().filter(|c| **c == b'\n').count() as u32;
+                            c.at = (lines, crate::columns::count(&before[before.iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1)..]));
+                        }
+                        (at.name, at.hash, Sig::Const(c))
+                    })
                 }
                 Start::Impl | Start::Trait => {
                     let fine = if kind == Start::Impl { self.impl_block(start, line, attrs.danger) } else { self.trait_block(start, line) };

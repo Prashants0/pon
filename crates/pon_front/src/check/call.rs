@@ -622,11 +622,6 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// Who sees a function of the library: `pub fn`, `pub(crate) fn` for one that Rust has in a trait, or `fn`.
     fn seen(&self, sym: SymId) -> Seen {
         let Some(text) = self.sigs.function(sym).and_then(|f| f.body.as_ref()).filter(|_| is_std(sym)).map(|b| &*b.text) else { return Seen::All };
-        // Only the generated thread_local! proxy can construct a key or
-        // select its specialized RefCell methods.
-        if self.sigs.name(sym).starts_with("LocalKey::__")
-            && self.tt.frame.of.is_some_and(|of| self.sigs.name(of).contains("Pon__pon_tls_proxy"))
-        { return Seen::All }
         let Some(i) = text.find("fn ") else { return Seen::All };
         if text[..i].contains("pub(") { Seen::ByTrait } else if text[..i].contains("pub ") { Seen::All } else { Seen::No }
     }
@@ -846,9 +841,6 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         self.c.calls.push(Called { node: id, key: self.key_of(id), sym: c.sym, env: c.env.clone(), stars: 0, borrow: None });
         if crate::lower::guarded_std_int(self.sigs, c.sym).is_some() { self.heavy = true; }
         self.say(id, c.says.clone());
-        if is_std(c.sym) && matches!(self.sigs.name(c.sym), "panic_any" | "resume_unwind") {
-            return NEVER
-        }
         ret
     }
     /// Whether a call is `mem::discriminant` of what is no enum, which a lint of rustc refuses. It is asked when all types
@@ -1192,31 +1184,6 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let at = (name[2], name[3]);
         let short = if self.writes(n) { b"write_fmt" } else { self.p.src(at.0, at.1) };
         let t = self.res(self.c.tys[n.a as usize]);
-        // A concrete proxy must not require Copy or Default just because a
-        // key exists. Only instantiate LocalKey::get/take at the actual call.
-        if matches!(short, b"get" | b"take")
-            && let Some(proxy) = self.tt.as_struct(self.behind(t))
-            && let Some(key_id) = self.sigs.name(proxy.sym).split_once("Pon__pon_tls_proxy").map(|p| p.1)
-        {
-            let helper = format!("__pon_tls_key{key_id}");
-            let key = self.probe(t, helper.as_bytes(), at)?;
-            let recv = self.add(self.node(n.a));
-            self.keys.push((recv, iterate::HEAD | id));
-            let key_ty = self.call_method(recv, Node { c: 0, ..n }, [0, 0, at.0, at.1, 0], key, false, Exp::None);
-            self.c.tys[recv as usize] = key_ty;
-            let cell = self.tt.as_struct(key_ty)?.args.first().copied()?;
-            let inner = self.tt.as_struct(self.res(cell))?;
-            let method = match (self.sigs.name(inner.sym), short) {
-                ("Cell", b"get") => "LocalKey::get",
-                ("Cell", b"take") => "LocalKey::take",
-                ("RefCell", b"take") => "LocalKey::__ref_take",
-                _ => return None,
-            };
-            let (sym, _) = instance::std_item(method)?;
-            let callee = Callee { sym, f: self.sigs.function(sym)?, env: vec![], says: vec![] };
-            let pick = Pick { callee, stars: 0, borrow: Some(Kind::Ref) };
-            return Some(self.call_method(id, Node { a: recv, ..n }, name, pick, false, exp))
-        }
         let pick = match self.planned(id) {
             Some(p) => {
                 let env = p.env.iter().map(|t| self.tt.known(t)).collect();

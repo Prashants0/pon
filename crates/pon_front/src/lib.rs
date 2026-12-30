@@ -50,7 +50,7 @@ pub use written::{Around, Bound, Generics, Len, Lt, Of, TraitRef, Type};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]
-pub enum Prim { Unit, Bool, I32, U32, I64, U64, Usize, I8, U8, I16, U16, F64, Isize, Char, F32, I128, U128 }
+pub enum Prim { Unit, Bool, I32, U32, I64, U64, Usize, I8, U8, I16, U16, F64, Isize, Char, F32, I128, U128, /** `!`, only as what a function gives. */ Never }
 
 /// What others can see of an item. Equal declarations mean the same as long as
 /// the items they mention do.
@@ -165,6 +165,8 @@ pub struct ConstSig {
     pub ty: Type, pub value: ConstValue,
     /// It is a `static`, which is one place that all use, not a value of its own for each.
     pub place: bool,
+    /// Where the value begins, if there may be a closure in it: lines after the keyword, and columns before it.
+    pub at: (u32, u32),
 }
 /// The bits of the value where the text shows it, or else the text.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -798,7 +800,10 @@ pub fn provide(sym: SymId, sigs: &Sigs) -> Option<Lowered> {
         return match &*from {
             instance::Made::Copy { of, args } => copy(sym, *of, args, sigs),
             instance::Made::Helper { of, which } => lower::helper(sym, of, *which, sigs),
-            instance::Made::Closure(_) => sigs.code_of(sym),
+            instance::Made::Closure(c) => {
+                if let Some(Sig::Const(of)) = sigs.signature(c.within) { return closure_of_constant(sym, c.within, of, sigs) }
+                sigs.code_of(sym)
+            }
         };
     }
     let Helpers::Of(of) = sigs.syms.get(sym.0 as usize)?.helpers else { return None };
@@ -810,9 +815,10 @@ pub fn is_provided(sym: SymId, sigs: &Sigs) -> bool {
     sym.0 < LIBRARY || instance::is_made(sym) || matches!(sigs.syms.get(sym.0 as usize), Some(Sym { helpers: Helpers::Of(_), .. }))
 }
 
-/// The function that a closure stands in. Whenever that is lowered, its closures get new code.
+/// The function that a closure stands in. Whenever that is lowered, its closures get new code. One in a constant is made like
+/// a copy, from the text of that.
 pub fn closure_in(sym: SymId, sigs: &Sigs) -> Option<SymId> {
-    match &*sigs.made_from(sym)? { instance::Made::Closure(c) => Some(c.within), _ => None }
+    match &*sigs.made_from(sym)? { instance::Made::Closure(c) => Some(c.within).filter(|c| !matches!(sigs.signature(*c), Some(Sig::Const(_)))), _ => None }
 }
 
 /// The function of the program that a provided one was written as, if there is one.
@@ -1084,6 +1090,10 @@ fn copied_once(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Resu
     // Already the types that it is made for may be met here first, and their fields are seen as in the function.
     (tt.in_copy, tt.home) = (true, p.scope.mods.map_or(0, |m| m.1));
     let env: Vec<types::Tv> = args.iter().map(|t| tt.known(t)).collect();
+    // Two values with a size never have one address. For the others it depends on what is around them.
+    if is_std(of) && sigs.asks_for_place() && sigs.name(of) == "ptr_eq" && env.first().is_some_and(|t| tt.is_unsized(*t) || tt.layout(&tt.vars, *t).size == 0) {
+        return Some(Err(vec![diag("unsupported", 0, 0, ELSEWHERE.into())]))
+    }
     if env.first().is_some_and(|t| tt.is_object(*t)) && let Some(k) = tt.place_in_table(of, &env) { return lower::through_table(sym, k, tt).map(Ok) }
     tt.frame = types::Frame { env, std: is_std(of), bounds: tt.bounds_of(of), of: Some(of) };
     tt.used(of);
@@ -1241,7 +1251,7 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
         let m = "the parameters of this function need more than 8 registers; put some of them together in a struct".into();
         p.diags.push(diag("unsupported", h.name.0, h.name.1, m));
     }
-    if ret != types::UNIT && tt.sigs.starts(sym) && p.diags.is_empty() {
+    if ret != types::UNIT && ret != types::NEVER && tt.sigs.starts(sym) && p.diags.is_empty() {
         let mut success = ret;
         while let &[ok, error] = tt.parts(success, types::Kind::Result) {
             if !tt.is_debug(&types::Vars::default(), error) {
@@ -1278,7 +1288,7 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
         if tt.unmet && types::was_missed() { return Err(vec![]) }
         tt.sigs.keep_cell(sym, shows);
     }
-    if known.is_some() && !matches!(mode, Mode::Copy(_)) && p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, tt, h.constant)) }
+    if known.is_some() && !matches!(mode, Mode::Copy(_)) && p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, tt, h.constant.then_some(sym), body)) }
     let plan = if let Mode::Copy(plan) = mode { Some(&**plan) } else { None };
     if checked.needs_flow && !tt.blocked && (plan.is_none() || !checked.inner.is_empty()) {
         // An unscanned item can start on line one even with leading attributes.
@@ -1317,6 +1327,26 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
     Ok((low, check::Plan::default()))
 }
 
+/// The code of a closure in the value of the constant `of`.
+#[cold]
+fn closure_of_constant(sym: SymId, of: SymId, sig: &ConstSig, sigs: &Sigs) -> Option<Lowered> {
+    let ConstValue::Text(text) = &sig.value else { return None };
+    types::as_needed(|| {
+        let mut tt = types::Types::new(sigs);
+        tt.tests = sigs.sees_tests(of);
+        tt.home = sigs.modules().map_or(0, |m| m.stands(sigs.name(of)));
+        let ty = tt.resolve(&sig.ty, "", types::At::Fn).ok()?;
+        let around = of_value(text, ty, (owner(sigs.name(of)), of), &tt).ok()?;
+        let mut low = sigs.code_of(sym)?;
+        low.uses.push(of);
+        low.uses.extend(around.uses);
+        low.uses.extend(tt.all_uses());
+        low.uses.sort_unstable_by_key(|s| s.0);
+        low.uses.dedup();
+        Some(low)
+    })
+}
+
 /// The code of a function that gives the value of a constant expression of type `ty`.
 fn of_value(text: &str, ty: types::Tv, owner: (&str, SymId), outer: &types::Types) -> Result<Lowered, Vec<Diag>> {
     types::as_needed(|| {
@@ -1341,13 +1371,18 @@ fn of_value_in<'s>(text: &str, ty: types::Tv, (owner, of): (&str, SymId), outer:
     tt.vars = checked.vars.clone();
     tt.wants.clear();
     if tt.sigs.asks_for_place() && p.diags.is_empty() && !tt.blocked { no_pointers(&mut p, &checked, tt) }
-    if p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, tt, true)) }
+    if p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, tt, Some(of), e)) }
+    // The body of a closure is looked at like that of a function.
+    if p.risky && p.diags.is_empty() && !tt.blocked && !checked.inner.is_empty() {
+        p.diags.extend(certain::wrong(&p, &checked, tt, e, 0));
+    }
     let sym = instance::NOBODY;
     if checked.needs_flow && !tt.blocked && p.diags.is_empty() { flow::check(&mut p, &mut checked, tt, (sym, &FnSig::default(), ty), e, 0, None) }
     if !p.diags.is_empty() || tt.blocked { return Err(finish(p.diags)) }
-    checked.settle(&mut p, tt, sym);
+    checked.settle(&mut p, tt, of);
     if !p.diags.is_empty() || tt.blocked { return Err(finish(p.diags)) }
-    lower::lower(&mut p, &mut checked, tt, &[], ty, e, sym, (0, 0)).ok_or_else(|| finish(p.diags))
+    let at = match tt.sigs.signature(of) { Some(Sig::Const(c)) => c.at, _ => (0, 0) };
+    lower::lower(&mut p, &mut checked, tt, &[], ty, e, of, (0u32.wrapping_sub(at.0), at.1)).ok_or_else(|| finish(p.diags))
 }
 
 /// Is it a constant of a trait or `impl`, or (false) a `const fn`? None for everything else.

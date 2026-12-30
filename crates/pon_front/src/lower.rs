@@ -874,13 +874,13 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     #[inline(never)]
     fn lands(&mut self, msg: u32, pos: Pos) -> bool {
         // Rust's library makes these with what it knows of the error.
-        if self.tt.frame.std && pon_ir::threads() && ["RefCell already", "a Display implementation"].iter().any(|t| self.p.strs[msg as usize].starts_with(t)) {
+        if self.tt.frame.std && pon_ir::cleanup() && ["RefCell already", "a Display implementation"].iter().any(|t| self.p.strs[msg as usize].starts_with(t)) {
             self.panic_with_text(msg, pos);
             return true;
         }
         if self.cleaning || self.beyond.is_none() && self.drops.is_empty() { return false }
         let addr = self.emit(Inst::StrAddr(msg));
-        let len = self.constant(Ty::Usize, self.p.strs[msg as usize].len() as u64 | if pon_ir::threads() { pon_ir::LASTS } else { 0 });
+        let len = self.constant(Ty::Usize, self.p.strs[msg as usize].len() as u64 | if pon_ir::cleanup() { pon_ir::LASTS } else { 0 });
         self.emit(Inst::PanicBytes { addr, len, pos });
         self.end(Term::Unreachable);
         true
@@ -917,7 +917,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         };
         // The first line is the only one that starts outside the item.
         let before = if i == 0 { self.col } else { 0 };
-        Pos { line: (i as u32).saturating_sub(self.fn_line), col: before + col + 1 }
+        Pos { line: (i as i32 - self.fn_line as i32).max(0) as u32, col: before + col + 1 }
     }
 
     fn constant(&mut self, ty: Ty, v: u64) -> Value {
@@ -1036,12 +1036,25 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         (self.top, self.odd) = outer;
         v
     }
+    /// A call that does not come back.
+    #[cold]
+    #[inline(never)]
+    fn last_call(&mut self, id: u32, n: Node) -> Value {
+        match n.kind {
+            K::Method => self.method(id, n, To::Nowhere),
+            K::Invoke => self.invoke(n, To::Nowhere),
+            _ => self.call(SymId(n.a), None, n, To::Nowhere),
+        };
+        self.end(Term::Unreachable);
+        NO_VALUE
+    }
     fn expr_in(&mut self, id: u32, to: To) -> Value {
         let n = self.p.nodes[id as usize];
         if (self.refs || matches!(to, To::Ref(..))) && self.is_reference(self.c.ty(id)) && let Some(v) = self.reference(id, n, to) { return v }
         // A value that nobody wants goes away after all that is in the block.
         if matches!(to, To::Nowhere) && matches!(n.kind, K::Block | K::If | K::Loop | K::Match) && self.tt.owns(&self.c.vars, self.c.ty(id)) { self.place(id, false); return NO_VALUE }
         let v = match n.kind {
+            K::Call | K::Method | K::Invoke if self.c.never(id, &n) => return self.last_call(id, n),
             K::Lit => {
                 if matches!(to, To::Nowhere) { return NO_VALUE }
                 if is_128_ty(self.ty(id)) { return self.lit128(id, n, to) }
@@ -1455,10 +1468,10 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let shape = self.shape(t);
         let Some(f) = shape.parts.get(i as usize) else { return (p, UNIT) };
         // One without scalars may stand where the locals end.
-        (if f.ty >= PRIMS && self.layout(f.ty).scalars == 0 || f.ty == UNIT { Place::Zero } else { Self::part(p, f.off, f.scalar) }, f.ty)
+        (if matches!(p, Place::Locals(_)) && (f.ty >= PRIMS && self.layout(f.ty).scalars == 0 || f.ty == UNIT) { Place::Zero } else { Self::part(p, f.off, f.scalar) }, f.ty)
     }
     fn element(p: Place, e: Layout, i: u64) -> Place {
-        if e.scalars == 0 { return Place::Zero }
+        if e.scalars == 0 && matches!(p, Place::Locals(_)) { return Place::Zero }
         Self::part(p, (i * e.size) as u32, (i * e.scalars) as u32)
     }
 
@@ -2251,10 +2264,6 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 _ => {}
             }
         }
-        if before.is_some() && ret == UNIT && callee.is_some_and(|c| self.is_last(c)) {
-            self.end(Term::Unreachable);
-            return NO_VALUE;
-        }
         if is_single(ret) { return self.finish(if ty == Ty::Unit { NO_VALUE } else { v }, to) }
         if matches!(to, To::Nowhere) {
             if self.tt.owns(&self.c.vars, ret) {
@@ -2290,19 +2299,6 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         }
         base
     }
-    /// These library functions have the unit ABI but no normal return.
-    /// Do not try to store a unit result into a value-producing arm.
-    #[cold]
-    #[inline(never)]
-    fn is_last(&self, callee: SymId) -> bool {
-        if !pon_ir::threads() { return false }
-        let of = match self.sigs.made_from(callee).as_deref() {
-            Some(Made::Copy { of, .. }) => *of,
-            _ => callee,
-        };
-        is_std(of) && matches!(self.sigs.name(of), "panic_any" | "resume_unwind")
-    }
-
     pub(super) fn tracks_call(&self, callee: SymId) -> bool {
         tracks_sym(self.sigs, callee)
             || self.c.inner.iter().any(|i| i.named && self.tt.as_struct(i.ty).is_some_and(|s| s.sym == callee))
@@ -2327,6 +2323,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let mut types = [UNIT; 8];
             for (t, p) in types.iter_mut().zip(&f.params) { *t = named(tt, p) }
             let ret = named(tt, &f.ret);
+            let ret = tt.vars.settle(ret);
             for t in &mut types { *t = tt.closed(*t) }
             (types, tt.closed(ret))
         };

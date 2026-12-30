@@ -699,6 +699,6 @@ impl Walk<'_, '_, '_, '_> {
         }
         self.meets(id);
         if n.kind == K::Break && let Some(l) = self.loops.len().checked_sub(n.b as usize + 1) { self.loops[l] = self.loops[l].max(self.now) }
-        if matches!(n.kind, K::Return | K::Break | K::Continue | K::Panic | K::Exit) || n.kind == K::Print && n.op == print::PANIC { self.now = State::Never }
+        if matches!(n.kind, K::Return | K::Break | K::Continue | K::Panic | K::Exit) || n.kind == K::Print && n.op == print::PANIC || self.checked.never(id, &n) { self.now = State::Never }
     }
 }

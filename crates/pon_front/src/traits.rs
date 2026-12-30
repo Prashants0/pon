@@ -193,7 +193,10 @@ impl<'s> Types<'s> {
                 let markers = [(SEND, "::Send"), (SYNC, "::Sync")].into_iter().filter(|(bit, _)| s.markers & bit != 0).map(|(_, n)| n.into()).collect();
                 return Type::Dyn(Box::new((TraitRef { name, lives: vec![], args, assoc }, 0, markers)));
             }
-            return if s.args.is_empty() { Type::Named(name) } else { Type::Of(Box::new(crate::Of { name, lives: vec![], args: list(&s.args) })) };
+            if s.args.is_empty() { return Type::Named(name) }
+            let mut args = list(&s.args);
+            if self.is_pointer(t) && self.vars.find(s.args[1]) == NEVER { args[1] = Type::Prim(crate::Prim::Never) }
+            return Type::Of(Box::new(crate::Of { name, lives: vec![], args }));
         }
         if is_param(t) {
             let p = self.param(t);

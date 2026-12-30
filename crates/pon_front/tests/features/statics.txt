@@ -73,7 +73,7 @@ immutable-reference | static N: (i32, &str) = (3, "x");\Nfn main() { let (a, b) 
 ok | #[derive(Clone, Debug)] struct P { v: i32 } static N: P = P { v: 3 };\Nfn main() { let mut p = N.clone(); p.v += 1; println!("{:?} {:?}", p, N); }
 move-out-of-reference | struct P { v: i32 } static N: P = P { v: 3 };\Nfn f() -> P { N }\Nfn main() { }
 move-out-of-array | struct P { v: i32 } static N: [P; 1] = [P { v: 3 }];\Nfn main() { let p = N[0]; }
-rust unsupported | static TABLE: [fn(i32) -> i32; 2] = [a, b]; fn a(x: i32) -> i32 { x } fn b(x: i32) -> i32 { x + 1 }\Nfn main() { println!("{}", TABLE[1](3)); }
+ok | static TABLE: [fn(i32) -> i32; 2] = [a, b]; fn a(x: i32) -> i32 { x } fn b(x: i32) -> i32 { x + 1 }\Nfn main() { println!("{}", TABLE[1](3)); }
 rust unsupported | static mut A: i32 = 3;\Nfn main() { unsafe { A = 4; } }
 ok | #[allow(dead_code)]\Nstatic A: i32 = 3;\N/// doc\Nstatic B: i32 = 4;\Nfn main() { println!("{}", A + B); }
 ok | struct W<T: 'static>(&'static T); static A: i32 = 3; static B: W<i32> = W(&A);\Nfn main() { println!("{}", B.0); }

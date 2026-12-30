@@ -41,6 +41,8 @@ pub enum Tree {
     Repeat(Arc<Tree>, u64),
     /// A list of `u8`.
     Bytes(Vec<u8>),
+    /// A pointer to a function.
+    Fn(SymId),
 }
 impl Tree {
     /// Look through references.
@@ -410,7 +412,7 @@ fn may_last(p: &Parser, c: Typed, id: u32, sure: u32) -> bool {
 /// Does this expression never give a value, because it goes elsewhere?
 fn leaves(p: &Parser, c: Typed, id: u32) -> bool {
     let n = p.nodes[id as usize];
-    c.ty(id) == NEVER || match n.kind {
+    c.vars.find(c.tys[id as usize]) == NEVER || match n.kind {
         K::Return | K::Break | K::Continue | K::Panic => true,
         K::Block => if n.c != NONE { leaves(p, c, n.c) } else { n.b > 0 && leaves(p, c, p.extra[(n.a + n.b - 1) as usize]) },
         K::If => n.c != NONE && leaves(p, c, n.b) && leaves(p, c, n.c),

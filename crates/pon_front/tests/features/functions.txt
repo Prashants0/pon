@@ -9,7 +9,7 @@ ok | struct P(i32); struct Q { a: i32 } impl P { fn new(a: i32) -> P { P(a) } fn
 type-mismatch | struct P(i32); impl P { fn get(&self) -> i32 { self.0 } } fn ap<T, U, F: Fn(T) -> U>(f: F, x: T) -> U { f(x) } fn main() { let p = P(1); println!("{}", ap(P::get, p)); }
 ok | fn l(s: &str) -> usize { s.len() } fn ap<T, U, F: Fn(T) -> U>(f: F, x: T) -> U { f(x) } fn main() { let s = String::from("abc"); println!("{}", ap(l, &s)); }
 ok | fn l(s: &str) -> usize { s.len() } fn ap<T, U, F: Fn(T) -> U>(f: F, x: T) -> U { f(x) } fn main() { let s = String::from("abc"); println!("{}", ap(l, s.as_str())); }
-rust unsupported | fn die(x: i32) -> ! { panic!("{x}") } fn ap<T, U, F: Fn(T) -> U>(f: F, x: T) -> U { f(x) } fn main() { let r: i32 = ap(die, 1); println!("{r}"); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn ap<T, U, F: Fn(T) -> U>(f: F, x: T) -> U { f(x) } fn main() { let r: i32 = ap(die, 1); println!("{r}"); }
 ok | fn id<T>(x: T) -> T { x } fn ap<T, U, F: Fn(T) -> U>(f: F, x: T) -> U { f(x) } fn main() { println!("{} {}", ap(id, 1), ap(id::<&str>, "a")); let f = id::<u8>; println!("{}", f(255)); }
 ok | fn main() { println!("{} {} {}", i32::max(3, 4), f64::max(1.0, 2.5), u8::min(3, 200)); println!("{}", str::len("abc")); println!("{}", String::len(&"abc".to_string())); println!("{:?}", str::trim("  a ")); println!("{}", i64::pow(2, 40)); println!("{:?}", u8::checked_add(200, 100)); }
 ok | fn main() { let mut v = vec![1, 2]; Vec::push(&mut v, 3); println!("{:?} {}", v, Vec::len(&v)); let o = Some(3); println!("{}", Option::is_some(&o)); println!("{}", Option::unwrap(o)); println!("{}", <[i32]>::len(&v)); }

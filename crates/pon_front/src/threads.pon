@@ -166,8 +166,8 @@ fn wait_for_word(at: usize) {
 fn try_lock_word(at: usize) -> bool { atomic_cas::<u32>(at, 0, 1, 1, 0) == 0 }
 fn unlock_word(at: usize) { if atomic_swap::<u32>(at, 0, 2) == 2 { sys_wake_one(at) } }
 
-/// Is this thread on its way out of a panic?
-fn is_panicking() -> bool { if unwinds() { load_usize(c_block()) != 0 } else { false } }
+/// Is this thread on its way out of a panic, or does it make the message of one?
+fn is_panicking() -> bool { if unwinds() { let at = c_block(); load_usize(at) != 0 || load_usize(at + 80) != 0 } else { false } }
 
 pub struct PoisonError<T> { data: T }
 impl<T> PoisonError<T> {
@@ -233,7 +233,7 @@ impl<T: Debug> Debug for Mutex<T> {
 
 // What a thread keeps in its block (see `Runtime::Block`), counted in bytes: at 16 the last panic that nobody has caught,
 // at 24 the text of its name, at 32 its `Thread`, at 40 the values that are its own,
-// at 88 whether these are being freed.
+// at 80 whether it makes the message of a panic, at 88 whether its values are being freed.
 // In that of the main thread there are besides, at 112, how many threads have got a number, and at 120 the key and 1.
 
 /// What was said by the panic that ended just now.
@@ -286,6 +286,10 @@ impl Thread {
     pub fn unpark(&self) { let at = address(&self.of.token); if atomic_swap::<u32>(at, 1, 2) == 2 { sys_wake_one(at) } }
 }
 impl Debug for Thread { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Thread").field("id", &self.id()).field("name", &self.name()).finish_non_exhaustive() } }
+/// While the message of a panic is made: a panic of a `fmt` ends the program.
+fn message_ends() { store_usize(c_block() + 80, 0) }
+/// Nobody will see a message that is made within another one.
+fn message_begins() -> bool { let at = c_block() + 80; if load_usize(at) != 0 { return true; } store_usize(at, 1); false }
 /// The block of the main thread.
 fn main_block() -> usize { let at = c_block(); let main = load_usize(at + 104); if main == 0 { at } else { main } }
 fn new_thread(name: Option<String>) -> Thread {
@@ -1010,11 +1014,11 @@ fn panic_record(payload: Box<dyn Any + Send>) -> usize {
     store_usize(at + 32, 0);
     at
 }
-pub fn resume_unwind(payload: Box<dyn Any + Send>) {
+pub fn resume_unwind(payload: Box<dyn Any + Send>) -> ! {
     let at = panic_record(payload);
     resume_record(at)
 }
-pub fn panic_any<M: Any + Send>(payload: M) {
+pub fn panic_any<M: Any + Send>(payload: M) -> ! {
     let boxed: Box<dyn Any + Send> = Box::new(payload);
     let at = panic_record(boxed);
     let value: &Box<dyn Any + Send> = refer(at + 16);
@@ -1077,7 +1081,10 @@ pub fn scope<'env, F, T>(f: F) -> T where F: for<'scope> FnOnce(&'scope Scope<'s
 
 // A thread owns a list of entries. Each has a link, key, destructor and
 // the value itself. Never move a value while another key is initialized.
-pub struct LocalKey<T: 'static> { id: usize, init: fn() -> T }
+/// `eager`: it has its first value before someone asks for it, as with `const { .. }`.
+/// A static has no address of its own here if nothing in it changes, so a number says which key this is.
+pub struct LocalKey<T: 'static> { id: usize, init: fn() -> T, eager: bool }
+const fn __formed_key<T: 'static>(id: usize, init: fn() -> T, eager: bool) -> LocalKey<T> { LocalKey { id, init, eager } }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccessError;
 impl Display for AccessError { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("already destroyed") } }
@@ -1101,7 +1108,6 @@ fn drop_locals() {
     while node != 0 { let next = load_usize(node); free(node); node = next; }
 }
 impl<T: 'static> LocalKey<T> {
-    fn __pon_local_key(id: usize, init: fn() -> T) -> Self { LocalKey { id, init } }
     fn find_local(&self) -> usize {
         let mut at = load_usize(c_block() + 40);
         while at != 0 {
@@ -1125,7 +1131,7 @@ impl<T: 'static> LocalKey<T> {
         store_usize(head, at);
         at
     }
-    pub fn try_with<F: FnOnce(&T) -> R, R>(&self, f: F) -> Result<R, AccessError> {
+    pub fn try_with<F: FnOnce(&T) -> R, R>(&'static self, f: F) -> Result<R, AccessError> {
         let mut at = self.find_local();
         if at == 0 {
             let init = self.init;
@@ -1137,26 +1143,24 @@ impl<T: 'static> LocalKey<T> {
         if load_usize(at + 16) == 1 { return Err(AccessError) }
         Ok(f(refer(at + 24)))
     }
-    pub fn with<F: FnOnce(&T) -> R, R>(&self, f: F) -> R {
+    pub fn with<F: FnOnce(&T) -> R, R>(&'static self, f: F) -> R {
         match self.try_with(f) { Ok(value) => value, Err(_) => panic!("cannot access a Thread Local Storage value during or after destruction: AccessError") }
     }
 }
-impl<T: 'static> LocalKey<Cell<T>> {
-    pub fn set(&self, value: T) {
-        if self.find_local() == 0 { self.put_local(Cell::new(value)); }
-        else { self.with(|c| c.set(value)); }
+/// What a `Cell` and a `RefCell` in a key have in common.
+trait HasInside { type Of; fn around(value: Self::Of) -> Self; fn swapped(&self, value: Self::Of) -> Self::Of; }
+impl<T> HasInside for Cell<T> { type Of = T; fn around(value: T) -> Self { Cell::new(value) } fn swapped(&self, value: T) -> T { self.replace(value) } }
+impl<T> HasInside for RefCell<T> { type Of = T; fn around(value: T) -> Self { RefCell::new(value) } fn swapped(&self, value: T) -> T { self.replace(value) } }
+impl<C: 'static + HasInside> LocalKey<C> {
+    pub fn set(&'static self, value: C::Of) {
+        if !self.eager && self.find_local() == 0 { self.put_local(C::around(value)); }
+        else { self.with(|c| { c.swapped(value); }); }
     }
-    pub fn replace(&self, value: T) -> T { self.with(|c| c.replace(value)) }
+    pub fn replace(&'static self, value: C::Of) -> C::Of { self.with(|c| c.swapped(value)) }
+    pub fn take(&'static self) -> C::Of where C::Of: Default { self.replace(Default::default()) }
 }
-impl<T: 'static + Copy> LocalKey<Cell<T>> { pub fn get(&self) -> T { self.with(|c| c.get()) } }
-impl<T: 'static + Default> LocalKey<Cell<T>> { pub fn take(&self) -> T { self.with(|c| c.take()) } }
+impl<T: 'static + Copy> LocalKey<Cell<T>> { pub fn get(&'static self) -> T { self.with(|c| c.get()) } }
 impl<T: 'static> LocalKey<RefCell<T>> {
-    fn __ref_set(&self, value: T) {
-        if self.find_local() == 0 { self.put_local(RefCell::new(value)); }
-        else { self.with(|c| { c.replace(value); }); }
-    }
-    fn __ref_replace(&self, value: T) -> T { self.with(|c| c.replace(value)) }
-    pub fn with_borrow<F: FnOnce(&T) -> R, R>(&self, f: F) -> R { self.with(|c| f(&*c.borrow())) }
-    pub fn with_borrow_mut<F: FnOnce(&mut T) -> R, R>(&self, f: F) -> R { self.with(|c| f(&mut *c.borrow_mut())) }
+    pub fn with_borrow<F: FnOnce(&T) -> R, R>(&'static self, f: F) -> R { self.with(|c| f(&*c.borrow())) }
+    pub fn with_borrow_mut<F: FnOnce(&mut T) -> R, R>(&'static self, f: F) -> R { self.with(|c| f(&mut *c.borrow_mut())) }
 }
-impl<T: 'static + Default> LocalKey<RefCell<T>> { fn __ref_take(&self) -> T { self.with(|c| c.take()) } }

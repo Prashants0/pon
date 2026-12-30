@@ -422,3 +422,6 @@ ok | mod m {} fn main() { println!("{:?}", [1, 2].iter().map(std::option::Option
 ok | mod m {} fn main() { println!("{:?}", std::cmp::Ordering::Less); println!("{}", std::f64::consts::PI); println!("{}", std::i32::MAX); }
 ok | mod m { pub fn f() -> Option<&'static str> { option_env!("NOT_THERE") } } fn main() { println!("{:?} {:?}", m::f(), option_env!("NOT_THERE")); }
 rust unsupported | use std::option::Option::Some; mod m {} fn main() { println!("{:?}", Some(1)); }
+ok | use std::cell::Cell; use std::thread::LocalKey; thread_local! { static A: Cell<i32> = Cell::new(1); static B: Cell<i32> = const { Cell::new(2) } } fn add(k: &'static LocalKey<Cell<i32>>, n: i32) -> i32 { k.set(k.get() + n); k.get() } fn main() { println!("{} {}", add(&A, 10), add(&B, 20)); for k in [&A, &B] { println!("{}", k.get()); } }
+borrowed-too-short | use std::cell::Cell; use std::thread::LocalKey; fn f(k: &LocalKey<Cell<i32>>) -> i32 { k.get() } thread_local! { static A: Cell<i32> = Cell::new(1); } fn main() { println!("{}", f(&A)); }
+unknown-function | use std::cell::Cell; thread_local! { static A: Cell<i32> = Cell::new(1); } fn main() { let _k = __formed_key(0, || Cell::new(1), false); println!("{}", A.get()); }

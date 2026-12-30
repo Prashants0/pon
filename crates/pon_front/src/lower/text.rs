@@ -123,7 +123,7 @@ impl Lower<'_, '_, '_> {
             self.let_stream();
             return self.finish(NO_VALUE, unit(to));
         }
-        if n.op == print::PANIC && pon_ir::threads() && let Some(text) = self.known_text(n) {
+        if n.op == print::PANIC && pon_ir::cleanup() && let Some(text) = self.known_text(n) {
             self.p.strs.push(text);
             let (msg, pos) = (self.p.strs.len() as u32 - 1, self.pos(n.start));
             self.end(Term::Panic { msg, pos });
@@ -146,6 +146,13 @@ impl Lower<'_, '_, '_> {
             return NO_VALUE;
         }
         self.hold_stream(n.op);
+        if n.op == print::PANIC {
+            let pos = self.pos_of(n);
+            self.message(!self.direct_fmt_safe(n), pos, |l| l.pieces(n, out, base));
+            self.spec_flags = 0;
+            self.panic_with(out, pos);
+            return NO_VALUE
+        }
         let mut failed = self.label();
         let old = self.fail.replace(failed);
         self.pieces(n, out, base);
@@ -161,18 +168,10 @@ impl Lower<'_, '_, '_> {
             self.jump(failed);
             self.place_label(ok);
         }
-        // A panic says what there was by then.
-        if n.op == print::PANIC && self.labels[failed.0 as usize] != UNUSED {
-            self.jump(failed);
-            self.place_label(failed);
-        } else { self.if_jumped(failed, if n.op == print::STRING { NO_STRING } else { REFUSED }) }
-        match n.op {
-            print::PANIC => { let pos = self.pos_of(n); self.panic_with(out, pos); return NO_VALUE }
-            print::STRING => {
-                if matches!(to, To::Nowhere) { self.free_buffer(out); return NO_VALUE }
-                return self.deliver(out, STRING, to, false);
-            }
-            _ => {}
+        self.if_jumped(failed, if n.op == print::STRING { NO_STRING } else { REFUSED });
+        if n.op == print::STRING {
+            if matches!(to, To::Nowhere) { self.free_buffer(out); return NO_VALUE }
+            return self.deliver(out, STRING, to, false);
         }
         self.write_text(n.op, out);
         self.let_stream();
@@ -251,7 +250,7 @@ impl Lower<'_, '_, '_> {
     fn flag(&mut self, l: Option<Local>) -> Value { match l { Some(l) => self.emit(Inst::Get(l)), None => self.constant(Ty::Bool, 0) } }
     /// True if formatting `n` cannot invoke a custom `Display`/`Debug` impl
     /// (so it cannot fail with `fmt::Error` and has no formatting side effects).
-    fn direct_fmt_safe(&self, n: Node) -> bool {
+    pub(super) fn direct_fmt_safe(&self, n: Node) -> bool {
         let (args, end) = (n.a as usize, (n.a + n.b) as usize);
         let ref_impl = self.sigs.has_ref_impl(Known::Display, self.tt.tests) || self.sigs.has_ref_impl(Known::Debug, self.tt.tests);
         for i in end..end + n.c as usize {
@@ -984,6 +983,40 @@ impl Lower<'_, '_, '_> {
         let (p, zero) = (self.once(p), self.constant(Ty::Usize, 0));
         for i in 0..3 { self.set_word(p, i, zero) }
     }
+    /// Make a part of the message of a panic. If `own`, a `fmt` of the program may run there, and a panic in it ends
+    /// the program, see `begin_message` of the runtime.
+    pub(super) fn message(&mut self, own: bool, pos: Pos, make: impl FnOnce(&mut Self)) {
+        if own && !self.dead && pon_ir::cleanup() {
+            // Within the message of another panic Rust does not make this one.
+            let cond = self.run_std("message_begins", vec![], Ty::Bool);
+            let (inner, first) = (self.label(), self.label());
+            self.end(Term::Branch { cond, then: inner, els: first });
+            self.place_label(inner);
+            let s = self.string("");
+            let (addr, len) = (self.emit(Inst::StrAddr(s)), self.constant(Ty::Usize, 0));
+            self.emit(Inst::PanicBytes { addr, len, pos });
+            self.end(Term::Unreachable);
+            self.place_label(first);
+        }
+        let failed = self.label();
+        let old = self.fail.replace(failed);
+        make(self);
+        self.fail = old;
+        // If a `fmt` gives an error, the panic says what there was by then.
+        if self.labels[failed.0 as usize] != UNUSED {
+            self.jump(failed);
+            self.place_label(failed);
+        }
+        if own { self.message_ends() }
+    }
+    fn message_ends(&mut self) {
+        if self.dead || !pon_ir::cleanup() { return }
+        self.run_std("message_ends", vec![], Ty::Unit);
+    }
+    /// Whether showing a value of this type with `{:?}` may run a `fmt` of the program.
+    pub(super) fn own_debug(&self, t: Tv) -> bool {
+        !(t < PRIMS || self.is_text(t)) && (self.sigs.has_ref_impl(Known::Debug, self.tt.tests) || self.tt.custom(&self.c.vars, t, Known::Debug))
+    }
     pub(super) fn panic_with(&mut self, out: Place, pos: Pos) {
         if self.cleanup { self.own(out, STRING) }
         let out = self.once(out);
@@ -1692,14 +1725,17 @@ impl Lower<'_, '_, '_> {
         let message = (message != NONE).then(|| { let m = self.p.nodes[message as usize]; (m, self.operands(m, CF)) });
         let v = self.constant(Ty::Bool, equal as u64);
         self.put(f::assert_open, out, &[v]);
-        if let Some((m, base)) = message {
-            self.say_text(out, ": ");
-            self.pieces(m, out, base);
-        }
-        for ((what, t), name) in sides.into_iter().zip(["\n  left: ", "\n right: "]) {
-            self.say_text(out, name);
-            self.show(out, what, t, DEBUG);
-        }
+        let own = sides.iter().any(|(_, t)| self.own_debug(*t)) || message.is_some_and(|(m, _)| !self.direct_fmt_safe(m));
+        self.message(own, pos, |l| {
+            if let Some((m, base)) = message {
+                l.say_text(out, ": ");
+                l.pieces(m, out, base);
+            }
+            for ((what, t), name) in sides.into_iter().zip(["\n  left: ", "\n right: "]) {
+                l.say_text(out, name);
+                l.show(out, what, t, DEBUG);
+            }
+        });
         self.panic_with(out, pos);
     }
 }

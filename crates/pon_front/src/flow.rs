@@ -1006,6 +1006,7 @@ impl<'p> Flow<'p, '_, '_> {
     fn value(&mut self, id: u32) -> Val {
         if self.dead { return NO }
         let v = self.evaluate(id);
+        if self.c.never(id, &self.node(id)) { self.end([NONE; 2]) }
         let v = self.shorter(id, v);
         if !self.full || self.dead || self.node(id).kind == K::Call || self.says_of(id).is_empty() || self.constant(id).is_some() { return v }
         let (t, at) = (self.c.ty(id), self.span(id));

@@ -28,7 +28,8 @@ pub fn cleanup() -> bool { CLEANUP.get() != Cleanup::Off }
 #[inline]
 pub fn threads() -> bool { matches!(CLEANUP.get(), Cleanup::Threads { .. }) }
 /// The length of a text that `PanicBytes` gets has this bit too if the text lasts as long as the program. Who catches
-/// the panic gets a `&str` then, and a `String` otherwise. Only if there are `threads`.
+/// the panic gets a `&str` then, and a `String` otherwise. Within the message of another panic only such a text is
+/// shown. Only if there is `cleanup`.
 pub const LASTS: u64 = 1 << 63;
 /// The order of a `CompilerFence` that says that this thread is waiting for another one: `std::hint::spin_loop`.
 pub const SPIN: u64 = 5;

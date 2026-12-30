@@ -7,13 +7,20 @@ use crate::types::*;
 use crate::{diag, is_std};
 use pon_ir::{Diag, SymId};
 
-/// The first thing that cannot be there. All types are known.
-pub fn wrong(p: &Parser, c: &Checked, tt: &Types, constant: bool) -> Option<Diag> {
-    let f = Look { p, c, tt };
+/// The first thing that cannot be there. All types are known. `of` is the constant, or `NOBODY`, and None for a `const fn`.
+/// `whole` is the node that gives the value.
+pub fn wrong(p: &Parser, c: &Checked, tt: &Types, of: Option<SymId>, whole: u32) -> Option<Diag> {
+    let constant = of.is_some();
+    let mut f = Look { p, c, tt, whole, closures: vec![], apart: vec![] };
     let what = if constant { "a constant" } else { "a `const fn`" };
-    // What a closure does is no business of the function that makes it.
-    let closure = p.nodes.iter().position(|n| n.kind == K::Closure).map(|i| (i as u32, Reason::NotHere("a closure or a function as a value".into(), Some("call the function directly or build it in a regular `fn`"))));
-    let found = closure.or_else(|| (0..p.nodes.len() as u32).find_map(|id| f.node(id, constant).map(|r| (id, r)))).or_else(|| f.kept());
+    // What a closure does is no business of what makes it. A constant with a name can keep it as a function.
+    let named = of.is_some_and(|s| s != crate::instance::NOBODY);
+    if named && p.nodes.iter().any(|n| n.kind == K::Closure) {
+        f.closures = p.nodes.iter().filter(|n| n.kind == K::Closure).map(|n| (n.start, n.end)).collect();
+        f.apart = p.nodes.iter().map(|n| !matches!(n.kind, K::Object | K::Point) && f.closures.iter().any(|a| a.0 <= n.start && n.end <= a.1)).collect();
+    }
+    let closure = p.nodes.iter().position(|n| n.kind == K::Closure && !named).map(|i| (i as u32, Reason::NotHere("a closure or a function as a value".into(), Some("call the function directly or build it in a regular `fn`"))));
+    let found = closure.or_else(|| (0..p.nodes.len() as u32).filter(|id| f.is_here(*id)).find_map(|id| f.node(id, constant).map(|r| (id, r)))).or_else(|| f.kept());
     found.map(|(id, r)| {
         let n = p.nodes[id as usize];
         match r {
@@ -30,9 +37,10 @@ const OF_REF: &str = "this calculates with a reference, by a function of a trait
 /// Rust does not allow it either, or only Pon does not.
 enum Reason { Never(String), NotHere(String, Option<&'static str>), /** This function is not a `const fn`. */ Call(String) }
 
-struct Look<'l, 'a, 's> { p: &'l Parser<'a>, c: &'l Checked, tt: &'l Types<'s> }
+struct Look<'l, 'a, 's> { p: &'l Parser<'a>, c: &'l Checked, tt: &'l Types<'s>, whole: u32, closures: Vec<(u32, u32)>, /** The nodes in those, if there are any. */ apart: Vec<bool> }
 
 impl Look<'_, '_, '_> {
+    fn is_here(&self, id: u32) -> bool { !self.apart.get(id as usize).is_some_and(|a| *a) }
     fn ty(&self, id: u32) -> Tv { self.c.vars.settle(self.c.tys[id as usize]) }
     /// The type without references.
     fn behind(&self, id: u32) -> Tv {
@@ -117,7 +125,7 @@ impl Look<'_, '_, '_> {
             K::Table if nodes[id as usize].op == 0 && !passed[id as usize] && owns(self.ty(id)) => self.tt.sigs.shows_cell(SymId(nodes[id as usize].c)),
             _ => !passed[id as usize] && !self.is_place(id) && owns(self.ty(id)),
         };
-        if let Some(id) = (0..nodes.len() as u32).find(|id| gone(*id)) { return Some((id, Reason::NotHere("letting go of a value that may own something".into(), Some("avoid dropping owned values such as `Vec` or `String` in constants")))) }
+        if let Some(id) = (0..nodes.len() as u32).find(|id| self.is_here(*id) && gone(*id)) { return Some((id, Reason::NotHere("letting go of a value that may own something".into(), Some("avoid dropping owned values such as `Vec` or `String` in constants")))) }
         // rustc takes it that something can still go away in a variable once there was a reference to it.
         let lent: Vec<u32> = nodes.iter().filter_map(|n| match n.kind {
             K::Ref | K::Match | K::Same => Some(n.a),
@@ -125,8 +133,8 @@ impl Look<'_, '_, '_> {
             K::Is | K::Bind => Some(n.b),
             _ => None,
         }).filter_map(|id| self.variable(id)).collect();
-        let leaves = nodes.iter().any(|n| n.kind == K::Return);
-        for (d, v) in self.c.decls.iter().enumerate().filter(|(_, v)| owns(v.ty)) {
+        let leaves = (0..nodes.len() as u32).any(|id| nodes[id as usize].kind == K::Return && self.is_here(id));
+        for (d, v) in self.c.decls.iter().enumerate().filter(|(_, v)| owns(v.ty) && !self.closures.iter().any(|a| (a.0..a.1).contains(&v.start))) {
             let is_sure = |at: u32| !leaves && !nodes.iter().any(|n| {
                 matches!(n.kind, K::If | K::Match | K::Loop | K::While | K::And | K::Or) && (n.start..n.end).contains(&at) && !(n.start..n.end).contains(&v.start)
             });
@@ -141,7 +149,9 @@ impl Look<'_, '_, '_> {
     fn passed(&self) -> Vec<bool> {
         let (nodes, extra) = (&self.p.nodes, &self.p.extra);
         let mut passed = vec![false; nodes.len()];
-        *passed.last_mut().unwrap() = true;
+        passed[self.whole as usize] = true;
+        // The checker may have put the value behind that.
+        if self.closures.is_empty() { *passed.last_mut().unwrap() = true }
         for n in nodes.iter() {
             let mut on = |ids: &[u32]| for id in ids { if *id != NONE { passed[*id as usize] = true } };
             match n.kind {

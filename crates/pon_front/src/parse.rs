@@ -1472,7 +1472,7 @@ impl<'a> Parser<'a> {
         let mut op = NO_TY;
         if written {
             self.lx.next();
-            op = self.ty(true);
+            op = if self.lx.tok == T::Not { self.lx.next(); Prim::Never as u8 } else { self.ty(true) };
             if self.lx.tok != T::LBrace { return self.unexpected("`{`") }
         }
         words[1] = op as u32;

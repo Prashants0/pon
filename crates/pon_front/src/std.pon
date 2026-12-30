@@ -553,6 +553,7 @@ impl<'a> Arguments<'a> {
         let all: &'static FmtParts = refer(self.of);
         Some(match all.parts.first() { Some(p) => &p.text[..], None => "" })
     }
+    pub(crate) fn to_string(&self) -> String { fmt_format(*self) }
 }
 impl Display for Arguments<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_fmt(*self) } }
 impl Debug for Arguments<'_> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_fmt(*self) } }

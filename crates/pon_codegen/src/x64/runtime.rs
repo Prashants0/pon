@@ -289,7 +289,7 @@ fn panic_frame(a: &mut XAsm) {
     mov_rr(a.buf(), true, RBP, RSP);
     alu_ri(a.buf(), Alu::And, true, RSP, -16);
     // Saved registers, optional thread hook arguments and outgoing arguments.
-    alu_ri(a.buf(), Alu::Sub, true, RSP, if threads() { 112 } else { 48 });
+    alu_ri(a.buf(), Alu::Sub, true, RSP, if threads() { 112 } else if cleanup() { 64 } else { 48 });
     if cleanup() {
         mov_mr(a.buf(), true, Mem::base(RBP, -8), RBX);
         mov_mr(a.buf(), true, Mem::base(RBP, -16), R12);
@@ -387,6 +387,24 @@ fn panic_state(a: &mut XAsm) {
     } else { a.addr(R10, Target::Panicking); }
 }
 
+/// Print where a panic is and what `format` says of the values. Within the message of another panic Rust leaves that out.
+fn print_values(a: &mut XAsm, format: &str) {
+    const AT: &str = "panicked at %s:%u:%u:\n";
+    if !cleanup() { return dprintf_msg(a, 2, &format!("{AT}{format}")) }
+    let kept = [(-40, R8), (-56, RDX), (-64, RCX), (-72, R9)];
+    if threads() { for (off, r) in kept { mov_mr(a.buf(), true, Mem::base(RBP, off), r) } }
+    panic_state(a);
+    mov_rm(a.buf(), true, R11, Mem::base(R10, 80));
+    if threads() { for (off, r) in kept { mov_rm(a.buf(), true, r, Mem::base(RBP, off)) } }
+    test_rr(a.buf(), true, R11, R11);
+    let first = a.skip_jcc(Cc::E);
+    dprintf_msg(a, 2, &format!("{AT}\n"));
+    let done = a.skip_jmp();
+    a.land(first);
+    dprintf_msg(a, 2, &format!("{AT}{format}"));
+    a.land(done);
+}
+
 fn begin_message(a: &mut XAsm, linux: bool) {
     if !threads() { return }
     for (off, r) in [(-40, R8), (-56, RDX), (-64, RCX), (-72, R9)] {
@@ -396,6 +414,9 @@ fn begin_message(a: &mut XAsm, linux: bool) {
     mov_rm(a.buf(), true, RDI, Mem::base(RAX, 0));
     a.import(Import::C(CFn::Flock));
     a.call(Target::Runtime(Runtime::Block));
+    mov_rm(a.buf(), true, RDX, Mem::base(RAX, 80));
+    test_rr(a.buf(), true, RDX, RDX);
+    let inner = a.skip_jcc(Cc::NE);
     mov_rm(a.buf(), true, RDX, Mem::base(RAX, 24));
     test_rr(a.buf(), true, RDX, RDX);
     let named = a.skip_jcc(Cc::NE);
@@ -419,6 +440,7 @@ fn begin_message(a: &mut XAsm, linux: bool) {
     }
     mov_rm(a.buf(), true, RDX, Mem::base(RBP, -80));
     dprintf_msg(a, 2, "\nthread '%s' (%llu) ");
+    a.land(inner);
     for (off, r) in [(-40, R8), (-56, RDX), (-64, RCX), (-72, R9)] {
         mov_rm(a.buf(), true, r, Mem::base(RBP, off));
     }
@@ -469,6 +491,12 @@ fn propagate(a: &mut XAsm) {
         return exit_101(a);
     }
     panic_state(a);
+    mov_rm(a.buf(), true, R11, Mem::base(R10, 80));
+    test_rr(a.buf(), true, R11, R11);
+    let first = a.skip_jcc(Cc::E);
+    dprintf_msg(a, 2, "thread panicked while processing panic. aborting.\n");
+    a.import(Import::C(CFn::Abort));
+    a.land(first);
     mov_rm(a.buf(), true, R11, Mem::base(R10, 0));
     mov_mr(a.buf(), true, Mem::base(R10, 8), R11);
     mov_mi(a.buf(), true, Mem::base(R10, 0), 1);
@@ -517,7 +545,7 @@ fn panic_bounds(linux: bool, report: Option<u32>) -> CompiledFn {
     // dprintf(2, fmt, file=rdx, line=ecx, col=r8d, len=r9, index=[rsp])
     mov_rr(a.buf(), true, R9, RBX);
     mov_mr(a.buf(), true, Mem::base(RSP, 0), R12);
-    dprintf_msg(&mut a, 2, "panicked at %s:%u:%u:\nindex out of bounds: the len is %llu but the index is %llu\n");
+    print_values(&mut a, "index out of bounds: the len is %llu but the index is %llu\n");
     if let Some(fd) = report {
         mov_rr(a.buf(), true, RDX, RBX);
         mov_rr(a.buf(), true, RCX, R12);
@@ -536,15 +564,28 @@ fn panic_bytes(linux: bool, report: Option<u32>) -> CompiledFn {
     mov_rr(a.buf(), true, R12, R9);
     let resume = threads().then(|| {
         alu_ri(a.buf(), Alu::Cmp, true, R12, -1);
-        let resume = a.skip_jcc(Cc::E);
+        a.skip_jcc(Cc::E)
+    });
+    if cleanup() {
         mov_mr(a.buf(), true, Mem::base(RBP, -48), R12);
         shift_imm(a.buf(), Shift::Shl, true, R12, 1);
         shift_imm(a.buf(), Shift::Shr, true, R12, 1);
-        resume
-    });
+    }
     panic_loc(&mut a);
     begin_message(&mut a, linux);
     dprintf_msg(&mut a, 2, "panicked at %s:%u:%u:\n");
+    if cleanup() {
+        // Within the message of another panic Rust shows only what was a text before.
+        panic_state(&mut a);
+        mov_rm(a.buf(), true, R10, Mem::base(R10, 80));
+        test_rr(a.buf(), true, R10, R10);
+        let first = a.skip_jcc(Cc::E);
+        mov_rm(a.buf(), true, R10, Mem::base(RBP, -48));
+        alu_rr(a.buf(), Alu::Xor, false, RDX, RDX);
+        test_rr(a.buf(), true, R10, R10);
+        cmovcc(a.buf(), Cc::NS, true, R12, RDX);
+        a.land(first);
+    }
     write_line(&mut a, 2, "\n");
     if let Some(fd) = report { write_line(&mut a, fd, END_OF_REPORT) }
     record(&mut a, 1);

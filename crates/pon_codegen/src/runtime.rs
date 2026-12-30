@@ -355,6 +355,7 @@ fn attempt() -> CompiledFn {
 }
 
 /// Before a message, if there can be threads: `thread 'name' (number) `. Others wait with theirs until this one is done.
+/// Rust leaves that out of the message of a panic while the one of another is made, and ends the program after it.
 fn begin_message(a: &mut Asm, linux: bool) {
     if !threads() { return }
     // Linux passes dprintf varargs in registers, Darwin on the stack.
@@ -363,7 +364,9 @@ fn begin_message(a: &mut Asm, linux: bool) {
     a.put(&[ldr_x(0, 0, 0)]);
     a.import(Import::C(CFn::Flock));
     a.call(Target::Runtime(Runtime::Block));
-    a.put(&[sub_imm(true, SP, SP, 32), ldr_x(3, 0, 3)]);
+    a.put(&[sub_imm(true, SP, SP, 32), ldr_x(3, 0, 10)]);
+    let inner = a.skip(cbnz(true, 3));
+    a.put(&[ldr_x(3, 0, 3)]);
     let named = a.skip(cbnz(true, 3));
     a.address(4, Target::Panicking);
     a.text(3, "<unnamed>");
@@ -379,6 +382,7 @@ fn begin_message(a: &mut Asm, linux: bool) {
         a.import(Import::C(CFn::ThreadNumber));
     }
     print(a, 2, "\nthread '%s' (%llu) ");
+    a.land(inner);
     a.put(&[add_imm(true, SP, SP, 32)]);
     if linux { a.put(&[ldp(2, 3, SP, 0), ldp(4, 5, SP, 16), ldr_x(6, SP, 4), add_imm(true, SP, SP, 48)]) }
 }
@@ -426,14 +430,36 @@ fn propagate(a: &mut Asm) {
     a.branch(Target::Runtime(Runtime::Unwind));
 }
 
-// The first word says which frame is cleaned up, if any, and the second
-// which one was when the last panic began: a `drop` that it has called may
-// clean up after itself, but if the panic gets there, the program aborts.
-fn start_unwind(a: &mut Asm) {
+/// The block of this thread in x9.
+fn panic_state(a: &mut Asm) {
     if threads() {
         a.call(Target::Runtime(Runtime::Block));
         a.put(&[mov(9, 0)]);
     } else { a.address(9, Target::Panicking) }
+}
+/// Print where a panic is and what `format` says of the values. Within the message of another panic Rust leaves that out.
+fn print_values(a: &mut Asm, format: &str) {
+    if !cleanup() { return print(a, 2, &format!("{AT}{format}")) }
+    a.put(&[stp_pre(2, 3, SP, -48), stp(4, 5, SP, 16), str_x(6, SP, 4)]);
+    panic_state(a);
+    a.put(&[ldr_x(9, 9, 10), ldp(4, 5, SP, 16), ldr_x(6, SP, 4), ldp_post(2, 3, SP, 48)]);
+    a.text(1, &format!("{AT}{format}"));
+    a.text(10, &format!("{AT}\n"));
+    a.put(&[subs_imm(true, ZR, 9, 0), csel(true, 1, 1, 10, EQ), movz(false, 0, 2, 0)]);
+    a.import(Import::Dprintf);
+}
+const AT: &str = "panicked at %s:%u:%u:\n";
+
+// The first word says which frame is cleaned up, if any, and the second
+// which one was when the last panic began: a `drop` that it has called may
+// clean up after itself, but if the panic gets there, the program aborts.
+fn start_unwind(a: &mut Asm) {
+    panic_state(a);
+    a.put(&[ldr_x(10, 9, 10)]);
+    let first = a.skip(cbz(true, 10));
+    print(a, 2, "thread panicked while processing panic. aborting.\n");
+    a.import(Import::C(CFn::Abort));
+    a.land(first);
     a.put(&[ldr_x(10, 9, 0), str_x(10, 9, 1), movz(true, 10, 1, 0), str_x(10, 9, 0)]);
 }
 
@@ -522,7 +548,7 @@ fn panic_bounds(linux: bool, report: Option<u32>) -> CompiledFn {
         a.put(&[mov(6, 0), mov(5, 4), mov(19, 4), mov(20, 0)]);
         panic_loc_linux(&mut a);
         begin_message(&mut a, linux);
-        print(&mut a, 2, "panicked at %s:%u:%u:\nindex out of bounds: the len is %llu but the index is %llu\n");
+        print_values(&mut a, "index out of bounds: the len is %llu but the index is %llu\n");
         end_message(&mut a);
         if let Some(fd) = report {
             a.put(&[mov(2, 19), mov(3, 20)]);
@@ -535,7 +561,7 @@ fn panic_bounds(linux: bool, report: Option<u32>) -> CompiledFn {
     panic_frame(&mut a);
     a.put(&[str_x(4, SP, 3), str_x(0, SP, 4), mov(19, 4), mov(20, 0)]);
     begin_message(&mut a, linux);
-    print(&mut a, 2, "panicked at %s:%u:%u:\nindex out of bounds: the len is %llu but the index is %llu\n");
+    print_values(&mut a, "index out of bounds: the len is %llu but the index is %llu\n");
     end_message(&mut a);
     if let Some(fd) = report {
         a.put(&[str_x(19, SP, 0), str_x(20, SP, 1)]);
@@ -553,9 +579,17 @@ fn panic_bytes(linux: bool, report: Option<u32>) -> CompiledFn {
     if linux { panic_loc_linux(&mut a) }
     // Without a length it is no message, but a panic that somebody caught and goes on with: see `record`.
     let again = threads().then(|| { a.put(&[adds_imm(true, ZR, 20, 1)]); a.skip(b_cond(EQ)) });
-    if threads() { a.put(&[str_x(20, SP, 3), logic_imm(AND, true, 20, 20, bitmask(!pon_ir::LASTS, true).unwrap())]) }
+    if cleanup() { a.put(&[str_x(20, SP, 3), logic_imm(AND, true, 20, 20, bitmask(!pon_ir::LASTS, true).unwrap())]) }
     begin_message(&mut a, linux);
     print(&mut a, 2, "panicked at %s:%u:%u:\n");
+    if cleanup() {
+        // Within the message of another panic Rust shows only what was a text before.
+        panic_state(&mut a);
+        a.put(&[ldr_x(9, 9, 10), ldr_x(10, SP, 3)]);
+        let first = a.skip(cbz(true, 9));
+        a.put(&[subs_imm(true, ZR, 10, 0), csel(true, 20, 20, ZR, LT)]);
+        a.land(first);
+    }
     write_line(&mut a, 2, "\n");
     if let Some(fd) = report { write_line(&mut a, fd, END_OF_REPORT) }
     end_message(&mut a);

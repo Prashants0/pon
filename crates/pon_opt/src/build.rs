@@ -670,7 +670,7 @@ impl<'a> Build<'a, '_> {
             }
             if let (pon_ir::Term::Panic { msg, pos }, Some(pad)) = (&bl.term, pad) {
                 let s = self.string(ir, *msg);
-                let (addr, len) = (self.node(Op::StrAddr(s), Ty::Usize), self.node(Op::Const(ir.strs[*msg as usize].len() as u64 | if pon_ir::threads() { pon_ir::LASTS } else { 0 }), Ty::Usize));
+                let (addr, len) = (self.node(Op::StrAddr(s), Ty::Usize), self.node(Op::Const(ir.strs[*msg as usize].len() as u64 | if pon_ir::cleanup() { pon_ir::LASTS } else { 0 }), Ty::Usize));
                 let v = self.node(Op::PanicBytes { addr, len, loc: loc(*pos) }, Ty::Unit);
                 cur = self.alone(cur);
                 self.blocks[cur as usize].nodes.extend([addr, len, v]);

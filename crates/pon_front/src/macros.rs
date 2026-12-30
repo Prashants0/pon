@@ -1038,8 +1038,7 @@ pub fn expand(src: &str) -> Result<Option<(String, Map)>, Vec<Diag>> { expand_fi
 /// `file`: its name, for `file!()`.
 pub fn expand_file(src: &str, file: &str, outside: &Outside) -> Result<Option<(String, Map)>, Vec<Diag>> {
     if !may_define(src) { return Ok(None) }
-    // The generated proxy has privileged access to LocalKey constructors.
-    // Never let source code name its type, initializer or helper method. In
+    // Never let source code name the function that makes the first value of a key. In
     // a file without macros, `scan` looks at the names of the items.
     if src.contains("__pon_tls_") {
         let mut l = written(src);
