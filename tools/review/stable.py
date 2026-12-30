@@ -15,17 +15,24 @@ def go(pon, *a, t=20, **k):
     if p.returncode == 0: return 'ok', time.time() - b
     e = re.search(r'error\[([\w-]+)\]:? ?(.*)', o); r = f'{e[1]}: {e[2]}' if e else f'exit {p.returncode} {o[:60]}'
     return re.sub(r'\d+', '#', r.replace(D, ''))[:90], time.time() - b
+def put(h, b, at): os.lseek(h, at, 0); os.write(h, b)
+def sure(what, *a):
+    # On Windows it may be refused while a reader has the file open.
+    for _ in range(2000):
+        try: return what(*a)
+        except PermissionError: time.sleep(.0005)
+    raise SystemExit('the writer cannot write')
 def nap(s):
     e = time.perf_counter() + s
     if s > .002: time.sleep(s)
     while time.perf_counter() < e: pass
 def in_place(f, gap):          # same size, over the old text, in one piece
-    h = os.open(f, os.O_WRONLY); k = 0
-    while 1: k += 1; os.pwrite(h, text(1111 if k % 2 else 2222), 0); nap(gap)
+    h = os.open(f, os.O_WRONLY | getattr(os, 'O_BINARY', 0)); k = 0
+    while 1: k += 1; put(h, text(1111 if k % 2 else 2222), 0); nap(gap)
 def in_halves(f, gap):         # same size, two pieces right after each other
-    h = os.open(f, os.O_WRONLY); k = 0
+    h = os.open(f, os.O_WRONLY | getattr(os, 'O_BINARY', 0)); k = 0
     while 1:
-        k += 1; t = text(1111 if k % 2 else 2222); m = len(t) // 2; os.pwrite(h, t[:m], 0); os.pwrite(h, t[m:], m); nap(gap)
+        k += 1; t = text(1111 if k % 2 else 2222); m = len(t) // 2; put(h, t[:m], 0); put(h, t[m:], m); nap(gap)
 def trunc(f, gap):             # as most programs save
     k = 0
     while 1: k += 1; open(f, 'wb').write(text(1111 if k % 2 else 2222)); nap(gap)
@@ -37,15 +44,15 @@ def pieces(f, gap):            # truncated, then in four pieces with 1 ms betwee
         h.close(); nap(gap)
 def rename(f, gap):
     k = 0
-    while 1: k += 1; open(f + '.n', 'wb').write(text(1111 if k % 2 else 2222, 3000 + k % 2)); os.replace(f + '.n', f); nap(gap)
+    while 1: k += 1; open(f + '.n', 'wb').write(text(1111 if k % 2 else 2222, 3000 + k % 2)); sure(os.replace, f + '.n', f); nap(gap)
 def aside(f, gap):             # the old one is renamed to a backup first, then a new one written (vim with backupcopy=no)
     k = 0
-    while 1: k += 1; os.rename(f, f + '~'); nap(.001); open(f, 'wb').write(text(1111 if k % 2 else 2222)); nap(gap)
+    while 1: k += 1; sure(os.replace, f, f + '~'); nap(.001); open(f, 'wb').write(text(1111 if k % 2 else 2222)); nap(gap)
 def save(writer, gap, count, *mode):
     for name, pon in pons.items():
         f = f'{D}/{name}_{writer.__name__}.rs'; open(f, 'wb').write(text(1111)); go(pon, 'run', f, *mode)
         w = mp.Process(target=writer, args=(f, gap), daemon=True); w.start(); time.sleep(.1); c = collections.Counter(); ts = []; r = random.Random(1)
-        for _ in range(count): a, s = go(pon, 'run', f, *mode); c[a] += 1; ts.append(s); time.sleep(r.random() * .004)
+        for _ in range(count): a, s = go(pon, 'run', f, *mode); c[a if w.is_alive() else 'NO WRITER'] += 1; ts.append(s); time.sleep(r.random() * .004)
         w.kill(); w.join()
         print(f'{writer.__name__} every {gap * 1e3:g} ms {" ".join(mode)} {name}: {dict(c.most_common())} median {statistics.median(ts) * 1e3:.1f} ms, longest {max(ts) * 1e3:.0f}', flush=True)
 def want(k): return not only or k in only
@@ -72,7 +79,7 @@ def main():
                 print(name, '|', c, '|', p.returncode, '|', o[0][:90], '|', o[-1][:110], flush=True)
     if want('gone'):
         # The file is removed, or its rights are taken, some time after the start. A complete text was read, if the file was opened.
-        for how in ('remove', 'folder in its place', 'no rights'):
+        for how in ('remove', 'folder in its place', *(['no rights'] if os.name != 'nt' else [])):
             for name, pon in pons.items():
                 c = collections.Counter(); r = random.Random(2)
                 for i in range(N * 2):
@@ -80,7 +87,7 @@ def main():
                     p = subprocess.Popen([pon, 'run', f, *(['--no-daemon'] if i % 2 else [])], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=E); nap(r.random() * .008)
                     if how == 'no rights': os.chmod(f, 0)
                     else:
-                        os.remove(f)
+                        sure(os.remove, f)
                         if how != 'remove': os.mkdir(f)
                     o = p.communicate(); e = re.search(r'error\[?.*', o[1]); c[o[0].strip() if o[0].strip() == '5 5' else re.sub(r'\S*/g\w+\.rs', 'FILE', (e[0] if e else o[1])[:100]) or f'exit {p.returncode}'] += 1
                 print(how, name, dict(c.most_common()), flush=True)
