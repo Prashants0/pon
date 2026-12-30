@@ -32,7 +32,7 @@ fn text(e: Box<dyn std::any::Any + Send>) -> String { match e.downcast::<String>
         def block(ind,vs,fs,ds,depth,loop):
             vs=list(vs); fs=list(fs); ds=list(ds); p='    '*ind
             for _ in range(R.randint(3,7) if depth==0 else R.randint(1,4)):
-                c=R.randint(0,24)
+                c=R.randint(0,38)
                 if c<3: v=new('v'); L.append(f'{p}let {v} = {ie(vs)};'); vs.append(v)
                 elif c<5: v=new('x'); L.append(f'{p}let {v} = {fe(fs,vs)};'); fs.append(v)
                 elif c<8: v=new('d'); L.append(f'{p}let {v} = D::new({se(vs)} + {R.randint(1,9)*100}, {R.choice(fs)});'); ds.append((v,ind))
@@ -68,6 +68,37 @@ fn text(e: Box<dyn std::any::Any + Send>) -> String { match e.downcast::<String>
                 elif c==22: L.append(f'{p}if {se(vs)} == {R.randint(0,9)} {{ return ({R.choice(vs)}, {R.choice(fs)}) }}')
                 elif c==23: L.append(f'{p}if {se(vs)} == {R.randint(0,5)} {{ panic_any(D::new({se(vs)}, {R.choice(fs)})) }}')
                 elif c==24: v=new('v'); L.append(f'{p}let {v} = thread::scope(|s| s.spawn(|| {{ let t = D::new(3000, {R.choice(fs)}); if {se(vs)} < 6 {{ panic!("scoped {{}}", t.0) }} {R.choice(vs)} }}).join().unwrap_or_else(|e| text(e).len() as i64));' if SC else f'{p}let {v} = {{ let (q, z) = ({R.choice(vs)}, {R.choice(fs)}); thread::spawn(move || {{ let t = D::new(3000, z); if (q & 7) < 4 {{ panic!("thread {{}}", t.0) }} q }}).join().unwrap_or_else(|e| text(e).len() as i64) }};'); vs.append(v)
+                elif c>24:
+                    mine=[d for d in ds if d[1]==ind]; mk=lambda: f'D::new({se(vs)} + {R.randint(1,9)*100}, {R.choice(fs)})'; cond=f'{se(vs)} > {R.randint(0,20)}'
+                    if c<28:
+                        if not mine: continue
+                        d=R.choice(mine); ds.remove(d); n_=d[0]; k_=R.randint(0,7)
+                        if k_==0: L.append(f'{p}if {cond} {{ drop({n_}); }}')
+                        elif k_==1: v=new('d'); L.append(f'{p}let {v} = if {cond} {{ {n_} }} else {{ {mk()} }};'); ds.append((v,ind))
+                        elif k_==2: v=new('v'); L.append(f'{p}let {v} = (move || {{ if {cond.replace("d.0","n").replace("h","h")} {{ drop({n_}); 1i64 }} else {{ {n_}.0 }} }})();'); vs.append(v)
+                        elif k_==3: L.append(f'{p}match {se(vs)} {{ 0..=9 => drop({n_}), 10..=20 => {{ let q = {n_}; if q.0 & 1 == 0 {{ panic!("arm {{}}", q.0) }} }} _ => {{}} }}')
+                        elif k_==4: v=new('v'); L.append(f'{p}let {v}o = Some({n_}).filter(|q| q.0 & 3 != {R.randint(0,3)});'); L.append(f'{p}let {v} = match {v}o {{ Some(q) if {cond} => q.0, Some(q) => {{ let z = q; z.0 ^ 1 }} None => 3 }};'); vs.append(v)
+                        elif k_==5: v=new('v'); L.append(f'{p}let {v}o = if {cond} {{ Some({n_}) }} else {{ None }};'); L.append(f'{p}let Some({v}d) = {v}o else {{ return ({R.choice(vs)}, {R.choice(fs)}) }};'); ds.append((v+'d',ind))
+                        elif k_==6: v=new('m'); L.append(f'{p}let mut {v} = {n_};'); L.append(f'{p}for _ in 0..{R.randint(1,4)} {{ if {cond} {{ drop({v}); {v} = {mk()}; }} else if {se(vs)} == 3 {{ {v} = {mk()}; }} }}'); ds.append((v,ind))
+                        else: v=new('m'); i_=new('i'); L.append(f'{p}let mut {v} = Some({n_});'); L.append(f'{p}for {i_} in 0..{R.randint(1,4)}i64 {{ if {i_} == ({se(vs)} & 3) {{ if let Some(q) = {v}.take() {{ if q.0 & 7 == {R.randint(0,7)} {{ panic!("take") }} }} }} else {{ {v} = Some({mk()}); }} }}')
+                    elif c<31:
+                        v=new('t'); L.append(f'{p}let {v} = ({mk()}, {R.choice(vs)}, {mk()});'); L.append(f'{p}if {cond} {{ drop({v}.{R.choice([0,2])}); }}' if R.random()<.6 else f'{p}let (_, _, {v}z) = {v}; let _ = {v}z.0;')
+                    elif c==31:
+                        v=new('b'); L.append(f'{p}let {v} = Box::new(({mk()}, {mk()}));'); L.append(f'{p}if {cond} {{ let q = {v}.{R.choice([0,1])}; if q.0 & 3 == {R.randint(0,3)} {{ panic!("box {{}}", q.0) }} }}')
+                    elif c==32:
+                        v=new('u'); L.append(f'{p}let {v}: D;'); L.append(f'{p}if {cond} {{ {v} = {mk()}; }} else {{ {v} = {mk()}; }}'); ds.append((v,ind))
+                    elif c==33:
+                        v=new('a'); L.append(f'{p}for q in [{mk()}, {mk()}, {mk()}] {{ if q.0 & 3 == {R.randint(0,3)} {{ {R.choice(["break",chr(112)+"anic!(\"arr\")","continue"])} }} let _k = q; }}')
+                    elif c==34:
+                        v=new('a'); L.append(f'{p}for q in vec![{mk()}, {mk()}, {mk()}] {{ if q.0 & 3 == {R.randint(0,3)} {{ {R.choice(["break",chr(112)+"anic!(\"vec\")","continue"])} }} let _k = q; }}')
+                    elif c==35:
+                        v=new('h'); L.append(f'{p}let {v} = Two {{ a: {mk()}, n: {R.choice(vs)}, b: {mk()} }};'); L.append(f'{p}'+R.choice([f'let Two {{ a, .. }} = {v}; let _ = a.0;',f'if {cond} {{ drop({v}.b); }} else {{ drop({v}.a); }}',f'if {cond} {{ let Two {{ a, b, n: _ }} = {v}; drop(b); drop(a); }}',f'let {v}k = Two {{ a: {mk()}, ..{v} }}; let _ = {v}k.b.0;']))
+                    elif c==36:
+                        v=new('r'); L.append(f'{p}let {v}: Result<D, (D, D)> = if {cond} {{ Ok({mk()}) }} else {{ Err(({mk()}, {mk()})) }};'); L.append(f'{p}match {v} {{ Ok(q) => {{ if q.0 & 3 == 1 {{ panic!("ok") }} }} Err((q, _)) => {{ if q.0 & 3 == 2 {{ panic!("err") }} }} }}')
+                    elif c==37:
+                        v=new('v'); L.append(f'{p}let {v} = {{ let mut q = {mk()}; let w = std::mem::replace(&mut q, {mk()}); let e = [q, w]; if e[1].0 & 7 == {R.randint(0,7)} {{ panic!("rep") }} let [e0, e1] = e; e0.0 ^ e1.0 }};'); vs.append(v)
+                    else:
+                        v=new('v'); L.append(f"{p}let {v} = 'o: {{ let q = {mk()}; if {cond} {{ break 'o q.0 }} let w = (q, {mk()}); if w.1.0 & 3 == 0 {{ break 'o w.0.0 }} drop(w.1); 6 }};"); vs.append(v)
             if depth==0:
                 L.append(f'{p}println!("  f{k} {{}} {{:.3}}", {" ^ ".join(vs[-6:])}, {" + ".join(fs[-5:])});'); L.append(f'{p}({ie(vs)}, {fe(fs,vs)})')
         SC=R.random()<.5
