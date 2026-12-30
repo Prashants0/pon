@@ -150,26 +150,107 @@ pub fn fma(ty: Ty, a: u64, b: u64, c: u64) -> u64 {
         f64::from_bits(a).mul_add(f64::from_bits(b), f64::from_bits(c)).to_bits()
     }
 }
+// dyld charges for the math imports even on a check that never folds a
+// math call. Resolve libSystem's functions together on the first such call.
+#[cfg(target_os = "macos")]
+mod math {
+    use std::ffi::{CStr, c_char, c_void};
+    use std::sync::LazyLock;
+
+    fn lookup(name: &CStr) -> *mut c_void {
+        unsafe extern "C" { fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void; }
+        const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+        // SAFETY: the name is terminated and libSystem stays loaded for the process.
+        let ptr = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) };
+        assert!(!ptr.is_null(), "missing libSystem function {name:?}");
+        ptr
+    }
+
+    macro_rules! table {
+        ($($ty:ty => [$($name:ident),+]),+ $(,)?) => {
+            pub struct Math { $($(pub $name: $ty,)+)+ }
+            pub static MATH: LazyLock<Math> = LazyLock::new(|| Math {
+                // SAFETY: each group below gives the C prototype of its libm functions.
+                $($($name: unsafe {
+                    let name = CStr::from_bytes_with_nul(concat!(stringify!($name), "\0").as_bytes()).unwrap();
+                    std::mem::transmute::<*mut c_void, $ty>(lookup(name))
+                },)+)+
+            });
+        };
+    }
+    table! {
+        extern "C" fn(f32) -> f32 => [sinf, cosf, tanf, expf, logf, log2f, log10f, asinf, acosf, atanf, sinhf, coshf, tanhf, asinhf, acoshf, exp2f, expm1f, log1pf, cbrtf],
+        extern "C" fn(f32, f32) -> f32 => [powf, atan2f, hypotf],
+        extern "C" fn(f64) -> f64 => [sin, cos, tan, exp, log, log2, log10, asin, acos, atan, sinh, cosh, tanh, asinh, acosh, exp2, expm1, log1p, cbrt],
+        extern "C" fn(f64, f64) -> f64 => [pow, atan2, hypot],
+    }
+}
+
+macro_rules! math {
+    ($name:ident, $x:ident.$method:ident($($y:ident)?)) => {{
+        #[cfg(target_os = "macos")]
+        { (math::MATH.$name)($x $(, $y)?) }
+        #[cfg(not(target_os = "macos"))]
+        { $x.$method($($y)?) }
+    }};
+}
+
 /// A pure C function, or None for the others.
 pub fn pure(f: CFn, a: &[u64]) -> Option<u64> {
     if f.sig().1 == Ty::F32 {
         let x = f32::from_bits(*a.first()? as u32);
         let y = f32::from_bits(*a.get(1).unwrap_or(&0) as u32);
         return Some(match f {
-            CFn::PowF => x.powf(y), CFn::Atan2F => x.atan2(y), CFn::SinF => x.sin(), CFn::CosF => x.cos(), CFn::TanF => x.tan(),
-            CFn::ExpF => x.exp(), CFn::LnF => x.ln(), CFn::Log2F => x.log2(), CFn::Log10F => x.log10(),
-            CFn::AsinF => x.asin(), CFn::AcosF => x.acos(), CFn::AtanF => x.atan(), CFn::SinhF => x.sinh(), CFn::CoshF => x.cosh(), CFn::TanhF => x.tanh(), CFn::AsinhF => x.asinh(), CFn::AcoshF => x.acosh(),
-            CFn::Exp2F => x.exp2(), CFn::ExpM1F => x.exp_m1(), CFn::Ln1pF => x.ln_1p(), CFn::CbrtF => x.cbrt(), CFn::HypotF => x.hypot(y),
+            CFn::PowF => math!(powf, x.powf(y)),
+            CFn::Atan2F => math!(atan2f, x.atan2(y)),
+            CFn::SinF => math!(sinf, x.sin()),
+            CFn::CosF => math!(cosf, x.cos()),
+            CFn::TanF => math!(tanf, x.tan()),
+            CFn::ExpF => math!(expf, x.exp()),
+            CFn::LnF => math!(logf, x.ln()),
+            CFn::Log2F => math!(log2f, x.log2()),
+            CFn::Log10F => math!(log10f, x.log10()),
+            CFn::AsinF => math!(asinf, x.asin()),
+            CFn::AcosF => math!(acosf, x.acos()),
+            CFn::AtanF => math!(atanf, x.atan()),
+            CFn::SinhF => math!(sinhf, x.sinh()),
+            CFn::CoshF => math!(coshf, x.cosh()),
+            CFn::TanhF => math!(tanhf, x.tanh()),
+            CFn::AsinhF => math!(asinhf, x.asinh()),
+            CFn::AcoshF => math!(acoshf, x.acosh()),
+            CFn::Exp2F => math!(exp2f, x.exp2()),
+            CFn::ExpM1F => math!(expm1f, x.exp_m1()),
+            CFn::Ln1pF => math!(log1pf, x.ln_1p()),
+            CFn::CbrtF => math!(cbrtf, x.cbrt()),
+            CFn::HypotF => math!(hypotf, x.hypot(y)),
             _ => return None,
         }.to_bits() as u64);
     }
     let x = f64::from_bits(*a.first()?);
     let y = f64::from_bits(*a.get(1).unwrap_or(&0));
     Some(match f {
-        CFn::Pow => x.powf(y), CFn::Atan2 => x.atan2(y), CFn::Sin => x.sin(), CFn::Cos => x.cos(), CFn::Tan => x.tan(),
-        CFn::Exp => x.exp(), CFn::Ln => x.ln(), CFn::Log2 => x.log2(), CFn::Log10 => x.log10(),
-        CFn::Asin => x.asin(), CFn::Acos => x.acos(), CFn::Atan => x.atan(), CFn::Sinh => x.sinh(), CFn::Cosh => x.cosh(), CFn::Tanh => x.tanh(), CFn::Asinh => x.asinh(), CFn::Acosh => x.acosh(),
-        CFn::Exp2 => x.exp2(), CFn::ExpM1 => x.exp_m1(), CFn::Ln1p => x.ln_1p(), CFn::Cbrt => x.cbrt(), CFn::Hypot => x.hypot(y),
+        CFn::Pow => math!(pow, x.powf(y)),
+        CFn::Atan2 => math!(atan2, x.atan2(y)),
+        CFn::Sin => math!(sin, x.sin()),
+        CFn::Cos => math!(cos, x.cos()),
+        CFn::Tan => math!(tan, x.tan()),
+        CFn::Exp => math!(exp, x.exp()),
+        CFn::Ln => math!(log, x.ln()),
+        CFn::Log2 => math!(log2, x.log2()),
+        CFn::Log10 => math!(log10, x.log10()),
+        CFn::Asin => math!(asin, x.asin()),
+        CFn::Acos => math!(acos, x.acos()),
+        CFn::Atan => math!(atan, x.atan()),
+        CFn::Sinh => math!(sinh, x.sinh()),
+        CFn::Cosh => math!(cosh, x.cosh()),
+        CFn::Tanh => math!(tanh, x.tanh()),
+        CFn::Asinh => math!(asinh, x.asinh()),
+        CFn::Acosh => math!(acosh, x.acosh()),
+        CFn::Exp2 => math!(exp2, x.exp2()),
+        CFn::ExpM1 => math!(expm1, x.exp_m1()),
+        CFn::Ln1p => math!(log1p, x.ln_1p()),
+        CFn::Cbrt => math!(cbrt, x.cbrt()),
+        CFn::Hypot => math!(hypot, x.hypot(y)),
         CFn::Fma => x.mul_add(y, f64::from_bits(*a.get(2)?)),
         _ => return None,
     }.to_bits())
@@ -380,6 +461,36 @@ impl State {
     }
 }
 
+/// What is known of a value where bytes that were never written may go in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Is {
+    Set,
+    /// A Bool that is 0 or 1, and nobody knows which: the result of a comparison.
+    Flag,
+    /// A Bool with the lowest bit set and unknown ones above, from `true | x`: it holds as a condition, but it is not the number 1.
+    True,
+    /// Any bits at all, also in a Bool, whose byte may be a part of another variant.
+    Unset,
+}
+impl Is {
+    /// Of `a op b` for two Bools of which one is not set, with the values of those that are.
+    fn of_both(op: BinOp, a: (Is, u64), b: (Is, u64)) -> Is {
+        let either = |x: (Is, u64)| a == x || b == x;
+        let has = |x: Is| a.0 == x || b.0 == x;
+        let small = |x: Is| matches!(x, Is::Set | Is::Flag);
+        match op {
+            BinOp::And if either((Is::Set, 0)) => Is::Set,
+            BinOp::And if has(Is::True) && either((Is::Set, 1)) => Is::Set,
+            BinOp::And if small(a.0) || small(b.0) => Is::Flag,
+            BinOp::And if a.0 == Is::True && b.0 == Is::True => Is::True,
+            BinOp::Or if either((Is::Set, 1)) => if small(a.0) && small(b.0) { Is::Set } else { Is::True },
+            BinOp::Or if has(Is::True) => Is::True,
+            BinOp::Or | BinOp::Xor if small(a.0) && small(b.0) => Is::Flag,
+            _ => Is::Unset,
+        }
+    }
+}
+
 impl<'a> Interp<'a> {
     pub fn new(funcs: &'a HashMap<SymId, Func>, steps: u64) -> Self { Interp { funcs, state: State::new(steps), claims: None } }
 
@@ -391,49 +502,45 @@ impl<'a> Interp<'a> {
         r
     }
 
-    /// An operation that makes or reads a vector: the two halves of 8 bytes, or Some(None) if a part was never written.
-    /// None if there is no vector in it.
-    #[allow(clippy::type_complexity)]
-    fn vector(&mut self, f: &Func, node: &Node, val: &[u64], high: &[u64]) -> Result<Option<Option<(u64, u64)>>, String> {
-        let split = |ty: Ty, v: Value| -> Vec<u64> {
-            let (lo, hi) = (val[v.0 as usize], high[v.0 as usize]);
-            match ty {
+    /// An operation that makes or reads a vector: the two halves of 8 bytes, and a bit for each number in it that was never
+    /// written. None if there is no vector in it. `gone`: those bits of the operands.
+    fn vector(&mut self, f: &Func, node: &Node, val: &[u64], high: &[u64], gone: &dyn Fn(Value) -> u8) -> Result<Option<(u64, u64, u8)>, String> {
+        let split = |v: Value| -> Vec<Option<u64>> {
+            let (lo, hi, ty) = (val[v.0 as usize], high[v.0 as usize], f.ty(v));
+            let l = match ty {
                 Ty::F64x2 => vec![lo, hi],
                 Ty::F32x4 => vec![lo as u32 as u64, lo >> 32, hi as u32 as u64, hi >> 32],
                 Ty::F32x2 => vec![lo as u32 as u64, lo >> 32],
                 _ => vec![lo],
-            }
-        };
-        let join = |ty: Ty, l: &[u64]| match ty {
-            Ty::F64x2 => (l[0], l[1]),
-            Ty::F32x4 => (l[0] | l[1] << 32, l[2] | l[3] << 32),
-            Ty::F32x2 => (l[0] | l[1] << 32, 0),
-            _ => (l[0], 0),
+            };
+            l.into_iter().enumerate().map(|(i, x)| (gone(v) >> i & 1 == 0).then_some(x)).collect()
         };
         let (ty, lane) = (node.ty, node.ty.lane());
-        let l: Vec<u64> = match node.op {
+        let l: Vec<Option<u64>> = match node.op {
             Op::Store { addr, off, a } if f.ty(a).is_vector() => {
                 let lane = f.ty(a).lane();
-                for (i, x) in split(f.ty(a), a).into_iter().enumerate() {
-                    self.state.mem.store(lane, val[addr.0 as usize].wrapping_add_signed(off as i64).wrapping_add(i as u64 * lane.size() as u64), x)?;
+                for (i, x) in split(a).into_iter().enumerate() {
+                    let at = val[addr.0 as usize].wrapping_add_signed(off as i64).wrapping_add(i as u64 * lane.size() as u64);
+                    match x { Some(x) => self.state.mem.store(lane, at, x), None => self.state.mem.store_undefined(lane, at) }?;
                 }
-                return Ok(Some(Some((0, 0))))
+                return Ok(Some((0, 0, 0)))
             }
-            Op::Half { a, high } => { let l = split(f.ty(a), a); l[if high { l.len() / 2..l.len() } else { 0..l.len() / 2 }].to_vec() }
+            Op::Half { a, high } => { let l = split(a); l[if high { l.len() / 2..l.len() } else { 0..l.len() / 2 }].to_vec() }
             _ if !ty.is_vector() => return Ok(None),
-            Op::Join { a, b } => [split(f.ty(a), a), split(f.ty(b), b)].concat(),
-            Op::Bin { op, a, b, .. } => split(ty, a).into_iter().zip(split(ty, b)).map(|(a, b)| bin(op, lane, a, b, false).map_err(str::to_string)).collect::<Result<_, _>>()?,
-            Op::Neg { a, .. } => split(ty, a).into_iter().map(|a| a ^ 1 << (lane.bits() - 1)).collect(),
-            Op::Float { op, a } => split(ty, a).into_iter().map(|a| float(op, lane, a)).collect(),
+            Op::Join { a, b } => [split(a), split(b)].concat(),
+            Op::Bin { op, a, b, .. } => split(a).into_iter().zip(split(b)).map(|(a, b)| match (a, b) { (Some(a), Some(b)) => bin(op, lane, a, b, false).map(Some).map_err(str::to_string), _ => Ok(None) }).collect::<Result<_, _>>()?,
+            Op::Neg { a, .. } => split(a).into_iter().map(|a| Some(a? ^ 1 << (lane.bits() - 1))).collect(),
+            Op::Float { op, a } => split(a).into_iter().map(|a| Some(float(op, lane, a?))).collect(),
             Op::Load { addr, off } => {
                 let at = val[addr.0 as usize].wrapping_add_signed(off as i64);
-                // All of it has to be there, also behind a part that was never written.
-                let l: Vec<Option<u64>> = (0..ty.size() / lane.size()).map(|i| self.state.mem.load_any(lane, at.wrapping_add((i * lane.size()) as u64))).collect::<Result<_, _>>()?;
-                match l.into_iter().collect() { Some(l) => l, None => return Ok(Some(None)) }
+                (0..ty.size() / lane.size()).map(|i| self.state.mem.load_any(lane, at.wrapping_add((i * lane.size()) as u64))).collect::<Result<_, _>>()?
             }
             _ => return Err(format!("{node:?} cannot work on vectors")),
         };
-        Ok(Some(Some(join(ty, &l))))
+        let gone = l.iter().enumerate().fold(0, |m, (i, x)| m | (x.is_none() as u8) << i);
+        let x = |i: usize| l.get(i).copied().flatten().unwrap_or(0);
+        let (lo, hi) = if lane.size() == 4 { (x(0) | x(1) << 32, x(2) | x(3) << 32) } else { (x(0), x(1)) };
+        Ok(Some((lo, hi, gone)))
     }
 
     fn run(&mut self, f: &Func, args: &[u64], slots: &[u64]) -> Result<u64, Stop> {
@@ -441,9 +548,10 @@ impl<'a> Interp<'a> {
         // Values read from bytes that were never written. The optimizer may
         // move them (Load, Store, block parameters) and calculate with them, but no effect, address
         // or decision may depend on them.
-        let mut undefined = vec![false; f.nodes.len()];
-        // The upper 8 bytes of vectors.
+        let mut is = vec![Is::Set; f.nodes.len()];
+        // The upper 8 bytes of vectors, and which of their numbers are unset.
         let mut high = vec![0u64; if f.nodes.iter().any(|n| n.ty.is_vector()) { f.nodes.len() } else { 0 }];
+        let mut gone = vec![0u8; high.len()];
         let claims = self.claims.and_then(|c| c.get(&f.sym));
         let check = |v: Value, bits: u64| {
             let (Some(c), ty) = (claims, f.ty(v)) else { return Ok(()) };
@@ -451,19 +559,20 @@ impl<'a> Interp<'a> {
             if ty.is_float() || (lo..=hi).contains(&x) { return Ok(()) }
             Err(Stop::Broken(format!("{v:?} = {:?} is {x}, which is not in {lo}..={hi}", f.node(v).op)))
         };
-        let (mut b, mut incoming) = (0usize, args.iter().map(|&a| (a, false)).collect::<Vec<_>>());
+        let (mut b, mut incoming) = (0usize, args.iter().map(|&a| (a, Is::Set)).collect::<Vec<_>>());
         loop {
             let bl = &f.blocks[b];
             for (p, a) in bl.params.iter().zip(&incoming) {
-                (val[p.0 as usize], undefined[p.0 as usize]) = *a;
-                if !a.1 { check(*p, a.0)? }
+                (val[p.0 as usize], is[p.0 as usize]) = *a;
+                if a.1 == Is::Set { check(*p, a.0)? }
             }
             for &v in &bl.nodes {
                 self.state.step()?;
                 let node = f.node(v);
                 let g = |x: Value| val[x.0 as usize];
-                undefined[v.0 as usize] = false;
-                let unset = |x: Value| undefined[x.0 as usize];
+                is[v.0 as usize] = Is::Set;
+                let state = |x: Value| is[x.0 as usize];
+                let unset = |x: Value| state(x) != Is::Set;
                 let first = |l: &[Value]| l.iter().copied().find(|&x| unset(x));
                 let mut any = None;
                 node.op.operands(&f.pool, |x| if unset(x) { any = Some(x) });
@@ -485,9 +594,31 @@ impl<'a> Interp<'a> {
                     | Op::Join { .. } | Op::Half { .. } | Op::Bit { .. } | Op::Rotate { .. } | Op::FnAddr(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) => None,
                 };
                 if let Some(x) = decides { return Err(Stop::Broken(format!("{v:?} uses {x:?}, which was read from memory never written"))) }
-                // The side that is not chosen does not matter.
-                if let Op::Select { cond, a, b } = node.op && !unset(cond) { any = first(&[if g(cond) != 0 { a } else { b }]) }
+                // The side that is not chosen does not matter, and of two conditions one may be enough.
+                let mut left = Is::Unset;
+                match node.op {
+                    Op::Select { cond, a, b } if matches!(state(cond), Is::Set | Is::True) => {
+                        let x = if g(cond) != 0 { a } else { b };
+                        (any, left) = (first(&[x]), state(x));
+                    }
+                    Op::Bin { op, a, b, .. } if any.is_some() && node.ty == Ty::Bool => {
+                        left = Is::of_both(op, (state(a), g(a)), (state(b), g(b)));
+                        if left == Is::Set { any = None }
+                    }
+                    Op::Cmp { .. } => left = Is::Flag,
+                    Op::Not(a) if node.ty == Ty::Bool && state(a) == Is::Flag => left = Is::Flag,
+                    _ => {}
+                }
                 let spoiled = any.is_some();
+                if !high.is_empty() {
+                    // A number that is no vector is unset as a whole.
+                    let of = |x: Value| if f.ty(x).is_vector() { gone[x.0 as usize] } else { unset(x) as u8 };
+                    if let Some((lo, hi, no)) = self.vector(f, node, &val, &high, &of).map_err(Stop::Broken)? {
+                        (val[v.0 as usize], high[v.0 as usize], gone[v.0 as usize]) = (lo, hi, no);
+                        if no != 0 { is[v.0 as usize] = Is::Unset }
+                        continue
+                    }
+                }
                 // Memory is unset where an unset number is written. What reads memory goes on below.
                 let mut write = |lane: Ty, at: u64, size: u32| {
                     (0..size).step_by(lane.size().max(1) as usize).try_for_each(|i| self.state.mem.store_undefined(lane, at.wrapping_add(i as u64))).map_err(Stop::Broken)
@@ -497,12 +628,8 @@ impl<'a> Interp<'a> {
                     Op::Store { addr, off, a } => { write(f.ty(a).lane(), g(addr).wrapping_add_signed(off as i64), f.ty(a).size())?; continue }
                     Op::Packet { kind: Packet::Fill, lane, a, .. } => { write(lane, g(a), 16)?; continue }
                     Op::Vector { .. } | Op::Packet { .. } => {}
-                    _ => { undefined[v.0 as usize] = true; continue }
-                }
-                if !high.is_empty() && let Some(r) = self.vector(f, node, &val, &high).map_err(Stop::Broken)? {
-                    undefined[v.0 as usize] = r.is_none();
-                    (val[v.0 as usize], high[v.0 as usize]) = r.unwrap_or_default();
-                    continue
+                    // A condition that holds is one, whatever else is in its byte.
+                    _ => { val[v.0 as usize] = (left == Is::True) as u64; is[v.0 as usize] = left; continue }
                 }
                 let r = match node.op {
                     Op::Param => return Err(Stop::Broken("parameter in a body".into())),
@@ -550,7 +677,7 @@ impl<'a> Interp<'a> {
                     Op::TableAddr(n) => self.state.table_addr(&f.tables[n as usize])?,
                     Op::Load { addr, off } => {
                         let r = self.state.mem.load_any(node.ty, g(addr).wrapping_add_signed(off as i64)).map_err(Stop::Broken)?;
-                        undefined[v.0 as usize] = r.is_none();
+                        if r.is_none() { is[v.0 as usize] = Is::Unset }
                         r.unwrap_or(0)
                     }
                     Op::Store { addr, off, a } => { self.state.mem.store(f.ty(a), g(addr).wrapping_add_signed(off as i64), g(a)).map_err(Stop::Broken)?; 0 }
@@ -635,11 +762,11 @@ impl<'a> Interp<'a> {
                     Op::PrintVal(a) => { self.state.stdout.push_str(&text(f.ty(a), g(a))); 0 }
                 };
                 val[v.0 as usize] = r;
-                undefined[v.0 as usize] |= spoiled;
-                if !undefined[v.0 as usize] { check(v, r)? }
+                if spoiled { is[v.0 as usize] = Is::Unset }
+                if is[v.0 as usize] == Is::Set { check(v, r)? }
             }
             self.state.step()?;
-            if let Term::Branch { cond: v, .. } | Term::Return(Some(v)) = &bl.term && undefined[v.0 as usize] {
+            if let Term::Branch { cond: v, .. } | Term::Return(Some(v)) = &bl.term && is[v.0 as usize] != Is::Set && (is[v.0 as usize] != Is::True || matches!(bl.term, Term::Return(_))) {
                 return Err(Stop::Broken(format!("{v:?} was read from memory never written")));
             }
             let e = match &bl.term {
@@ -649,7 +776,7 @@ impl<'a> Interp<'a> {
                 Term::Panic { msg, loc } => return Err(Stop::Panic(f.strs[*msg as usize].clone(), *loc)),
                 Term::Unreachable => return Err(Stop::Broken("reached Unreachable".into())),
             };
-            incoming = e.args.iter().map(|v| (val[v.0 as usize], undefined[v.0 as usize])).collect();
+            incoming = e.args.iter().map(|v| (val[v.0 as usize], is[v.0 as usize])).collect();
             b = e.to.0 as usize;
         }
     }
