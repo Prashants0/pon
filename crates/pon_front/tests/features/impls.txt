@@ -163,7 +163,7 @@ ok | struct B<T>(T); impl<T: PartialOrd> Clone for B<T> { fn clone(&self) -> Sel
 ok | trait Q {} impl Q for i32 {} struct B<T>(T); impl<T: Q> Clone for B<T> { fn clone(&self) -> Self { panic!() } } fn main() { let a: B<i32> = B(1); if false { let b = a.clone(); let c = vec![a].clone(); } }
 not-clone | trait Q {} impl Q for i32 {} struct B<T>(T); impl<T: Q> Clone for B<T> { fn clone(&self) -> Self { panic!() } } fn main() { let a: B<u8> = B(1); if false { let c = vec![a].clone(); } }
 ok | trait Q {} impl Q for i32 {} impl<T: Q> Q for Vec<T> {} struct B<T>(T); impl<T: Q> PartialEq for B<T> { fn eq(&self, o: &Self) -> bool { true } } fn main() { println!("{}", B(vec![vec![1i32]]) == B(vec![])); }
-rust bad-operator | struct B<T>(T); impl PartialEq for B<i32> { fn eq(&self, o: &Self) -> bool { true } } fn main() { println!("{}", B(1) == B(2)); }
+ok | struct B<T>(T); impl PartialEq for B<i32> { fn eq(&self, o: &Self) -> bool { true } } fn main() { println!("{}", B(1) == B(2)); }
 bad-operator | struct B<T>(T); impl PartialEq for B<i32> { fn eq(&self, o: &Self) -> bool { true } } fn main() { println!("{}", vec![B(1u8)] == vec![B(2)]); }
 ok | struct B<T>(T); impl PartialEq for B<i32> { fn eq(&self, o: &Self) -> bool { true } } impl PartialEq for B<u8> { fn eq(&self, o: &Self) -> bool { false } } fn main() { println!("{} {}", vec![B(1u8)] == vec![B(2)], B(1i32) == B(2)); }
 ok | fn f<T: Clone>(t: T) -> T { t.clone() } struct B<T>(T); impl<T: Copy> Clone for B<T> { fn clone(&self) -> Self { B(self.0) } } fn g<T: Copy>(t: T) -> T { f(B(t)).0 } fn main() { println!("{}", g(4)); }

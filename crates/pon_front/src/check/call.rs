@@ -17,7 +17,7 @@ pub struct Called { pub node: u32, pub key: u32, pub sym: SymId, pub env: Vec<Tv
 
 /// A type that can supply a method, either directly or through a slice.
 pub(super) struct ReceiverName<'a> {
-    pub name: Cow<'a, str>,
+    pub name: &'a str,
     pub std: bool,
     pub part: bool,
 }
@@ -87,7 +87,12 @@ impl Checked {
             let n = p.nodes[c.node as usize];
             let Some(sym) = tt.chosen(c.sym, &c.env) else {
                 if !tt.is_over() && tt.is_deep(c.sym, &c.env) { tt.goes_on(crate::types::Over::Type) }
-                if !tt.blocked && !tt.is_over() { p.diags.push(crate::diag("unknown-type", n.start, n.end, "the types here are too large, or not known".into())) }
+                if !tt.blocked && !tt.is_over() {
+                    // A copy already has its type arguments. Let unmade()
+                    // report a growing chain of calls, not an inference error.
+                    let code = if tt.copying.is_some() { "endless-types" } else { "unknown-type" };
+                    p.diags.push(crate::diag(code, n.start, n.end, "the types here are too large, or not known".into()));
+                }
                 continue;
             };
             p.nodes[c.node as usize].a = sym.0;
@@ -97,7 +102,7 @@ impl Checked {
 }
 
 const NO_STR: &str = "this gives a `&mut str` in Rust, which is not supported; use the `String` itself";
-impl<'p, 's> Checker<'_, 'p, 's> {
+impl<'c, 'p, 's> Checker<'c, 'p, 's> {
     // -------------------------------------------- What must hold
 
     /// Ask again for what was open, as long as that gives something new.
@@ -247,11 +252,12 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         if bounds.is_empty() { return }
         self.tt.at = at;
         let r = self.tt.inside(sym, env.to_vec(), |tt| {
-            let env = tt.frame.env.clone();
             for (i, b) in bounds.iter().enumerate() {
                 let this = tt.resolve_unsized(&b.ty)?;
+                // Nearly every map asks for that.
+                if tt.is_usual_hasher(tt.vars.find(this)) && is_std(sym) && &*b.of.name == "BuildHasher" && b.of.assoc.is_empty() { continue }
                 let (is, assoc) = tt.trait_ref(this, &b.of)?;
-                let by = instance::calls(is.of).map(|_| Rc::new((sym, i, env.clone())));
+                let by = instance::calls(is.of).map(|_| Rc::new((sym, i, env.to_vec())));
                 tt.wants.push(Want { is, assoc, at, by });
             }
             Ok(())
@@ -598,7 +604,8 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     pub(super) fn has_two(&mut self, t: Tv, [_, _, s, e, _]: [u32; NAME]) -> bool {
         let name = self.p.src(s, e);
         let of_trait = std::str::from_utf8(name).is_ok_and(of_a_trait);
-        if !of_trait || is_float_ty(t) && matches!(name, b"max" | b"min" | b"clamp") || !self.sigs.has_impls() || !self.sigs.own_traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests) { return false }
+        debug_assert!(!of_trait || !self.tt.frame.std || crate::instance::library_calls(std::str::from_utf8(name).unwrap()));
+        if !of_trait || is_float_ty(t) && matches!(name, b"max" | b"min" | b"clamp") || !self.sigs.own_traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests) { return false }
         self.program_has(t, name, (s, e))
     }
     pub(super) fn program_has(&mut self, t: Tv, name: &[u8], at: (u32, u32)) -> bool {
@@ -648,8 +655,14 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     fn own_or_led(&mut self, t: Tv, name: &[u8], led: bool) -> Option<(SymId, Vec<Tv>)> {
         let t = self.res(t);
         if self.tt.is_object(t) {
+            // What `impl dyn Any + Send` of the library has.
+            if let Some(s) = self.tt.as_struct(t).filter(|s| is_std(s.sym)) {
+                let marks: String = [(crate::types::SEND, "+Send"), (crate::types::SYNC, "+Sync")].iter().filter(|m| s.markers & m.0 != 0).map(|m| m.1).collect();
+                let own = std::str::from_utf8(name).ok().and_then(|n| self.sigs.look(&format!("::{}{marks}::{n}", self.sigs.name(s.sym)), true));
+                if let Some((sym, Sig::Fn(f))) = own && f.generics.as_ref().is_some_and(|g| g.around.as_ref().is_some_and(|a| a.of.is_none() && matches!(a.this, Type::Dyn(_)))) && self.seen(sym) == Seen::All { return Some((sym, vec![])) }
+            }
             let mut all = vec![];
-            for is in self.tt.object_traits(t) { if let Some((sym, _)) = self.trait_method(is.of, name) { all.push((sym, is.args)) } }
+            for is in self.tt.object_traits(t) { if !self.tt.frame.std && is_std(is.of) && self.sigs.name(is.of) == "ErrorKey" { continue } if let Some((sym, _)) = self.trait_method(is.of, name) { all.push((sym, is.args)) } }
             // If there are several, nobody can tell which one is meant.
             return if all.len() == 1 { all.pop() } else { None };
         }
@@ -657,11 +670,15 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let name = std::str::from_utf8(name).ok()?;
         for ReceiverName { name: owner, std, part: slice } in self.kind_names(t) {
             if slice && !led && !self.tt.frame.std && matches!(self.tt.kind(t), Some(Kind::Vec | Kind::Array | Kind::String)) { continue }
-            let full = [&*owner, "::", name].concat();
+            // Those of texts are others than those of lists.
+            let texts = std && owner == "[]" && matches!(name, "join" | "concat") && self.has_texts(t);
+            let full = [owner, "::", name, if texts { "_texts" } else { "" }].concat();
             let Some((sym, sig)) = (if std { instance::std_item(&full) } else { self.sigs.lookup(&full) }) else { continue };
-            if std && !self.tt.frame.std && self.seen(sym) == Seen::No && !(led && self.is_led(&owner, name)) { continue }
+            if std && !texts && !self.tt.frame.std && self.seen(sym) == Seen::No && !(led && self.is_led(owner, name)) { continue }
             let around = match sig { Sig::Fn(f) => f.generics.as_ref().and_then(|g| g.around.as_ref()), _ => None };
             let Some(around) = around else { return Some((sym, vec![])) };
+            // Most of the library's are for all types of a kind: `impl<K, V, S> HashMap<K, V, S>`. Then these are known at once.
+            if std && let Some(env) = self.tt.args_as(&around.this, around.gen_.types.len(), t, slice) { return Some((sym, env)) }
             let env: Vec<Tv> = around.gen_.types.iter().map(|_| self.tt.new_var()).collect();
             let this = self.tt.inside(sym, env.clone(), |tt| tt.resolve_unsized(&around.this)).ok()?;
             let of = if slice { match self.tt.get(t) { Some(d) if matches!(d.kind, Kind::Vec | Kind::Array | Kind::Slice) => self.tt.def(Kind::Slice, d.elem, 0), _ => STR } } else { t };
@@ -669,6 +686,12 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             if std { if self.tt.unify(this, of) { return Some((sym, env)) } } else if self.tt.fits_type(this, of) { return Some((sym, env)) }
         }
         None
+    }
+    /// Is it a list of `Cow<str>`, `Box<str>` or `Rc<str>`? What the compiler has itself is for `String` and `&str`.
+    fn has_texts(&self, t: Tv) -> bool {
+        let Some(e) = self.tt.get(t).filter(|d| matches!(d.kind, Kind::Vec | Kind::Array | Kind::Slice)).map(|d| self.res(d.elem)) else { return false };
+        if let Some((of, to)) = self.tt.owner(e) { return to == STR && self.sigs.name(of) != "Weak" }
+        self.tt.as_struct(e).is_some_and(|s| is_std(s.sym) && self.sigs.name(s.sym) == "Cow" && self.res(s.args[0]) == STR)
     }
     /// The type for which an `impl` block has this, if `t` is not one: `B<f64>`.
     pub(super) fn only_for(&mut self, t: Tv, name: &[u8]) -> Option<String> {
@@ -682,10 +705,10 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// Search the receiver first, then the slice or str it dereferences to.
     /// Only a displayed library error needs an owned name.
     pub(super) fn kind_names(&self, t: Tv) -> impl Iterator<Item = ReceiverName<'s>> + use<'s> {
-        let std = |name: &'static str| Some(ReceiverName { name: name.into(), std: true, part: false });
-        let part = |name: &'static str| Some(ReceiverName { name: name.into(), std: true, part: true });
+        let std = |name: &'static str| Some(ReceiverName { name, std: true, part: false });
+        let part = |name: &'static str| Some(ReceiverName { name, std: true, part: true });
         let names = if let Some(s) = self.tt.as_struct(t) {
-            [s.closure.is_none().then(|| ReceiverName { name: self.sigs.name(s.sym).into(), std: is_std(s.sym), part: false }), None]
+            [s.closure.is_none().then(|| ReceiverName { name: self.sigs.name(s.sym), std: is_std(s.sym), part: false }), None]
         } else if t < PRIMS {
             [std(crate::item::prim_name(t)), None]
         } else {
@@ -697,12 +720,10 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                 Some(Kind::Str | Kind::RefStr) => [part("str"), None],
                 Some(Kind::Option) => [std("Option"), None],
                 Some(Kind::Result) => [std("Result"), None],
-                Some(_) => {
-                    let shown = self.tt.show(&self.tt.vars, t);
-                    let last = shown.strip_prefix("std::").and_then(|n| n.rsplit("::").next());
-                    [last.map(|n| ReceiverName { name: n.to_string().into(), std: true, part: false }), None]
-                }
-                None => [None, None],
+                // Only the parse errors have a library name. Formatting a
+                // reference or tuple here walks all its component types.
+                Some(Kind::Fault) => [FAULTS[(t - FAULT) as usize].rsplit("::").next().and_then(std), None],
+                Some(Kind::Ref | Kind::RefMut | Kind::Tuple) | None => [None, None],
             }
         };
         names.into_iter().flatten()
@@ -729,8 +750,10 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         if !is_std(of) && home.is_none() { return Some(true) }
         let name = self.sigs.name(of);
         let is = |path: &str| if is_std(of) { crate::names::find(&self.whole_path(path)) == Some(name) } else { *path == *name };
-        // In its own `impl`, a trait is always there.
-        if let Some(i) = self.p.scope.owner.filter(|o| o.starts_with('<')).and_then(|o| self.sigs.find(o.as_bytes(), crate::lex::hash(o.as_bytes()))) && let Some(i) = self.tt.impl_sig(i) && self.tt.look_trait(&i.of.name, false) == Some(of) { return Some(true) }
+        // In its own `impl`, a trait is always there, also in what stands in a function of that, unless it is in another `impl`.
+        let owners = self.p.scope.owner.into_iter().chain(home.iter().flat_map(|(m, home)| m.functions(*home)).map(crate::owner));
+        if let Some(o) = owners.filter(|o| !o.is_empty() && self.tt.look_trait(o, false).is_none()).next().filter(|o| o.starts_with('<'))
+            && let Some(i) = self.sigs.find(o.as_bytes(), crate::lex::hash(o.as_bytes())) && let Some(i) = self.tt.impl_sig(i) && self.tt.look_trait(&i.of.name, false) == Some(of) { return Some(true) }
         if is_std(of) && (crate::names::is_prelude(name) || self.is_part_off(of)) { return Some(true) }
         if let Some((m, home)) = home { return if m.brings(home, is) { Some(true) } else { m.may_bring(home, is).then_some(false) } }
         if self.tt.uses_of(is) { return Some(true) }
@@ -905,11 +928,15 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             _ => vec![],
         };
         // Closures come last, because the others say what they are given.
-        let closures_at: Vec<bool> = (0..n.c).map(|i| self.node(self.p.extra[(n.b + i) as usize]).kind == K::Closure).collect();
+        // Checking can rewrite nodes. Remember the original positions only
+        // when some arguments need a second pass.
+        let closure = |i: u32| self.node(self.p.extra[(n.b + i) as usize]).kind == K::Closure;
+        let closures_at: Vec<bool> = if (0..n.c).any(closure) { (0..n.c).map(closure).collect() } else { vec![] };
         for closures in [false, true] {
+            if closures && closures_at.is_empty() { break }
             for i in 0..n.c as usize {
                 let a = self.p.extra[n.b as usize + i];
-                if closures_at[i] != closures { continue }
+                if !closures_at.is_empty() && closures_at[i] != closures { continue }
                 let want = if right_count { params[i] } else { ERR };
                 if closures { self.select() }
                 let mut r = self.res(want);
@@ -960,15 +987,22 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// of a type with arguments? The others are found faster.
     pub(super) fn is_generic(&self, id: u32, t: Tv, name: &[u8]) -> bool {
         if self.plan.is_some() && self.planned(id).is_some() { return true }
+        debug_assert!(!self.tt.frame.std || crate::instance::library_calls(std::str::from_utf8(name).unwrap()));
         // A primitive has no user-defined inherent methods or type arguments.
-        if t < PRIMS { return self.sigs.has_impls() && self.sigs.own_traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests) }
+        // Library preparation must record the question even with no program
+        // traits. In ordinary code avoid converting the name in that case.
+        if t < PRIMS {
+            return (self.sigs.has_impls() || self.tt.frame.std)
+                && self.sigs.own_traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests)
+        }
         let mut t = t;
         while let Some((_, to)) = self.pointee(t) { t = to }
         if is_param(t) || self.tt.as_struct(t).is_some_and(|s| s.closure.is_some() || !s.args.is_empty() || is_std(s.sym)) { return true }
         // A derived or library method taking &self can precede an inherent
         // &mut self method even when the program declares no traits or impls.
+        // Library preparation must record the question about own traits in any case.
         let word = std::str::from_utf8(name).unwrap_or("");
-        self.sigs.has_impls() && self.sigs.own_traits_with(word, self.tt.tests)
+        (self.sigs.has_impls() || self.tt.frame.std) && self.sigs.own_traits_with(word, self.tt.tests)
             || self.member(t, name).is_some() && self.sigs.traits_with(word, self.tt.tests).next().is_some()
     }
 
@@ -1033,9 +1067,9 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                 Some(Kind::Vec) => has("Vec") && (!has("[]") || matches!(name, "as_ptr" | "as_mut_ptr")),
                 Some(Kind::String) => has("String") && !has("str"),
                 // What a `Box` has is called by path.
-                _ => self.kind_names(t).next().is_some_and(|n| n.std && (by_path || n.name != "Box") && has(&n.name)),
+                _ => self.kind_names(t).next().is_some_and(|n| n.std && (by_path || n.name != "Box") && has(n.name)),
             };
-            is && !self.kind_names(t).any(|n| !n.part && instance::std_item(&[&*n.name, "::", name].concat()).is_some())
+            is && !self.kind_names(t).any(|n| !n.part && instance::std_item(&[n.name, "::", name].concat()).is_some())
                 && builtin::find(name.as_bytes(), self.groups(t)).is_none_or(|op| !self.is_own_op(t, op) || op == builtin::INT_ABS && is_unsigned(t))
         })
     }
@@ -1209,10 +1243,10 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let (t, w) = (self.res(self.c.tys[n.a as usize]), self.res(want));
         if self.is_reference(w) { self.refer(n.a, t, w, true); } else { self.coerce(n.a, t, w); }
         // The receiver becomes the first argument.
-        let args: Vec<u32> = std::iter::once(n.a).chain((0..n.c).map(|i| self.p.extra[(n.b + i) as usize])).collect();
         self.p.extra.extend(name);
         let b = self.p.extra.len() as u32;
-        self.p.extra.extend(args);
+        self.p.extra.push(n.a);
+        self.p.extra.extend_from_within(n.b as usize..(n.b + n.c) as usize);
         let node = &mut self.p.nodes[id as usize];
         (node.kind, node.op, node.b, node.c) = (K::Call, 0, b, n.c + 1);
         let rest = Node { b: b + 1, ..n };
@@ -1230,7 +1264,11 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         self.report("unsized-value", at, m, None);
     }
     /// What the check of the generic function has found for this node.
-    pub(super) fn planned(&self, id: u32) -> Option<Planned> { let key = self.key_of(id); self.plan?.calls.iter().find(|p| p.key == key).cloned() }
+    pub(super) fn planned(&self, id: u32) -> Option<&'c Planned> {
+        let plan = self.plan?;
+        let key = self.key_of(id);
+        plan.calls.iter().find(|p| p.key == key)
+    }
 }
 #[derive(PartialEq)]
 enum Seen { All, ByTrait, No }

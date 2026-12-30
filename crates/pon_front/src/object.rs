@@ -1,7 +1,8 @@
 //! `dyn Trait`: something of which only a trait is known.
 //!
 //! Its type is a `Struct` with the number of the trait. The arguments are those of the trait and then
-//! its associated types; `dyn Fn(A) -> B` has those of `fn(A) -> B`. Its only lifetime is that of `dyn Trait + 'a`.
+//! its associated types; `dyn Fn(A) -> B` has those of `fn(A) -> B`. Its lifetimes are that of `dyn Trait + 'a` and then those
+//! that the trait is given.
 //! It has no size, so a reference to it consists of an address and that of a table. In this come first
 //! the function that drops the value, or 0, and then those of the trait and of the ones that it asks for.
 use crate::instance::{self, Calls, is_std};
@@ -12,7 +13,7 @@ use crate::{FnSig, Known, MethodSig, TraitSig, Type};
 use pon_ir::SymId;
 
 /// Traits of the library that work as `dyn`.
-const FROM_LIBRARY: [&str; 12] = ["Send", "Sync", "Read", "IoWrite", "BufRead", "Seek", "Debug", "Display", "Error", "ToString", "FmtWrite", "Iterator"];
+const FROM_LIBRARY: [&str; 14] = ["Any", "ErrorKey", "Send", "Sync", "Read", "IoWrite", "BufRead", "Seek", "Debug", "Display", "Error", "ToString", "FmtWrite", "Iterator"];
 
 impl<'s> Types<'s> {
     pub fn is_object(&self, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| s.object) }
@@ -66,6 +67,8 @@ impl<'s> Types<'s> {
         // What `impl .. for dyn Trait` adds.
         let (mut special, by_trait) = (0, known);
         if self.sigs.has_impls() && !is_std(sym) { special = self.written_traits(sym, &mut known, &mut [0; Known::NAMES.len()]).1 & !by_trait }
+        // The library says itself how it writes `dyn Any`.
+        if is_std(sym) && self.sigs.name(sym) == "Any" { (known, special) = (known | Known::Debug.bit(), special | Known::Debug.bit()) }
         self.new_object(sym, args, instance::calls(sym), known, special, markers)
     }
     /// The trait itself and all that it asks for, each once.
@@ -100,7 +103,6 @@ impl<'s> Types<'s> {
             if g.bounds.iter().skip(1).any(|b| matches!(b.ty, Type::Param(0)) && !sig.supers.contains(&b.of)) {
                 return Some(format!("{what} has a `where` bound on `Self`, which is not supported in one"));
             }
-            if !g.lives.is_empty() || sig.supers.iter().any(|s| !s.lives.is_empty()) { return Some(format!("{what} has lifetime parameters, which are not supported in one")) }
             if !g.lasting.is_empty() || !g.outlives.is_empty() { return Some(format!("{what} says how long something lasts, which is not supported in one")) }
             // One that is not written is `Self`.
             let own = |s: &TraitRef| s.parts().any(names_self) || self.look(&s.name).is_some_and(|f| if let crate::Sig::Trait(t) = f.1 { is_std(f.0) && t.around.gen_.types.len() > 1 + s.args.len() } else { false });

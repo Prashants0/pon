@@ -1878,8 +1878,13 @@ impl Lower<'_, '_, '_> {
         let ret = self.returned;
         let out = self.target(To::Return, ret);
         let out = self.stable(out, CF);
-        self.set_way(out, ret, !option as u32);
-        if !option {
+        // A `ControlFlow` is made as a whole.
+        let flow = !option && self.tt.kind(ret) != Some(Kind::Result);
+        if flow {
+            self.homes[n.c as usize] = self.field(p, t, 1).0;
+            self.expr_into(n.b, out, ret);
+        } else { self.set_way(out, ret, !option as u32) }
+        if !option && !flow {
             let ((from, e), (at, _)) = (self.field(p, t, 1), self.field(out, ret, 1));
             if n.b != NONE {
                 self.homes[n.c as usize] = from;
