@@ -518,6 +518,10 @@ impl Lower<'_, '_, '_> {
             self.keep_borrowed(self.p.nodes[of as usize]);
             let p = self.place(of, mem);
             m.behind = Some(self.stable(p, CF));
+        } else if self.must_last(of) {
+            // Moving something out of it would write there.
+            if names().any(|n| !n.2 && self.tt.owns(&self.c.vars, m.spots[n.1 as usize].ty)) { self.not_kept(of) }
+            else if let Some(p) = self.constant_place(of, true) { m.whole = Some(self.stable(p, CF)) }
         } else {
             let p = self.new_place(t, mem);
             self.expr_into(of, p, t);

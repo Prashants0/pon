@@ -48,7 +48,7 @@ impl Builder {
                 insts: vec![],
                 blocks: vec![],
                 slots: vec![],
-                promises: vec![], mixes: 0,
+                promises: vec![], mixes: false,
                 strs: vec![], tables: vec![],
             },
             blocks: vec![],

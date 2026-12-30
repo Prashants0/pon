@@ -115,7 +115,7 @@ struct Build<'a, 'b> {
     changed_cfg: bool,
     joins: Joins,
     slots: Vec<Slot>,
-    mixes: u32,
+    mixes: bool,
     strs: Vec<String>,
     tables: Vec<Arc<Table>>,
     /// Per function: its strings' numbers in `strs`.
@@ -290,7 +290,7 @@ pub fn build<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Op
         inl: Inliner::new(f, body, uses, inline, tail.then_some(checks)), checks, rotate, tail,
         nodes: Vec::with_capacity(size + size / 2), pool: vec![],
         blocks: Vec::with_capacity(f.blocks.len() + 4), changed_cfg: false,
-        joins: Joins::take(), slots: vec![], mixes: 0, strs: vec![], tables: vec![], str_maps: vec![], undefined: vec![],
+        joins: Joins::take(), slots: vec![], mixes: false, strs: vec![], tables: vec![], str_maps: vec![], undefined: vec![],
     };
     let entry = b.block();
     let params: Vec<Value> = f.locals[..f.param_count as usize].iter().map(|&ty| b.node(Op::Param, ty)).collect();

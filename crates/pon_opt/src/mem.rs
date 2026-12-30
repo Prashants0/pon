@@ -39,7 +39,7 @@ pub struct Slots {
     /// The function's parameters, which cannot point to what it made itself.
     params: Vec<Value>,
     /// See `IrFn::mixes`.
-    mixes: u32,
+    mixes: bool,
 }
 
 /// The object that the result of `op` points into, if that follows from its operands.
@@ -140,13 +140,11 @@ pub struct Place {
     /// finds what was written with the same type, so other stores do not matter
     /// to it. This is used only to keep apart addresses and lengths from all else.
     word: Option<bool>,
-    /// The type as a bit, for `Slots::mixes`.
-    ty: u32,
 }
 impl Place {
     /// What a load or store of a `ty` touches. Not for finding out whether a
     /// store can be left out or moved: a place may change its type.
-    pub fn of_type(self, ty: Ty) -> Place { Place { word: Some(ty == Ty::Usize), ty: 1 << ty as u32, ..self } }
+    pub fn of_type(self, ty: Ty) -> Place { Place { word: Some(ty == Ty::Usize), ..self } }
 }
 
 /// The value of a computation on constants that nobody has folded yet.
@@ -186,7 +184,7 @@ fn less(f: &Func, v: Value) -> (Value, i64) {
 /// can be at this point, both ends included, if they are not too large.
 pub fn place(f: &Func, s: &Slots, addr: Value, off: i64, size: u64, range: impl Fn(Value) -> Option<(i64, i64)>) -> Place {
     let of = &s.of;
-    let mut p = Place { base: Base::At(addr), index: Index::No, off, size, span: None, inside: false, word: None, ty: 0 };
+    let mut p = Place { base: Base::At(addr), index: Index::No, off, size, span: None, inside: false, word: None };
     let mut span = Some((0i64, 0i64));
     let mut at = addr;
     let mut index = |i: Value, off: &mut i64| {
@@ -321,7 +319,7 @@ impl Write {
     pub fn hits(&self, p: &Place, s: &Slots) -> bool {
         if s.frozen(p) { return false }
         match *self {
-            Write::At(w) if w.word.is_some() && p.word.is_some() && w.word != p.word && (w.ty | p.ty) & s.mixes == 0 => false,
+            Write::At(w) if w.word.is_some() && p.word.is_some() && w.word != p.word && !s.mixes => false,
             Write::At(w) => overlap(&w, p, s),
             Write::Object(id) => s.base(id) == p.base,
             Write::Shared => p.base != Base::Text && !s.alone(p),

@@ -8,24 +8,33 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-        what: [mix, first, second, nested]
+        what: [inner, known, nested, speed]
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.what }} ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 70
     env:
-      SEED: ${{ matrix.os == 'ubuntu-24.04' && '3' || '4' }}
-      PON_MIX: 258
+      SEED: ${{ matrix.os == 'ubuntu-24.04' && '7' || '8' }}
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
-      - run: git apply tools/review/mix.patch && cargo build --release -p pon && cp target/release/pon after
-      - run: PON_MIX=0 python3 tools/review/probes.py after tools/review/p/ya08.rs tools/review/p/ya09.rs; python3 tools/review/probes.py after tools/review/p/ya08.rs tools/review/p/ya09.rs
-        if: always() && matrix.what == 'mix'
-      - run: python3 tools/review/mixgen.py after ${SEED}000000 900 4; python3 tools/review/mixgen.py after 1000449 1 1
-        if: always() && matrix.what == 'mix'
-      - run: python3 tools/layouts.py after ${SEED}100000 220 4; python3 tools/layouts.py after 1100008 1 1
-        if: always() && matrix.what == 'first'
-      - run: python3 tools/layouts.py after ${SEED}200000 220 4
-        if: always() && matrix.what == 'second'
-      - run: python3 tools/review/layouts2.py after ${SEED}700 220 4
+      - run: cargo build --release -p pon && cp target/release/pon after
+      - run: python3 tools/review/inner.py after ${SEED}000000 900 4
+        if: matrix.what == 'inner'
+      - run: python3 tools/review/probes.py after programs/found/ya*.rs programs/found/pf01.rs
+        if: always() && matrix.what == 'known'
+      - run: |
+          python3 tools/layouts.py after 2100046 1 1; python3 tools/layouts.py after 2100072 1 1; python3 tools/layouts.py after 1100008 1 1; python3 tools/review/layouts2.py after 2751 1 1
+          for s in 1000449 3000131 4000225 4000412 4000525; do python3 tools/mixed.py after $s 1 1; done
+        if: always() && matrix.what == 'known'
+      - run: python3 tools/mixed.py after ${SEED}500000 500 4
+        if: always() && matrix.what == 'known'
+      - run: cargo test --release -p pon_opt --test review_mix --test memory -- --nocapture 2>&1 | tail -40 | cut -c1-300
+        if: always() && matrix.what == 'known'
+      - run: python3 tools/layouts.py after ${SEED}300000 200 4
         if: always() && matrix.what == 'nested'
+      - run: python3 tools/review/layouts2.py after ${SEED}900 150 4
+        if: always() && matrix.what == 'nested'
+      - run: git apply tools/review/base.patch && cargo build --release -p pon && cp target/release/pon before && git apply -R tools/review/base.patch && git apply tools/review/first.patch && cargo build --release -p pon && cp target/release/pon first && git apply -R tools/review/first.patch
+        if: matrix.what == 'speed'
+      - run: python3 tools/review/speed3.py
+        if: matrix.what == 'speed'

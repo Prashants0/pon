@@ -13,7 +13,7 @@ use crate::written::{FIRST, LINK};
 
 /// The walk of a closure's body.
 pub(super) struct Within {
-    number: usize,
+    pub(super) number: usize,
     /// It only finds out what the body does to the variables around it.
     pub record: bool,
     /// The lifetime of the closure itself while it is called, if it can be called again.
@@ -100,8 +100,9 @@ pub fn closures(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, pla
         if plan.is_none() {
             let mut f = walk(p, c, tt, head, c.inner[k].body, first_line, true, Some(Within::new(p, c, k, false, &names.of[k], &mut room)), known_calls.clone());
             f.give_back(&mut room);
-            let (diags, flows) = (f.diags, f.within.map_or(vec![], |w| w.flows));
+            let (diags, flows, keeps) = (f.diags, f.within.map_or(vec![], |w| w.flows), f.keeps);
             p.diags.extend(diags);
+            c.keep(p, &keeps);
             c.inner[k].flows = flows;
         }
         names.pass_on(k);

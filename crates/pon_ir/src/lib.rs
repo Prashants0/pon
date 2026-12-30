@@ -250,10 +250,10 @@ pub struct IrFn {
     pub slots: Vec<Slot>,
     /// What the types of reference parameters say about memory.
     pub promises: Vec<Promise>,
-    /// A load finds what was written there with the same type, or by a copy. Otherwise its value is any, but it depends on
-    /// the last store or copy to those bytes also if that is of a type in here (bit `Ty as u32`) and the load is of a Usize,
-    /// or the other way around: the function handles enums in which the variants have such different things at one place.
-    pub mixes: u32,
+    /// A load finds what was written there with the same type, or by a copy. Otherwise its value is any, but with this it depends
+    /// on the last store or copy to those bytes, of whatever type that is: the function handles enums in which the variants
+    /// have different things at one place. It says no more than that, as passes make other types of loads and stores.
+    pub mixes: bool,
     /// UTF-8 without NUL bytes; no terminator included.
     pub strs: Vec<String>,
     pub tables: Vec<Arc<Table>>,

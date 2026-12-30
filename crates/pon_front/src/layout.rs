@@ -61,10 +61,9 @@ pub struct Shape {
     /// has an `impl Drop` in the program has one, because no other part of it need say so.
     pub mark: Option<(u32, u32)>,
     pub niche: Option<Niche>,
-    /// Different scalars lie at the same bytes somewhere in it. In memory it is copied by its bytes.
+    /// Different scalars lie at the same bytes somewhere in it. In memory it is copied by its bytes. This alone says so, also
+    /// to the optimizer (`IrFn::mixes`).
     pub mixed: bool,
-    /// The types that lie where another variant has an address or a length, as `IrFn::mixes`.
-    pub odd: u32,
     /// Nothing that it is made of is still open, so this stays the shape of the type.
     done: bool,
     /// The shapes of its parts that are not kept with their types, or nothing if all are.
@@ -74,12 +73,12 @@ pub struct Shape {
 }
 impl Shape {
     pub fn empty(layout: Layout) -> Shape {
-        Shape { layout, tag: Ty::Unit, tag_at: (0, 0), coding: Coding::One(0), ways: vec![], parts: vec![], mark: None, niche: None, mixed: false, odd: 0, done: false, inner: vec![], never: false }
+        Shape { layout, tag: Ty::Unit, tag_at: (0, 0), coding: Coding::One(0), ways: vec![], parts: vec![], mark: None, niche: None, mixed: false, done: false, inner: vec![], never: false }
     }
     /// For comparing two that are found in different ways.
     fn outline(&self) -> String {
         let parts: Vec<_> = self.parts.iter().map(|p| (p.off, p.scalar)).collect();
-        format!("{:?} {:?} {:?} {:?} {:?} {parts:?} {:?} {:?}", self.layout, self.tag, self.tag_at, self.coding, self.ways, self.niche, (self.mark, self.mixed, self.odd, self.done, self.inner.len(), self.never))
+        format!("{:?} {:?} {:?} {:?} {:?} {parts:?} {:?} {:?}", self.layout, self.tag, self.tag_at, self.coding, self.ways, self.niche, (self.mark, self.mixed, self.done, self.inner.len(), self.never))
     }
     /// Are there variants that do not have all the scalars?
     pub fn varies(&self) -> bool { self.tag != Ty::Unit && self.layout.scalars > 1 }
@@ -118,15 +117,14 @@ struct Piece {
     l: Layout,
     niche: Option<Niche>,
     mixed: bool,
-    odd: u32,
     never: bool,
     done: bool,
     /// Of what it is made of, if that is not kept with the type.
     inner: Option<Rc<Shape>>,
 }
 impl Piece {
-    fn plain(l: Layout) -> Piece { Piece { l, niche: None, mixed: false, odd: 0, never: false, done: true, inner: None } }
-    fn shaped(s: &Rc<Shape>, done: bool) -> Piece { Piece { l: s.layout, niche: s.niche, mixed: s.mixed, odd: s.odd, never: s.never, done, inner: if done { None } else { Some(s.clone()) } } }
+    fn plain(l: Layout) -> Piece { Piece { l, niche: None, mixed: false, never: false, done: true, inner: None } }
+    fn shaped(s: &Rc<Shape>, done: bool) -> Piece { Piece { l: s.layout, niche: s.niche, mixed: s.mixed, never: s.never, done, inner: if done { None } else { Some(s.clone()) } } }
     fn room(&self) -> u64 { self.niche.map_or(0, |n| n.count) }
 }
 
@@ -280,14 +278,12 @@ impl<'s> Types<'s> {
     /// beside that of a `dyn` its table.
     fn pointer_words(&self, vars: &Vars, of: Tv) -> u64 { 1 + self.is_unsized(vars.settle(of)) as u64 }
     /// Do different scalars lie at the same bytes somewhere in a value of this type?
-    /// If so, which types lie where another variant has an address or a length?
-    pub fn mixed(&self, vars: &Vars, t: Tv) -> Option<u32> {
+    pub fn mixed(&self, vars: &Vars, t: Tv) -> bool {
         let t = vars.settle(t);
-        if t < STRUCT { return None }
-        if let Some(s) = self.as_struct(t).and_then(|s| s.shape.get()) { return s.mixed.then_some(s.odd) }
-        if self.get(t).is_some_and(|d| d.kind < Kind::Tuple && d.kind != Kind::Array) { return None }
-        let p = self.piece(vars, t);
-        p.mixed.then_some(p.odd)
+        if t < STRUCT { return false }
+        if let Some(s) = self.as_struct(t).and_then(|s| s.shape.get()) { return s.mixed }
+        if self.get(t).is_some_and(|d| d.kind < Kind::Tuple && d.kind != Kind::Array) { return false }
+        self.piece(vars, t).mixed
     }
     pub fn too_big(l: Layout) -> bool { l.size > MAX_SIZE }
     pub fn is_too_big(&self, vars: &Vars, t: Tv) -> bool {
@@ -389,7 +385,7 @@ impl<'s> Types<'s> {
             if Self::too_big(layout) { return None }
         }
         let (parts, inner) = (vec![Part { ty, off, scalar }], if p.inner.is_some() { vec![p.inner] } else { vec![] });
-        Some(Shape { layout, tag, tag_at, coding, ways: vec![(0, 0), (0, 1)], parts, mark: None, niche, mixed: p.mixed, odd: p.odd, done: p.done && !is_var(t), inner, never: false })
+        Some(Shape { layout, tag, tag_at, coding, ways: vec![(0, 0), (0, 1)], parts, mark: None, niche, mixed: p.mixed, done: p.done && !is_var(t), inner, never: false })
     }
     /// The shape of something that has the parts of one of these. None if it is too big.
     fn shape(&self, vars: &Vars, ways: &[&[Tv]], said: Said) -> Option<Shape> {
@@ -406,7 +402,6 @@ impl<'s> Types<'s> {
                 if Self::too_big(p.l) { return None }
                 shape.done &= p.done && !is_var(t);
                 shape.mixed |= p.mixed;
-                shape.odd |= p.odd;
                 if p.inner.is_some() { shape.inner.resize(count, None); shape.inner[pieces.len()] = p.inner.clone() }
                 parts.push(Part { ty, off: 0, scalar: 0 });
                 pieces.push(p);
@@ -510,18 +505,7 @@ impl<'s> Types<'s> {
                     continue;
                 }
                 scalars += l.scalars;
-                for &(k, _) in spots.iter().filter(|s| s.1 != w as u32 && offs[s.0] < offs[i] + l.size && offs[i] < offs[s.0] + pieces[s.0].l.size) {
-                    shape.mixed = true;
-                    if l.scalars > MOST || pieces[k].l.scalars > MOST { shape.odd = !0; continue }
-                    let (x, y) = (list_of(k, &parts, &mut lists, &mut at), list_of(i, &parts, &mut lists, &mut at));
-                    for x in &lists[x] {
-                        for y in &lists[y.clone()] {
-                            let (a, b) = (x.1 + parts[k].off, y.1 + off);
-                            if (x.0 == Ty::Usize) == (y.0 == Ty::Usize) || a >= b + y.0.size() || b >= a + x.0.size() { continue }
-                            shape.odd |= 1 << (if x.0 == Ty::Usize { y.0 } else { x.0 }) as u32;
-                        }
-                    }
-                }
+                shape.mixed |= spots.iter().any(|s| s.1 != w as u32 && offs[s.0] < offs[i] + l.size && offs[i] < offs[s.0] + pieces[s.0].l.size);
                 spots.push((i, w as u32));
             }
         }

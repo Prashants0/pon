@@ -206,10 +206,7 @@ impl Lower<'_, '_, '_> {
     }
     /// Copy a scalar from a local to memory if `cond` holds.
     fn store_if(&mut self, cond: Value, from: Place, to: Place, ty: Ty) {
-        // Where an address is, others look for one: see `IrFn::mixes`.
         let bits = match ty.size() { _ if ty == Ty::Usize => ty, 1 => Ty::U8, 2 => Ty::U16, 4 => Ty::U32, _ => Ty::U64 };
-        // It is written as that type too, not only as its own.
-        if bits != Ty::Usize { self.mixes.set(self.mixes.get() | 1 << bits as u32) }
         let mut v = self.load(from, ty);
         if ty.is_float() {
             self.slots.push(Slot { size: ty.size(), align: ty.size() });
