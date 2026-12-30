@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::AsRawHandle;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -220,6 +221,45 @@ fn a_kill_at_any_time_leaves_no_program() {
             let old = d.path();
             until("all of them to end", || std::fs::remove_dir_all(&old).is_ok() || !old.exists());
         }
+    }
+}
+
+/// Tests that begin at the same time do not keep the output of each other open: the short ones are done while the long one runs.
+#[test]
+fn the_output_ends_while_another_test_runs() {
+    let f = Folder::with_own_pon("outputs");
+    f.put("a.pon", HELLO);
+    f.in_background(&["check", "a.pon"]);
+    for i in 0..12 {
+        // Another text each time, or nothing would run again.
+        f.put("long.pon", &format!("#[test]\nfn t() {{\n    std::thread::sleep(std::time::Duration::from_secs(15 + {i} % 2));\n    assert!({i} < 100);\n}}\n"));
+        f.put("short.pon", &(0..4).map(|n| format!("#[test]\nfn t{n}() {{\n    println!(\"{i}\");\n    assert!({i} < 100);\n}}\n")).collect::<String>());
+        let mut long = f.command().args(["test", "long.pon", "--timeout", "600"]).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(i / 3));
+        let short = result(f.command().args(["test", "short.pon"]).spawn().unwrap());
+        assert!(short.0 == 0 && long.try_wait().unwrap().is_none(), "{short:?}");
+        long.kill().unwrap();
+        long.wait().unwrap();
+        until("the long one to end", || f.programs() == 0);
+    }
+}
+
+/// Who has neither a console nor an input gets a program that has none either, and does not wait for keys that nobody can press.
+#[test]
+fn no_console_and_no_input() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" { fn SetStdHandle(which: u32, h: *mut std::ffi::c_void) -> i32; }
+    let f = Folder::new("nothing");
+    f.put("a.pon", "use std::io::Read;\nfn main() {\n    let mut s = String::new();\n    println!(\"{:?} {s:?}\", std::io::stdin().read_to_string(&mut s).is_ok());\n}\n");
+    // SAFETY: the input of the tests is not used: every command here says what its own is.
+    unsafe { SetStdHandle(-10i32 as u32, std::ptr::null_mut()); }
+    const DETACHED: u32 = 8;
+    for args in [&["run", "a.pon"][..], &["run", "--no-daemon", "a.pon"]] {
+        let mut c = f.command().args(args).stdin(Stdio::inherit()).creation_flags(DETACHED).spawn().unwrap();
+        let start = Instant::now();
+        while c.try_wait().unwrap().is_none() && start.elapsed() < Duration::from_secs(20) { std::thread::sleep(Duration::from_millis(10)); }
+        let _ = c.kill();
+        assert_eq!(result(c), (0, "true \"\"\n".into(), String::new()), "{args:?}");
     }
 }
 

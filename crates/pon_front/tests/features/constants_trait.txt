@@ -9,7 +9,7 @@ ok | trait T { const N: usize; } impl T for i32 { const N: usize = 4; } impl T f
 ok | trait T { const N: usize; } impl<X: T> T for Vec<X> { const N: usize = X::N + 1; } impl T for i32 { const N: usize = 1; } fn f<X: T>(_x: &X) -> usize { X::N } fn main() { println!("{} {}", f(&vec![vec![1i32]]), <Vec<Vec<i32>> as T>::N); }
 ok | trait T { const N: usize; } struct A; impl T for A { const N: usize = 4; } fn main() { let a = [0u8; A::N]; println!("{}", a.len()); let b: [i32; A::N] = [1; A::N]; println!("{b:?}"); }
 ok | trait T { const N: usize; } struct A; impl T for A { const N: usize = 4; } fn main() { match 4usize { A::N => println!("four"), _ => println!("no") } }
-unsized-value | trait T { const N: usize; fn g(x: usize) -> bool { match x { Self::N => true, _ => false } } } struct A; impl T for A { const N: usize = 4; } fn main() { println!("{}", A::g(4)); }
+unsupported | trait T { const N: usize; fn g(x: usize) -> bool { match x { Self::N => true, _ => false } } } struct A; impl T for A { const N: usize = 4; } fn main() { println!("{}", A::g(4)); }
 unsupported | trait T { const N: usize; fn g() -> usize { let a = [0u8; Self::N]; a.len() } } struct A; impl T for A { const N: usize = 4; } fn main() { println!("{}", A::g()); }
 missing-item | trait T { const N: usize; } struct A; impl T for A {} fn main() { println!("{}", A::N); }
 wrong-signature | trait T { const N: usize; } struct A; impl T for A { const N: i32 = 3; } fn main() { println!("{}", A::N); }
@@ -74,7 +74,7 @@ ok | trait T { const K: usize; fn a(&self) -> usize; } struct B; impl T for B { 
 ok | trait T { const K: usize; } struct B; impl T for B { const K: usize = 3; }\Nstruct H { x: [u8; B::K], y: [u8; <B as T>::K] }\Nfn main() { let h = H { x: [1; 3], y: [2; 3] }; println!("{:?} {:?}", h.x, h.y); }
 ok | trait Shape { const SIDES: u32; const NAME: &'static str = "shape"; fn d(&self) -> String { format!("{} {}", Self::NAME, Self::SIDES) } }\Nstruct Sq; struct Tr; impl Shape for Sq { const SIDES: u32 = 4; const NAME: &'static str = "square"; } impl Shape for Tr { const SIDES: u32 = 3; }\Nfn main() { println!("{} {}", Sq.d(), Tr.d()); let v: Vec<u32> = vec![Sq::SIDES, Tr::SIDES]; println!("{:?}", v); }
 ok | trait T { const N: i32; } impl T for i32 { const N: i32 = 1; } impl T for Vec<u8> { const N: i32 = 2; } impl<A: T, B: T> T for (A, B) { const N: i32 = A::N * 10 + B::N; } impl<A: T> T for Option<A> { const N: i32 = -A::N; }\Nfn main() { println!("{} {} {}", <(i32, Vec<u8>)>::N, <(Option<i32>, (i32, i32)) as T>::N, i32::N); }
-unknown-type | trait T { const N: i32; } struct A; impl T for A { const N: i32 = 5; }\Nfn f<X: T>(x: i32) -> &'static str { match x { X::N => "n", _ => "o" } }\Nfn main() { println!("{}", f::<A>(5)); }
+unsupported | trait T { const N: i32; } struct A; impl T for A { const N: i32 = 5; }\Nfn f<X: T>(x: i32) -> &'static str { match x { X::N => "n", _ => "o" } }\Nfn main() { println!("{}", f::<A>(5)); }
 ok | trait T { const N: i32; } struct A; impl T for A { const N: i32 = 5; }\Nfn f(x: i32) -> &'static str { match x { A::N => "n", _ => "o" } }\Nfn main() { println!("{} {}", f(5), f(4)); }
 unsupported | trait T { const N: i32; } struct A; impl T for A { const N: i32 = 5; }\Nfn main() { let x: Box<dyn T> = Box::new(A); }
 ok | struct B; impl B { const K: usize = 3; fn a(&self, x: [u8; Self::K + 1]) -> usize { x.len() } }\Nfn main() { println!("{:?}", B.a([1; 4])); }

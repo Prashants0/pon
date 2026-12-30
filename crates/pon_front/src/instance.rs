@@ -724,7 +724,8 @@ fn scan_files(files: &[(&'static str, &str)]) -> Result<Vec<(Item, &'static str,
     for &(file, mut rest) in files {
         let mut base_line = 1u32;
         while !rest.is_empty() {
-            let end = rest.get(PART..).and_then(|r| r.find("\n\n")).map_or(rest.len(), |i| PART + i + 2);
+            // Not at an empty line inside of a block.
+            let end = rest.get(PART..).and_then(|r| r.match_indices("\n\n").find(|(i, _)| !r[i + 2..].starts_with(' '))).map_or(rest.len(), |(i, _)| PART + i + 2);
             let chunk = &rest[..end];
             parts.push((file, chunk, base_line, OnceLock::new()));
             base_line += chunk.bytes().filter(|&b| b == b'\n').count() as u32;
@@ -924,10 +925,19 @@ pub fn operator(sym: SymId) -> Option<usize> {
     let list = if let Some(p) = crate::pre::get() { &p.operators[..] } else { &std().operators[..] };
     list.iter().position(|k| *k == sym)
 }
-/// Each comparison on references forwards to that same method on the
-/// referents. The default `lt`, for example, would call `partial_cmp`
-/// instead, even when the program supplies its own `lt`.
+/// References forward a comparison to the referents, tuples to the last
+/// element after an equal prefix. The default `lt`, for example, would
+/// call `partial_cmp` even when the program supplies its own `lt`.
 pub fn forwarded(name: &str, args: &[Type], text: &str) -> Option<String> {
+    if matches!(args, [Type::Tuple(_), Type::Tuple(_)]) {
+        let op = match name {
+            "PartialOrd::lt" => "<", "PartialOrd::le" => "<=",
+            "PartialOrd::gt" => ">", "PartialOrd::ge" => ">=",
+            _ => return None,
+        };
+        let head = text.split_once('{')?.0;
+        return Some(format!("{head}{{ *self {op} *other }}"));
+    }
     if !matches!(args, [Type::Ref(..), Type::Ref(..)] | [Type::RefMut(..), Type::RefMut(..)]) { return None }
     let head = match name {
         "PartialEq::ne" | "PartialOrd::lt" | "PartialOrd::le" | "PartialOrd::gt" | "PartialOrd::ge" => text.split_once('{')?.0,
@@ -1146,7 +1156,7 @@ fn components_in(sigs: &Sigs, std: bool, t: &Type, lives: &mut Vec<Lt>, types: &
         Type::Of(of) if !std::ptr::eq(u, t.as_ref()) && matches!(sigs.look(&of.name, std), Some((_, Sig::Alias(_)))) => { components_in(sigs, std, u, lives, types, (depth - 1, left)); false }
         Type::Named(_) if !std::ptr::eq(u, t.as_ref()) => { components_in(sigs, std, u, lives, types, (depth - 1, left)); false }
         Type::Of(of) => { lives.extend(&of.lives); true }
-        Type::Dyn(of) => { lives.extend(Some(of.1).filter(|l| *l != LINK)); lives.extend(of.0.lives.iter().filter(|l| **l < crate::written::BOUND)); true }
+        Type::Dyn(of) => { lives.extend(Some(of.1).filter(|l| *l != LINK)); lives.extend(&of.0.lives); true }
         _ => true,
     });
 }

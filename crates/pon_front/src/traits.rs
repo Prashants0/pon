@@ -19,6 +19,9 @@ pub struct Want {
     pub at: (u32, u32),
     /// The bound that says so.
     pub by: Option<Origin>,
+    /// The open variables in it when it was last asked and nobody could tell, and what is known of them.
+    /// While these are the same, so is the answer. None if it can depend on more.
+    pub open: Option<Box<[(Tv, Tv)]>>,
 }
 /// Why a type has a trait.
 #[derive(Clone, Debug)]
@@ -611,7 +614,7 @@ impl<'s> Types<'s> {
             }
             Answer::Wait => {
                 let t = self.new_var();
-                self.wants.push(Want { is, assoc: vec![(name.into(), t)], at: self.at, by: None });
+                self.wants.push(Want { is, assoc: vec![(name.into(), t)], at: self.at, by: None, open: None });
                 Ok(t)
             }
             Answer::No => Err(Trouble::Report("missing-trait", self.lacks(&is), None)),
@@ -775,7 +778,7 @@ impl<'s> Types<'s> {
         let several = this >= DEF && match known {
             Some(Known::PartialEq) => true,
             Some(Known::PartialOrd) if self.is_ref(this) && self.is_unknown(self.find(is.args[1])) => {
-                let inner = self.get(this).unwrap().elem;
+                let inner = self.find(self.get(this).unwrap().elem);
                 let rhs = is.args[1];
                 self.attempt(|tt| {
                     let ask = Trait { of: is.of, args: vec![inner, rhs] };
@@ -783,6 +786,9 @@ impl<'s> Types<'s> {
                         // An absent comparison must not hide a method of
                         // the same name. Check the reference's own impls below.
                         Answer::No => false,
+                        // An unsuffixed number also waits for its width. That
+                        // alone does not give it another type to compare with.
+                        Answer::Wait if tt.is_int(inner) || tt.is_float(inner) => tt.other_comparison(&ask),
                         Answer::Wait => true,
                         Answer::Yes(_) => !tt.same(inner, rhs),
                     }
@@ -968,7 +974,7 @@ impl<'s> Types<'s> {
         for b in &g.bounds {
             let Ok(this) = self.resolve_unsized(&b.ty) else { return false };
             let Ok((is, assoc)) = self.trait_ref(this, &b.of) else { return false };
-            let want = Want { is, assoc, at: self.at, by: None };
+            let want = Want { is, assoc, at: self.at, by: None, open: None };
             match self.satisfy(&want, depth) { Answer::Yes(_) => {} Answer::No => return false, Answer::Wait => if keep { self.wants.push(want) } }
         }
         true
@@ -987,6 +993,25 @@ impl<'s> Types<'s> {
             }
         }
         answer
+    }
+    /// What is open in the types that this is about, if the answer depends on nothing else that may change.
+    pub fn open_in(&self, is: &Trait) -> Option<Box<[(Tv, Tv)]>> {
+        const MOST: usize = 16;
+        let mut all = Vec::new();
+        for a in &is.args {
+            let list = std::cell::RefCell::new(&mut all);
+            // What closures take and hidden types stand for is not among their parts.
+            if self.any(&self.vars, *a, &|t| {
+                let t = self.find(t);
+                if is_var(t) { list.borrow_mut().push((t, self.vars.state(t))); }
+                is_param(t) && (self.param(t).of.is_some() || self.param(t).hidden.is_some()) || self.as_struct(t).is_some_and(|s| s.closure.is_some()) || list.borrow().len() > MOST
+            }) { return None }
+        }
+        (!all.is_empty()).then(|| all.into())
+    }
+    /// Would the same answer be given as when it was last asked?
+    pub fn still_waits(&self, w: &Want) -> bool {
+        w.open.as_ref().is_some_and(|open| !self.is_over() && open.iter().all(|(v, state)| self.find(*v) == *v && self.vars.state(*v) == *state))
     }
     /// Is there a closure in it of which it is not known yet what it keeps?
     pub fn has_new_closure(&self, t: Tv) -> bool {
@@ -1166,7 +1191,7 @@ impl<'s> Types<'s> {
         let yes = inner.inside(sym, env, |tt| {
             let Ok(this) = tt.resolve_unsized(&b.ty) else { return false };
             let Ok((is, assoc)) = tt.trait_ref(this, &b.of) else { return false };
-            matches!(tt.satisfy(&Want { is, assoc, at: (0, 0), by: None }, 0), Answer::Yes(_))
+            matches!(tt.satisfy(&Want { is, assoc, at: (0, 0), by: None, open: None }, 0), Answer::Yes(_))
         });
         for of in inner.all_uses() { self.used_indirectly(of) }
         yes && !inner.blocked && inner.wants.is_empty() && !inner.is_over()

@@ -28,13 +28,42 @@ impl Checker<'_, '_, '_> {
     /// as an argument does, so a `&mut` is borrowed again. If there are more of them, it is moved as it is. Gives its type too,
     /// and whether it turned into that.
     fn operates_on(&mut self, key: u32, (name, function): (&str, &str), this: Tv, r: (u32, Tv)) -> Option<(SymId, Tv, Tv, bool)> {
-        let t = self.res(r.1);
+        self.numbers_as_planned(key, &[this, r.1]);
+        let (this, t) = (self.res(this), self.res(r.1));
         // A copy does what the template did, and a `&mut` that is the right one may be borrowed again.
         if self.plan.is_none() && self.tt.kind(t) != Some(Kind::RefMut) && let Some((sym, ret)) = self.operates(name, function, &[this, t]) { return Some((sym, ret, t, false)) }
         let want = if t < STRUCT { None } else { self.only_right(key, name, this) };
         let t = want.map_or(t, |want| if self.coerce(r.0, t, want) { self.res(want) } else { ERR });
         let (sym, ret) = self.operates(name, function, &[this, t])?;
         Some((sym, ret, t, want.is_some()))
+    }
+    /// Is there more than one `impl` for a number whose type is still open, as in `v * 2` with `Mul<i32>` and `Mul<u8>`? What
+    /// follows may say which one is meant, and if nothing does, it is an `i32` or `f64`.
+    pub(super) fn number_waits(&mut self, op: u8, assigns: bool, l: Tv, r: Tv) -> bool {
+        if self.last || self.plan.is_some() || l < STRUCT && r < STRUCT { return false }
+        let (mut a, mut b) = (self.res(l), self.res(r));
+        if op >= CMP { while let (Some(x), Some(y)) = (self.pointee(a), self.pointee(b)) { (a, b) = (x.1, y.1) } }
+        if !(self.number_in(b).is_some() && self.is_declared(a) || self.number_in(a).is_some() && self.is_declared(b)) { return false }
+        let name = match op { CMP.. if op >= CMP + 2 => "PartialOrd", CMP.. => "PartialEq", _ => instance::OPERATORS[op as usize].0 };
+        self.is_ambiguous(if assigns { format!("{name}Assign") } else { name.into() }, a, b)
+    }
+    fn is_ambiguous(&mut self, name: String, a: Tv, b: Tv) -> bool {
+        let Some((of, _)) = self.sigs.look(&format!("::{name}"), true) else { return false };
+        matches!(self.tt.attempt(|tt| tt.ask(&Trait { of, args: vec![a, b] }, 0)), Answer::Wait)
+    }
+    /// The same for `a[i]`, which has to be known at once. Says so.
+    #[cold]
+    pub(super) fn index_waits(&mut self, n: Node, t: Tv) -> bool {
+        let i = self.res(self.c.tys[n.b as usize]);
+        if self.number_in(self.base_of(i)).is_none() || !self.is_ambiguous("Index".into(), t, i) { return false }
+        self.report("unsupported", self.span(n.b), format!("which `Index` of `{}` this means depends on the type of this number, which is not known yet; write it, as in `1i32`", self.show(t)), None);
+        true
+    }
+    /// In a copy, a number whose type was open has the one that the template found.
+    fn numbers_as_planned(&mut self, key: u32, args: &[Tv]) {
+        let Some(p) = self.plan else { return };
+        let Some(c) = p.calls.iter().find(|c| c.key == key) else { return };
+        for (t, is) in args.iter().zip(&c.env) { if let Some((v, _)) = self.number_in(*t) { let is = self.tt.known(is); let is = self.base_of(is); if is < STRUCT { self.unify(v, is); } } }
     }
     fn only_right(&mut self, key: u32, name: &str, this: Tv) -> Option<Tv> {
         if let Some(p) = self.plan { let t = p.calls.iter().find(|c| c.key == key)?.env.get(1)?; return Some(self.tt.known(t)) }
@@ -210,6 +239,7 @@ impl Checker<'_, '_, '_> {
         if !self.is_declared(a) && !self.is_declared(b) { return false }
         let (name, function) = [("PartialEq", "eq"), ("PartialEq", "ne"), ("PartialOrd", "lt"), ("PartialOrd", "le"), ("PartialOrd", "gt"), ("PartialOrd", "ge")][(op - CMP) as usize];
         let asserts = self.node(id).kind == K::AssertCmp;
+        self.numbers_as_planned(if asserts { iterate::HEAD | id } else { self.key_of(id) }, &[a, b]);
         let found = if self.is_reference(self.res(l.1)) { self.operates(name, function, &[a, b]).map(|f| f.0) } else {
             self.operates_on(if asserts { iterate::HEAD | id } else { self.key_of(id) }, (name, function), a, (r.0, b)).map(|(sym, _, t, turned)| {
                 (r.1, b) = (t, t);

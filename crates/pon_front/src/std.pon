@@ -1960,6 +1960,13 @@ pub trait Iterator {
     fn count(self) -> usize { self.fold(0, |n, _| n + 1) }
     /// Is there something that `skip` will leave out?
     fn pon_skip(&self) -> bool { false }
+    /// Drop the next `n` items, as one part where Rust does; how many there were too few.
+    fn pon_pass(&mut self, n: usize) -> usize where Self: Sized {
+        let mut n = n;
+        if kind_of::<Self>() & 16 != 0 && n > 0 { let _ = self.pon_try((), |_, _| { n -= 1; if n > 0 { Ok(()) } else { Err(()) } }); return n }
+        while n > 0 && self.next().is_some() { n -= 1 }
+        n
+    }
     fn last(self) -> Option<Self::Item> { self.fold(None, |_, x| Some(x)) }
     fn nth(&mut self, n: usize) -> Option<Self::Item> {
         if kind_of::<Self>() & 16 != 0 && n > 0 { if self.pon_try(n, |n, _| if n > 1 { Ok(n - 1) } else { Err(()) }).is_ok() { return None } }
@@ -2090,7 +2097,6 @@ pub trait Iterator {
         self.all(|x| { if !f(&last, &x) { return false } last = x; true })
     }
     fn is_sorted_by_key<K: PartialOrd, F: FnMut(Self::Item) -> K>(self, f: F) -> bool { self.map(f).is_sorted() }
-
     fn map<B, F: FnMut(Self::Item) -> B>(self, f: F) -> Map<Self, F> { Map { of: self, f } }
     fn filter<P: FnMut(&Self::Item) -> bool>(self, f: P) -> Filter<Self, P> { Filter { of: self, f } }
     fn filter_map<B, F: FnMut(Self::Item) -> Option<B>>(self, f: F) -> FilterMap<Self, F> { FilterMap { of: self, f } }
@@ -2129,6 +2135,13 @@ pub trait DoubleEndedIterator: Iterator {
     fn next_back(&mut self) -> Option<Self::Item>;
     /// Let go of `n` items at the end, and of all that a `zip` in it has too many, without running anything: nobody asks for these by their number.
     fn pon_cut(&mut self, n: usize) where Self: Sized { if n > 0 { self.nth_back(n - 1); } }
+    /// Drop `n` items at the end, as one part where Rust does; how many there were too few.
+    fn pon_leave(&mut self, n: usize) -> usize where Self: Sized {
+        let mut n = n;
+        if kind_of::<Self>() & 32 != 0 && n > 0 { let _ = self.pon_rtry((), |_, _| { n -= 1; if n > 0 { Ok(()) } else { Err(()) } }); return n }
+        while n > 0 && self.next_back().is_some() { n -= 1 }
+        n
+    }
     /// Backwards what `pon_try` and `pon_fold` are.
     fn pon_rtry<B, R: Try<Output = B>, F: FnMut(B, Self::Item) -> R>(&mut self, first: B, mut f: F) -> R where Self: Sized {
         let mut all = first;
@@ -2277,6 +2290,7 @@ impl<I: Iterator> Iterator for Enumerate<I> {
     fn pon_skip(&self) -> bool { self.of.pon_skip() }
     fn next(&mut self) -> Option<(usize, I::Item)> { let x = self.of.next()?; let at = self.at; self.at = at + 1; Some((at, x)) }
     fn nth(&mut self, n: usize) -> Option<(usize, I::Item)> { let x = self.of.nth(n)?; let at = self.at + n; self.at = at + 1; Some((at, x)) }
+    fn pon_pass(&mut self, n: usize) -> usize { let left = self.of.pon_pass(n); self.at += n - left; left }
     fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() }
     fn fold<C, G: FnMut(C, (usize, I::Item)) -> C>(self, first: C, mut g: G) -> C { let mut at = self.at; self.of.fold(first, |all, x| { let i = at; at += 1; g(all, (i, x)) }) }
     fn pon_try<C, R: Try<Output = C>, G: FnMut(C, (usize, I::Item)) -> R>(&mut self, first: C, mut g: G) -> R { let at = &mut self.at; self.of.try_fold(first, |all, x| { let i = *at; *at += 1; g(all, (i, x)) }) }
@@ -2285,6 +2299,7 @@ impl<I: ExactSizeIterator + DoubleEndedIterator> DoubleEndedIterator for Enumera
     fn pon_cut(&mut self, n: usize) { self.of.pon_cut(n) }
     fn next_back(&mut self) -> Option<(usize, I::Item)> { let x = self.of.next_back()?; Some((self.at + self.of.len(), x)) }
     fn nth_back(&mut self, n: usize) -> Option<(usize, I::Item)> { let x = self.of.nth_back(n)?; Some((self.at + self.of.len(), x)) }
+    fn pon_leave(&mut self, n: usize) -> usize { self.of.pon_leave(n) }
     fn pon_rtry<C, R: Try<Output = C>, G: FnMut(C, (usize, I::Item)) -> R>(&mut self, first: C, mut g: G) -> R { let mut at = self.at + self.of.len(); self.of.try_rfold(first, |all, x| { at -= 1; g(all, (at, x)) }) }
 }
 impl<I: ExactSizeIterator> ExactSizeIterator for Enumerate<I> {}
@@ -2295,9 +2310,11 @@ impl<A: Iterator, B: Iterator> Iterator for Zip<A, B> {
     fn pon_skip(&self) -> bool { self.a.pon_skip() || self.b.pon_skip() }
     fn next(&mut self) -> Option<(A::Item, B::Item)> {
         // By number: at the end of one nothing is asked of the other, and what `skip` leaves out does not run for nothing.
-        if kind_of::<A>() & kind_of::<B>() & 2 != 0 {
+        // Only where something runs can that be seen; if it is `a` alone, `b` is asked first.
+        if kind_of::<A>() & kind_of::<B>() & 2 != 0 && (kind_of::<A>() | kind_of::<B>()) & 4 != 0 {
+            if kind_of::<A>() & 4 != 0 && self.a.pon_skip() && self.a.size_hint().0 == 0 { return None }
+            if kind_of::<B>() & 4 == 0 { let b = self.b.next()?; return Some((self.a.next()?, b)) }
             if (kind_of::<A>() & 4 != 0 || self.b.pon_skip()) && self.b.size_hint().0 == 0 { return None }
-            if self.a.pon_skip() && self.a.size_hint().0 == 0 { return None }
         }
         let a = self.a.next()?;
         let b = self.b.next()?;
@@ -2347,6 +2364,16 @@ impl<A: Iterator, B: Iterator<Item = A::Item>> Iterator for Chain<A, B> {
         if let Some(a) = &mut self.a { if let Some(x) = a.next() { return Some(x) } self.a = None }
         match &mut self.b { Some(b) => b.next(), None => None }
     }
+    fn nth(&mut self, n: usize) -> Option<A::Item> {
+        let mut n = n;
+        if let Some(a) = &mut self.a { n = a.pon_pass(n); if n == 0 { if let Some(x) = a.next() { return Some(x) } } self.a = None }
+        match &mut self.b { Some(b) => b.nth(n), None => None }
+    }
+    fn pon_pass(&mut self, n: usize) -> usize {
+        let mut n = n;
+        if let Some(a) = &mut self.a { n = a.pon_pass(n); if n == 0 { return 0 } self.a = None }
+        match &mut self.b { Some(b) => b.pon_pass(n), None => n }
+    }
     fn size_hint(&self) -> (usize, Option<usize>) {
         let (a, more) = match &self.a { Some(a) => a.size_hint(), None => (0, Some(0)) };
         let (b, other) = match &self.b { Some(b) => b.size_hint(), None => (0, Some(0)) };
@@ -2374,6 +2401,16 @@ impl<A: DoubleEndedIterator, B: DoubleEndedIterator<Item = A::Item>> DoubleEnded
         if let Some(b) = &mut self.b { if let Some(x) = b.next_back() { return Some(x) } self.b = None }
         match &mut self.a { Some(a) => a.next_back(), None => None }
     }
+    fn nth_back(&mut self, n: usize) -> Option<A::Item> {
+        let mut n = n;
+        if let Some(b) = &mut self.b { n = b.pon_leave(n); if n == 0 { if let Some(x) = b.next_back() { return Some(x) } } self.b = None }
+        match &mut self.a { Some(a) => a.nth_back(n), None => None }
+    }
+    fn pon_leave(&mut self, n: usize) -> usize {
+        let mut n = n;
+        if let Some(b) = &mut self.b { n = b.pon_leave(n); if n == 0 { return 0 } self.b = None }
+        match &mut self.a { Some(a) => a.pon_leave(n), None => n }
+    }
     fn pon_rtry<C, R: Try<Output = C>, G: FnMut(C, A::Item) -> R>(&mut self, first: C, mut g: G) -> R {
         let mut all = first;
         if let Some(b) = &mut self.b { match b.try_rfold(all, |c, x| g(c, x)).split() { Ok(x) => all = x, Err(e) => return e } self.b = None }
@@ -2393,12 +2430,14 @@ impl<I: DoubleEndedIterator> Iterator for Rev<I> {
     fn next(&mut self) -> Option<I::Item> { self.of.next_back() }
     fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() }
     fn nth(&mut self, n: usize) -> Option<I::Item> { self.of.nth_back(n) }
+    fn pon_pass(&mut self, n: usize) -> usize { self.of.pon_leave(n) }
     fn fold<C, G: FnMut(C, I::Item) -> C>(self, first: C, g: G) -> C { self.of.rfold(first, g) }
     fn pon_try<C, R: Try<Output = C>, G: FnMut(C, I::Item) -> R>(&mut self, first: C, g: G) -> R { self.of.try_rfold(first, g) }
 }
 impl<I: DoubleEndedIterator> DoubleEndedIterator for Rev<I> {
     fn next_back(&mut self) -> Option<I::Item> { self.of.next() }
     fn nth_back(&mut self, n: usize) -> Option<I::Item> { self.of.nth(n) }
+    fn pon_leave(&mut self, n: usize) -> usize { self.of.pon_pass(n) }
     fn pon_rtry<C, R: Try<Output = C>, G: FnMut(C, I::Item) -> R>(&mut self, first: C, g: G) -> R { self.of.try_fold(first, g) }
     fn pon_rfold<C, G: FnMut(C, I::Item) -> C>(self, first: C, g: G) -> C { self.of.fold(first, g) }
 }
@@ -2413,6 +2452,7 @@ impl<I: Iterator> Iterator for Take<I> {
         if self.n > 0 { self.of.nth(self.n - 1); self.n = 0 }
         None
     }
+    fn pon_pass(&mut self, n: usize) -> usize { let m = least(n, self.n); let left = self.of.pon_pass(m); self.n -= m - left; n - (m - left) }
     fn size_hint(&self) -> (usize, Option<usize>) {
         if self.n == 0 { return (0, Some(0)) }
         let (least, most) = self.of.size_hint();
@@ -2437,6 +2477,13 @@ impl<I: ExactSizeIterator + DoubleEndedIterator> DoubleEndedIterator for Take<I>
         if self.n > n { let over = len.saturating_sub(self.n) + n; self.n -= n + 1; return self.of.nth_back(over) }
         if len > 0 { self.of.nth_back(len - 1); }
         None
+    }
+    fn pon_leave(&mut self, n: usize) -> usize {
+        let len = self.of.len();
+        let m = least(n, least(len, self.n));
+        self.of.pon_leave(len.saturating_sub(self.n) + m);
+        self.n -= m;
+        n - m
     }
     fn pon_rtry<C, R: Try<Output = C>, G: FnMut(C, I::Item) -> R>(&mut self, first: C, g: G) -> R {
         if self.n == 0 { return R::done(first) }
@@ -2470,6 +2517,7 @@ impl<I: Iterator> Iterator for Skip<I> {
         self.of.try_fold(first, g)
     }
     fn nth(&mut self, n: usize) -> Option<I::Item> { let first = self.n; self.n = 0; match first.checked_add(n) { Some(n) => self.of.nth(n), None => { self.of.nth(first - 1)?; self.of.nth(n) } } }
+    fn pon_pass(&mut self, n: usize) -> usize { let first = self.n; self.n = 0; match first.checked_add(n) { Some(all) => least(self.of.pon_pass(all), n), None => if self.of.pon_pass(first) > 0 { n } else { self.of.pon_pass(n) } } }
 }
 impl<I: ExactSizeIterator + DoubleEndedIterator> DoubleEndedIterator for Skip<I> {
     fn pon_cut(&mut self, n: usize) { self.of.pon_cut(n) }
@@ -2480,6 +2528,7 @@ impl<I: ExactSizeIterator + DoubleEndedIterator> DoubleEndedIterator for Skip<I>
         if len > 0 { self.of.nth_back(len - 1); }
         None
     }
+    fn pon_leave(&mut self, n: usize) -> usize { let m = least(n, self.len()); self.of.pon_leave(m); n - m }
     fn pon_rtry<C, R: Try<Output = C>, G: FnMut(C, I::Item) -> R>(&mut self, first: C, mut g: G) -> R {
         let mut n = self.len();
         if n == 0 { return R::done(first) }
@@ -2615,6 +2664,27 @@ impl<I: Iterator, U: IntoIterator, F: FnMut(I::Item) -> U> Iterator for FlatMap<
         let outer = match &self.of { Some(i) => i.size_hint(), None => (0, Some(0)) };
         flatten_hint(outer, (a, more), (b, other), array_length::<U>())
     }
+    fn nth(&mut self, n: usize) -> Option<U::Item> { if n > 0 && self.pon_pass(n) > 0 { return None } self.next() }
+    fn pon_pass(&mut self, n: usize) -> usize {
+        let mut n = n;
+        if let Some(i) = &mut self.front { n = i.pon_pass(n); if n == 0 { return 0 } }
+        self.front = None;
+        if let Some(of) = &mut self.of {
+            let front = &mut self.front;
+            let f = &mut self.f;
+            let r = of.try_fold(n, |n, x| {
+                *front = Some(f(x).into_iter());
+                let n = match front { Some(i) => i.pon_pass(n), None => n };
+                if n > 0 { Ok(n) } else { Err(()) }
+            });
+            match r { Ok(x) => n = x, Err(_) => return 0 }
+        }
+        self.of = None;
+        self.front = None;
+        if let Some(i) = &mut self.back { n = i.pon_pass(n); if n == 0 { return 0 } }
+        self.back = None;
+        n
+    }
     fn fold<C, G: FnMut(C, U::Item) -> C>(self, first: C, mut g: G) -> C {
         let (mut all, mut f) = (first, self.f);
         if let Some(i) = self.front { all = i.fold(all, |c, x| g(c, x)) }
@@ -2660,7 +2730,27 @@ impl<I: DoubleEndedIterator, U: IntoIterator, F: FnMut(I::Item) -> U> DoubleEnde
         if x.is_none() { self.front = None }
         x
     }
-    fn nth_back(&mut self, n: usize) -> Option<U::Item> { if n > 0 && self.pon_rtry(n, |n, _| if n > 1 { Ok(n - 1) } else { Err(()) }).is_ok() { return None } self.next_back() }
+    fn nth_back(&mut self, n: usize) -> Option<U::Item> { if n > 0 && self.pon_leave(n) > 0 { return None } self.next_back() }
+    fn pon_leave(&mut self, n: usize) -> usize {
+        let mut n = n;
+        if let Some(i) = &mut self.back { n = i.pon_leave(n); if n == 0 { return 0 } }
+        self.back = None;
+        if let Some(of) = &mut self.of {
+            let back = &mut self.back;
+            let f = &mut self.f;
+            let r = of.try_rfold(n, |n, x| {
+                *back = Some(f(x).into_iter());
+                let n = match back { Some(i) => i.pon_leave(n), None => n };
+                if n > 0 { Ok(n) } else { Err(()) }
+            });
+            match r { Ok(x) => n = x, Err(_) => return 0 }
+        }
+        self.of = None;
+        self.back = None;
+        if let Some(i) = &mut self.front { n = i.pon_leave(n); if n == 0 { return 0 } }
+        self.front = None;
+        n
+    }
     fn pon_rfold<C, G: FnMut(C, U::Item) -> C>(self, first: C, mut g: G) -> C {
         let (mut all, mut f) = (first, self.f);
         if let Some(i) = self.back { all = i.rfold(all, |c, x| g(c, x)) }
@@ -2708,6 +2798,26 @@ impl<I: Iterator> Iterator for Flatten<I> where I::Item: IntoIterator {
         let outer = match &self.of { Some(i) => i.size_hint(), None => (0, Some(0)) };
         flatten_hint(outer, (a, more), (b, other), array_length::<I::Item>())
     }
+    fn nth(&mut self, n: usize) -> Option<<I::Item as IntoIterator>::Item> { if n > 0 && self.pon_pass(n) > 0 { return None } self.next() }
+    fn pon_pass(&mut self, n: usize) -> usize {
+        let mut n = n;
+        if let Some(i) = &mut self.front { n = i.pon_pass(n); if n == 0 { return 0 } }
+        self.front = None;
+        if let Some(of) = &mut self.of {
+            let front = &mut self.front;
+            let r = of.try_fold(n, |n, x| {
+                *front = Some(x.into_iter());
+                let n = match front { Some(i) => i.pon_pass(n), None => n };
+                if n > 0 { Ok(n) } else { Err(()) }
+            });
+            match r { Ok(x) => n = x, Err(_) => return 0 }
+        }
+        self.of = None;
+        self.front = None;
+        if let Some(i) = &mut self.back { n = i.pon_pass(n); if n == 0 { return 0 } }
+        self.back = None;
+        n
+    }
     fn last(self) -> Option<<I::Item as IntoIterator>::Item> {
         let mut last = None;
         if let Some(i) = self.front { last = i.last() }
@@ -2745,7 +2855,26 @@ impl<I: DoubleEndedIterator> DoubleEndedIterator for Flatten<I> where I::Item: I
         if x.is_none() { self.front = None }
         x
     }
-    fn nth_back(&mut self, n: usize) -> Option<<I::Item as IntoIterator>::Item> { if n > 0 && self.pon_rtry(n, |n, _| if n > 1 { Ok(n - 1) } else { Err(()) }).is_ok() { return None } self.next_back() }
+    fn nth_back(&mut self, n: usize) -> Option<<I::Item as IntoIterator>::Item> { if n > 0 && self.pon_leave(n) > 0 { return None } self.next_back() }
+    fn pon_leave(&mut self, n: usize) -> usize {
+        let mut n = n;
+        if let Some(i) = &mut self.back { n = i.pon_leave(n); if n == 0 { return 0 } }
+        self.back = None;
+        if let Some(of) = &mut self.of {
+            let back = &mut self.back;
+            let r = of.try_rfold(n, |n, x| {
+                *back = Some(x.into_iter());
+                let n = match back { Some(i) => i.pon_leave(n), None => n };
+                if n > 0 { Ok(n) } else { Err(()) }
+            });
+            match r { Ok(x) => n = x, Err(_) => return 0 }
+        }
+        self.of = None;
+        self.back = None;
+        if let Some(i) = &mut self.front { n = i.pon_leave(n); if n == 0 { return 0 } }
+        self.front = None;
+        n
+    }
     fn pon_rfold<C, G: FnMut(C, <I::Item as IntoIterator>::Item) -> C>(self, first: C, mut g: G) -> C {
         let mut all = first;
         if let Some(i) = self.back { all = i.rfold(all, |c, x| g(c, x)) }
@@ -2848,6 +2977,13 @@ impl<I: Iterator> Iterator for Fuse<I> {
         if x.is_none() { self.of = None }
         x
     }
+    fn nth(&mut self, n: usize) -> Option<I::Item> {
+        let x = match &mut self.of { Some(of) => of.nth(n), None => return None };
+        if x.is_none() { self.of = None }
+        x
+    }
+    fn last(self) -> Option<I::Item> { match self.of { Some(of) => of.last(), None => None } }
+    fn count(self) -> usize { match self.of { Some(of) => of.count(), None => 0 } }
     fn size_hint(&self) -> (usize, Option<usize>) { match &self.of { Some(i) => i.size_hint(), None => (0, Some(0)) } }
     fn pon_try<C, R: Try<Output = C>, G: FnMut(C, I::Item) -> R>(&mut self, first: C, mut g: G) -> R {
         let mut all = first;
@@ -2861,6 +2997,11 @@ impl<I: DoubleEndedIterator> DoubleEndedIterator for Fuse<I> {
     fn pon_cut(&mut self, n: usize) { match &mut self.of { Some(of) => of.pon_cut(n), None => {} } }
     fn next_back(&mut self) -> Option<I::Item> {
         let x = match &mut self.of { Some(of) => of.next_back(), None => return None };
+        if x.is_none() { self.of = None }
+        x
+    }
+    fn nth_back(&mut self, n: usize) -> Option<I::Item> {
+        let x = match &mut self.of { Some(of) => of.nth_back(n), None => return None };
         if x.is_none() { self.of = None }
         x
     }
@@ -4402,11 +4543,13 @@ impl<T> DoubleEndedIterator for IntoIter<T> {
     fn next_back(&mut self) -> Option<T> {
         if self.at < self.end { self.end -= 1; Some(read(address(&self.of[..]) + self.end * step::<T>())) } else { None }
     }
-    fn nth_back(&mut self, n: usize) -> Option<T> {
-        let from = self.end - least(n, self.end - self.at);
+    fn nth_back(&mut self, n: usize) -> Option<T> { self.pon_leave(n); self.next_back() }
+    fn pon_leave(&mut self, n: usize) -> usize {
+        let m = least(n, self.end - self.at);
+        let from = self.end - m;
         let end = mem_replace(&mut self.end, from);
         for i in from..end { let _x: T = read(address(&self.of[..]) + i * step::<T>()); }
-        self.next_back()
+        n - m
     }
 }
 impl<T> ExactSizeIterator for IntoIter<T> {}
@@ -4455,11 +4598,13 @@ impl<T, const N: usize> DoubleEndedIterator for ArrayIter<T, N> {
     fn next_back(&mut self) -> Option<T> {
         if self.at < self.end { self.end -= 1; Some(read(address(&mut self.of) + self.end * step::<T>())) } else { None }
     }
-    fn nth_back(&mut self, n: usize) -> Option<T> {
-        let from = self.end - least(n, self.end - self.at);
+    fn nth_back(&mut self, n: usize) -> Option<T> { self.pon_leave(n); self.next_back() }
+    fn pon_leave(&mut self, n: usize) -> usize {
+        let m = least(n, self.end - self.at);
+        let from = self.end - m;
         let end = mem_replace(&mut self.end, from);
         for i in from..end { let _x: T = read(address(&mut self.of) + i * step::<T>()); }
-        self.next_back()
+        n - m
     }
 }
 impl<T, const N: usize> ExactSizeIterator for ArrayIter<T, N> {}
@@ -5024,7 +5169,7 @@ impl<T, const N: usize> BoxedArrayIter<T, N> {
 }
 impl<T: Debug, const N: usize> Debug for BoxedArrayIter<T, N> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("BoxedArrayIntoIter").field(&self.of.as_slice()).finish() } }
 impl<T, const N: usize> Iterator for BoxedArrayIter<T, N> { type Item = T; fn next(&mut self) -> Option<T> { self.of.next() } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
-impl<T, const N: usize> DoubleEndedIterator for BoxedArrayIter<T, N> { fn next_back(&mut self) -> Option<T> { self.of.next_back() } fn nth_back(&mut self, n: usize) -> Option<T> { self.of.nth_back(n) } }
+impl<T, const N: usize> DoubleEndedIterator for BoxedArrayIter<T, N> { fn next_back(&mut self) -> Option<T> { self.of.next_back() } fn nth_back(&mut self, n: usize) -> Option<T> { self.of.nth_back(n) } fn pon_leave(&mut self, n: usize) -> usize { self.of.pon_leave(n) } }
 impl<T, const N: usize> ExactSizeIterator for BoxedArrayIter<T, N> {}
 impl<T, const N: usize> FusedIterator for BoxedArrayIter<T, N> {}
 impl<T, const N: usize> IntoIterator for Box<[T; N]> { type Item = T; type IntoIter = BoxedArrayIter<T, N>; fn into_iter(self) -> BoxedArrayIter<T, N> { BoxedArrayIter { of: (*self).into_iter() } } }

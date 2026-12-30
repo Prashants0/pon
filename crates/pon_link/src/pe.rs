@@ -11,7 +11,7 @@
 //! - `.data`  (`RVA l.writable .. l.total + heap`): RW tables/statics, `WIN_STATE`, zeros of the heap
 //! - `.idata` (next page): RO names of what is imported
 //! - `.rsrc`  (next page): RO manifest
-//! - `.pdata` (next page): RO frames of functions, see `frames` and `frames_arm64`
+//! - `.pdata` (next page): RO frames of functions, see `frames` and `frames_arm64`; on ARM64 `.xdata` comes before it
 //! - `.reloc` (next page, omitted if `l.links()` is empty): `IMAGE_REL_BASED_DIR64` base relocations
 use crate::layout::{Layout, MAX_SIZE};
 use pon_ir::{Arch, CompiledFn, Import, Platform, Program, WinFn};
@@ -211,12 +211,13 @@ fn prologue(code: &[u32]) -> Vec<Vec<u8>> {
     steps
 }
 
-/// The section `.pdata` for ARM64, and how many bytes of it are the table of functions.
+/// For ARM64: the records, which stand in a section `.xdata` of their own at `rva`, and the table of functions for
+/// `.pdata`. Tools that read programs take everything in `.pdata` for the table.
 ///
 /// A function gets a record from the first instruction that moves sp: before that it has no frame, and the address
 /// to return to is in x30, which is what the system assumes without a record. A record has the codes of the
 /// prologue, last instruction first. After `mov x29, sp` they find the frame from x29, whatever sp is.
-fn frames_arm64(rva: usize, codes: &[(usize, &CompiledFn)]) -> Result<(Vec<u8>, usize), String> {
+fn frames_arm64(rva: usize, codes: &[(usize, &CompiledFn)]) -> Result<(Vec<u8>, Vec<u8>), String> {
     // The most that a record can describe, in instructions.
     const MOST: usize = (1 << 18) - 1;
     // Where a function with a frame begins, and its record.
@@ -245,17 +246,15 @@ fn frames_arm64(rva: usize, codes: &[(usize, &CompiledFn)]) -> Result<(Vec<u8>, 
         }
     }
     table.sort_by_key(|t| t.0);
-    let size = 8 * table.len();
-    let mut o = Out(Vec::with_capacity(size * 3));
+    let mut o = Out(Vec::with_capacity(8 * table.len()));
     let mut records = Out(vec![]);
     let mut places: std::collections::HashMap<&[u8], usize> = Default::default();
     for (at, record) in &table {
-        let place = *places.entry(record.as_slice()).or_insert_with(|| { records.0.extend_from_slice(record); rva + size + records.0.len() - record.len() });
+        let place = *places.entry(record.as_slice()).or_insert_with(|| { records.0.extend_from_slice(record); rva + records.0.len() - record.len() });
         o.u32(*at as u32);
         o.u32(place as u32);
     }
-    o.0.extend_from_slice(&records.0);
-    Ok((o.0, size))
+    Ok((records.0, o.0))
 }
 
 /// Link `p` as a Windows x86-64 console PE32+ executable. `shims`: `pon_codegen::shims_for`.
@@ -343,7 +342,7 @@ pub fn pe(p: &Program, shims: &[(Import, CompiledFn)], platform: Platform) -> Re
     }
 
     // Assemble sections.
-    let mut sections: Vec<Section> = Vec::with_capacity(7);
+    let mut sections: Vec<Section> = Vec::with_capacity(8);
     let text_len = l.got - SECT_ALIGN;
     sections.push(Section {
         name: *b".text\0\0\0",
@@ -388,8 +387,23 @@ pub fn pe(p: &Program, shims: &[(Import, CompiledFn)], platform: Platform) -> Re
         raw: rsrc,
         chars: 0x4000_0040, // CNT_INITIALIZED_DATA | MEM_READ
     });
-    let pdata_rva = (rsrc_rva + rsrc_vsize).next_multiple_of(SECT_ALIGN);
-    let (pdata, frames_size) = if arm { frames_arm64(pdata_rva, &l.codes())? } else { frames(pdata_rva, &l.codes()) };
+    let mut pdata_rva = (rsrc_rva + rsrc_vsize).next_multiple_of(SECT_ALIGN);
+    let (pdata, frames_size) = if arm {
+        let (records, table) = frames_arm64(pdata_rva, &l.codes())?;
+        let size = records.len();
+        sections.push(Section {
+            name: *b".xdata\0\0",
+            rva: pdata_rva as u32,
+            vsize: size as u32,
+            raw: records,
+            chars: 0x4000_0040, // CNT_INITIALIZED_DATA | MEM_READ
+        });
+        pdata_rva = (pdata_rva + size).next_multiple_of(SECT_ALIGN);
+        let size = table.len();
+        (table, size)
+    } else {
+        frames(pdata_rva, &l.codes())
+    };
     let pdata_vsize = pdata.len();
     sections.push(Section {
         name: *b".pdata\0\0",

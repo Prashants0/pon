@@ -150,3 +150,10 @@ ok | struct P; impl From<fn(i32)> for P { fn from(f: fn(i32)) -> P { f(5); P } }
 ok | struct P; impl<A: Default> std::ops::Add<fn(A)> for P { type Output = P; fn add(self, f: fn(A)) -> P { f(A::default()); self } } fn a(x: i32) { println!("{x}"); } fn main() { let q = P + (a as fn(i32)); }
 ok | trait T { fn g(&self); } impl T for fn(fn(i32)) { fn g(&self) { self(|x| println!("{x}")) } } impl T for fn(fn(u32)) { fn g(&self) { self(|x| println!("u{x}")) } } fn a(f: fn(i32)) { f(1) } fn b(f: fn(u32)) { f(2) } fn main() { (a as fn(fn(i32))).g(); (b as fn(fn(u32))).g(); }
 ok | trait T { fn g(&self); } impl T for fn(&mut Vec<i32>) { fn g(&self) { let mut v = vec![]; self(&mut v); println!("{v:?}"); } } fn a(v: &mut Vec<i32>) { v.push(1) } fn main() { let f: fn(&mut Vec<i32>) = a; f.g(); let h: &dyn T = &f; h.g(); }
+rust unsupported | fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", format!("{:?}", g).len() > 2); }
+rust unsupported | fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", format!("{:?}", vec![(1, Some(g))]).len() > 2); }
+rust unsupported | #[derive(Debug)] struct W<T>(T); fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", format!("{:?}", W(g)).len() > 2); }
+rust unsupported | fn main() { println!("{}", format!("{:?}", Option::<u8>::Some as fn(u8) -> Option<u8>).len() > 2); }
+not-printable | struct N; fn f() {} fn main() { println!("{:?}", (N, f as fn())); }
+not-printable | fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", g); }
+not-printable | fn main() { let g = |x: u8| x; println!("{:?}", Some(g)); }

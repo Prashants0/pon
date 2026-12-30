@@ -46,6 +46,7 @@ unsafe extern "system" {
     fn DuplicateHandle(from: Handle, h: Handle, to: Handle, copy: *mut Handle, access: u32, inherit: i32, options: u32) -> i32;
     fn SetHandleInformation(h: Handle, mask: u32, flags: u32) -> i32;
     fn GetStdHandle(which: u32) -> Handle;
+    fn GetConsoleCP() -> u32;
     fn QueryInformationJobObject(job: Handle, class: i32, info: *mut c_void, len: u32, needed: *mut u32) -> i32;
     fn GetEnvironmentStringsW() -> *mut u16;
     fn FreeEnvironmentStringsW(all: *mut u16) -> i32;
@@ -253,20 +254,20 @@ impl Image {
     /// It starts for a command that is somewhere else.
     pub fn set_home(&mut self, home: Option<Arc<Home>>) { self.home = home }
 
-    pub fn spawn_local(&self, io: Stdio, _: &Path) -> Result<i32, String> { self.spawn(io, None) }
+    pub fn spawn_local(&self, io: Stdio, _: &Path) -> Result<i32, String> { self.spawn(io, None, None) }
     pub fn spawn_at(&self, _: Stdio, _: RawFd) -> Result<i32, String> { Err("the background process starts no programs on Windows".into()) }
     /// The program was built to write its report to `report`, so it needs this very number.
     pub fn spawn_reporting(&self, io: Stdio, report: RawFd, _: Option<RawFd>, micros: u64) -> Result<i32, String> {
         // SAFETY: the handle is open, and only its flags change.
         if unsafe { SetHandleInformation(report as isize as Handle, 1, 1) } == 0 { return Err(last("SetHandleInformation")) }
-        let r = self.spawn(io, Some(micros));
+        let r = self.spawn(io, Some(report as isize as Handle), Some(micros));
         // SAFETY: as before.
         unsafe { SetHandleInformation(report as isize as Handle, 1, 0) };
         r
     }
 
-    /// `limit`: microseconds after which it is ended.
-    fn spawn(&self, io: Stdio, limit: Option<u64>) -> Result<i32, String> {
+    /// `more`: another handle that it gets. `limit`: microseconds after which it is ended.
+    fn spawn(&self, io: Stdio, more: Option<Handle>, limit: Option<u64>) -> Result<i32, String> {
         static NUMBER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let here;
@@ -283,7 +284,7 @@ impl Image {
             written = std::fs::write(&file, &self.file);
         }
         written.map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-        let (pid, process) = self.start(&file, io).inspect_err(|_| remove(&file))?;
+        let (pid, process) = self.start(&file, io, more).inspect_err(|_| remove(&file))?;
         kids().push(Kid { pid, process: process as isize, file, late: None, _home: self.home.clone() });
         if let Some(micros) = limit {
             match end_after(process, micros) {
@@ -294,11 +295,13 @@ impl Image {
         Ok(pid)
     }
 
-    fn start(&self, file: &Path, io: Stdio) -> Result<(i32, Handle), String> {
+    fn start(&self, file: &Path, io: Stdio, more: Option<Handle>) -> Result<(i32, Handle), String> {
         const USE_STDIO: u32 = 0x100;
         const SUSPENDED: u32 = 4;
         const UNICODE_ENVIRONMENT: u32 = 0x400;
+        const DETACHED: u32 = 8;
         const EXTENDED_STARTUPINFO: u32 = 0x80000;
+        const HANDLE_LIST: usize = 0x20002;
         const JOB_LIST: usize = 0x2000d;
         let exe: Vec<u16> = file.as_os_str().encode_wide().chain([0]).collect();
         let mut line = self.line.clone();
@@ -310,7 +313,7 @@ impl Image {
         };
         let mut si = StartupInfoEx { info, list: null_mut() };
         let jobs = [job()];
-        // Room for a list with one thing, which takes 48 bytes.
+        // Room for a list with two things, which takes 72 bytes.
         let mut room = [0usize; 16];
         let mut pi = ProcessInfo { process: null_mut(), thread: null_mut(), pid: 0, tid: 0 };
         // SAFETY: all texts end with 0 and live through the calls, as do the structures. Every handle made here is closed
@@ -322,15 +325,22 @@ impl Image {
                 // Who has no such stream gives none.
                 if !h.is_null() && h as isize != -1 && DuplicateHandle(ours, h, ours, to, 0, 1, 2) == 0 { *to = null_mut(); }
             }
+            // It gets these and no others: another program may be starting right now, whose streams would stay open as long as
+            // this one runs.
+            let given: Vec<Handle> = si.info.stdio.into_iter().filter(|h| !h.is_null()).chain(more).collect();
             let (cwd, env) = self.home.as_ref().map_or((null(), null()), |h| (h.here.as_ptr(), h.variables.as_ptr().cast()));
-            let mut create = |flags: u32, si: &StartupInfoEx| CreateProcessW(exe.as_ptr(), line.as_mut_ptr(), null(), null(), 1, flags | UNICODE_ENVIRONMENT, env, cwd, (&raw const *si).cast(), &mut pi) != 0;
+            // Without a console of ours, Windows would open a new one for the program, which would then wait for keys there if it has
+            // no input. It gets none, as if it had been started in our place.
+            let console = if GetConsoleCP() == 0 { DETACHED } else { 0 };
+            let mut create = |flags: u32, si: &StartupInfoEx| CreateProcessW(exe.as_ptr(), line.as_mut_ptr(), null(), null(), !given.is_empty() as i32, flags | console | UNICODE_ENVIRONMENT, env, cwd, (&raw const *si).cast(), &mut pi) != 0;
             // It belongs to the job from its beginning. Put there afterwards, it would stay for good if we are killed in between.
             let mut size = size_of_val(&room);
             let list = room.as_mut_ptr().cast();
             let mut good = false;
-            if !jobs[0].is_null() && InitializeProcThreadAttributeList(list, 1, 0, &mut size) != 0 {
+            if !jobs[0].is_null() && InitializeProcThreadAttributeList(list, 2, 0, &mut size) != 0 {
                 si.list = list;
-                good = UpdateProcThreadAttribute(list, 0, JOB_LIST, jobs.as_ptr().cast(), size_of_val(&jobs), null_mut(), null_mut()) != 0 && create(EXTENDED_STARTUPINFO, &si);
+                let add = |what, value: &[Handle]| value.is_empty() || UpdateProcThreadAttribute(list, 0, what, value.as_ptr().cast(), size_of_val(value), null_mut(), null_mut()) != 0;
+                good = add(JOB_LIST, &jobs) && add(HANDLE_LIST, &given) && create(EXTENDED_STARTUPINFO, &si);
                 DeleteProcThreadAttributeList(list);
             }
             // Where that is not possible
@@ -453,6 +463,41 @@ impl Standby {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
+    use std::os::windows::io::AsRawHandle;
+
+    /// Not a test: the program that the next one starts.
+    #[test]
+    #[ignore]
+    fn takes_long() { std::thread::sleep(Duration::from_secs(20)) }
+
+    /// What is open for another program that is starting at the same time is not given to this one.
+    #[test]
+    fn a_program_gets_only_its_own_handles() {
+        let exe = std::env::current_exe().unwrap();
+        let mut image = Image::unpack(&std::fs::read(&exe).unwrap()).unwrap();
+        image.set_process(&"program --ignored --exact image::tests::takes_long".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>());
+        let file = std::env::temp_dir().join(format!("pon-handles-{}", std::process::id()));
+        for report in [false, true] {
+            let (mut end, others) = std::io::pipe().unwrap();
+            let own = std::fs::File::create(&file).unwrap();
+            // SAFETY: the handle is open, and only its flags change.
+            assert!(unsafe { SetHandleInformation(others.as_raw_handle(), 1, 1) } != 0);
+            let io = Stdio { stdin: -1, stdout: own.as_raw_handle() as isize as RawFd, stderr: own.as_raw_handle() as isize as RawFd };
+            let begun = std::time::Instant::now();
+            let pid = if report { image.spawn_reporting(io, own.as_raw_handle() as isize as RawFd, None, 60_000_000) } else { image.spawn_local(io, Path::new("")) }.unwrap();
+            drop(others);
+            assert_eq!(end.read(&mut [0]).unwrap(), 0);
+            let took = begun.elapsed();
+            // SAFETY: the handle stays open until `wait`.
+            let runs = process(pid).is_some_and(|p| unsafe { WaitForSingleObject(p as Handle, 0) } != 0);
+            kill(pid);
+            let _ = wait(pid);
+            assert!(runs && took < Duration::from_secs(15), "{runs} {took:?}");
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+
     #[test]
     fn only_our_own_folders_are_swept() {
         let temp = std::env::temp_dir().join(folder_name(std::process::id(), nanos()));
