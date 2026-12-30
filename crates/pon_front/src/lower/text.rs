@@ -71,6 +71,8 @@ impl Lower<'_, '_, '_> {
         });
         if simple {
             let base = self.operands(n, 0);
+            let one = n.c < 2;
+            if !one { self.hold_stream(n.op) }
             for i in pieces {
                 let p = self.p.extra[i];
                 if p & PIECE != 0 { self.emit(Inst::PrintStr(p & !PIECE)); continue }
@@ -94,20 +96,30 @@ impl Lower<'_, '_, '_> {
                 }
             }
             self.held.truncate(base);
+            if !one { self.let_stream() }
             return self.finish(NO_VALUE, unit(to));
         }
         if n.op == print::STDERR && n.b == 0 {
+            self.hold_stream(n.op);
             for i in pieces {
                 let s = self.p.extra[i] & !PIECE;
                 let (at, len) = (self.emit(Inst::StrAddr(s)), self.p.strs[s as usize].len() as u64);
                 let len = self.constant(Ty::Usize, len);
                 self.write_error(at, len);
             }
+            self.let_stream();
             return self.finish(NO_VALUE, unit(to));
+        }
+        if n.op == print::PANIC && pon_ir::threads() && let Some(text) = self.known_text(n) {
+            self.p.strs.push(text);
+            let (msg, pos) = (self.p.strs.len() as u32 - 1, self.pos(n.start));
+            self.end(Term::Panic { msg, pos });
+            return NO_VALUE
         }
         let base = self.operands(n, CF);
         let out = self.new_text();
         if n.op == print::ARGS { return self.arguments(id, n, out, base, to) }
+        self.hold_stream(n.op);
         let mut failed = self.label();
         let old = self.fail.replace(failed);
         self.pieces(n, out, base);
@@ -118,6 +130,7 @@ impl Lower<'_, '_, '_> {
             self.jump(ok);
             self.place_label(label);
             self.write_text(n.op, out);
+            self.release_stream();
             self.jump(failed);
             self.place_label(ok);
         }
@@ -131,6 +144,7 @@ impl Lower<'_, '_, '_> {
             _ => {}
         }
         self.write_text(n.op, out);
+        self.let_stream();
         self.free_buffer(out);
         self.finish(NO_VALUE, unit(to))
     }
@@ -824,6 +838,29 @@ impl Lower<'_, '_, '_> {
         (addr, len)
     }
 
+    /// What a Print says if rustc knows it: strings and whole numbers that are written there are part of the text. But
+    /// `"{}"` alone is made from its value.
+    fn known_text(&self, n: Node) -> Option<String> {
+        let (args, end) = (n.a as usize, (n.a + n.b) as usize);
+        if n.c < 2 { return None }
+        let mut text = String::new();
+        for i in end..end + n.c as usize {
+            let p = self.p.extra[i];
+            if p & PIECE != 0 { text += &self.p.strs[(p & !PIECE) as usize]; continue }
+            let mut id = self.p.extra[args + (p & ((1 << SPEC) - 1)) as usize];
+            while let Node { kind: K::Ref, a, .. } = self.p.nodes[id as usize] { id = a }
+            let node = self.p.nodes[id as usize];
+            if !self.p.specs[(p >> SPEC) as usize].is_plain() { return None }
+            match node.kind {
+                // Constants have become strings too.
+                K::Str if self.p.src(node.start, node.end).iter().find(|c| !matches!(c, b'(' | b'&' | b' ')).is_some_and(|c| matches!(c, b'"' | b'r')) && self.p.src(node.start, node.end).contains(&b'"') => text += &self.p.strs[node.a as usize],
+                K::Lit if is_int_ty(self.ty(id)) && self.p.src(node.start, node.end).first() != Some(&b'b') => text += &(node.a as u64 | (node.b as u64) << 32).to_string(),
+                _ => return None,
+            }
+        }
+        Some(text)
+    }
+
     /// Evaluate the arguments of a Print, all of them before anything is written.
     /// Returns where in `held` they are.
     fn operands(&mut self, n: Node, also: u8) -> usize {
@@ -851,6 +888,7 @@ impl Lower<'_, '_, '_> {
         for i in 0..3 { self.set_word(p, i, zero) }
     }
     pub(super) fn panic_with(&mut self, out: Place, pos: Pos) {
+        if self.cleanup { self.own(out, STRING) }
         let out = self.once(out);
         let (addr, len) = (self.word(out, 0), self.word(out, 2));
         self.emit(Inst::PanicBytes { addr, len, pos });
@@ -1401,8 +1439,20 @@ impl Lower<'_, '_, '_> {
             }
             _ => self.same_values(n.op, a, s, b, t, false),
         };
+        // A reference that became a raw pointer is shown as what it leads to.
+        let right = self.p.nodes[n.b as usize];
+        let of = if right.kind == K::Raw && right.op == special::PTR_CAST { self.tt.get(self.c.ty(self.p.extra[right.b as usize])).filter(|d| matches!(d.kind, Kind::Ref | Kind::RefMut)) } else { None };
+        let right = match (of, b) {
+            (Some(d), Shown::Place(p)) => {
+                let at = self.load(p, Ty::Usize);
+                let l = self.new_local(Ty::Usize);
+                self.emit(Inst::Set(l, at));
+                self.shown_at(Place::Ptr(l, 0), self.c.vars.settle(d.elem), true)
+            }
+            _ => (b, t),
+        };
         self.end(Term::Branch { cond, then: ok, els: bad });
-        self.assert_sides([(a, s), (b, t)], n, ok, bad)
+        self.assert_sides([(a, s), right], n, ok, bad)
     }
     fn assert_sides(&mut self, sides: [(Shown, Tv); 2], n: Node, ok: Label, bad: Label) {
         let (equal, pos) = (n.op == CMP, self.pos_of(n));

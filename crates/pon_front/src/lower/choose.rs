@@ -735,10 +735,29 @@ impl Lower<'_, '_, '_> {
         for &(d, spot, by_ref) in &row.names {
             let t = m.spots[spot as usize].ty;
             if by_ref || !self.tt.owns(&self.c.vars, t) { continue }
-            if still || !m.temp { let from = self.place_of(m, spot); self.forget(from, t) }
+            if still || !m.temp {
+                let whole = self.only_part(m, spot);
+                let from = self.place_of(m, whole);
+                self.forget(from, m.spots[whole as usize].ty)
+            }
             let dt = self.c.vars.settle(self.c.decls[d as usize].ty);
             self.own_decl(d, self.homes[d as usize], dt);
         }
+    }
+    /// If this part cannot say itself that it is gone: the variant that has nothing else to free, which can.
+    fn only_part(&self, m: &Choice, spot: u32) -> u32 {
+        if self.cuts.is_some() || !self.tt.is_silent(&self.c.vars, m.spots[spot as usize].ty) { return spot }
+        let mut s = spot;
+        while let Spot { up, part, .. } = m.spots[s as usize] && up != NONE && part < BACK {
+            let t = m.spots[up as usize].ty;
+            if self.tt.get(t).is_some_and(|d| !d.kind.is_compound()) || self.tt.boxed(t).is_some() { break }
+            let shape = self.shape(t);
+            let Some(&(first, count)) = shape.ways.iter().find(|w| (w.0..w.0 + w.1).contains(&part)) else { break };
+            if (first..first + count).any(|i| i != part && self.tt.owns(&self.c.vars, shape.parts[i as usize].ty)) { break }
+            if shape.tag != Ty::Unit { return up }
+            s = up;
+        }
+        spot
     }
     /// Does a text or decimal fit?
     fn holds(&mut self, p: Place, t: Tv, test: &Test) -> Value {
@@ -862,7 +881,7 @@ impl Lower<'_, '_, '_> {
         self.choose(&m, |l, arm, _| {
             let body = word(l, arm, 2);
             match goal {
-                Goal::To(to) => { l.expr(body, to); l.unwind(base); l.jump(join) }
+                Goal::To(to) => { l.whole(body, to); l.unwind(base); l.jump(join) }
                 Goal::Fork(yes, no, all) => {
                     if l.drops.len() == before { l.condition(body, yes, no, all) } else {
                         // Its value alone goes on.
@@ -916,9 +935,7 @@ impl Lower<'_, '_, '_> {
         for o in &mut rest { o.lasts = n.flags & HELD != 0 }
         self.drops.append(&mut rest);
         if n.flags & HELD != 0 && m.loud { self.drops[base - 1].lasts = true }
-        self.unwind(temps);
-        for o in &mut self.drops[temps..] { o.lasts = false }
-        self.drops.append(&mut names);
+        self.declared(temps, names);
     }
 
     /// Collect function-wide array cuts from every pattern in `body` before lowering,
@@ -1578,7 +1595,8 @@ impl Lower<'_, '_, '_> {
                     }
                     true
                 } else {
-                    self.sim_expr(n.a, outer, state, back, breaks, depth)
+                    // The numbers of a path say where its name stands.
+                    n.kind == K::Path || self.sim_expr(n.a, outer, state, back, breaks, depth)
                 }
             }
             K::Ref => self.sim_place_sub(n.a, outer, state, back, breaks, depth),
@@ -1839,7 +1857,7 @@ impl Lower<'_, '_, '_> {
                 self.expr_into(n.b, at, self.field(out, ret, 1).1);
             } else {
                 self.copy(from, at, e);
-                if is_place { self.forget(from, e) }
+                if self.let_go(p, t, e, is_place) { self.forget(from, e) }
             }
         }
         let early = std::mem::replace(&mut self.early, true);
@@ -1851,7 +1869,8 @@ impl Lower<'_, '_, '_> {
             return NO_VALUE;
         }
         let (from, value) = self.field(p, t, 0);
-        self.hand(from, value, to, is_place)
+        let moved = self.let_go(p, t, value, is_place);
+        self.hand(from, value, to, moved)
     }
 
     /// `x as T` for an enum without values in it.

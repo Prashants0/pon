@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn main(){ let mut best:Option<&String>=None; let v=vec!["a".to_string(),"bcd".to_string()]; thread::scope(|s|{ let hs:Vec<_>=v.iter().map(|x|s.spawn(move||(x.len(),x))).collect(); for h in hs { let (n,x)=h.join().unwrap(); if n>1 { best=Some(x) } } }); println!("{best:?}"); }

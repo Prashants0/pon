@@ -1,0 +1,1 @@
+use std::sync::*; struct K<'a>(MutexGuard<'a,i32>); fn g<'a>(m:&'a Mutex<i32>)->Option<MutexGuard<'a,i32>>{ m.lock().ok() } fn main(){ let m=Mutex::new(1); let l=RwLock::new(2); let c=Condvar::new(); let _ = { let x = m.lock(); x }; }

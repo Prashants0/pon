@@ -1,6 +1,6 @@
 //! Hands commands to the background process, starts it and ends it.
 use crate::client::fail;
-use crate::exec::{self, Done, Request};
+use crate::exec::{Done, Request};
 use crate::place::{self, Place};
 use crate::{proto, sys};
 use std::fs::File;
@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// Have the background process do it. Err says why it could not; nothing has
-/// been printed or run in that case, not even a test.
+/// been printed or run in that case.
 pub fn ask(req: &Request, file: &File) -> Result<Done, String> {
     let place = Place::find()?;
     let message = proto::encode(place.key, req);
@@ -22,7 +22,7 @@ pub fn ask(req: &Request, file: &File) -> Result<Done, String> {
     drop(cwd);
 
     let mut done = Done::default();
-    let (mut started, mut testing) = (None, false);
+    let mut started = None;
     let (mut buf, mut at) = (vec![], 0);
     let mut chunk = vec![0u8; 64 * 1024];
     loop {
@@ -34,7 +34,6 @@ pub fn ask(req: &Request, file: &File) -> Result<Done, String> {
                 proto::ERR => done.err.push_str(&String::from_utf8_lossy(b)),
                 proto::BINARY => done.binary = Some(b.to_vec()),
                 proto::STARTED => started = Some(number()),
-                proto::TESTING => testing = true,
                 proto::EXIT => { done.code = number(); return Ok(done); }
                 _ => {}
             }
@@ -46,7 +45,6 @@ pub fn ask(req: &Request, file: &File) -> Result<Done, String> {
         }
     }
     match started {
-        None if testing => Ok(exec::tests_interrupted(req)),
         None => Err("it stopped before answering".into()),
         // The program may have printed already, so starting over could repeat its output.
         Some(pid) => {

@@ -72,3 +72,17 @@ fn names() { same_as_rust("names") }
 fn back() { same_as_rust("back") }
 #[test]
 fn captures() { same_as_rust("captures") }
+#[test]
+fn moved_parts() { same_as_rust("moved_parts") }
+#[test]
+fn moved_forms() { same_as_rust("moved_forms") }
+#[test]
+fn moved_layout() { same_as_rust("moved_layout") }
+#[test]
+fn moved_arrays() { same_as_rust("moved_arrays") }
+#[test]
+fn late_panics() { same_as_rust("late_panics") }
+#[test]
+fn local_keys() { same_as_rust("local_keys") }
+#[test]
+fn unwraps() { same_as_rust("unwraps") }

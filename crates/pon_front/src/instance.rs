@@ -4,7 +4,7 @@ use crate::check::Plan;
 use crate::consts::Tree;
 use crate::run::{Machine, Stop};
 use crate::{Body, FnSig, Helper, Known, Item, Lowered, Sig, Sigs, Type, scan};
-use crate::written::{ANON, FIRST, LINK, Lt, deeper};
+use crate::written::{ANON, ALWAYS_SO, FIRST, LINK, Lt, deeper};
 use pon_ir::{Platform, SymId};
 use std::collections::HashMap;
 use std::sync::{Arc, MutexGuard, OnceLock, atomic::{AtomicU8, AtomicUsize, Ordering::Relaxed}};
@@ -489,8 +489,8 @@ pub(crate) fn load_net() { let _ = net_cache().get_or_init(build_net_live); }
 fn net_std() -> &'static NetStd { net_cache().get_or_init(build_net_live) }
 /// What differs between the machines in `sys_linux.pon`.
 macro_rules! linux_arch {
-    (arm64) => { "fn sys_stat_mode_off() -> usize { 16 }\nfn sys_o_dir_nofollow() -> i32 { 0x8c000 }\nfn sys_nr_newfstatat() -> i64 { 79 }\nfn sys_nr_fstat() -> i64 { 80 }\nfn sys_nr_statx() -> i64 { 291 }\npub const ENV_ARCH: &str = \"aarch64\";\n" };
-    (x64) => { "fn sys_stat_mode_off() -> usize { 24 }\nfn sys_o_dir_nofollow() -> i32 { 0xb0000 }\nfn sys_nr_newfstatat() -> i64 { 262 }\nfn sys_nr_fstat() -> i64 { 5 }\nfn sys_nr_statx() -> i64 { 332 }\npub const ENV_ARCH: &str = \"x86_64\";\n" };
+    (arm64) => { "fn sys_nr_affinity() -> i64 { 123 }\nfn sys_nr_futex() -> i64 { 98 }\nfn sys_nr_prctl() -> i64 { 167 }\nfn sys_stat_mode_off() -> usize { 16 }\nfn sys_o_dir_nofollow() -> i32 { 0x8c000 }\nfn sys_nr_newfstatat() -> i64 { 79 }\nfn sys_nr_fstat() -> i64 { 80 }\nfn sys_nr_statx() -> i64 { 291 }\npub const ENV_ARCH: &str = \"aarch64\";\n" };
+    (x64) => { "fn sys_nr_affinity() -> i64 { 204 }\nfn sys_nr_futex() -> i64 { 202 }\nfn sys_nr_prctl() -> i64 { 157 }\nfn sys_stat_mode_off() -> usize { 24 }\nfn sys_o_dir_nofollow() -> i32 { 0xb0000 }\nfn sys_nr_newfstatat() -> i64 { 262 }\nfn sys_nr_fstat() -> i64 { 5 }\nfn sys_nr_statx() -> i64 { 332 }\npub const ENV_ARCH: &str = \"x86_64\";\n" };
 }
 const LINUX_ARCH_ARM64: &str = linux_arch!(arm64);
 const LINUX_ARCH_X64: &str = linux_arch!(x64);
@@ -500,7 +500,7 @@ macro_rules! darwin_arch {
     (arm64) => { "pub const ENV_ARCH: &str = \"aarch64\";\n" };
     (x64) => { "pub const ENV_ARCH: &str = \"x86_64\";\n" };
 }
-const fn darwin_files(arch: &'static str) -> [(&'static str, &'static str); 12] {
+const fn darwin_files(arch: &'static str) -> [(&'static str, &'static str); 15] {
     [
         ("crates/pon_front/src/std.pon", include_str!("std.pon")),
         ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
@@ -514,6 +514,9 @@ const fn darwin_files(arch: &'static str) -> [(&'static str, &'static str); 12] 
         ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
         ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
         ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
+        ("crates/pon_front/src/pointer.pon", include_str!("pointer.pon")),
+        ("crates/pon_front/src/any.pon", include_str!("any.pon")),
+        ("crates/pon_front/src/threads.pon", include_str!("threads.pon")),
     ]
 }
 const STD_FILES_MAC_ARM64: &[(&str, &str)] = &darwin_files(darwin_arch!(arm64));
@@ -531,6 +534,9 @@ const STD_FILES_LINUX_ARM64: &[(&str, &str)] = &[
     ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
+    ("crates/pon_front/src/pointer.pon", include_str!("pointer.pon")),
+    ("crates/pon_front/src/any.pon", include_str!("any.pon")),
+    ("crates/pon_front/src/threads.pon", include_str!("threads.pon")),
 ];
 const STD_FILES_LINUX_X64: &[(&str, &str)] = &[
     ("crates/pon_front/src/std.pon", include_str!("std.pon")),
@@ -545,12 +551,17 @@ const STD_FILES_LINUX_X64: &[(&str, &str)] = &[
     ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
+    ("crates/pon_front/src/pointer.pon", include_str!("pointer.pon")),
+    ("crates/pon_front/src/any.pon", include_str!("any.pon")),
+    ("crates/pon_front/src/threads.pon", include_str!("threads.pon")),
 ];
 const STD_FILES_WIN_X64: &[(&str, &str)] = &[
     ("crates/pon_front/src/std.pon", include_str!("std.pon")),
     ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
     ("crates/pon_front/src/process.pon", include_str!("process.pon")),
     ("crates/pon_front/src/sys_windows.pon", include_str!("sys_windows.pon")),
+    ("crates/pon_front/src/sys_windows_thread.pon", include_str!("sys_windows_thread.pon")),
+    ("crates/pon_front/src/threads.pon", include_str!("threads.pon")),
     ("crates/pon_front/src/windows.pon", include_str!("windows.pon")),
     ("crates/pon_front/src/fs.pon", include_str!("fs.pon")),
     ("crates/pon_front/src/time.pon", include_str!("time.pon")),
@@ -558,6 +569,8 @@ const STD_FILES_WIN_X64: &[(&str, &str)] = &[
     ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
+    ("crates/pon_front/src/pointer.pon", include_str!("pointer.pon")),
+    ("crates/pon_front/src/any.pon", include_str!("any.pon")),
 ];
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_MAC_ARM64;
@@ -575,6 +588,10 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("collections.pon"),
     include_str!("process.pon"),
     include_str!("sys_windows.pon"),
+    include_str!("sys_windows_thread.pon"),
+    include_str!("pointer.pon"),
+    include_str!("any.pon"),
+    include_str!("threads.pon"),
     include_str!("windows.pon"),
     include_str!("fs.pon"),
     include_str!("time.pon"),
@@ -597,6 +614,9 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("extras.pon"),
     include_str!("shared.pon"),
     include_str!("atomic.pon"),
+    include_str!("pointer.pon"),
+    include_str!("any.pon"),
+    include_str!("threads.pon"),
 );
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub(crate) const STD_TEXT: &str = concat!(
@@ -612,6 +632,9 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("extras.pon"),
     include_str!("shared.pon"),
     include_str!("atomic.pon"),
+    include_str!("pointer.pon"),
+    include_str!("any.pon"),
+    include_str!("threads.pon"),
 );
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub(crate) const STD_TEXT: &str = concat!(
@@ -627,6 +650,9 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("extras.pon"),
     include_str!("shared.pon"),
     include_str!("atomic.pon"),
+    include_str!("pointer.pon"),
+    include_str!("any.pon"),
+    include_str!("threads.pon"),
 );
 /// Format a diagnostic inside `text` at byte `start` against a `.pon` file.
 pub(crate) fn format_pon_diag(file: &str, line: u32, col_off: u32, text: &str, d: &pon_ir::Diag) -> String {
@@ -643,7 +669,8 @@ fn scan_files(files: &[(&'static str, &str)]) -> Result<Vec<(Item, &'static str,
     for &(file, mut rest) in files {
         let mut base_line = 1u32;
         while !rest.is_empty() {
-            let end = rest.get(PART..).and_then(|r| r.find("\n\n")).map_or(rest.len(), |i| PART + i + 2);
+            // An empty line inside of a block has an indented one after it.
+            let end = rest.get(PART..).and_then(|r| r.match_indices("\n\n").find(|(i, _)| !r[i + 2..].starts_with([' ', '\n']))).map_or(rest.len(), |(i, _)| PART + i + 2);
             let chunk = &rest[..end];
             parts.push((file, chunk, base_line, OnceLock::new()));
             base_line += chunk.bytes().filter(|&b| b == b'\n').count() as u32;
@@ -774,7 +801,7 @@ pub fn is_box(sym: SymId) -> bool {
 }
 /// The library's types whose contents change behind a `&`.
 pub fn is_atomic(name: &str) -> bool { name.starts_with("Atomic") && name != "AtomicOrdering" }
-pub fn is_cell(sym: SymId, sigs: &Sigs) -> bool { is_std(sym) && { let name = sigs.name(sym); matches!(name, "Cell" | "RefCell" | "OnceCell" | "LazyCell") || is_atomic(name) } }
+pub fn is_cell(sym: SymId, sigs: &Sigs) -> bool { is_std(sym) && { let name = sigs.name(sym); matches!(name, "Cell" | "RefCell" | "UnsafeCell" | "OnceCell" | "LazyCell" | "OnceLock" | "LazyLock" | "SyncOnce" | "RwLock" | "Mutex" | "Barrier" | "Condvar") || is_atomic(name) } }
 /// The type of pointers to functions.
 pub fn pointer_sym() -> SymId {
     if let Some(p) = crate::pre::get() { return p.pointer_sym }
@@ -795,7 +822,7 @@ pub fn std_members(owner: &str) -> impl Iterator<Item = &'static str> {
     })
 }
 /// The names in the library that stand for another type.
-pub const ALIASES: [&str; 9] = ["ArrayEnv", "SysFd", "SysKind", "IoResult", "FmtResult", "ParseIntError", "ParseFloatError", "ParseBoolError", "ParseCharError"];
+pub const ALIASES: [&str; 12] = ["LockResult", "TryLockResult", "ThreadResult", "ArrayEnv", "SysFd", "SysKind", "IoResult", "FmtResult", "ParseIntError", "ParseFloatError", "ParseBoolError", "ParseCharError"];
 pub fn std_name(sym: SymId) -> &'static str {
     if is_net(sym) { return net_std().sigs.name_at((sym.0 - (STD | NET)) as usize) }
     if let Some(p) = crate::pre::get() { return p.name_at((sym.0 - STD) as usize) }
@@ -903,7 +930,7 @@ pub struct Impls {
 pub(crate) fn subst_type(t: &Type, lives: &[Lt], args: &[Type]) -> Type {
     let subst_type = |t: &Type, args: &[Type]| subst_type(t, lives, args);
     // One that is left out is left out in what it stands for.
-    let life = |l: Lt| if (FIRST..LINK).contains(&l) { lives.get((l - FIRST) as usize).copied().unwrap_or(ANON) } else { l };
+    let life = |l: Lt| if (FIRST..ALWAYS_SO).contains(&l) { lives.get((l - FIRST) as usize).copied().unwrap_or(ANON) } else { l };
     let trait_ref = |of: &crate::TraitRef| crate::TraitRef {
         name: of.name.clone(),
         lives: of.lives.iter().map(|l| life(*l)).collect(),
@@ -996,7 +1023,7 @@ fn named_in(sigs: &Sigs, std: bool, t: &Type, (depth, left): (u32, &mut u32)) ->
         Type::Array(a) => all.extend(named_in(sigs, std, &a.0, (depth - 1, left))),
         Type::Result(b) => for u in [&b.0, &b.1] { all.extend(named_in(sigs, std, u, (depth - 1, left))) },
         Type::Tuple(parts) => for u in parts { all.extend(named_in(sigs, std, u, (depth - 1, left))) },
-        Type::Dyn(of) => { if of.1 != LINK { all.push(of.1) } all.extend(&of.0.lives); for u in of.0.parts() { all.extend(named_in(sigs, std, u, (depth - 1, left))) } }
+        Type::Dyn(of) => { if !matches!(of.1, LINK | ALWAYS_SO) { all.push(of.1) } all.extend(&of.0.lives); for u in of.0.parts() { all.extend(named_in(sigs, std, u, (depth - 1, left))) } }
         Type::Pointer(of) => for u in of.parts() { all.extend(named_in(sigs, std, u, (depth - 1, left))) },
         t => all = t.lifetimes(),
     }
@@ -1015,7 +1042,7 @@ fn components_in(sigs: &Sigs, std: bool, t: &Type, lives: &mut Vec<Lt>, types: &
         Type::Of(of) if !std::ptr::eq(u, t.as_ref()) && matches!(sigs.look(&of.name, std), Some((_, Sig::Alias(_)))) => { components_in(sigs, std, u, lives, types, (depth - 1, left)); false }
         Type::Named(_) if !std::ptr::eq(u, t.as_ref()) => { components_in(sigs, std, u, lives, types, (depth - 1, left)); false }
         Type::Of(of) => { lives.extend(&of.lives); true }
-        Type::Dyn(of) => { lives.extend(Some(of.1).filter(|l| *l != LINK)); lives.extend(of.0.lives.iter().filter(|l| **l < crate::written::BOUND)); true }
+        Type::Dyn(of) => { lives.extend(Some(of.1).filter(|l| !matches!(*l, LINK | ALWAYS_SO))); lives.extend(of.0.lives.iter().filter(|l| **l < crate::written::BOUND)); true }
         _ => true,
     });
 }
@@ -1189,7 +1216,7 @@ impl Sigs {
         let Some((of, _)) = std_item(Known::NAMES[k as usize]) else { return false };
         self.impls_of(of, tests).filter(|i| !is_std(*i)).any(|i| {
             let mut fixed = false;
-            if let Some(Sig::Impl(s)) = self.signature(i) { s.around.this.walk(&mut |t| fixed |= matches!(t, Type::Dyn(d) if matches!(d.1, crate::written::LINK | crate::written::STATIC))) }
+            if let Some(Sig::Impl(s)) = self.signature(i) { s.around.this.walk(&mut |t| fixed |= matches!(t, Type::Dyn(d) if matches!(d.1, LINK | ALWAYS_SO | crate::written::STATIC))) }
             fixed
         })
     }

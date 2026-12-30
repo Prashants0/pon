@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+thread_local!{ static V: RefCell<Vec<i32>> = RefCell::new(vec![1]); static W: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) }; } fn main(){ V.with(|v| v.borrow_mut().push(2)); V.with_borrow_mut(|v| v.push(3)); W.with_borrow_mut(|v| v.push(4)); println!("{:?} {:?} {:?}",V.take(),V.with_borrow(|v|v.len()),W.replace(vec![])); }

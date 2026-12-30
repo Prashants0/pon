@@ -1,6 +1,7 @@
 //! Runs a program straight from memory in a forked child or standby process (Linux).
 use crate::layout::Layout;
 use pon_ir::{HEAP_SIZE, Import, Platform, Program};
+const PAGE: usize = Platform::host().page_size();
 use std::ffi::{CString, c_char, c_int, c_long, c_uint, c_void};
 use std::io::Error;
 use std::mem::size_of;
@@ -173,6 +174,11 @@ fn resolve_import(imp: Import) -> Result<u64, String> {
     let addr = *CACHE[imp.index()].get_or_init(|| {
         // Ensure libm symbols are globally visible even if the binary was linked with --as-needed.
         let libm = *LIBM.get_or_init(|| unsafe { dlopen(c"libm.so.6".as_ptr(), RTLD_LAZY_GLOBAL) } as usize) as *mut c_void;
+        if imp.is_pthread() {
+            static PTHREAD: OnceLock<usize> = OnceLock::new();
+            // SAFETY: a constant, terminated library name. Keep the handle for the process lifetime.
+            PTHREAD.get_or_init(|| unsafe { dlopen(c"libpthread.so.0".as_ptr(), RTLD_LAZY_GLOBAL) } as usize);
+        }
         let name = CString::new(sym).unwrap();
         let mut ptr = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) };
         if ptr.is_null() && !libm.is_null() {
@@ -226,7 +232,7 @@ impl Image {
         });
         if start >= got || got > tables || tables > writable || writable > total || writable % page != 0 || total > bytes.len()
             || got % page != 0 || total % page != 0 || tables % 8 != 0 || bytes.len() % 4 != 0
-            || (heap != 0 && heap != HEAP_SIZE) { return Err(bad.into()); }
+            || ![0, PAGE, HEAP_SIZE, HEAP_SIZE + PAGE].contains(&heap) { return Err(bad.into()); }
         let links = bytes[total..].chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
         let mut addrs = Vec::with_capacity((tables - got) / 8);
         for slot in bytes[got..tables].chunks_exact(8) {
@@ -294,7 +300,7 @@ impl Image {
         self.spawn_with_dir(io, None, &dir, false)
     }
 
-    pub fn spawn_reporting(&self, io: Stdio, report: RawFd, cwd_fd: Option<RawFd>, _: u64) -> Result<i32, String> {
+    pub fn spawn_reporting(&self, io: Stdio, report: RawFd, cwd_fd: Option<RawFd>, _backstop: u32) -> Result<i32, String> {
         let dir = match cwd_fd {
             Some(fd) => Fd::new(unsafe { fcntl(fd, F_DUPFD_CLOEXEC, FREE_FD) })
                 .ok_or_else(|| os_error(&format!("cannot use descriptor {fd} as cwd")))?,
@@ -531,9 +537,6 @@ fn limit(pair: &[u8]) -> RLimit {
     }
 }
 
-/// Those that `append_limits` put there and which of them the daemon will set.
-pub fn limits_of(process: &[u8]) -> &[u8] { &process[process.len().saturating_sub(LIMIT_BYTES + 2)..] }
-
 /// Called only by the daemon, after it has raised its descriptor limit.
 /// Mark differences for the runner. Avoid trying to raise a hard limit or
 /// resize the stack (RLIMIT_STACK = 3) of an already running process.
@@ -606,7 +609,7 @@ pub fn standby_main() -> ! {
         let src = mmap(null_mut(), STANDBY_CAP, PROT_READ, MAP_SHARED, 4, 0);
         close(4);
         if src as isize == -1 { _exit(126); }
-        let code = mmap(null_mut(), STANDBY_CAP + HEAP_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0);
+        let code = mmap(null_mut(), STANDBY_CAP + HEAP_SIZE + PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0);
         if code as isize == -1 { _exit(126); }
         let mut off = 0usize;
         while off < 512 * 1024 {

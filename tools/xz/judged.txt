@@ -1,0 +1,116 @@
+c000	E	E0277	error[E0277]: `Rc<i32>` cannot be sent between threads safely
+c001	E	E0277	error[E0277]: `Rc<i32>` cannot be sent between threads safely
+c002	E	E0277	error[E0277]: `Rc<{integer}>` cannot be sent between threads safely
+c003	E	E0277	error[E0277]: `*const i32` cannot be sent between threads safely
+c004	E	E0277	error[E0277]: `*mut i32` cannot be sent between threads safely
+c005	E	E0277	error[E0277]: `std::cell::Cell<i32>` cannot be shared between threads safely
+c006	E	E0277	error[E0277]: `std::cell::Cell<i32>` cannot be shared between threads safely
+c007	E	E0277	error[E0277]: `std::cell::RefCell<i32>` cannot be shared between threads safely
+c008	V	0	''
+c009	E	E0277	error[E0277]: `std::sync::MutexGuard<'_, i32>` cannot be sent between threads safely
+c010	E	E0277	error[E0277]: `std::sync::RwLockReadGuard<'_, i32>` cannot be sent between threads safely
+c011	E	E0277	error[E0277]: `std::sync::RwLockWriteGuard<'_, i32>` cannot be sent between threads safely
+c012	E	E0277	error[E0277]: `std::sync::MutexGuard<'_, i32>` cannot be sent between threads safely
+c013	V	0	'1\n'
+c014	V	0	'1\n'
+c015	E	E0277	error[E0277]: `std::sync::mpsc::Receiver<i32>` cannot be shared between threads safely
+c016	E	E0277	error[E0277]: `std::sync::mpsc::Receiver<i32>` cannot be shared between threads safely
+c017	E	E0277	error[E0277]: `std::sync::mpsc::Receiver<i32>` cannot be shared between threads safely
+c018	V	0	'Ok(1)\n'
+c019	V	0	'Ok(1)\n'
+c020	E	E0277	error[E0277]: `Rc<i32>` cannot be sent between threads safely
+c021	V	0	'Ok(1)\n'
+c022	E	E0277	error[E0277]: `Rc<i32>` cannot be sent between threads safely
+c023	V	0	'Ok(Cell { value: 1 })\n'
+c024	E	E0373	error[E0373]: closure may outlive the current function, but it borrows `v`, which is owned by the current func
+c025	E	E0597	error[E0597]: `v` does not live long enough
+c026	E	E0373 E0502	error[E0373]: closure may outlive the current function, but it borrows `n`, which is owned by the current func
+c027	V	0	'1\n0\n'
+c028	E	E0382	error[E0382]: borrow of moved value: `s`
+c029	E	E0515	error[E0515]: cannot return value referencing local data `s`
+c030	E	E0521	error[E0521]: borrowed data escapes outside of function
+c031	V	0	'2\n'
+c032	E	E0310	error[E0310]: the parameter type `T` may not live long enough
+c033	E	E0277	error[E0277]: `T` cannot be sent between threads safely
+c034	V	0	'a\n'
+c035	E	E0277	error[E0277]: `dyn Fn()` cannot be sent between threads safely
+c036	V	0	'x\n'
+c037	E	E0277	error[E0277]: `dyn Fn() + Send` cannot be shared between threads safely
+c038	V	0	'x\n'
+c039	E	E0277	error[E0277]: `std::cell::Cell<i32>` cannot be shared between threads safely
+c040	E	E0277	error[E0277]: `std::cell::RefCell<i32>` cannot be shared between threads safely
+c041	E	E0277	error[E0277]: `std::cell::OnceCell<i32>` cannot be shared between threads safely
+c042	E	E0277 E0277	error[E0277]: `Rc<i32>` cannot be shared between threads safely
+c043	E	E0277	error[E0277]: `std::cell::Cell<i32>` cannot be shared between threads safely
+c044	V	0	'Cell { value: 3 }\n'
+c045	E	E0277	error[E0277]: `Rc<i32>` cannot be sent between threads safely
+c046	E	E0277	error[E0277]: `Rc<i32>` cannot be sent between threads safely
+c047	E	E0277	error[E0277]: `std::cell::Cell<i32>` cannot be shared between threads safely
+c048	E	E0277	error[E0277]: `std::cell::Cell<i32>` cannot be shared between threads safely
+c049	E	E0277 E0277	error[E0277]: `Rc<i32>` cannot be shared between threads safely
+c050	V	0	'4\n'
+c051	E	E0277	error[E0277]: `*mut ()` cannot be sent between threads safely
+c052	E	E0277	error[E0277]: `std::sync::mpsc::Receiver<i32>` cannot be shared between threads safely
+c053	E	E0277	error[E0277]: `std::sync::mpsc::Receiver<i32>` cannot be shared between threads safely
+c054	E	E0277	error[E0277]: `std::sync::mpsc::Receiver<i32>` cannot be shared between threads safely
+c055	E	E0277	error[E0277]: `std::sync::MutexGuard<'_, i32>` cannot be sent between threads safely
+c056	E	E0277	error[E0277]: `std::sync::RwLockReadGuard<'_, i32>` cannot be sent between threads safely
+c057	E	E0277	error[E0277]: `std::cell::Cell<i32>` cannot be shared between threads safely
+c058	E	E0277 E0277	error[E0277]: `Rc<i32>` cannot be sent between threads safely
+c059	E	E0277	error[E0277]: `std::cell::Cell<i32>` cannot be shared between threads safely
+c060	E	E0277	error[E0277]: `Rc<i32>` cannot be sent between threads safely
+c061	E	E0277	error[E0277]: `Rc<i32>` cannot be sent between threads safely
+c062	E	E0277	error[E0277]: `std::cell::RefCell<i32>` cannot be shared between threads safely
+c063	E	E0277	error[E0277]: `Rc<i32>` cannot be sent between threads safely
+c064	E	E0597	error[E0597]: `g` does not live long enough
+c065	E	E0597	error[E0597]: `m` does not live long enough
+c066	E	E0505	error[E0505]: cannot move out of `m` because it is borrowed
+c067	E	E0382	error[E0382]: borrow of moved value: `g`
+c068	E	E0594	error[E0594]: cannot assign to data in dereference of `std::sync::RwLockReadGuard<'_, i32>`
+c069	E	E0596	error[E0596]: cannot borrow `g` as mutable, as it is not declared as mutable
+c070	E	E0502	error[E0502]: cannot borrow `m` as immutable because it is also borrowed as mutable
+c071	E	E0505	error[E0505]: cannot move out of `o` because it is borrowed
+c072	V	0	'b\nSome("b")\n'
+c073	E	E0597	error[E0597]: `s` does not live long enough
+c074	E	E0597	error[E0597]: `t` does not live long enough
+c075	E	E0597	error[E0597]: `t` does not live long enough
+c076	E	E0597	error[E0597]: `t` does not live long enough
+c077	E	E0597	error[E0597]: `t` does not live long enough
+c078	E		error: lifetime may not live long enough
+c079	E		error: lifetime may not live long enough
+c080	E		error: lifetime may not live long enough
+c081	E		error: lifetime may not live long enough
+c082	E	E0382	error[E0382]: use of moved value: `h`
+c083	E	E0277	error[E0277]: the type `&mut Vec<i32>` may not be safely transferred across an unwind boundary
+c084	E	E0277	error[E0277]: the type `UnsafeCell<i32>` may contain interior mutability and a reference may not be safely tra
+c085	V	0	'true\n'
+c086	V	0	'true Mutex { data: 1, poisoned: false, .. }\n'
+c087	V	0	'true RwLock { data: Cell { value: 2 }, poisoned: false, .. }\n'
+c088	V	0	'true\n'
+c089	V	0	'true\n'
+c090	V	0	'true OnceLock(1)\n'
+c091	V	0	'true Condvar { .. }\n'
+c092	V	0	'true 1\n'
+c093	V	0	'2\n'
+c094	V	0	'1 A\nab\n'
+c095	V	0	'Barrier { .. } BarrierWaitResult { is_leader: true }\n1\nOnce { .. }\n'
+c096	V	0	'Mutex { data: "<locked>", poisoned: false, .. } 3\n'
+c097	V	0	'true\n'
+c098	E	E0277	error[E0277]: `Rc<u8>` cannot be sent between threads safely
+c099	V	0	'i\n1 z\nLazyLock("z")\n'
+c100	V	0	'6\n'
+c101	V	0	'OnceLock(4) Some(4) OnceLock(<uninit>) true\n'
+c102	V	4	''
+c103	V	0	'end\n'
+c104	V	101	'end\n'
+c105	V	-6	''
+c106	V	0	'true\ntrue\n'
+c107	V	0	'd3\nd0\nd1\nd2\ntrue\nd5\nd1\nd4\ntrue\n'
+c108	V	0	'true\n'
+c109	V	0	'2 Err("try_lock failed because the operation would block")\nRwLock { data: 2, poisoned: false, .. }\n'
+c110	V	101	''
+c111	V	0	'ThreadId(1) ThreadId(2)\nThread { id: ThreadId(1), name: Some("main"), .. }\n'
+c112	V	0	'   5|"a"\n'
+c113	V	0	'3\n'
+c114	V	0	'2\n'
+c115	V	0	'5 1\n'
