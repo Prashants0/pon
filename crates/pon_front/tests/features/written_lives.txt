@@ -34,7 +34,7 @@ ok | #[derive(Debug)] struct S<'a>(&'a str); impl<'a> S<'a>{ fn f(y:&'a str)->Op
 borrowed-too-short | use std::cell::Cell; fn main(){ let s=String::from("ab"); let mut v=None::<Cell<&'static str>>; println!("{}",v.is_some()); v=Some(Cell::new(&s)); println!("{}",v.unwrap().get()); }
 ok | use std::cell::Cell; fn main(){ let s=String::from("ab"); let mut v=None::<Cell<&str>>; println!("{}",v.is_some()); v=Some(Cell::new(&s)); println!("{}",v.unwrap().get()); }
 borrowed-too-short | use std::cell::Cell; fn main(){ let s=String::from("ab"); let mut v=Option::None::<Cell<&'static str>>; println!("{}",v.is_some()); v=Some(Cell::new(&s)); println!("{}",v.unwrap().get()); }
-unsupported | use std::cell::Cell; fn main(){ let s=String::from("ab"); let mut v=Option::<Cell<&'static str>>::None; println!("{}",v.is_some()); v=Some(Cell::new(&s)); println!("{}",v.unwrap().get()); }
+borrowed-too-short | use std::cell::Cell; fn main(){ let s=String::from("ab"); let mut v=Option::<Cell<&'static str>>::None; println!("{}",v.is_some()); v=Some(Cell::new(&s)); println!("{}",v.unwrap().get()); }
 borrowed-too-short | trait Mk { fn mk(x: Self) -> Self; fn no(&self) -> usize { 1 } } impl<X> Mk for X { fn mk(x: X) -> X { x } } struct S<T>(T); impl<T> S<T> { fn new(t: T) -> S<T> { S(t) } fn two<U>(t: T, u: U) -> U { u } } struct R<'r>(&'r str); impl<'r> R<'r> { fn new(s: &'r str) -> R<'r> { R(s) } } enum E<T> { A(T), B } fn id<T>(t: T) -> T { t } fn lt<'x>(s: &'x str) -> &'x str { s } fn len<T: AsRef<str>>(t: T) -> usize { t.as_ref().len() }  fn main() { let s = String::from("s"); println!("{}", id::<&'static str>(&s)); }
 ok | trait Mk { fn mk(x: Self) -> Self; fn no(&self) -> usize { 1 } } impl<X> Mk for X { fn mk(x: X) -> X { x } } struct S<T>(T); impl<T> S<T> { fn new(t: T) -> S<T> { S(t) } fn two<U>(t: T, u: U) -> U { u } } struct R<'r>(&'r str); impl<'r> R<'r> { fn new(s: &'r str) -> R<'r> { R(s) } } enum E<T> { A(T), B } fn id<T>(t: T) -> T { t } fn lt<'x>(s: &'x str) -> &'x str { s } fn len<T: AsRef<str>>(t: T) -> usize { t.as_ref().len() }  fn main() { let s = String::from("s"); println!("{}", id::<&'_ str>(&s)); }
 borrowed-too-short | trait Mk { fn mk(x: Self) -> Self; fn no(&self) -> usize { 1 } } impl<X> Mk for X { fn mk(x: X) -> X { x } } struct S<T>(T); impl<T> S<T> { fn new(t: T) -> S<T> { S(t) } fn two<U>(t: T, u: U) -> U { u } } struct R<'r>(&'r str); impl<'r> R<'r> { fn new(s: &'r str) -> R<'r> { R(s) } } enum E<T> { A(T), B } fn id<T>(t: T) -> T { t } fn lt<'x>(s: &'x str) -> &'x str { s } fn len<T: AsRef<str>>(t: T) -> usize { t.as_ref().len() }  fn main() { let s = String::from("s"); println!("{}", len::<&'static str>(&s)); }
@@ -162,7 +162,7 @@ borrowed-too-short | trait G{fn g(&self)->i32;} impl G for i32{fn g(&self)->i32{
 ok | trait G{fn g(&self)->i32;} impl G for i32{fn g(&self)->i32{*self}} fn k(x:&(dyn G+'static))->i32{x.g()} fn main(){ let h=5; println!("{}",k(&h as &dyn G)); let v:Vec<&dyn G>=vec![&h]; println!("{}",k(v[0])); }
 ok | trait G{fn g(&self)->i32;} impl G for i32{fn g(&self)->i32{*self}} fn k(x:&mut (dyn G+'static))->i32{x.g()} fn main(){ let mut h=5; let d:&mut dyn G=&mut h; println!("{}",k(d)); }
 borrowed-too-short | fn main(){ let r; { let s=String::from("a"); let d:&dyn std::fmt::Display=&s; r=d; } println!("{r}"); }
-unsupported | trait G<'x>{fn g(&self)->&'x str;} impl<'x> G<'x> for &'x str{fn g(&self)->&'x str{self}} fn main(){ let r; { let s=String::from("a"); let t=s.as_str(); let d:&dyn G=&t; r=d.g(); } println!("{r}"); }
+borrowed-too-short | trait G<'x>{fn g(&self)->&'x str;} impl<'x> G<'x> for &'x str{fn g(&self)->&'x str{self}} fn main(){ let r; { let s=String::from("a"); let t=s.as_str(); let d:&dyn G=&t; r=d.g(); } println!("{r}"); }
 ok | fn f(s:&str)->&str{s} fn main(){ let x:fn(&'_ str)->&'_ str=f; println!("{}",x("a")); let y:&dyn Fn(&'_ str)->&'_ str=&f; println!("{}",y("b")); }
 borrowed-too-short | fn f(s:&str)->&str{s} fn main(){ let x=f as fn(&'_ str)->&'_ str; let r; { let s=String::from("a"); r=x(&s); } println!("{r}"); }
 unknown-type | fn main(){ let s:String=Into::<String>::into("a"); println!("{s}"); println!("{}",From::<u8>::from(5u8)+1u32); }
@@ -223,7 +223,7 @@ ok | fn main(){ let s=String::from("s"); println!("{}", None::<&'static str>.unw
 ok | fn main(){ let s=String::from("s"); let o: Option<&'static str>=None; println!("{}", o.unwrap_or(&s)); }
 ok | fn main(){ let s=String::from("s"); println!("{}", Vec::<&'static str>::new().pop().unwrap_or(&s)); }
 ok | fn id<T>(t:T)->T{t} fn main(){ let s=String::from("s"); println!("{}", id::<Option<&'static str>>(None).unwrap_or(&s)); }
-rust unsupported | fn main(){ let s=String::from("s"); println!("{}", Option::<&'static str>::None.unwrap_or(&s)); }
+ok | fn main(){ let s=String::from("s"); println!("{}", Option::<&'static str>::None.unwrap_or(&s)); }
 ok | fn main(){ let s=String::from("s"); println!("{}", Some::<&'static str>("x").or(Some(&s)).unwrap()); }
 ok | fn main(){ let s=String::from("s"); println!("{}", None::<&'static str>.or(Some(&s)).unwrap()); }
 ok | fn main(){ let s=String::from("s"); println!("{}", None::<&'static str>.or_else(||Some(&s[..])).unwrap()); }

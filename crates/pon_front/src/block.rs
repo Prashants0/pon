@@ -138,7 +138,7 @@ impl<'s> Block<'_, 's> {
     fn is_alias(&mut self, sym: SymId, a: &AliasSig) -> Result<(), Trouble> {
         // With arguments, it could grow until that is what is wrong.
         if in_itself(self.tt, sym, a) { return Err(Trouble::Cycle(sym)) }
-        if !self.tt.frame.std && let Some(t) = self.tt.leaves(&a.ty, false) { return Err(t) }
+        if !self.tt.frame.std && let Some(t) = self.tt.leaves(&a.ty, true) { return Err(t) }
         self.tt.resolve_unsized(&a.ty)?;
         // Whoever uses the name is one level further away.
         let env = self.tt.frame.env.clone();
@@ -221,7 +221,7 @@ impl<'s> Block<'_, 's> {
             self.must(s.clone(), vec![], &format!("which `{trait_}` asks for"));
             if assoc.is_empty() || !self.wrong.is_empty() { continue }
             let names = assoc.iter().map(|a| format!("`{}`", a.0)).collect::<Vec<_>>().join(", ");
-            if let Answer::No = self.tt.satisfy(&Want { is: s, assoc, at: self.at, by: None }, 0) { self.say("type-mismatch", format!("`{trait_}` asks for another {names} than this has")) }
+            if let Answer::No = self.tt.satisfy(&Want { is: s, assoc, at: self.at, by: None, open: None }, 0) { self.say("type-mismatch", format!("`{trait_}` asks for another {names} than this has")) }
             self.tt.wants.clear();
         }
         let more: Vec<Want> = self.tt.inside(is.of, is.args.clone(), |tt| {
@@ -229,7 +229,7 @@ impl<'s> Block<'_, 's> {
             for b in &t.around.gen_.bounds[1..] {
                 let of = tt.resolve_unsized(&b.ty)?;
                 let (is, assoc) = tt.trait_ref(of, &b.of)?;
-                all.push(Want { is, assoc, at: (0, 0), by: None });
+                all.push(Want { is, assoc, at: (0, 0), by: None, open: None });
             }
             Ok(all)
         })?;
@@ -284,7 +284,7 @@ impl<'s> Block<'_, 's> {
     }
     /// Require a trait.
     fn must(&mut self, is: Trait, assoc: Vec<(Box<str>, Tv)>, why: &str) {
-        let want = Want { is, assoc, at: self.at, by: None };
+        let want = Want { is, assoc, at: self.at, by: None, open: None };
         if let Answer::No = self.tt.satisfy(&want, 0) {
             let m = format!("{}, {why}", self.tt.lacks(&want.is));
             self.say("missing-trait", m);
@@ -323,7 +323,7 @@ impl<'s> Block<'_, 's> {
         })?;
         let asks: Vec<(Trait, Vec<(Box<str>, Tv)>)> = self.tt.inside(sym, new.clone(), |tt| g.bounds.iter().map(|b| { let this = tt.resolve_unsized(&b.ty)?; tt.trait_ref(this, &b.of) }).collect::<Result<_, Trouble>>())?;
         let less = (0..new.len()).any(|i| self.tt.param(new[i]).loose && !g.is_loose(i));
-        let missing = asks.into_iter().any(|(is, assoc)| !matches!(self.tt.satisfy(&Want { is, assoc, at: self.at, by: None }, 0), Answer::Yes(_)));
+        let missing = asks.into_iter().any(|(is, assoc)| !matches!(self.tt.satisfy(&Want { is, assoc, at: self.at, by: None, open: None }, 0), Answer::Yes(_)));
         self.tt.wants.clear();
         if less || missing { self.say("bad-drop", format!("this asks for more than `{shown}` itself does; write the same bounds at both")) }
         Ok(())
@@ -453,7 +453,7 @@ impl<'s> Block<'_, 's> {
         }
         let (Ok(wanted), Ok((asks, found))) = (wanted, found) else { self.tt.blocked = true; return };
         for (is, assoc) in asks {
-            let want = Want { is, assoc, at: self.at, by: None };
+            let want = Want { is, assoc, at: self.at, by: None, open: None };
             if !matches!(self.tt.satisfy(&want, 0), Answer::Yes(_)) {
                 let m = format!("`{name}` asks for `{}: {}` here, but not in the trait", self.tt.show(&self.tt.vars, want.is.args[0]), self.tt.show_trait(&want.is));
                 self.say("wrong-signature", m);
@@ -532,6 +532,7 @@ impl<'s> Block<'_, 's> {
             for p in parts { f.lives(p, v, anon, out) }
             v.exact = outer;
         };
+        let of_trait = |f: &Self, v: &mut View, of: &crate::TraitRef, out: &mut Vec<(Life, bool)>| for l in f.tt.lives_of_trait(of) { let l = life(v, l); out.push((l, true)) };
         let ty = t;
         let (name, given, args) = match t { Type::Named(n) => (&**n, &[][..], &[][..]), Type::Of(o) => (&*o.name, &o.lives[..], &o.args[..]), _ => ("", &[][..], &[][..]) };
         if !name.is_empty() && let Some((sym, Sig::Alias(a))) = self.tt.sigs.look(name, v.std) {
@@ -548,7 +549,7 @@ impl<'s> Block<'_, 's> {
                 let (l, from) = (life(v, *l), out.len());
                 out.push((l, v.exact));
                 match &**t {
-                    Type::Dyn(of) if of.1 == LINK => { out.push((l, v.exact)); all(self, v, &mut of.0.parts(), out) }
+                    Type::Dyn(of) if of.1 == LINK => { out.push((l, v.exact)); of_trait(self, v, &of.0, out); all(self, v, &mut of.0.parts(), out) }
                     t if matches!(ty, Type::RefMut(..)) => all(self, v, &mut [t].into_iter(), out),
                     t => self.lives(t, v, anon, out),
                 }
@@ -557,6 +558,7 @@ impl<'s> Block<'_, 's> {
             Type::Dyn(of) => {
                 let l = if of.1 == LINK { STATIC as Life } else { life(v, of.1) };
                 out.push((l, v.exact));
+                of_trait(self, v, &of.0, out);
                 if !of.0.is_call() { return all(self, v, &mut of.0.parts(), out) }
                 for l in of.0.parts().flat_map(Type::lifetimes).filter(|l| *l < BOUND) { let l = life(v, l); out.push((l, true)) }
             }

@@ -85,7 +85,7 @@ fn strip(src: &str, release: bool, test: bool, made: bool) -> Result<Option<(Str
     Ok(Some((out, apart)))
 }
 
-/// rustc matches the brackets of a whole file before it knows what `#[cfg(..)]` takes out, and reads the numbers. What stays is
+/// rustc matches the brackets of a whole file before it knows what `#[cfg(..)]` takes out, and reads the literals. What stays is
 /// read again by others, but nobody else sees the rest, or what macros and attributes in it get.
 fn all_closed(src: &str, from: usize, made: bool) -> Result<(), Diag> {
     let mut lx = Lexer::new(src, false);
@@ -103,8 +103,7 @@ fn all_closed(src: &str, from: usize, made: bool) -> Result<(), Diag> {
                 return Err(crate::macros::unbalanced(&lx, at, match of { T::RParen => ")", T::RBracket => "]", _ => "}" }))
             }
             T::Bad => return Err(diag(lx.bad.code, lx.start, lx.end, lx.bad.msg.into())),
-            T::Int => if let Err(("bad-literal", m)) = crate::lex::parse_int(&lx.src[lx.start as usize..lx.end as usize]) { return Err(diag("bad-literal", lx.start, lx.end, m.into())) },
-            _ => {}
+            _ => if let Some(d) = super::unreadable(&lx) { return Err(d) },
         }
     }
 }

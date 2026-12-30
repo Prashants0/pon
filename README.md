@@ -65,7 +65,7 @@ fn greets_by_name() {
 | `pon check hello.pon` | reports errors, runs nothing |
 | `pon run hello.pon` | compiles in memory and runs |
 | `pon run --release hello.pon` | the same with optimized code |
-| `pon test hello.pon` | runs the `#[test]` functions |
+| `pon test hello.pon` | runs the `#[test]` functions, with `--release` optimized |
 | `pon build --release hello.pon -o hello` | writes a program that runs without Pon |
 | `pon build --target x86_64-apple-darwin hello.pon -o hello` | writes a program for an Intel Mac (`aarch64-apple-darwin` for Apple silicon) |
 | `pon build --target aarch64-unknown-linux-gnu hello.pon -o hello` | writes a program for Linux, on a Mac too (`x86_64-unknown-linux-gnu` for Intel/AMD); `x86_64-pc-windows-msvc` for Windows |
