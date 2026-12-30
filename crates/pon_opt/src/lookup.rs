@@ -84,7 +84,10 @@ pub fn lookup(f: &mut Func, range: &[Range]) -> bool {
             i += 1;
         }
         let mut borders = vec![];
-        let new = if tests.len() + 1 < FEW { None } else { choose(f, &place, &tests, &mut borders, of, range) };
+        // Constants for fewer places than a table has are none for a part of the tree either.
+        let gives = |e: &Edge| place[e.to.0 as usize] == NONE && end(f, e).1.iter().any(|v| matches!(f.node(*v).op, Op::Const(_)));
+        let some = tests.iter().flat_map(|t| f.blocks[t.0].term.edges()).filter(|e| gives(e)).take(FEW - 1).count();
+        let new = if some < FEW - 1 { None } else { choose(f, &place, &tests, &mut borders, of, range) };
         for t in &tests[1..] { place[t.0] = NONE }
         let Some(Choice { from, rows, check, to, args, other }) = new else {
             for i in tree.as_bad(is_sparse(FEW, first.bits, &borders)) { as_bad[tests[i].0] = true }
