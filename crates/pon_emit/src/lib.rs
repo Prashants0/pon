@@ -80,6 +80,10 @@ fn arm64(f: &Func, platform: Platform) -> CompiledFn {
 }
 
 fn x64_emit(f: &Func, platform: Platform) -> CompiledFn {
+    // Review only: the symbolic check on every function, with the allocator's fallback that was asked for.
+    if let Some(force) = std::env::var("PON_RACHECK").ok().and_then(|v| v.parse().ok()) {
+        return emit_limited_for(f, platform, force).unwrap_or_else(|m| { eprintln!("REGISTERS {m}"); std::process::exit(70) });
+    }
     let mut e = EMITTER.take().unwrap_or_default();
     let c = e.run_x64(f, platform.os() == pon_ir::Os::Linux);
     EMITTER.set(Some(e));
