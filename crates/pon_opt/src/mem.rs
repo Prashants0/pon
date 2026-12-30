@@ -417,6 +417,7 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
                 CFn::Strtod | CFn::Strtof => at(0, None, true, false),
                 // Freed memory may be written by whoever gets it next.
                 CFn::Free | CFn::Realloc => at(0, None, true, true),
+                c if c.windows().is_some() => out(Write::All, true, true),
                 _ => {}
             }
         }

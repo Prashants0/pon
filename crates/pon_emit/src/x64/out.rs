@@ -491,7 +491,8 @@ impl X64Out {
         if sub_rsp <= 0 {
             return;
         }
-        if sub_rsp <= PROBE_PAGE {
+        // Less than a page: with a full page the next call's return address could land behind the guard page.
+        if sub_rsp < PROBE_PAGE {
             alu_ri(&mut self.code, Alu::Sub, true, RSP, sub_rsp);
             return;
         }

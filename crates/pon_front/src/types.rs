@@ -112,6 +112,20 @@ pub fn limit128(t: Tv) -> (u128, bool) {
 /// The low bits of `v` that a value of this type has.
 pub fn mask(t: Tv, v: u64) -> u64 { match machine(t).bits() { 64 => v, n => v & ((1 << n) - 1) } }
 
+/// What was met in a list, to find what is there twice.
+enum Met<T> {
+    /// The library has nothing twice; only a compiler with its own checks looks.
+    Sure,
+    Few,
+    /// A table is only worth it for a long list.
+    Many(std::collections::HashSet<T>),
+}
+impl<T: Eq + std::hash::Hash + Copy> Met<T> {
+    fn new(of: SymId, count: usize) -> Self { if is_std(of) && !cfg!(debug_assertions) { Met::Sure } else if count > 256 { Met::Many(Default::default()) } else { Met::Few } }
+    /// Is number `k` of the list one of those before it?
+    fn again(&mut self, k: usize, t: T, of: impl Fn(usize) -> T) -> bool { match self { Met::Sure => false, Met::Few => (0..k).any(|j| of(j) == t), Met::Many(met) => !met.insert(t) } }
+}
+
 /// A value of at most this many scalars is passed as those.
 pub const BY_SCALARS: u64 = 4;
 /// Larger values are refused, so that every offset fits in an i32.
@@ -350,7 +364,12 @@ pub struct Lambda {
     pub binds: Vec<u32>,
     /// It is written where this pointer to a function is wanted, which says what is new for each call.
     pub points: Option<Tv>,
+    /// It is this function by its name, with these types: all of those are of one type.
+    pub names: Option<(Names, Vec<Tv>)>,
 }
+/// What a name as a value stands for: a function, a built-in method, or a constructor as it is written.
+#[derive(PartialEq)]
+pub enum Names { Function(SymId), Method(u8), Path(Box<[u8]>) }
 
 /// A declared struct or enum, with these arguments.
 pub struct Struct {
@@ -2036,7 +2055,7 @@ impl<'s> Types<'s> {
         let mut bits = self.number_of(self.vars.find(args[2])).unwrap_or(0);
         let mut binds = vec![];
         while bits != 0 { binds.push(bits as u32 & 15); bits >>= 4 }
-        self.closures.push(Lambda { params: args[0], ret: args[1], kind: Some(kind), needed: kind, wanted: None, fixed: kind == Calls::Shared, binds, points: None });
+        self.closures.push(Lambda { params: args[0], ret: args[1], kind: Some(kind), needed: kind, wanted: None, fixed: kind == Calls::Shared, binds, points: None, names: None });
     }
     /// The type of a `dyn` of the trait `sym`, which was not met before. `calls`: it is `Fn` or the like.
     pub fn new_object(&mut self, sym: SymId, mut args: Vec<Tv>, calls: Option<Calls>, known: u16, special: u16, markers: u8) -> Tv {
@@ -2063,7 +2082,7 @@ impl<'s> Types<'s> {
         let params: Vec<Tv> = c.params.iter().map(|t| self.known(t)).collect();
         let fields: Vec<Tv> = c.fields.iter().map(|t| self.known(t)).collect();
         let (params, ret) = (self.compound(Kind::Tuple, &params), self.known(&c.ret));
-        self.closures.push(Lambda { params, ret, kind: Some(c.kind), needed: c.kind, wanted: None, fixed: c.fixed, binds: vec![], points: None });
+        self.closures.push(Lambda { params, ret, kind: Some(c.kind), needed: c.kind, wanted: None, fixed: c.fixed, binds: vec![], points: None, names: None });
         self.closure(sym, &fields)
     }
     /// The type of a closure of the function that is copied, as the plan says it.
@@ -2081,7 +2100,7 @@ impl<'s> Types<'s> {
         let sym = self.sigs.make(Made::Closure(made));
         (self.vars, self.wants) = (vars, wants);
         let params = self.compound(Kind::Tuple, &params);
-        self.closures.push(Lambda { params, ret, kind: Some(c.kind), needed: c.kind, wanted: None, fixed: c.fixed, binds: vec![], points: None });
+        self.closures.push(Lambda { params, ret, kind: Some(c.kind), needed: c.kind, wanted: None, fixed: c.fixed, binds: vec![], points: None, names: None });
         let t = self.closure(sym, &fields);
         if let Some(c) = &mut self.copying { c.made.resize(plan.closures.len(), ERR); c.made[i as usize] = t }
         t
@@ -2437,15 +2456,21 @@ impl<'s> Types<'s> {
     fn fill(&mut self, i: usize, sym: SymId) -> Result<(), Fault> {
         let Some(Sig::Struct(s)) = self.sigs.signature(sym) else { return Err(Fault::Itself("unknown-type", "this is not a type".into())) };
         let mut fields = Vec::with_capacity(s.fields.len());
-        let mut variants = vec![];
+        let mut variants: Vec<Variant> = vec![];
         // The number of what is looked at, as in the list of places that `item` makes.
         let mut n = 0;
         // What a `Box` holds may contain the same type again.
         self.in_vec += is_box(sym) as u32;
         self.fill_list(i, s, &s.fields, &mut n, &mut fields)?;
         let mut number = 0i128;
-        for v in s.variants.iter().flatten() {
-            number = self.variant_number(sym, s, &variants, v, number, n)?;
+        let all = s.variants.as_deref().unwrap_or_default();
+        let (mut names, mut numbers) = (Met::new(sym, all.len()), Met::new(sym, all.len()));
+        for (k, v) in all.iter().enumerate() {
+            let again = names.again(k, v.name.as_bytes(), |j| all[j].name.as_bytes());
+            number = self.variant_number(sym, s, variants.is_empty(), v, number, n, again)?;
+            if numbers.again(k, number as u64, |j| variants[j].number) && let Some(o) = variants.iter().find(|o| o.number == number as u64) {
+                return Err(Fault::Field(n, Report("duplicate-name", format!("this variant has the same number as `{}`, which is {number}", o.name), None)));
+            }
             n += 1;
             variants.push(Variant { name: &v.name, form: v.form, first: fields.len() as u32, count: v.fields.len() as u32, number: number as u64 });
             self.fill_list(i, s, &v.fields, &mut n, &mut fields)?;
@@ -2457,6 +2482,7 @@ impl<'s> Types<'s> {
     fn fill_list(&mut self, i: usize, s: &'s StructSig, list: &'s [FieldSig], n: &mut usize, fields: &mut Vec<Field<'s>>) -> Result<(), Fault> {
         let sym = self.structs[i].sym;
         let open = !is_std(sym) && self.sees_all(sym);
+        let mut met = Met::new(sym, list.len());
         for (k, f) in list.iter().enumerate() {
             let resolved = if is_box(sym) { self.resolve_unsized(&f.ty) } else { self.resolve(&f.ty, self.sigs.name(sym), At::Field) };
             let ty = match resolved {
@@ -2471,20 +2497,20 @@ impl<'s> Types<'s> {
                 Err(t) => return Err(Fault::Field(*n, t)),
             };
             let ty = self.lasting(ty);
-            if let Err((code, m)) = self.field_fits(i, s, list, k, ty) { return Err(Fault::Field(*n, Report(code, m, None))) }
+            if let Err((code, m)) = self.field_fits(i, s, f, met.again(k, f.name.as_bytes(), |j| list[j].name.as_bytes()), ty) { return Err(Fault::Field(*n, Report(code, m, None))) }
             fields.push(Field { name: &f.name, ty, private: s.variants.is_none() && !f.public && !open });
             *n += 1;
         }
         Ok(())
     }
-    /// Can this one of the fields be of this type, with what is derived?
+    /// Can this one of the fields be of this type, with what is derived? `again`: one before it has its name.
     #[cfg_attr(debug_assertions, inline(never))]
-    fn field_fits(&mut self, i: usize, s: &StructSig, list: &[FieldSig], k: usize, ty: Tv) -> Result<(), (&'static str, String)> {
-        let (f, tt) = (&list[k], self);
+    fn field_fits(&mut self, i: usize, s: &StructSig, f: &FieldSig, again: bool, ty: Tv) -> Result<(), (&'static str, String)> {
+        let tt = self;
         let own = tt.is_own(i);
         let vars = Vars::default();
         let fault = |code, m: String| Err((code, m));
-        if list[..k].iter().any(|g| g.name == f.name) {
+        if again {
             return fault("duplicate-name", format!("field `{}` is declared twice", f.name));
         }
         for (k, trait_) in Known::NAMES.into_iter().enumerate().filter(|(k, _)| own && s.derives >> k & 1 != 0) {
@@ -2523,24 +2549,21 @@ impl<'s> Types<'s> {
     }
     /// With other arguments than parameters, only what is in it has to be known.
     fn is_own(&self, i: usize) -> bool { self.structs[i].args.is_empty() || self.declaring == Some(self.structs[i].sym) }
-    /// The number of a variant after these, of which the last has the number `before`.
+    /// The number of a variant, where the one before has the number `before`. `again`: another has its name.
     #[cfg_attr(debug_assertions, inline(never))]
-    fn variant_number(&mut self, sym: SymId, s: &StructSig, variants: &[Variant], v: &crate::VariantSig, before: i128, n: usize) -> Result<i128, Fault> {
+    fn variant_number(&mut self, sym: SymId, s: &StructSig, first: bool, v: &crate::VariantSig, before: i128, n: usize, again: bool) -> Result<i128, Fault> {
         let mut number = before;
         let fault = |code, m: String| Err(Fault::Field(n, Report(code, m, None)));
-        if variants.iter().any(|o| *o.name == *v.name) { return fault("duplicate-name", format!("variant `{}` is declared twice", v.name)) }
+        if again { return fault("duplicate-name", format!("variant `{}` is declared twice", v.name)) }
         if let Some(text) = &v.number {
             let bits = match text {
                 ConstValue::Bits(b) => *b,
                 ConstValue::Text(t) => consts::value(self, t, s.numbers as Tv, (self.sigs.name(sym), instance::NOBODY)).map_err(|e| Fault::Number(n, e))?,
             };
             number = consts::wide(machine(s.numbers as Tv), bits);
-        } else if !variants.is_empty() {
+        } else if !first {
             if number == limit(s.numbers as Tv).0 as i128 { return fault("literal-out-of-range", "the number of this variant would be too large".into()) }
             number += 1;
-        }
-        if let Some(o) = variants.iter().find(|o| o.number == number as u64) {
-            return fault("duplicate-name", format!("this variant has the same number as `{}`, which is {number}", o.name));
         }
         Ok(number)
     }

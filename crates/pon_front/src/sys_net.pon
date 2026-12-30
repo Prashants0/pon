@@ -1,5 +1,9 @@
 // Shared POSIX socket operations. The selected platform supplies the ABI,
 // option numbers and descriptor creation functions alongside this file.
+type SysSocket = i32;
+fn sys_socket_name() -> &'static str { "fd" }
+fn sys_net_close(fd: i32) { c_close(fd); }
+
 fn sys_pack_addr(addr: SocketAddr, buf: &mut [u8; 128]) -> u32 {
     let at = address(&mut buf[..]);
     match addr {
