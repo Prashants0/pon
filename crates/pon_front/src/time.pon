@@ -27,6 +27,7 @@ impl Duration {
     pub const fn from_millis(ms: u64) -> Self { Duration { secs: ms / 1000, nanos: (ms % 1000) as u32 * 1000000 } }
     pub const fn from_micros(us: u64) -> Self { Duration { secs: us / 1000000, nanos: (us % 1000000) as u32 * 1000 } }
     pub const fn from_nanos(ns: u64) -> Self { Duration { secs: ns / 1000000000, nanos: (ns % 1000000000) as u32 } }
+    pub fn from_nanos_u128(nanos: u128) -> Self { match duration_nanos(nanos) { Some(d) => d, None => panic!("overflow in `Duration::from_nanos_u128`") } }
     pub fn as_secs(&self) -> u64 { self.secs }
     pub fn subsec_nanos(&self) -> u32 { self.nanos }
     pub fn subsec_micros(&self) -> u32 { self.nanos / 1000 }

@@ -12,7 +12,7 @@ builds it with a code generator, an optimizer and a linker of its own. It does n
 - **Fast programs.** `--release` code runs about as fast as code from `clang -O2` and `rustc -O`.
 - **Errors for programs to read.** Each has a fixed code, an exact place and often an exact repair, as JSON if you like.
 
-> **Early version.** Pon works on Macs with Apple or Intel chips, on Linux and on Windows, a program is one file, and parts of Rust are missing.
+> **Early version.** Pon works on Macs with Apple or Intel chips, on Linux and on Windows, there are no packages, and parts of Rust are missing.
 > It has known faults, among them a few programs that Rust refuses and Pon accepts. Do not use it for anything important yet.
 
 ## Start
@@ -65,7 +65,7 @@ fn greets_by_name() {
 | `pon check hello.pon` | reports errors, runs nothing |
 | `pon run hello.pon` | compiles in memory and runs |
 | `pon run --release hello.pon` | the same with optimized code |
-| `pon test hello.pon` | runs the `#[test]` functions |
+| `pon test hello.pon` | runs the `#[test]` functions, with `--release` optimized |
 | `pon build --release hello.pon -o hello` | writes a program that runs without Pon |
 | `pon build --target x86_64-apple-darwin hello.pon -o hello` | writes a program for an Intel Mac (`aarch64-apple-darwin` for Apple silicon) |
 | `pon build --target aarch64-unknown-linux-gnu hello.pon -o hello` | writes a program for Linux, on a Mac too (`x86_64-unknown-linux-gnu` for Intel/AMD); `x86_64-pc-windows-msvc` for Windows |
@@ -98,7 +98,7 @@ Put this into the instructions of your agent (`AGENTS.md`, `CLAUDE.md` or simila
 [docs/GUIDE.md](docs/GUIDE.md), which has all of Pon in one page:
 
 ```text
-Write programs in Pon: plain Rust (edition 2024) in one file that ends in .pon.
+Write programs in Pon: plain Rust (edition 2024) in a file that ends in .pon, with modules in files of their own (`mod name;`) if it gets long.
 After each change run `pon check --json FILE.pon`, apply the `fix` of each error, then run `pon test FILE.pon`.
 An error with the code `unsupported` means that Rust has it but Pon does not yet: write it another way.
 ```
@@ -109,8 +109,8 @@ An error with the code `unsupported` means that Rust has it but Pon does not yet
 |---|---|
 | structs, enums, `match`, generics, traits, `dyn`, closures, iterators, `macro_rules!` | procedural macros |
 | ownership, borrowing and lifetimes, checked as in Rust | threads, `async`, `unsafe` |
-| `Vec`, `String`, `HashMap`, `BTreeMap`, `VecDeque`, `BinaryHeap`, `Rc`, `RefCell` | several files, packages |
-| all number types, formatting, `Result` and `?`, constants, modules in the file | Windows on ARM |
+| `Vec`, `String`, `HashMap`, `BTreeMap`, `VecDeque`, `BinaryHeap`, `Rc`, `RefCell` | packages |
+| all number types, formatting, `Result` and `?`, constants, modules, also in files of their own | Windows on ARM |
 | files and folders, time, networking (TCP and UDP), other programs, arguments, standard input and output, tests | the web |
 
 Everything on the right is planned. A few things differ from Rust on purpose, for example that a panic runs no

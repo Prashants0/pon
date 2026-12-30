@@ -73,7 +73,7 @@ ok | trait W { const W: usize; } impl W for u8 { const W: usize = 1; } impl W fo
 ok | macro_rules! imp { ($($t:ty => $n:literal),*) => { $( impl N for $t { fn n(&self) -> String { format!("{} {}", $n, <$t>::MAX) } fn top() -> Self { <$t>::MAX - 1 } } )* } }\Ntrait N { fn n(&self) -> String; fn top() -> Self; }\Nimp!(u8 => "u8", i32 => "i32");\Nfn main() { println!("{} {} {}", 1u8.n(), 2i32.n(), <u8 as N>::top()); println!("{}", <i32>::top()); }
 ok | macro_rules! k { ($p:path) => { "path" }; ($($t:tt)*) => { "other" } }\Nstruct S; enum E { A } impl S { const A: i32 = 1; fn f() -> &'static str { k!(Self::A) } }\Nfn main() { println!("{} {} {}", S::f(), k!(E::A), k!(Option::<i32>::Some)); println!("{} {}", k!(std::collections::HashMap<Vec<u8>, i32>), k!(1)); let _ = (E::A, S::A); }
 ok | macro_rules! k { ($p:path) => { "path" }; ($($t:tt)*) => { "other" } }\Nfn main() { println!("{}", k!(a + b)); }
-rust unsupported | macro_rules! mk { ($p:path) => { $p(1) } }\N#[derive(Debug)] struct T(i32);\Nfn main() { println!("{:?} {:?} {:?}", mk!(Some), mk!(T), mk!(Option::<i32>::Some)); }
+ok | macro_rules! mk { ($p:path) => { $p(1) } }\N#[derive(Debug)] struct T(i32);\Nfn main() { println!("{:?} {:?} {:?}", mk!(Some), mk!(T), mk!(Option::<i32>::Some)); }
 ok | mod m { pub fn f() -> i32 { 3 } }\Nmacro_rules! u { ($p:path) => { use $p; } }\Nu!(m::f);\Nfn main() { println!("{}", f()); }
 not-a-function | macro_rules! v { ($($e:expr)*) => { vec![$($e),*] } }\Nfn main() { println!("{:?}", v!(1 2 3)); println!("{:?}", v!(1 (2) 3 + 4)); }
 ok | macro_rules! s { ($($s:stmt)*) => { $($s)* } }\Nfn main() { s!(let a = 1; ); println!("{a}"); }
@@ -135,7 +135,7 @@ ok | macro_rules! t { ($n:ident) => { trait $n { fn a(&self) -> i32 { 1 } } impl
 ok | macro_rules! i { ($($i:item)*) => { $($i)* } }\Ni! { fn a() -> i32 { 1 } const B: i32 = 2; struct C(i32); impl C { fn g(&self) -> i32 { self.0 } } #[derive(Debug)] enum D { X } type E = i32; }\Nfn main() { let e: E = 4; println!("{} {} {} {:?} {}", a(), B, C(3).g(), D::X, e); }
 ok | macro_rules! i { ($($i:item)*) => { mod q { $($i)* } } }\Ni! { pub fn a() -> i32 { 1 } pub const B: i32 = 2; }\Nfn main() { println!("{} {}", q::a(), q::B); }
 ok | macro_rules! u { ($($p:path),*) => { $(use $p;)* } }\Nmod q { pub fn a() -> i32 { 1 } pub struct B; } u!(q::a, q::B);\Nfn main() { let _ = B; println!("{}", a()); }
-rust unsupported | macro_rules! u { ($p:path, $e:expr) => { $p($e) } } enum E { A(i32), B(i32) } struct S(i32);\Nfn main() { let E::A(x) = u!(E::A, 1 + 1) else { return }; println!("{x} {}", u!(S, 3).0); if let E::B(q) = u!(E::B, 4) { println!("{q}"); } println!("{:?}", u!(Some, 1)); println!("{:?}", u!(Option::<i32>::Some, 1)); }
+ok | macro_rules! u { ($p:path, $e:expr) => { $p($e) } } enum E { A(i32), B(i32) } struct S(i32);\Nfn main() { let E::A(x) = u!(E::A, 1 + 1) else { return }; println!("{x} {}", u!(S, 3).0); if let E::B(q) = u!(E::B, 4) { println!("{q}"); } println!("{:?}", u!(Some, 1)); println!("{:?}", u!(Option::<i32>::Some, 1)); }
 ok | macro_rules! u { ($p:path, $x:ident) => { match $x { $p(q) => q, _ => 0 } } } enum E { A(i32), B(i32) }\Nfn main() { let e = E::A(4); println!("{}", u!(E::A, e)); let e = E::B(4); println!("{}", u!(E::A, e)); }
 syntax | macro_rules! u { ($p:path) => { $p { a: 1 } } } struct S { a: i32 }\Nfn main() { println!("{}", u!(S).a); }
 unsupported | macro_rules! u { ($p:ty) => { $p { a: 1 } } } struct S { a: i32 }\Nfn main() { println!("{}", u!(S).a); }
@@ -254,7 +254,7 @@ ok | macro_rules! add { ($e:expr) => { match 10 { x => $e + x } } }\Nmacro_rules
 ok | macro_rules! add { ($e:expr) => { match 10 { x => $e + x } } }\Nstruct P { a: Option<i32> }\Nfn par((((x, _), _), _): (((i32, i32), i32), i32)) -> i32 { add!(x) }\Nfn main() {\N    { let ((x, _), _) = ((1, 2), 3); println!("{}", add!(x)); }\N    for (_, (x, _)) in [(0, (1, 2))] { println!("{}", add!(x)); }\N    println!("{}", (|((x, _), _): ((i32, i32), i32)| add!(x))(((1, 2), 3)));\N    if let P { a: Some(x) } = (P { a: Some(1) }) { println!("{}", add!(x)); }\N    println!("{}", par((((1, 2), 3), 4)));\N}
 ok | macro_rules! keep { ($n:ident, $v:expr) => { let $n = $v; } }\Nmacro_rules! add { ($e:expr) => { match 10 { x => $e + x } } }\Nfn main() { keep!(x, 1); println!("{}", add!(x)); }
 ok | macro_rules! call { () => { f() } }\Nfn f() -> i32 { 7 }\Nfn main() { let ((f, _), _) = ((|| 3, 0), 0); println!("{} {}", call!(), f()); }
-rust unsupported | macro_rules! t { ($x:ty) => { 1 }; ($($t:tt)*) => { 2 } }\Nmacro_rules! p { ($x:path) => { 1 }; ($($t:tt)*) => { 2 } }\Nmacro_rules! q { ($x:pat) => { 1 }; ($($t:tt)*) => { 2 } }\Nmacro_rules! e { ($x:expr) => { 1 }; ($($t:tt)*) => { 2 } }\Nenum E { A }\Nimpl E { fn t() -> i32 { t!(Self) } fn p() -> i32 { p!(Self::A) } }\Nfn main() { let _ = E::A; println!("{} {} {} {} {}", E::t(), E::p(), q!(::std::f64::consts::PI), e!(_), e!(::std::mem::size_of::<i32>())); }
+ok | macro_rules! t { ($x:ty) => { 1 }; ($($t:tt)*) => { 2 } }\Nmacro_rules! p { ($x:path) => { 1 }; ($($t:tt)*) => { 2 } }\Nmacro_rules! q { ($x:pat) => { 1 }; ($($t:tt)*) => { 2 } }\Nmacro_rules! e { ($x:expr) => { 1 }; ($($t:tt)*) => { 2 } }\Nenum E { A }\Nimpl E { fn t() -> i32 { t!(Self) } fn p() -> i32 { p!(Self::A) } }\Nfn main() { let _ = E::A; println!("{} {} {} {} {}", E::t(), E::p(), q!(::std::f64::consts::PI), e!(_), e!(::std::mem::size_of::<i32>())); }
 ok | macro_rules! abs { ($l:literal) => { $l.abs() } }\Nmacro_rules! sq { ($l:literal) => { $l.pow(2) } }\Nfn main() { println!("{} {} {}", abs!(-1i32), sq!(-2i32), abs!(-1i64)); }
 ok | macro_rules! i { ($e:literal) => { "lit" }; ($($e:tt)*) => { "tt" } }\Nmacro_rules! o { ($e:expr) => { i!($e) } }\Nfn main() { println!("{} {}", o!(1), o!(-1)); }
 ok | macro_rules! c { () => { 0 }; ($h:tt $($t:tt)*) => { 1 + c!($($t)*) } }\Nfn main() {\N    println!("{}", c!(/** a */ x));\N}
@@ -855,8 +855,8 @@ unsupported | fn main() { let v = Vec::<i32>::<i32>::new(); println!("{}", v.len
 syntax | fn main() { let v: Vec::<i32>::<i32> = Vec::new(); println!("{}", v.len()); }
 syntax | fn main() { let v: Vec<i32><i32> = Vec::new(); println!("{}", v.len()); }
 unsupported | fn main() { println!("{}", Some::<i32>::<i32>(1).unwrap()); }
-unsupported | fn main() { println!("{}", Option::<i32>::Some::<i32>(1).unwrap()); }
-rust unsupported | enum E<T> { A(T) } fn main() { match E::<i32>::A(1) { E::<i32>::A(x) => println!("{x}") } }
+wrong-count | fn main() { println!("{}", Option::<i32>::Some::<i32>(1).unwrap()); }
+ok | enum E<T> { A(T) } fn main() { match E::<i32>::A(1) { E::<i32>::A(x) => println!("{x}") } }
 unsupported | enum E<T> { A(T) } fn main() { match E::A(1) { E::<i32>::<i32>::A(x) => println!("{x}") } }
 unsupported | enum E<T> { A(T) } fn main() { let x = E::<i32>::<i32>::A(1); match x { E::A(x) => println!("{x}") } }
 syntax | fn main() { println!("{}", "1".parse::<i32>::<i32>().unwrap()); }

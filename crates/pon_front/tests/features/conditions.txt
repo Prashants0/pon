@@ -140,7 +140,7 @@ unsupported | #[cfg(target_thread_local)] fn f() {} fn main() { println!("a"); }
 ok | #[cfg(true)] fn f() {} #[cfg(not(true))] fn f() {} fn main() { println!("{} {}", cfg!(true), cfg!(false)); }
 ok | fn main() { let x = 3; #[cfg(debug_assertions)] let x = x + 1; let y = x * 2; println!("{y}"); }
 ok | fn main() { let mut n = 0; while n < 3 { n += 1; #[cfg(all())] if n == 2 { continue; } #[cfg(any())] break; println!("{n}"); } }
-rust unsupported | #[cfg_attr(all(), repr(u8))] #[derive(Clone, Copy)] enum E { A = 3 } fn main() { println!("{} {}", E::A as u8, std::mem::size_of::<E>()); }
+ok | #[cfg_attr(all(), repr(u8))] #[derive(Clone, Copy)] enum E { A = 3 } fn main() { println!("{} {}", E::A as u8, std::mem::size_of::<E>()); }
 ok | #[cfg(all())]fn f(){println!("f")}#[cfg(any())]fn f(){println!("g")}fn main(){f();#[cfg(all())]f();#[cfg(any())]f();}
 ok | fn main() { let t = (1, #[cfg(any())] 2); println!("{t:?}"); }
 ok | fn f() -> (i32, i32) { (#[cfg(all())] 1, #[cfg(any())] 5, 2,) } fn main() { println!("{:?}", f()); }

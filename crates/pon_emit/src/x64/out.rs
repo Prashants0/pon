@@ -102,8 +102,8 @@ pub struct X64Out {
     tables: Tables,
     /// Where the address of a table is, and which one.
     table_at: Vec<(usize, u32)>,
-    /// Where the moves of edges from tables are.
-    table_sides: Vec<(Edge, usize)>,
+    /// Per edge, if there is a table: where its moves are, 0 if they are still to come, or NONE.
+    table_sides: Vec<u32>,
     panics: Vec<Tail>,
 
     // Frame layout (all offsets negative from rbp)
@@ -174,7 +174,7 @@ impl X64Out {
         self.plan_frame(f, is, ra);
         self.forward(cfg, is, ra);
         let edges = &self.edge_at;
-        self.tables.find(cfg, is, ra, None, false, |(b, k)| { let (from, to) = edges[b as usize * 2 + k]; from != to });
+        self.tables.find(cfg, is, ra, None, false, |(b, k)| edges[b as usize * 2 + k]);
 
         if self.framed {
             self.prologue();
@@ -368,9 +368,9 @@ impl X64Out {
 
         for (at, n) in std::mem::take(&mut self.table_at) {
             let (sides, labels, fwd) = (&self.table_sides, &self.labels, &self.fwd);
-            let to = self.tables.list[n as usize].plan.to.iter().map(|e| match sides.iter().find(|s| s.0 == *e) {
-                Some(s) => s.1,
-                None => labels[fwd[cfg.blocks[e.0 as usize].succ[e.1] as usize] as usize],
+            let to = self.tables.list[n as usize].plan.to.iter().map(|e| match sides[e.0 as usize * 2 + e.1] {
+                NONE => labels[fwd[cfg.blocks[e.0 as usize].succ[e.1] as usize] as usize],
+                at => at as usize,
             });
             table_words(&mut self.code, at, to);
         }
@@ -860,9 +860,9 @@ impl X64Out {
         from != to && cfg.preds(cfg.blocks[b as usize].succ[k]).len() > 1
     }
     fn table_side(&mut self, e: Edge) {
-        if self.sides.iter().any(|s| (s.b, s.k) == e) || self.table_sides.iter().any(|s| s.0 == e) {
-            return;
-        }
+        let at = &mut self.table_sides[e.0 as usize * 2 + e.1];
+        if *at != NONE { return; }
+        *at = 0;
         self.sides.push(Side { at: usize::MAX, at2: usize::MAX, b: e.0, k: e.1 });
     }
 
@@ -873,7 +873,9 @@ impl X64Out {
         let (v, bits, from, last, other) = (t.v, t.bits, t.plan.from, t.plan.to.len() as i32 - 1, t.plan.other);
         let r = self.read_gpr(is, ra, v, i, SCRATCH_G0);
         let (at, table) = table_jump(&mut self.code, bits, r, from, last, SCRATCH_G0, SCRATCH_G1);
+        if self.table_sides.is_empty() { self.table_sides.resize(cfg.blocks.len() * 2, NONE); }
         if self.on_the_side(cfg, other) {
+            self.table_sides[other.0 as usize * 2 + other.1] = 0;
             self.sides.push(Side { at, at2: usize::MAX, b: other.0, k: other.1 });
         } else {
             self.fixes.push(Fix { at, to: cfg.blocks[other.0 as usize].succ[other.1] });
@@ -894,7 +896,7 @@ impl X64Out {
     fn side_blocks(&mut self, cfg: &Cfg, ra: &Ra) {
         for Side { at, at2, b, k } in std::mem::take(&mut self.sides) {
             let here = self.here();
-            if !self.table_at.is_empty() { self.table_sides.push(((b, k), here)); }
+            if let Some(at) = self.table_sides.get_mut(b as usize * 2 + k) { *at = here as u32; }
             if at != usize::MAX { patch_rel32(&mut self.code, at, here); }
             if at2 != usize::MAX {
                 patch_rel32(&mut self.code, at2, here);
@@ -951,7 +953,9 @@ impl X64Out {
     }
 
     fn mv(&mut self, dst: Loc, src: Loc, c: Con) {
+        if dst >= SLOT && src >= SLOT { self.note(Ev::Kill(if self.is_wide(dst) { FLOAT + SCRATCH_X1 as Loc } else { SCRATCH_G1 as Loc })) }
         self.note(Ev::Move(dst, src, c));
+        if dst >= SLOT && !self.is_wide(dst) { self.note(Ev::Narrow(dst)) }
         let is_fp = |l: Loc| (FLOAT..SLOT).contains(&l);
         if dst < SLOT {
             match src {
@@ -1052,7 +1056,7 @@ impl X64Out {
                 scan += 1;
             }
             let l = self.pend[scan].dst;
-            let free = if (FLOAT..SLOT).contains(&l) {
+            let free = if (FLOAT..SLOT).contains(&l) || l >= SLOT && self.is_wide(l) {
                 FLOAT + SCRATCH_X0 as Loc
             } else {
                 SCRATCH_G0 as Loc
@@ -3014,31 +3018,44 @@ impl X64Out {
         self.vec_broadcast(V_SB, lane, than);
         let bias = !lane.is_signed() && !matches!(op, CmpOp::Eq | CmpOp::Ne);
         if bias {
-            self.vec_sign_bias(V_REUSE, 4);
+            self.vec_sign_bias(V_REUSE, lane.size());
             pxor(&mut self.code, V_SB, V_REUSE);
         }
-        for k in 0..2 {
+        let bytes = lane.size() == 1;
+        let (eq, gt, add) = if bytes { (pcmpeqb as fn(&mut Vec<u8>, u8, u8), pcmpgtb as fn(&mut Vec<u8>, u8, u8), paddb as fn(&mut Vec<u8>, u8, u8)) } else { (pcmpeqd as _, pcmpgtd as _, paddd as _) };
+        let packets = if bytes { 4 } else { 2 };
+        for k in 0..packets {
             self.held = 0;
             let mem = self.pkt_mem(is, ra, m, i, at, 16 * k);
             movdqu_rm(&mut self.code, V_TMP, mem);
             if bias { pxor(&mut self.code, V_TMP, V_REUSE); }
             let mask = match op {
-                CmpOp::Eq | CmpOp::Ne => { pcmpeqd(&mut self.code, V_TMP, V_SB); V_TMP }
-                CmpOp::Gt | CmpOp::Le => { pcmpgtd(&mut self.code, V_TMP, V_SB); V_TMP }
+                CmpOp::Eq | CmpOp::Ne => { eq(&mut self.code, V_TMP, V_SB); V_TMP }
+                CmpOp::Gt | CmpOp::Le => { gt(&mut self.code, V_TMP, V_SB); V_TMP }
                 CmpOp::Lt | CmpOp::Ge => {
                     movdqa_rr(&mut self.code, V_SC, V_SB);
-                    pcmpgtd(&mut self.code, V_SC, V_TMP);
+                    gt(&mut self.code, V_SC, V_TMP);
                     V_SC
                 }
             };
-            if k == 0 { movdqa_rr(&mut self.code, V_ACC, mask); } else { paddd(&mut self.code, V_ACC, mask); }
+            if k == 0 { movdqa_rr(&mut self.code, V_ACC, mask); } else { add(&mut self.code, V_ACC, mask); }
         }
         self.held = 0;
-        self.vec_hsum_same(V_ACC, V_TMP, Ty::U32, false);
+        if bytes {
+            // Every byte of the sum is minus how often it was so, at most 4.
+            pxor(&mut self.code, V_SC, V_SC);
+            pxor(&mut self.code, V_TMP, V_TMP);
+            psubb(&mut self.code, V_TMP, V_ACC);
+            psadbw(&mut self.code, V_TMP, V_SC);
+            pshufd(&mut self.code, V_ACC, V_TMP, 0x4E);
+            paddd(&mut self.code, V_ACC, V_TMP);
+        } else { self.vec_hsum_same(V_ACC, V_TMP, Ty::U32, false); }
         let (dl, rd) = self.target_gpr(ra, m.d, i);
         mov_gx(&mut self.code, false, rd, V_ACC);
         // The others are counted if it was tested the other way round.
-        if matches!(op, CmpOp::Ne | CmpOp::Le | CmpOp::Ge) { alu_ri(&mut self.code, Alu::Add, false, rd, 8); } else { neg(&mut self.code, false, rd); }
+        let other = matches!(op, CmpOp::Ne | CmpOp::Le | CmpOp::Ge);
+        if bytes { if other { neg(&mut self.code, false, rd); alu_ri(&mut self.code, Alu::Add, false, rd, 64); } }
+        else if other { alu_ri(&mut self.code, Alu::Add, false, rd, 8); } else { neg(&mut self.code, false, rd); }
         self.extend_abi(ret_ty, rd);
         self.finish_gpr(m.d, dl, rd);
     }

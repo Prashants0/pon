@@ -8,7 +8,6 @@ mod client;
 mod daemon;
 mod engine;
 mod exec;
-#[allow(dead_code)] // Until programs can have several files.
 mod files;
 #[cfg_attr(windows, path = "place_windows.rs")]
 mod place;
@@ -38,7 +37,7 @@ USAGE
 
 OPTIONS
   --json             results on stdout, one JSON object per line
-  --release          build and run only: optimize for speed; arithmetic wraps on overflow instead of
+  --release          not for check: optimize for speed; arithmetic wraps on overflow instead of
                      panicking, as with `rustc -O`
   --target TRIPLE    build only: target triple (default: host)
   --time             print how long each phase took to stderr
@@ -56,6 +55,7 @@ ERRORS go to stderr as text:
   With --json they go to stdout instead:
   {"type":"error","code":STR,"message":STR,"file":STR,"start":N,"end":N,"line":N,"column":N,
    "fix":null | {"description":STR,"start":N,"end":N,"replacement":STR}}
+  A fix for another file than that of the error names it with "file":STR before its "start".
   start and end are byte offsets in the file, end excluded; line and column count from 1, columns
   in characters. To apply a fix, replace its bytes start..end with replacement. When applying
   several, go from the last to the first. start, end, line and column are null for errors
@@ -73,11 +73,12 @@ TESTS
   {"type":"summary","passed":N,"failed":N,"skipped":N,"ignored":N}
 
 LANGUAGE
-  Every Pon program is a valid Rust program (edition 2024) with the same meaning, in one file.
-  Write plain Rust with the standard library: structs, enums, generics, traits, closures, modules
-  in the file, collections, iterators, text, input and output, Rc and RefCell, all integer types
+  Every Pon program is a valid Rust program (edition 2024) with the same meaning.
+  FILE is its first file; `mod name;` in it reads name.rs, name/mod.rs, or the same with .pon.
+  Write plain Rust with the standard library: structs, enums, generics, traits, closures, modules,
+  collections, iterators, text, input and output, Rc and RefCell, all integer types
   including 128-bit, f32 and f64.
-  Not supported: threads, async, unsafe, macro definitions, other crates and files. The error for
+  Not supported: threads, async, unsafe, macro definitions, other crates. The error for
   what is missing has the code `unsupported` and names it.
 
 BACKGROUND PROCESS
@@ -207,7 +208,7 @@ fn parse(args: &[OsString]) -> Parsed {
             "--json" => json = true,
             "--time" => time = true,
             "--no-daemon" => no_daemon = true,
-            "--release" if !matches!(cmd, Cmd::Build | Cmd::Run) => return Err("--release works only with `pon build` and `pon run`".into()),
+            "--release" if cmd == Cmd::Check => return Err("--release works only with `pon build`, `pon run` and `pon test`".into()),
             "--release" => release = true,
             "-o" if cmd != Cmd::Build => return Err("-o works only with `pon build`".into()),
             "-o" => out = Some(filled().ok_or("-o needs a file name")?.into()),
@@ -224,7 +225,7 @@ fn parse(args: &[OsString]) -> Parsed {
             }
             a if a.starts_with('-') => return Err(format!("unknown option `{a}`")),
             a if file.is_none() => file = Some(a.to_string()),
-            a => return Err(format!("one file at a time: unexpected `{a}`")),
+            a => return Err(format!("unexpected `{a}`: name only the first file of a program, which finds the others with `mod name;`")),
         } Ok(()) };
         if let Err(e) = word() { wrong.get_or_insert(e); }
         // It is a file all the same, so a `--` after it ends what is for us.
@@ -312,11 +313,11 @@ mod tests {
         let o = p("build --json a.pon -o x --time --no-daemon").ok().unwrap();
         assert!(o.req.json && o.req.time && o.no_daemon && o.req.cmd == Cmd::Build && o.req.file == "a.pon");
         assert_eq!(o.out, Some("x".into()));
-        assert!(!o.req.release && p("run a.pon --release").ok().unwrap().req.release);
+        assert!(!o.req.release && p("run a.pon --release").ok().unwrap().req.release && p("test a.pon --release").ok().unwrap().req.release);
         assert_eq!(p("test a.pon --timeout 0.5").ok().unwrap().req.limit, Duration::from_millis(500));
         assert_eq!(p("build a.pon --target x86_64-apple-darwin").ok().unwrap().req.target, Platform::MacX64);
         for bad in ["run", "run a b", "run -x a", "build a -o", "run a -o x", "fly a", "test a --timeout", "test a --timeout 0",
-            "test a --timeout NaN", "test a --timeout inf", "run a --timeout 1", "test a --release", "check a --release", "stop now",
+            "test a --timeout NaN", "test a --timeout inf", "run a --timeout 1", "check a --release", "stop now",
             "build a --target", "build a --target bogus", "run a --target aarch64-apple-darwin"] {
             assert!(p(bad).is_err(), "{bad}");
         }

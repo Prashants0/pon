@@ -15,7 +15,7 @@ def main(text):
         a = run(['rustc', '--edition', '2024', '-Awarnings', '-Copt-level=1', f + '.rs', '-o', f + '.r'], 120)
         if a[0]: tally['rustc refuses'] += 1; return [f'RUSTC {f}.rs {a[2][:900].decode()}'] if tally['rustc refuses'] < 3 else []
         want = run([f + '.r']); tally['programs'] += 1
-        if want[0] == 'no end': tally['endless'] += 1; return []
+        if want[0] in ('no end', -9): tally['endless'] += 1; return []
         bad = False
         for m in modes:
             b = run([P, 'build', '--no-daemon', *MODES[m], f + '.rs', '-o', f'{f}.{m}'], 25)

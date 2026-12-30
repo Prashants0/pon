@@ -19,6 +19,7 @@ use pon_ssa::interp;
 use pon_ssa::{Func, Op, Value};
 
 /// What a called function does with addresses it is given.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Lent {
     pub sym: SymId,
     /// Bits of the parameters whose addresses may be around after the call.

@@ -751,7 +751,7 @@ impl Ra {
             self.far_slots = false;
             if is.expressions { self.allowed[1] &= 0x007F; }
         } else {
-            self.far_slots = is.vregs.len() + globals + 8 > 4000;
+            self.far_slots = (is.vregs.len() + globals) * if self.simple && is.vectors { 2 } else { 1 } + 8 > 4000;
             if is.expressions { self.allowed[1] &= 0x007f_ffff; }
             if self.far_slots { self.allowed[0] &= !(1 << 15); }
         }
@@ -1294,8 +1294,20 @@ impl Ra {
             for (i, p) in self.pieces.iter().enumerate().rev() { self.piece_at[p.v as usize] = i as u32; }
         }
         if self.simple {
+            // Vectors come right behind those that have their two places already.
+            if is.vectors && self.globals.iter().any(|&v| is.vregs[v as usize].wide) {
+                if self.wide_slots.0 == self.wide_slots.1 { self.wide_slots.0 = self.slots } else { self.slots -= 1 }
+                for &v in &self.globals {
+                    if !is.vregs[v as usize].wide { continue; }
+                    self.loc[v as usize] = SLOT + self.slots;
+                    self.slots += 2;
+                }
+                self.wide_slots.1 = self.slots;
+                self.slots += 1;
+            }
             for i in 0..self.globals.len() {
                 let v = self.globals[i] as usize;
+                if is.vregs[v].wide { continue; }
                 self.loc[v] = if is.vregs[v].is_const { REMAT } else { self.slots += 1; SLOT + self.slots - 1 };
             }
         }
