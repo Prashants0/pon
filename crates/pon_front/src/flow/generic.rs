@@ -206,7 +206,8 @@ impl<'s> Flow<'_, '_, 's> {
     pub(super) fn ends_late(&self, t: Tv) -> bool { self.uses_late(t, &mut vec![]) }
     fn uses_late(&self, t: Tv, seen: &mut Vec<Tv>) -> bool {
         let t = self.tt.vars.settle(t);
-        if is_param(t) { return self.tt.is_opaque(t) && !self.tt.is_copy(&self.tt.vars, t) }
+        // Of `X::Item<'a>` nobody knows what it does with that `'a` when it goes away.
+        if is_param(t) { return (self.tt.is_opaque(t) || self.tt.params.get((t - PARAM) as usize).is_some_and(|p| p.of.is_some()) && self.slots(t) > 0) && !self.tt.is_copy(&self.tt.vars, t) }
         if self.tt.is_object(t) { return true }
         // It has nothing that could be gone.
         if self.slots(t) == 0 { return false }

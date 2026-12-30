@@ -905,6 +905,7 @@ fn generate_from(std_files: &[(&'static str, &str)], lib_src: &'static str, sort
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::written::Few;
 
     fn roundtrip<T: for<'a> Codec<'a> + PartialEq + std::fmt::Debug>(val: &T) {
         let mut e = Enc::with_std_index();

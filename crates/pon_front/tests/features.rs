@@ -91,6 +91,7 @@ const FILES: &[(&str, &str)] = &[
     ("programs_more", include_str!("features/programs_more.txt")),
     ("result_own", include_str!("features/result_own.txt")),
     ("families_where", include_str!("features/families_where.txt")),
+    ("families_ends", include_str!("features/families_ends.txt")),
     ("own_first", include_str!("features/own_first.txt")),
     ("hashers", include_str!("features/hashers.txt")),
     ("lent_constants", include_str!("features/lent_constants.txt")),
