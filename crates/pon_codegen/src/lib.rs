@@ -218,8 +218,7 @@ pub fn compile_fn(f: &IrFn) -> CompiledFn {
 pub fn compile_fn_for(f: &IrFn, platform: Platform) -> CompiledFn {
     match platform {
         Platform::MacArm64 | Platform::LinuxArm64 => r#gen::compile(f, platform),
-        Platform::LinuxX64 | Platform::MacX64 => x64::r#gen::compile(f, platform),
-        other => unimplemented!("pon_codegen does not support target {} yet", other.triple()),
+        Platform::LinuxX64 | Platform::MacX64 | Platform::WinX64 => x64::r#gen::compile(f, platform),
     }
 }
 
@@ -246,11 +245,16 @@ fn runtime_with(platform: Platform, report: Option<u32>) -> Vec<(Runtime, Compil
             all.extend(heap::all_for(platform));
             all
         }
-        Platform::LinuxX64 | Platform::MacX64 => {
+        Platform::LinuxX64 | Platform::MacX64 | Platform::WinX64 => {
             let mut all = x64::runtime::all_for(platform, report);
             all.extend(x64::heap::all_for(platform));
             all
         }
-        other => unimplemented!("pon_codegen runtime does not support target {} yet", other.triple()),
     }
+}
+
+/// The functions that stand between a program and those of the system, for systems that lack some or call them
+/// in another way than Pon does. The linker calls the others directly.
+pub fn shims_for(platform: Platform) -> Vec<(Import, CompiledFn)> {
+    if platform == Platform::WinX64 { x64::win::shims() } else { vec![] }
 }

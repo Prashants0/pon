@@ -381,9 +381,13 @@ pub(crate) fn build_std_live() -> Std {
 }
 fn std() -> &'static Std {
     match target_platform() {
-        Platform::MacArm64 | Platform::MacX64 | Platform::WinX64 => {
+        Platform::MacArm64 => {
             static ALL: OnceLock<Std> = OnceLock::new();
-            ALL.get_or_init(|| build_std_from(STD_FILES_DARWIN).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
+            ALL.get_or_init(|| build_std_from(STD_FILES_MAC_ARM64).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
+        }
+        Platform::MacX64 => {
+            static ALL: OnceLock<Std> = OnceLock::new();
+            ALL.get_or_init(|| build_std_from(STD_FILES_MAC_X64).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
         }
         Platform::LinuxArm64 => {
             static ALL: OnceLock<Std> = OnceLock::new();
@@ -392,6 +396,10 @@ fn std() -> &'static Std {
         Platform::LinuxX64 => {
             static ALL: OnceLock<Std> = OnceLock::new();
             ALL.get_or_init(|| build_std_from(STD_FILES_LINUX_X64).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
+        }
+        Platform::WinX64 => {
+            static ALL: OnceLock<Std> = OnceLock::new();
+            ALL.get_or_init(|| build_std_from(STD_FILES_WIN_X64).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
         }
     }
 }
@@ -404,8 +412,8 @@ fn net_cache() -> &'static OnceLock<NetStd> {
 }
 fn build_net_live() -> NetStd {
     let platform = match target_platform() {
-        Platform::LinuxArm64 | Platform::LinuxX64 => ("crates/pon_front/src/sys_linux_net.pon", include_str!("sys_linux_net.pon")),
-        _ => ("crates/pon_front/src/sys_darwin_net.pon", include_str!("sys_darwin_net.pon")),
+        Platform::LinuxArm64 | Platform::LinuxX64 | Platform::WinX64 => ("crates/pon_front/src/sys_linux_net.pon", include_str!("sys_linux_net.pon")),
+        Platform::MacArm64 | Platform::MacX64 => ("crates/pon_front/src/sys_darwin_net.pon", include_str!("sys_darwin_net.pon")),
     };
     let files = [
         platform,
@@ -474,23 +482,36 @@ macro_rules! linux_arch {
 }
 const LINUX_ARCH_ARM64: &str = linux_arch!(arm64);
 const LINUX_ARCH_X64: &str = linux_arch!(x64);
-const STD_FILES_DARWIN: &[(&str, &str)] = &[
-    ("crates/pon_front/src/std.pon", include_str!("std.pon")),
-    ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
-    ("crates/pon_front/src/process.pon", include_str!("process.pon")),
-    ("crates/pon_front/src/sys_darwin.pon", include_str!("sys_darwin.pon")),
-    ("crates/pon_front/src/fs.pon", include_str!("fs.pon")),
-    ("crates/pon_front/src/time.pon", include_str!("time.pon")),
-    ("crates/pon_front/src/io.pon", include_str!("io.pon")),
-    ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
-    ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
-    ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
-];
+// The two Darwin ABIs share stat and dirent layouts when the Intel
+// linker uses the INODE64 entry points. Only the architecture string differs.
+macro_rules! darwin_arch {
+    (arm64) => { "pub const ENV_ARCH: &str = \"aarch64\";\n" };
+    (x64) => { "pub const ENV_ARCH: &str = \"x86_64\";\n" };
+}
+const fn darwin_files(arch: &'static str) -> [(&'static str, &'static str); 12] {
+    [
+        ("crates/pon_front/src/std.pon", include_str!("std.pon")),
+        ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
+        ("crates/pon_front/src/process.pon", include_str!("process.pon")),
+        ("crates/pon_front/src/sys_darwin.pon", include_str!("sys_darwin.pon")),
+        ("crates/pon_front/src/sys_darwin_arch.pon", arch),
+        ("crates/pon_front/src/unix.pon", include_str!("unix.pon")),
+        ("crates/pon_front/src/fs.pon", include_str!("fs.pon")),
+        ("crates/pon_front/src/time.pon", include_str!("time.pon")),
+        ("crates/pon_front/src/io.pon", include_str!("io.pon")),
+        ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
+        ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
+        ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
+    ]
+}
+const STD_FILES_MAC_ARM64: &[(&str, &str)] = &darwin_files(darwin_arch!(arm64));
+const STD_FILES_MAC_X64: &[(&str, &str)] = &darwin_files(darwin_arch!(x64));
 const STD_FILES_LINUX_ARM64: &[(&str, &str)] = &[
     ("crates/pon_front/src/std.pon", include_str!("std.pon")),
     ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
     ("crates/pon_front/src/process.pon", include_str!("process.pon")),
     ("crates/pon_front/src/sys_linux.pon", include_str!("sys_linux.pon")),
+    ("crates/pon_front/src/unix.pon", include_str!("unix.pon")),
     ("crates/pon_front/src/sys_linux_arm64.pon", LINUX_ARCH_ARM64),
     ("crates/pon_front/src/fs.pon", include_str!("fs.pon")),
     ("crates/pon_front/src/time.pon", include_str!("time.pon")),
@@ -504,6 +525,7 @@ const STD_FILES_LINUX_X64: &[(&str, &str)] = &[
     ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
     ("crates/pon_front/src/process.pon", include_str!("process.pon")),
     ("crates/pon_front/src/sys_linux.pon", include_str!("sys_linux.pon")),
+    ("crates/pon_front/src/unix.pon", include_str!("unix.pon")),
     ("crates/pon_front/src/sys_linux_x64.pon", LINUX_ARCH_X64),
     ("crates/pon_front/src/fs.pon", include_str!("fs.pon")),
     ("crates/pon_front/src/time.pon", include_str!("time.pon")),
@@ -512,8 +534,23 @@ const STD_FILES_LINUX_X64: &[(&str, &str)] = &[
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
 ];
-#[cfg(not(target_os = "linux"))]
-pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_DARWIN;
+const STD_FILES_WIN_X64: &[(&str, &str)] = &[
+    ("crates/pon_front/src/std.pon", include_str!("std.pon")),
+    ("crates/pon_front/src/collections.pon", include_str!("collections.pon")),
+    ("crates/pon_front/src/process.pon", include_str!("process.pon")),
+    ("crates/pon_front/src/sys_windows.pon", include_str!("sys_windows.pon")),
+    ("crates/pon_front/src/windows.pon", include_str!("windows.pon")),
+    ("crates/pon_front/src/fs.pon", include_str!("fs.pon")),
+    ("crates/pon_front/src/time.pon", include_str!("time.pon")),
+    ("crates/pon_front/src/io.pon", include_str!("io.pon")),
+    ("crates/pon_front/src/extras.pon", include_str!("extras.pon")),
+    ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
+    ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
+];
+#[cfg(all(not(target_os = "linux"), target_arch = "aarch64"))]
+pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_MAC_ARM64;
+#[cfg(all(not(target_os = "linux"), target_arch = "x86_64"))]
+pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_MAC_X64;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 pub(crate) const STD_FILES: &[(&str, &str)] = STD_FILES_LINUX_ARM64;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -524,6 +561,8 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("collections.pon"),
     include_str!("process.pon"),
     include_str!("sys_darwin.pon"),
+    darwin_arch!(arm64), darwin_arch!(x64),
+    include_str!("unix.pon"),
     include_str!("fs.pon"),
     include_str!("time.pon"),
     include_str!("io.pon"),
@@ -537,6 +576,7 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("collections.pon"),
     include_str!("process.pon"),
     include_str!("sys_linux.pon"),
+    include_str!("unix.pon"),
     linux_arch!(arm64),
     include_str!("fs.pon"),
     include_str!("time.pon"),
@@ -551,6 +591,7 @@ pub(crate) const STD_TEXT: &str = concat!(
     include_str!("collections.pon"),
     include_str!("process.pon"),
     include_str!("sys_linux.pon"),
+    include_str!("unix.pon"),
     linux_arch!(x64),
     include_str!("fs.pon"),
     include_str!("time.pon"),
@@ -726,7 +767,7 @@ pub fn std_members(owner: &str) -> impl Iterator<Item = &'static str> {
     })
 }
 /// The names in the library that stand for another type.
-pub const ALIASES: [&str; 7] = ["ArrayEnv", "IoResult", "FmtResult", "ParseIntError", "ParseFloatError", "ParseBoolError", "ParseCharError"];
+pub const ALIASES: [&str; 9] = ["ArrayEnv", "SysFd", "SysKind", "IoResult", "FmtResult", "ParseIntError", "ParseFloatError", "ParseBoolError", "ParseCharError"];
 pub fn std_name(sym: SymId) -> &'static str {
     if is_net(sym) { return net_std().sigs.name_at((sym.0 - (STD | NET)) as usize) }
     if let Some(p) = crate::pre::get() { return p.name_at((sym.0 - STD) as usize) }
@@ -1142,9 +1183,13 @@ pub(crate) fn endless(name: &str) -> String { format!("what the result of `{name
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn target_of_test() {
+        if let Ok(p) = std::env::var("PON_TEST_TARGET") { TARGET_PLATFORM.store(p.parse().unwrap(), Relaxed) }
+    }
     /// All functions in `std.pon` are right, whatever types they are used with.
     #[test]
     fn library_is_right() {
+        target_of_test();
         let (sigs, mut wrong) = (Sigs::default(), 0);
         for i in 0..std().sigs.syms.len() as u32 {
             let of = SymId(i | STD);
@@ -1160,6 +1205,7 @@ mod tests {
 
     #[test]
     fn net_library_is_right() {
+        target_of_test();
         load_net();
         let (sigs, mut wrong) = (Sigs::default(), 0);
         for i in 0..net_std().sigs.syms.len() as u32 {
@@ -1270,6 +1316,21 @@ mod tests {
             assert!(st.sigs.lookup("temp_dir").is_some());
             assert!(st.sigs.lookup("sys_stat_mode_off").is_some());
             for name in ["sys_nr_newfstatat", "sys_nr_statx", "sys_canonicalize", "ENV_ARCH"] { assert!(st.sigs.lookup(name).is_some(), "{name}") }
+        }
+    }
+
+    /// The parts for other systems than this one: each in a process of its own, since all tests of one share the target.
+    #[test]
+    fn library_is_right_on_other_systems() {
+        let all = [Platform::MacArm64, Platform::LinuxArm64, Platform::LinuxX64, Platform::WinX64].into_iter().filter(|p| *p != Platform::host());
+        let running: Vec<_> = all.map(|p| {
+            let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+            c.env("PON_TEST_TARGET", (p as u8).to_string()).args(["--exact", "instance::tests::library_is_right", "instance::tests::net_library_is_right"]);
+            (p, c.stdout(std::process::Stdio::piped()).spawn().unwrap())
+        }).collect();
+        for (p, child) in running {
+            let out = child.wait_with_output().unwrap();
+            assert!(out.status.success(), "{p:?}: {}", String::from_utf8_lossy(&out.stdout));
         }
     }
 

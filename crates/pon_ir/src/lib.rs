@@ -359,7 +359,7 @@ impl Platform {
         }
     }
     pub const fn is_supported(self) -> bool {
-        matches!(self, Platform::MacArm64 | Platform::LinuxArm64 | Platform::LinuxX64)
+        matches!(self, Platform::MacArm64 | Platform::MacX64 | Platform::LinuxArm64 | Platform::LinuxX64 | Platform::WinX64)
     }
 
     pub fn parse(s: &str) -> Result<Platform, String> {
@@ -379,6 +379,30 @@ impl Platform {
 }
 
 // ---------------------------------------------------------------- Machine code
+
+/// The functions of Windows, as a pattern.
+macro_rules! of_windows {
+    () => {
+        CFn::CreateFileW | CFn::ReadFile | CFn::WriteFile | CFn::CloseHandle | CFn::GetLastError |
+        CFn::SetLastError | CFn::GetFileInformationByHandle | CFn::GetFileInformationByHandleEx |
+        CFn::SetFileInformationByHandle | CFn::SetFilePointerEx | CFn::FlushFileBuffers | CFn::DuplicateHandle |
+        CFn::GetCurrentProcess | CFn::CreateDirectoryW | CFn::RemoveDirectoryW | CFn::DeleteFileW |
+        CFn::MoveFileExW | CFn::CopyFileExW | CFn::FindFirstFileExW | CFn::FindNextFileW | CFn::FindClose |
+        CFn::GetFinalPathNameByHandleW | CFn::CreateHardLinkW | CFn::SetFileAttributesW | CFn::DeviceIoControl |
+        CFn::GetFullPathNameW | CFn::GetCurrentDirectoryW | CFn::SetCurrentDirectoryW | CFn::GetTempPathW |
+        CFn::GetModuleFileNameW | CFn::GetModuleHandleW | CFn::FormatMessageW | CFn::GetConsoleMode |
+        CFn::GetStdHandle | CFn::GetFileType | CFn::GetEnvironmentVariableW | CFn::GetEnvironmentStringsW |
+        CFn::FreeEnvironmentStringsW | CFn::CompareStringOrdinal | CFn::CreateProcessW | CFn::WaitForSingleObject |
+        CFn::WaitForMultipleObjects | CFn::GetExitCodeProcess | CFn::TerminateProcess | CFn::CreateNamedPipeW |
+        CFn::CreateEventW | CFn::ResetEvent | CFn::GetOverlappedResult | CFn::CancelIo | CFn::GetSystemDirectoryW |
+        CFn::GetWindowsDirectoryW | CFn::SetHandleInformation | CFn::WSAStartup | CFn::WSASocketW |
+        CFn::WSADuplicateSocketW | CFn::WSAPoll | CFn::WsClose | CFn::WsBind | CFn::WsListen | CFn::WsAccept |
+        CFn::WsConnect | CFn::WsShutdown | CFn::WsSetOption | CFn::WsGetOption | CFn::WsLocal | CFn::WsPeer |
+        CFn::WsRecv | CFn::WsSend | CFn::WsRecvFrom | CFn::WsSendTo | CFn::WsControl | CFn::WsLookup |
+        CFn::WsLookupFree | CFn::GetCommandLineW | CFn::CreateWaitableTimerExW | CFn::SetWaitableTimer | CFn::Sleep |
+        CFn::QueryPerformanceFrequency
+    };
+}
 
 /// C library functions generated code may call.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -415,8 +439,7 @@ impl Import {
     pub fn symbol(self) -> &'static str { self.symbol_for(Platform::MacArm64) }
 
     /// Symbol name for `platform`.
-    /// Note: macOS x86-64 `$INODE64` variants (e.g. `_stat$INODE64`, `_readdir$INODE64`)
-    /// belong here when those `CFn`s are added so `sys_darwin.pon` stays shared across Darwin archs.
+    /// Darwin x86-64 needs the 64-bit inode entry points for the shared stat and dirent layouts.
     pub fn symbol_for(self, platform: Platform) -> &'static str {
         match platform.os() {
             Os::MacOs => match self {
@@ -425,6 +448,14 @@ impl Import {
                 Import::Snprintf => "_snprintf", Import::Strtod => "_strtod", Import::Fmod => "_fmod",
                 Import::Floor => "_floor", Import::Ceil => "_ceil", Import::Trunc => "_trunc", Import::Round => "_round", Import::FmaF => "_fmaf",
                 Import::C(f) => match f {
+                    CFn::Open if platform == Platform::MacX64 => "_open",
+                    CFn::Fcntl if platform == Platform::MacX64 => "_fcntl",
+                    CFn::Stat if platform == Platform::MacX64 => "_stat$INODE64",
+                    CFn::Lstat if platform == Platform::MacX64 => "_lstat$INODE64",
+                    CFn::Fstat if platform == Platform::MacX64 => "_fstat$INODE64",
+                    CFn::Opendir if platform == Platform::MacX64 => "_opendir$INODE64",
+                    CFn::Fdopendir if platform == Platform::MacX64 => "_fdopendir$INODE64",
+                    CFn::Readdir if platform == Platform::MacX64 => "_readdir$INODE64",
                     CFn::Stdin => "___stdinp", CFn::GetLine => "_fgetln", CFn::Ferror => "_ferror", CFn::Flush => "_fflush",
                     CFn::Errno => "___error", CFn::Stdout => "___stdoutp", CFn::Fwrite => "_fwrite", CFn::Signal => "_signal", CFn::Strerror => "_strerror",
                     CFn::Argv => "__NSGetArgv", CFn::Getenv => "_getenv",
@@ -510,7 +541,7 @@ impl Import {
                     CFn::AttrInit => "_posix_spawnattr_init",
                     CFn::PosixGetline | CFn::Fsync | CFn::Syscall
                     | CFn::PosixSpawn | CFn::Fork | CFn::Dup2 | CFn::Execve | CFn::RawExit
-                    | CFn::ActionsCwdPtr | CFn::Pipe2 | CFn::Accept4 => "",
+                    | CFn::ActionsCwdPtr | CFn::Pipe2 | CFn::Accept4 | of_windows!() => "",
                     CFn::Strtof => "_strtof",
                     CFn::PowF => "_powf", CFn::SinF => "_sinf", CFn::CosF => "_cosf", CFn::TanF => "_tanf", CFn::Atan2F => "_atan2f",
                     CFn::ExpF => "_expf", CFn::LnF => "_logf", CFn::Log2F => "_log2f", CFn::Log10F => "_log10f",
@@ -569,6 +600,7 @@ impl Import {
                     CFn::Listen => "listen",
                     CFn::Accept => "accept",
                     CFn::Accept4 => "accept4",
+                    of_windows!() => "",
                     CFn::Connect => "connect",
                     CFn::Shutdown => "shutdown",
                     CFn::Setsockopt => "setsockopt",
@@ -772,9 +804,88 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     /// Linux `pipe2(int pipefd[2], int flags) -> int` for atomic `O_CLOEXEC`.
     Pipe2,
     Accept4,
+    // Functions of Windows, see `CFn::windows`.
+    CreateFileW, ReadFile, WriteFile, CloseHandle, GetLastError, SetLastError, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, SetFileInformationByHandle, SetFilePointerEx, FlushFileBuffers,
+    DuplicateHandle, GetCurrentProcess, CreateDirectoryW, RemoveDirectoryW, DeleteFileW, MoveFileExW,
+    CopyFileExW, FindFirstFileExW, FindNextFileW, FindClose, GetFinalPathNameByHandleW, CreateHardLinkW,
+    SetFileAttributesW, DeviceIoControl, GetFullPathNameW, GetCurrentDirectoryW, SetCurrentDirectoryW,
+    GetTempPathW, GetModuleFileNameW, GetModuleHandleW, FormatMessageW, GetConsoleMode, GetStdHandle,
+    GetFileType, GetEnvironmentVariableW, GetEnvironmentStringsW, FreeEnvironmentStringsW, CompareStringOrdinal,
+    CreateProcessW, WaitForSingleObject, WaitForMultipleObjects, GetExitCodeProcess, TerminateProcess,
+    CreateNamedPipeW, CreateEventW, ResetEvent, GetOverlappedResult, CancelIo, GetSystemDirectoryW,
+    GetWindowsDirectoryW, SetHandleInformation, WSAStartup, WSASocketW, WSADuplicateSocketW, WSAPoll, WsClose,
+    WsBind, WsListen, WsAccept, WsConnect, WsShutdown, WsSetOption, WsGetOption, WsLocal, WsPeer, WsRecv, WsSend,
+    WsRecvFrom, WsSendTo, WsControl, WsLookup, WsLookupFree,
+    GetCommandLineW, CreateWaitableTimerExW, SetWaitableTimer, Sleep, QueryPerformanceFrequency,
 }
 impl CFn {
-    pub const ALL: [CFn; 148] = [
+    /// Where Windows has this function, its name there, and how many arguments it takes. Our code gives them all as
+    /// `usize`, up to six as they are and more in an array, and takes a `usize`, of which only the bits of the result count.
+    pub fn windows(self) -> Option<(Dll, &'static str, usize)> {
+        use Dll::*;
+        Some(match self {
+            CFn::CreateFileW => (Kernel32, "CreateFileW", 7), CFn::ReadFile => (Kernel32, "ReadFile", 5),
+            CFn::WriteFile => (Kernel32, "WriteFile", 5), CFn::CloseHandle => (Kernel32, "CloseHandle", 1),
+            CFn::GetLastError => (Kernel32, "GetLastError", 0), CFn::SetLastError => (Kernel32, "SetLastError", 1),
+            CFn::GetFileInformationByHandle => (Kernel32, "GetFileInformationByHandle", 2),
+            CFn::GetFileInformationByHandleEx => (Kernel32, "GetFileInformationByHandleEx", 4),
+            CFn::SetFileInformationByHandle => (Kernel32, "SetFileInformationByHandle", 4),
+            CFn::SetFilePointerEx => (Kernel32, "SetFilePointerEx", 4),
+            CFn::FlushFileBuffers => (Kernel32, "FlushFileBuffers", 1),
+            CFn::DuplicateHandle => (Kernel32, "DuplicateHandle", 7),
+            CFn::GetCurrentProcess => (Kernel32, "GetCurrentProcess", 0),
+            CFn::CreateDirectoryW => (Kernel32, "CreateDirectoryW", 2),
+            CFn::RemoveDirectoryW => (Kernel32, "RemoveDirectoryW", 1), CFn::DeleteFileW => (Kernel32, "DeleteFileW", 1),
+            CFn::MoveFileExW => (Kernel32, "MoveFileExW", 3), CFn::CopyFileExW => (Kernel32, "CopyFileExW", 6),
+            CFn::FindFirstFileExW => (Kernel32, "FindFirstFileExW", 6),
+            CFn::FindNextFileW => (Kernel32, "FindNextFileW", 2), CFn::FindClose => (Kernel32, "FindClose", 1),
+            CFn::GetFinalPathNameByHandleW => (Kernel32, "GetFinalPathNameByHandleW", 4),
+            CFn::CreateHardLinkW => (Kernel32, "CreateHardLinkW", 3),
+            CFn::SetFileAttributesW => (Kernel32, "SetFileAttributesW", 2),
+            CFn::DeviceIoControl => (Kernel32, "DeviceIoControl", 8),
+            CFn::GetFullPathNameW => (Kernel32, "GetFullPathNameW", 4),
+            CFn::GetCurrentDirectoryW => (Kernel32, "GetCurrentDirectoryW", 2),
+            CFn::SetCurrentDirectoryW => (Kernel32, "SetCurrentDirectoryW", 1),
+            CFn::GetTempPathW => (Kernel32, "GetTempPathW", 2),
+            CFn::GetModuleFileNameW => (Kernel32, "GetModuleFileNameW", 3),
+            CFn::GetModuleHandleW => (Kernel32, "GetModuleHandleW", 1),
+            CFn::FormatMessageW => (Kernel32, "FormatMessageW", 7),
+            CFn::GetConsoleMode => (Kernel32, "GetConsoleMode", 2), CFn::GetStdHandle => (Kernel32, "GetStdHandle", 1),
+            CFn::GetFileType => (Kernel32, "GetFileType", 1),
+            CFn::GetEnvironmentVariableW => (Kernel32, "GetEnvironmentVariableW", 3),
+            CFn::GetEnvironmentStringsW => (Kernel32, "GetEnvironmentStringsW", 0),
+            CFn::FreeEnvironmentStringsW => (Kernel32, "FreeEnvironmentStringsW", 1),
+            CFn::CompareStringOrdinal => (Kernel32, "CompareStringOrdinal", 5),
+            CFn::CreateProcessW => (Kernel32, "CreateProcessW", 10),
+            CFn::WaitForSingleObject => (Kernel32, "WaitForSingleObject", 2),
+            CFn::WaitForMultipleObjects => (Kernel32, "WaitForMultipleObjects", 4),
+            CFn::GetExitCodeProcess => (Kernel32, "GetExitCodeProcess", 2),
+            CFn::TerminateProcess => (Kernel32, "TerminateProcess", 2),
+            CFn::CreateNamedPipeW => (Kernel32, "CreateNamedPipeW", 8),
+            CFn::CreateEventW => (Kernel32, "CreateEventW", 4), CFn::ResetEvent => (Kernel32, "ResetEvent", 1),
+            CFn::GetOverlappedResult => (Kernel32, "GetOverlappedResult", 4), CFn::CancelIo => (Kernel32, "CancelIo", 1),
+            CFn::GetSystemDirectoryW => (Kernel32, "GetSystemDirectoryW", 2),
+            CFn::GetWindowsDirectoryW => (Kernel32, "GetWindowsDirectoryW", 2),
+            CFn::SetHandleInformation => (Kernel32, "SetHandleInformation", 3),
+            CFn::WSAStartup => (Ws2, "WSAStartup", 2), CFn::WSASocketW => (Ws2, "WSASocketW", 6),
+            CFn::WSADuplicateSocketW => (Ws2, "WSADuplicateSocketW", 3), CFn::WSAPoll => (Ws2, "WSAPoll", 3),
+            CFn::WsClose => (Ws2, "closesocket", 1), CFn::WsBind => (Ws2, "bind", 3),
+            CFn::WsListen => (Ws2, "listen", 2), CFn::WsAccept => (Ws2, "accept", 3),
+            CFn::WsConnect => (Ws2, "connect", 3), CFn::WsShutdown => (Ws2, "shutdown", 2),
+            CFn::WsSetOption => (Ws2, "setsockopt", 5), CFn::WsGetOption => (Ws2, "getsockopt", 5),
+            CFn::WsLocal => (Ws2, "getsockname", 3), CFn::WsPeer => (Ws2, "getpeername", 3),
+            CFn::WsRecv => (Ws2, "recv", 4), CFn::WsSend => (Ws2, "send", 4), CFn::WsRecvFrom => (Ws2, "recvfrom", 6),
+            CFn::WsSendTo => (Ws2, "sendto", 6), CFn::WsControl => (Ws2, "ioctlsocket", 3),
+            CFn::WsLookup => (Ws2, "getaddrinfo", 4), CFn::WsLookupFree => (Ws2, "freeaddrinfo", 1),
+            CFn::GetCommandLineW => (Kernel32, "GetCommandLineW", 0),
+            CFn::CreateWaitableTimerExW => (Kernel32, "CreateWaitableTimerExW", 4),
+            CFn::SetWaitableTimer => (Kernel32, "SetWaitableTimer", 6), CFn::Sleep => (Kernel32, "Sleep", 1),
+            CFn::QueryPerformanceFrequency => (Kernel32, "QueryPerformanceFrequency", 1),
+            _ => return None,
+        })
+    }
+    pub const ALL: [CFn; 226] = [
         CFn::Pow, CFn::Sin, CFn::Cos, CFn::Tan, CFn::Atan2, CFn::Exp, CFn::Ln, CFn::Log2, CFn::Log10,
         CFn::Malloc, CFn::Realloc, CFn::Free, CFn::Memcpy, CFn::Memmove, CFn::Memset, CFn::Memcmp,
         CFn::Calloc, CFn::Write, CFn::Exit, CFn::Strtod,
@@ -786,6 +897,23 @@ impl CFn {
         CFn::PosixGetline, CFn::Fsync, CFn::Syscall,
         CFn::PosixSpawn, CFn::Fork, CFn::Dup2, CFn::Execve, CFn::RawExit,
         CFn::ActionsCwdPtr, CFn::Pipe2, CFn::Accept4,
+        CFn::CreateFileW, CFn::ReadFile, CFn::WriteFile, CFn::CloseHandle, CFn::GetLastError, CFn::SetLastError,
+        CFn::GetFileInformationByHandle, CFn::GetFileInformationByHandleEx, CFn::SetFileInformationByHandle,
+        CFn::SetFilePointerEx, CFn::FlushFileBuffers, CFn::DuplicateHandle, CFn::GetCurrentProcess,
+        CFn::CreateDirectoryW, CFn::RemoveDirectoryW, CFn::DeleteFileW, CFn::MoveFileExW, CFn::CopyFileExW,
+        CFn::FindFirstFileExW, CFn::FindNextFileW, CFn::FindClose, CFn::GetFinalPathNameByHandleW,
+        CFn::CreateHardLinkW, CFn::SetFileAttributesW, CFn::DeviceIoControl, CFn::GetFullPathNameW,
+        CFn::GetCurrentDirectoryW, CFn::SetCurrentDirectoryW, CFn::GetTempPathW, CFn::GetModuleFileNameW,
+        CFn::GetModuleHandleW, CFn::FormatMessageW, CFn::GetConsoleMode, CFn::GetStdHandle, CFn::GetFileType,
+        CFn::GetEnvironmentVariableW, CFn::GetEnvironmentStringsW, CFn::FreeEnvironmentStringsW,
+        CFn::CompareStringOrdinal, CFn::CreateProcessW, CFn::WaitForSingleObject, CFn::WaitForMultipleObjects,
+        CFn::GetExitCodeProcess, CFn::TerminateProcess, CFn::CreateNamedPipeW, CFn::CreateEventW, CFn::ResetEvent,
+        CFn::GetOverlappedResult, CFn::CancelIo, CFn::GetSystemDirectoryW, CFn::GetWindowsDirectoryW,
+        CFn::SetHandleInformation, CFn::WSAStartup, CFn::WSASocketW, CFn::WSADuplicateSocketW, CFn::WSAPoll,
+        CFn::WsClose, CFn::WsBind, CFn::WsListen, CFn::WsAccept, CFn::WsConnect, CFn::WsShutdown, CFn::WsSetOption,
+        CFn::WsGetOption, CFn::WsLocal, CFn::WsPeer, CFn::WsRecv, CFn::WsSend, CFn::WsRecvFrom, CFn::WsSendTo,
+        CFn::WsControl, CFn::WsLookup, CFn::WsLookupFree,
+        CFn::GetCommandLineW, CFn::CreateWaitableTimerExW, CFn::SetWaitableTimer, CFn::Sleep, CFn::QueryPerformanceFrequency,
     ];
     /// Parameter types and result. The results of Memcpy, Memmove and Memset
     /// repeat the first argument and are dropped. Only the sign of Memcmp's counts.
@@ -894,6 +1022,11 @@ impl CFn {
             CFn::ActionsCwdPtr => (&[], Usize),
             CFn::Pipe2 => (&[Usize, I32], I32),
             CFn::Accept4 => (&[I32, Usize, Usize, I32], I32),
+            of_windows!() => {
+                const MOST: &[Ty] = &[Usize; 6];
+                let n = self.windows().unwrap().2;
+                (&MOST[..if n > 6 { 1 } else { n }], Usize)
+            }
         }
     }
     /// The result depends on the arguments alone and nothing else happens.
@@ -963,10 +1096,24 @@ pub enum Target {
     /// Address of `HEAP_SIZE` bytes that may be written, all 0 at the start. Only in programs with `Runtime::Malloc`.
     Heap,
     /// Address of an 8-byte writable slot holding `argv` (Linux, initialized by `Runtime::Start`).
+    /// On Windows the start of `WIN_STATE` bytes that belong to the functions around those of the system.
     Argv,
     UnwindTable,
     Panicking,
+    /// The 8 bytes that hold the address of a function of Windows.
+    Win(WinFn),
 }
+/// See `pon_codegen::shims_for`.
+pub const WIN_STATE: usize = 216 + 4096 + 8192 + 8 + 2 * 2732 + 3 * 1024 + 8;
+/// A library of Windows.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Dll { Kernel32, Ucrt, Ws2 }
+impl Dll {
+    pub fn file(self) -> &'static str { match self { Dll::Kernel32 => "kernel32.dll", Dll::Ucrt => "ucrtbase.dll", Dll::Ws2 => "ws2_32.dll" } }
+}
+/// A function of one of them.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct WinFn { pub dll: Dll, pub name: &'static str }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum RelocKind {
@@ -1034,6 +1181,8 @@ pub struct CompiledFn {
     /// Byte offsets from function entry. Return PC and its cold continuation.
     pub unwind: Vec<(u32, u32)>,
     pub callers: Vec<Caller>,
+    /// For routines on x86-64 that have a frame only in a part of their code: from where to where, `u32::MAX` for the end.
+    pub frames: Vec<(u32, u32)>,
     pub code: Code, pub relocs: Vec<Reloc>, pub strs: Vec<Vec<u8>>, pub tables: Vec<Arc<Table>> }
 
 /// Everything needed to lay out a program, in order.

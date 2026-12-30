@@ -75,7 +75,7 @@ BACKGROUND PROCESS
 static PRE_LIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pre_lib.bin"));
 
 pub(crate) fn install_pre() {
-    pon_front::pre::install(PRE_LIB);
+    if !PRE_LIB.is_empty() { pon_front::pre::install(PRE_LIB); }
 }
 
 fn main() {
