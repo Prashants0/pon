@@ -687,3 +687,23 @@ fn f(a: u64, n: u64) -> u64 { let mut hits = 0; let mut at = a; while at < 90 { 
     check(&fns, &[vec![0, 0], vec![4, 6], vec![1, 2], vec![100, 1], vec![16, 20]]);
     assert_eq!(in_loops(&f, |o| matches!(o, Op::Load { .. })), 0, "{}", pon_opt::print(&f));
 }
+
+/// `S::Code` has no field, so the slot for the result of `step` keeps those of the last turn. They must not go around the loop
+/// as values of their own, next to those of the state.
+#[test]
+fn old_results_stay_behind() {
+    let (fns, f) = best("
+        #[derive(Clone, Copy, PartialEq)]
+        enum S { Code, Word { from: usize }, Number { value: u32, dots: u8 }, Block { depth: u32, last: char } }
+        fn step(s: S, c: char) -> S {
+            match (s, c) { (S::Number { value, dots: 0 }, '.') => S::Number { value, dots: 1 }, _ => S::Code }
+        }
+        fn f(n: u64) -> u64 {
+            let mut s = S::Code;
+            for _ in 0..4 { for i in 0..n { s = step(s, if i % 3 == 0 { '.' } else { 'a' }); } }
+            if s == S::Code { 0 } else { 9 }
+        }");
+    check(&fns, &[vec![0], vec![1], vec![2], vec![40]]);
+    let most = f.blocks.iter().filter(|b| b.loop_depth > 0).map(|b| b.params.len()).max().unwrap();
+    assert!(most <= 3, "{most}\n{}", pon_opt::print(&f));
+}

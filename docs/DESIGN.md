@@ -493,7 +493,8 @@ from a constant, while the Rust and C files start from the number of arguments);
   `pon_ir`); the first turn of a loop may be split off so that checks and loads can leave it (`peel`).
 - **Memory:** slots whose address does not escape become scalars, after inlining (`promote`),
   also where variants of an enum have whole numbers of different types at the same bytes (then those are one word; of a decimal, its bits: `Op::Bits`),
-  and a place that a loop reads and writes is kept in a register (`carry`). Loads are
+  and a place that a loop reads and writes is kept in a register (`carry`). Where a call in a loop is inlined, its slots and that of its result
+  begin anew (`Begin`), so that bytes that a result does not have, such as those of another variant, do not go around the loop. Loads are
   shared and stores forwarded within what `Op::writes` allows.
 - **Known branches:** a way into a block that already knows its branch goes around it (`thread`); in `while let Some(p) = at { .. at = next(p) }`
   each turn goes straight to the next or out, if all ways back know which.

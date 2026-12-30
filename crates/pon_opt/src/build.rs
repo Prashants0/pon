@@ -670,7 +670,7 @@ impl<'a> Build<'a, '_> {
 
     /// See `Begin`.
     fn begin(&mut self, cur: u32, s: SlotId, from: Option<SlotId>) {
-        if self.slots[s.0 as usize].size > MAX_BEGIN || std::env::var_os("PON_NO_BEGIN").is_some() { return } // TEMPORARY switch
+        if self.slots[s.0 as usize].size > MAX_BEGIN { return }
         let at = self.node(Op::SlotAddr(s), Ty::Usize);
         self.blocks[cur as usize].nodes.push(at);
         self.begins.push(Begin { at, from });

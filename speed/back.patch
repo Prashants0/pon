@@ -1,0 +1,349 @@
+diff --git a/crates/pon_opt/src/build.rs b/crates/pon_opt/src/build.rs
+index 4806ce015..f9f96121c 100644
+--- a/crates/pon_opt/src/build.rs
++++ b/crates/pon_opt/src/build.rs
+@@ -123,17 +123,8 @@ struct Build<'a, 'b> {
+     /// Constants standing for locals that are read before they are set, which
+     /// the front end rules out.
+     undefined: Vec<Value>,
+-    begins: Vec<Begin>,
+ }
+ 
+-/// Where a call in a loop was inlined: what a slot has there from the turn before is undefined. `at`: an address of the slot,
+-/// made just there. `from`: a slot that has the size of this one, is in use, and gets the result right after the call. The
+-/// bytes that the call leaves undefined can be those that are there already.
+-#[derive(Clone, Copy)]
+-pub struct Begin { pub at: Value, pub from: Option<SlotId> }
+-/// Larger slots do not begin again; few of them become values.
+-const MAX_BEGIN: u32 = 128;
+-
+ /// For large functions: where a local can be read without looking at every
+ /// block on the way, because none of them sets it.
+ struct Skip {
+@@ -293,13 +284,13 @@ fn rotatable(ir: &IrFn, b: u32, tails: &[Tail]) -> bool {
+     true
+ }
+ 
+-pub fn build<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> crate::Use>, checks: bool, inline: bool, rotate: bool, tail: bool) -> (Func, Vec<SymId>, Vec<Lent>, Vec<Begin>) {
++pub fn build<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> crate::Use>, checks: bool, inline: bool, rotate: bool, tail: bool) -> (Func, Vec<SymId>, Vec<Lent>) {
+     let size = f.insts.len();
+     let mut b = Build {
+         inl: Inliner::new(f, body, uses, inline, tail.then_some(checks)), checks, rotate, tail,
+         nodes: Vec::with_capacity(size + size / 2), pool: vec![],
+         blocks: Vec::with_capacity(f.blocks.len() + 4), changed_cfg: false,
+-        joins: Joins::take(), slots: vec![], mixes: false, strs: vec![], tables: vec![], str_maps: vec![], undefined: vec![], begins: vec![],
++        joins: Joins::take(), slots: vec![], mixes: false, strs: vec![], tables: vec![], str_maps: vec![], undefined: vec![],
+     };
+     let entry = b.block();
+     let params: Vec<Value> = f.locals[..f.param_count as usize].iter().map(|&ty| b.node(Op::Param, ty)).collect();
+@@ -455,7 +446,6 @@ impl<'a> Build<'a, '_> {
+         // is in them at the start of a call is undefined.
+         let base = self.slots.len() as u32;
+         self.slots.extend_from_slice(&ir.slots);
+-        if depth > 0 && self.inl.stack.len() > 1 { for s in base..self.slots.len() as u32 { self.begin(cur, SlotId(s), None) } }
+         self.mixes |= ir.mixes;
+         let mut vals = std::mem::take(&mut pb.vals);
+         vals.clear();
+@@ -527,10 +517,6 @@ impl<'a> Build<'a, '_> {
+                         if let Some(inner) = self.inl.choose(callee, consts as u32, slot, depth + bl.loop_depth) {
+                             let args: Vec<Value> = args.iter().map(v).collect();
+                             self.changed_cfg = true;
+-                            if depth + bl.loop_depth > 0 && let Some(p) = inner.promises.iter().find(|p| p.out) && let Op::SlotAddr(to) = self.nodes[args[p.param as usize].0 as usize].op {
+-                                let from = self.goes_to(ir, i, bl.end as usize, base, &vals, &args, p.param as usize);
+-                                if self.slots[to.0 as usize].size == p.size { self.begin(cur, to, from) }
+-                            }
+                             self.inl.stack.push(callee);
+                             let (next, r) = self.frame(inner, &args, cur, depth + bl.loop_depth, (caller.pos != pon_ir::Pos::default()).then_some(caller));
+                             self.inl.stack.pop();
+@@ -668,30 +654,6 @@ impl<'a> Build<'a, '_> {
+         (next, Some(v))
+     }
+ 
+-    /// See `Begin`.
+-    fn begin(&mut self, cur: u32, s: SlotId, from: Option<SlotId>) {
+-        if self.slots[s.0 as usize].size > MAX_BEGIN { return }
+-        let at = self.node(Op::SlotAddr(s), Ty::Usize);
+-        self.blocks[cur as usize].nodes.push(at);
+-        self.begins.push(Begin { at, from });
+-    }
+-
+-    /// The slot that the result of call `i` in `ir` is copied to by the next instructions, if the call or the ones just before it
+-    /// use what is there.
+-    fn goes_to(&self, ir: &IrFn, i: usize, end: usize, base: u32, vals: &[Value], args: &[Value], param: usize) -> Option<SlotId> {
+-        let slot = |v: Value| if v != NO && let Op::SlotAddr(s) = self.nodes[v.0 as usize].op { Some(s) } else { None };
+-        // What comes later has no value here yet.
+-        let place = |a: &pon_ir::Value| match ir.insts[a.0 as usize] { Inst::SlotAddr(s) => Some(SlotId(base + s.0)), _ => slot(vals[a.0 as usize]) };
+-        let result = slot(args[param])?;
+-        let to = ir.insts[i + 1..end.min(i + 5)].iter().find_map(|x| match x {
+-            Inst::Copy { to, from, size, .. } if place(from) == Some(result) => place(to).filter(|&s| s != result && self.slots[s.0 as usize].size == *size),
+-            _ => None,
+-        })?;
+-        let used = args.iter().any(|&a| slot(a) == Some(to))
+-            || ir.insts[i.saturating_sub(12)..i].iter().any(|x| matches!(x, Inst::Copy { from, .. } if place(from) == Some(to)));
+-        used.then_some(to)
+-    }
+-
+     /// Value of a local at the end of a block as far as it has been built.
+     fn read(&mut self, fr: &mut Frame, first: u32, l: u32, nest: u32) -> Value {
+         let mut b = first;
+@@ -742,7 +704,7 @@ impl<'a> Build<'a, '_> {
+         v
+     }
+ 
+-    fn finish(mut self, f: &IrFn) -> (Func, Vec<SymId>, Vec<Lent>, Vec<Begin>) {
++    fn finish(mut self, f: &IrFn) -> (Func, Vec<SymId>, Vec<Lent>) {
+         let mut rep = vec![];
+         let any = if self.joins.is_empty() {
+             false
+@@ -760,6 +722,6 @@ impl<'a> Build<'a, '_> {
+         if any { rewrite(&mut out, &rep) }
+         if !rep.is_empty() { crate::cfg::recycle(rep) }
+         if self.changed_cfg { crate::cfg::reorder(&mut out); }
+-        (out, self.inl.consulted, self.inl.lent, self.begins)
++        (out, self.inl.consulted, self.inl.lent)
+     }
+ }
+diff --git a/crates/pon_opt/src/lib.rs b/crates/pon_opt/src/lib.rs
+index f841f0fb0..1ec45358d 100644
+--- a/crates/pon_opt/src/lib.rs
++++ b/crates/pon_opt/src/lib.rs
+@@ -178,7 +178,7 @@ fn run<'a>(
+     f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> Use>, o: Options, platform: Platform, trace: &mut dyn FnMut(&'static str, &Func),
+ ) -> Optimized {
+     let mut passes = o.passes;
+-    let (mut func, consulted, lent, begins) = build::build(f, body, uses, o.overflow_checks, passes & pass::INLINE != 0, passes & pass::ROTATE != 0, passes & pass::TAIL != 0);
++    let (mut func, consulted, lent) = build::build(f, body, uses, o.overflow_checks, passes & pass::INLINE != 0, passes & pass::ROTATE != 0, passes & pass::TAIL != 0);
+     trace("build", &func);
+     if func.nodes.len() > LARGE { passes &= pass::SIMPLIFY | pass::RANGES | pass::CLEAN }
+     let on = |p: u32| passes & p != 0;
+@@ -196,8 +196,7 @@ fn run<'a>(
+         // once it is known that what was moved out of it needs no drop.
+         let settled = round > 0 && on(pass::SETTLE) && settle::settle(&mut func, &lent);
+         if settled { trace("settle", &func) }
+-        // Once they are values, the slots are gone.
+-        if on(pass::PROMOTE) && promote::promote(&mut func, if round == 0 { &begins } else { &[] }) { trace("promote", &func) } else if round > 0 && !settled { break }
++        if on(pass::PROMOTE) && promote::promote(&mut func) { trace("promote", &func) } else if round > 0 && !settled { break }
+         simplify(&mut func, &mut ranges, trace);
+         // Each round can decide the next branch of a `match`.
+         for _ in 0..MAX_THREAD {
+@@ -211,7 +210,7 @@ fn run<'a>(
+                 if !peel::unroll(&mut func, &mut left) { break }
+                 trace("unroll", &func);
+                 simplify(&mut func, &mut ranges, trace);
+-                if on(pass::PROMOTE) && promote::promote(&mut func, &[]) {
++                if on(pass::PROMOTE) && promote::promote(&mut func) {
+                     trace("promote", &func);
+                     simplify(&mut func, &mut ranges, trace);
+                 }
+@@ -248,7 +247,7 @@ fn run<'a>(
+         // Addresses found in the first turn are now the same all through the loop.
+         if on(pass::CARRY) && on(pass::PROMOTE) && carry::carry(&mut func, &lent, &ranges) {
+             trace("carry", &func);
+-            if promote::promote(&mut func, &[]) { trace("promote", &func) }
++            if promote::promote(&mut func) { trace("promote", &func) }
+             simplify(&mut func, &mut ranges, trace);
+         }
+         if hoist::hoist(&mut func, &lent, &ranges, &mut again, &mut layout, hoist_room, hoist_calls) { trace("hoist", &func) }
+diff --git a/crates/pon_opt/src/promote.rs b/crates/pon_opt/src/promote.rs
+index 40e84231b..689fce568 100644
+--- a/crates/pon_opt/src/promote.rs
++++ b/crates/pon_opt/src/promote.rs
+@@ -17,7 +17,6 @@
+ //! get the same cells first. Then what cannot be promoted is found, passed on
+ //! along the copies, and the variables that are left are put into SSA form as
+ //! `build` does it.
+-use crate::build::Begin;
+ use crate::cfg::*;
+ use crate::mem::*;
+ use pon_ir::{BinOp, CmpOp, Ty};
+@@ -195,9 +194,9 @@ impl Cells {
+ }
+ 
+ /// Returns whether anything changed.
+-pub fn promote(f: &mut Func, begins: &[Begin]) -> bool { promote_as(f, None, begins).unwrap_or_else(|w| promote_as(f, Some(w), begins).unwrap_or(false)) }
++pub fn promote(f: &mut Func) -> bool { promote_as(f, None).unwrap_or_else(|w| promote_as(f, Some(w)).unwrap_or(false)) }
+ /// The cells are given if that is worth another try.
+-fn promote_as(f: &mut Func, words: Option<Words>, begins: &[Begin]) -> Result<bool, Words> {
++fn promote_as(f: &mut Func, words: Option<Words>) -> Result<bool, Words> {
+     if f.slots.is_empty() || !f.blocks.iter().any(|b| b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::SlotAddr(_)))) { return Ok(false) }
+     let slots = Slots::new(f);
+     let count = f.slots.len();
+@@ -331,7 +330,7 @@ fn promote_as(f: &mut Func, words: Option<Words>, begins: &[Begin]) -> Result<bo
+         }
+     }
+     f.mixes |= c.words.as_ref().is_some_and(|w| w.1);
+-    rename(f, &c, &moves, &uses, &full, vars as usize, begins);
++    rename(f, &c, &moves, &uses, &full, vars as usize);
+     Ok(true)
+ }
+ 
+@@ -349,7 +348,7 @@ pub struct Rename<'f> {
+ }
+ 
+ /// Replace the loads and stores of all good cells.
+-fn rename(f: &mut Func, c: &Cells, moves: &[Move], uses: &[(Value, u32, u32)], full: &[bool], vars: usize, begins: &[Begin]) {
++fn rename(f: &mut Func, c: &Cells, moves: &[Move], uses: &[(Value, u32, u32)], full: &[bool], vars: usize) {
+     let mut types = vec![Ty::Unit; vars];
+     for cell in c.list.iter().filter(|c| c.good) { types[cell.var as usize] = cell.ty }
+     let preds = Preds::new(f);
+@@ -391,15 +390,6 @@ fn rename(f: &mut Func, c: &Cells, moves: &[Move], uses: &[(Value, u32, u32)], f
+                         }
+                     }
+                 }
+-                (Op::SlotAddr(s), _) => {
+-                    out.push(v);
+-                    let Ok(k) = begins.binary_search_by_key(&v, |b| b.at) else { continue };
+-                    for cell in c.of[s.0 as usize].iter().map(|&i| &c.list[i as usize]).filter(|c| c.good) {
+-                        let old = begins[k].from.and_then(|from| c.find(from.0, cell.off, cell.ty)).filter(|c| c.good);
+-                        let a = if let Some(old) = old { r.read(b, old.var, 0) } else { r.nothing(cell.var) };
+-                        r.defs.set(b, cell.var, a);
+-                    }
+-                }
+                 _ => out.push(v),
+             }
+         }
+@@ -458,12 +448,6 @@ impl<'f> Rename<'f> {
+         let rest = self.bin(out, BinOp::And, old, pon_ssa::interp::mask(ty, !(((1u64 << (8 * size)) - 1) << at)));
+         self.add(out, Op::Bin { op: BinOp::Or, a: rest, b: a, trap: false, loc: NOWHERE }, ty)
+     }
+-    /// What is undefined, and only copied.
+-    fn nothing(&mut self, l: u32) -> Value {
+-        let v = self.node(Op::Const(0), self.types[l as usize]);
+-        self.undefined.push(v);
+-        v
+-    }
+     fn node(&mut self, op: Op, ty: Ty) -> Value { self.f.nodes.push(Node { op, ty }); Value(self.f.nodes.len() as u32 - 1) }
+ 
+     /// Value of a variable at the end of a block as far as it has been done.
+@@ -476,7 +460,10 @@ impl<'f> Rename<'f> {
+             path.push(b);
+             let preds = self.preds.of(b as usize);
+             if preds.is_empty() {
+-                break self.nothing(l);
++                // Undefined, and only copied.
++                let v = self.node(Op::Const(0), self.types[l as usize]);
++                self.undefined.push(v);
++                break v;
+             }
+             if preds.iter().any(|&e| e / 2 >= b) || nest > 200 && preds.len() > 1 {
+                 let v = self.node(Op::Param, self.types[l as usize]);
+diff --git a/crates/pon_opt/tests/states.rs b/crates/pon_opt/tests/states.rs
+index 12bd15257..37442ddea 100644
+--- a/crates/pon_opt/tests/states.rs
++++ b/crates/pon_opt/tests/states.rs
+@@ -687,23 +687,3 @@ fn f(a: u64, n: u64) -> u64 { let mut hits = 0; let mut at = a; while at < 90 {
+     check(&fns, &[vec![0, 0], vec![4, 6], vec![1, 2], vec![100, 1], vec![16, 20]]);
+     assert_eq!(in_loops(&f, |o| matches!(o, Op::Load { .. })), 0, "{}", pon_opt::print(&f));
+ }
+-
+-/// `S::Code` has no field, so the slot for the result of `step` keeps those of the last turn. They must not go around the loop
+-/// as values of their own, next to those of the state.
+-#[test]
+-fn old_results_stay_behind() {
+-    let (fns, f) = best("
+-        #[derive(Clone, Copy, PartialEq)]
+-        enum S { Code, Word { from: usize }, Number { value: u32, dots: u8 }, Block { depth: u32, last: char } }
+-        fn step(s: S, c: char) -> S {
+-            match (s, c) { (S::Number { value, dots: 0 }, '.') => S::Number { value, dots: 1 }, _ => S::Code }
+-        }
+-        fn f(n: u64) -> u64 {
+-            let mut s = S::Code;
+-            for _ in 0..4 { for i in 0..n { s = step(s, if i % 3 == 0 { '.' } else { 'a' }); } }
+-            if s == S::Code { 0 } else { 9 }
+-        }");
+-    check(&fns, &[vec![0], vec![1], vec![2], vec![40]]);
+-    let most = f.blocks.iter().filter(|b| b.loop_depth > 0).map(|b| b.params.len()).max().unwrap();
+-    assert!(most <= 3, "{most}\n{}", pon_opt::print(&f));
+-}
+diff --git a/programs/found/slots_begin_again.rs b/programs/found/slots_begin_again.rs
+deleted file mode 100644
+index f3c1267d2..000000000
+--- a/programs/found/slots_begin_again.rs
++++ /dev/null
+@@ -1,86 +0,0 @@
+-// What a function returns in a loop: bytes of the last turn's result must never be seen in this turn's.
+-#[derive(Clone, Copy, PartialEq, Debug)]
+-enum State { Idle, Name { from: usize, bad: bool }, Number { value: u32, dots: u8 }, Real(f64), Pair(i8, u64), Letter(char) }
+-
+-fn step(s: State, b: u8, at: usize) -> State {
+-    match (s, b) {
+-        (State::Idle, 0..=2) => State::Name { from: at, bad: b == 1 },
+-        (State::Idle, 3..=5) => State::Number { value: b as u32 * 1000, dots: b },
+-        (State::Idle, 6) => State::Real(at as f64 / 4.0),
+-        (State::Idle, 7) => State::Pair(-(at as i8 & 15), at as u64 * 1_000_003),
+-        (State::Idle, _) => State::Letter((b'a' + b) as char),
+-        (State::Name { from, bad }, 0..=5) => State::Name { from, bad: !bad },
+-        (State::Number { value, dots }, 0..=6) => State::Number { value: value.wrapping_mul(7) + b as u32, dots: dots ^ 1 },
+-        (State::Real(x), 0..=4) if x < 1e6 => State::Real(x * 1.5 + b as f64),
+-        (State::Pair(a, n), 1..=6) => State::Pair(a.wrapping_add(b as i8), n ^ (n >> 3)),
+-        (State::Letter(c), 2..=9) if c < 'z' => State::Letter(char::from_u32(c as u32 + 1).unwrap()),
+-        _ => State::Idle,
+-    }
+-}
+-
+-fn weigh(s: &State) -> u64 {
+-    match *s {
+-        State::Idle => 1,
+-        State::Name { from, bad } => from as u64 * 2 + bad as u64,
+-        State::Number { value, dots } => value as u64 * 5 + dots as u64,
+-        State::Real(x) => x.to_bits() >> 7,
+-        State::Pair(a, n) => n.wrapping_add(a as u64),
+-        State::Letter(c) => c as u64,
+-    }
+-}
+-
+-impl State {
+-    fn next(&self, b: u8) -> State { if let State::Pair(a, n) = *self { if a > 0 { return State::Pair(-a, n + b as u64) } } step(*self, b, 77) }
+-    fn go(&mut self, b: u8) { *self = step(*self, b, 5) }
+-}
+-
+-/// The slot of the result is written in some turns only.
+-fn half(b: u8) -> Option<(u32, char)> { if b & 1 == 0 { Some((b as u32 * 3, (b'A' + b) as char)) } else { None } }
+-fn parse(b: u8) -> Result<u64, String> { if b == 9 { Err(format!("nine after {b}")) } else { Ok(b as u64 + half(b).map_or(0, |p| p.0 as u64)) } }
+-
+-/// The place that the result goes to is one the call looks at, or a part of something larger.
+-struct Both { a: State, b: State, last: Option<(u32, char)> }
+-fn swap(x: &Both, b: u8) -> Both { Both { a: x.b, b: step(x.a, b, 3), last: half(b).or(x.last) } }
+-
+-fn nested(bytes: &[u8]) -> (u64, State) {
+-    let (mut sum, mut s) = (0u64, State::Idle);
+-    for row in bytes.chunks(5) {
+-        let mut t = s;
+-        for (i, &b) in row.iter().enumerate() {
+-            t = step(t, b, i);
+-            if t == State::Idle { continue }
+-            if b == 8 { break }
+-            sum = sum.wrapping_mul(31).wrapping_add(weigh(&t));
+-        }
+-        s = if row[0] > 4 { t } else { step(t, row[0], 1) };
+-    }
+-    (sum, s)
+-}
+-
+-fn main() {
+-    let mut r = 2463534242u32;
+-    let bytes: Vec<u8> = (0..4000).map(|_| { r ^= r << 13; r ^= r >> 17; r ^= r << 5; (r >> 8) as u8 % 10 }).collect();
+-    let (mut s, mut sum) = (State::Idle, 0u64);
+-    for (i, &b) in bytes.iter().enumerate() { s = step(s, b, i); sum = sum.wrapping_mul(31).wrapping_add(weigh(&s)); }
+-    println!("{s:?} {sum}");
+-    let mut s = State::Letter('q');
+-    for &b in &bytes { s = s.next(b); sum = sum.rotate_left(5) ^ weigh(&s); s.go(b ^ 1); sum = sum.wrapping_add(weigh(&s)); }
+-    println!("{s:?} {sum}");
+-    println!("{:?}", nested(&bytes));
+-    let mut both = Both { a: State::Idle, b: State::Real(2.5), last: None };
+-    for &b in &bytes { both = swap(&both, b); sum = sum.wrapping_mul(17) ^ weigh(&both.a) ^ weigh(&both.b) << 9 ^ both.last.map_or(7, |l| l.0 as u64 * l.1 as u64); }
+-    println!("{:?} {:?} {:?} {sum}", both.a, both.b, both.last);
+-    let (mut seen, mut errors) = ((0u32, '-'), 0);
+-    for &b in &bytes {
+-        let h = half(b);
+-        if let Some(p) = h { seen = (seen.0.wrapping_mul(3) + p.0, p.1) }
+-        match parse(b) { Ok(n) => sum += n, Err(e) => errors += e.len() }
+-        let kept = if let Some(p) = half(b / 2) { p } else { seen };
+-        sum = sum.wrapping_mul(13) ^ kept.0 as u64 ^ kept.1 as u64;
+-    }
+-    println!("{seen:?} {errors} {sum}");
+-    // An array of states, each of which goes its own way.
+-    let mut all = [State::Idle; 6];
+-    for (i, &b) in bytes.iter().enumerate() { let k = i % 6; all[k] = step(all[k], b, i); if b == 0 { all[5 - k] = all[k].next(3) } }
+-    println!("{all:?}");
+-}
