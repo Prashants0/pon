@@ -1,6 +1,6 @@
 //! The macros of the library that say something about the source, and how source is shown.
 use super::*;
-pub(super) const NAMES: &[&str] = &["macro_rules", "line", "column", "file", "stringify", "concat", "dbg"];
+pub(super) const NAMES: &[&str] = &["macro_rules", "line", "column", "file", "stringify", "concat", "dbg", "format_args"];
 
 /// Would this text, as a format string, use a variable by its name: `{x}`, `{:w$}`?
 pub(super) fn takes_names(text: &str) -> bool {
@@ -18,9 +18,29 @@ pub(super) fn may_be_format(before: &[Tree]) -> bool {
     at.is_none() || (at, args.len()) == (Some(0), 3)
 }
 
+/// All of a format string as text, if that is known: each argument has its name and its own text, and must be used.
+fn only_text(format: &str, args: &[(Option<Rc<str>>, Option<String>)]) -> Option<String> {
+    let (mut out, mut rest, mut next, mut used) = (String::new(), format, 0, vec![false; args.len()]);
+    while let Some(i) = rest.find(['{', '}']) {
+        out += &rest[..i];
+        let twice = rest[i..].starts_with("{{") || rest[i..].starts_with("}}");
+        if twice { out.push_str(&rest[i..i + 1]); rest = &rest[i + 2..]; continue }
+        let end = i + rest[i..].strip_prefix('{')?.find('}')? + 1;
+        let name = rest[i + 1..end].trim();
+        let name = name.strip_suffix(':').unwrap_or(name).trim();
+        let k = if name.is_empty() { next += 1; next - 1 } else if let Ok(k) = name.parse() { k } else { args.iter().position(|a| a.0.as_deref() == Some(name))? };
+        out += args.get(k)?.1.as_ref()?;
+        used[k] = true;
+        rest = &rest[end + 1..];
+    }
+    out += rest;
+    used.iter().all(|u| *u).then_some(out)
+}
+
 impl Expander<'_> {
     pub(super) fn builtin(&mut self, name: &str, args: &[Tree], site: &Tree) -> Res<Vec<Tree>> {
         if name == "dbg" { return self.debug_values(args, site) }
+        if name == "format_args" { return self.format_args(args, site) }
         if !matches!(name, "stringify" | "concat") && !args.is_empty() { return Err("expected no arguments".into()) }
         let (line, column) = self.place(site);
         let (kind, text) = match name {
@@ -90,7 +110,11 @@ impl Expander<'_> {
             if i < args.len() { if !args.is_comma(i) { return Err("expected a comma".into()) } i += 1 }
         }
         let code = if values.is_empty() { format!(r#"eprintln!("{{}}", {place:?})"#) } else { format!("({code})") };
-        let made = trees(&mut written(&code), 0, "", 0, true).map_err(|d| d.message)?;
+        self.filled(&code, values, site)
+    }
+    /// This code, with the values in turn where `__operand` stands.
+    fn filled(&mut self, code: &str, values: Vec<Tree>, site: &Tree) -> Res<Vec<Tree>> {
+        let made = trees(&mut written(code), 0, "", 0, true).map_err(|d| d.message)?;
         let number = self.expansion(u32::MAX);
         let context = self.mark(number);
         fn fill(ts: &[Tree], values: &mut dyn Iterator<Item = Tree>, site: &Tree, context: u32) -> Rc<[Tree]> {
@@ -100,6 +124,52 @@ impl Expander<'_> {
             }).collect()
         }
         Ok(fill(&made, &mut values.into_iter(), site, context).to_vec())
+    }
+
+    /// `format_args!`: the values are borrowed at once, and a closure writes them when that is asked for. What is
+    /// only text is one, as for rustc, which takes texts and integers that stand there as part of it.
+    fn format_args(&mut self, ts: &[Tree], site: &Tree) -> Res<Vec<Tree>> {
+        let args = Arguments::new(ts);
+        if args.len() == 0 { return Err("requires at least a format string argument".into()) }
+        // The name before each, if it has one, and the value.
+        let (mut list, mut i): (Vec<(Option<Tree>, Rc<[Tree]>)>, usize) = (vec![], 0);
+        while i < args.len() {
+            let named = if list.is_empty() { None } else { args.between(i, args.len())?.get(..2).filter(|t| t[0].kind == T::Ident && t[1].kind == T::Eq).map(|t| t[0].clone()) };
+            if named.is_some() { i += 2 }
+            let end = args.fragment(Kind::Expr, i)?;
+            list.push((named, args.between(i, end)?));
+            i = end;
+            if i < args.len() { if !args.is_comma(i) { return Err("expected a comma".into()) } i += 1 }
+        }
+        fn alone(ts: &[Tree]) -> Option<&Tree> { match ts { [t] if t.kind == T::Open => alone(&t.kids), [t] => Some(t), _ => None } }
+        let format = list.remove(0).1;
+        let format = match alone(&format) {
+            Some(t) if t.kind == T::Str && !t.text.starts_with('b') => format[0].clone(),
+            _ if matches!(call_at(&format, 0), Some((n, _)) if n == format.len()) => {
+                let text = self.concat(&format)?;
+                Tree { kids: Rc::from([]), ..Tree { kind: T::Str, text: format!("{text:?}").into(), frag: None, ..site.clone() } }
+            }
+            _ => return Err("the first argument must be a string literal".into()),
+        };
+        let shown: Vec<_> = list.iter().map(|(name, v)| (name.as_ref().map(|n| n.text.clone()), alone(v).filter(|t| matches!(t.kind, T::Str | T::Int)).and_then(|t| literal(t).ok()))).collect();
+        if let Some(text) = alone(std::slice::from_ref(&format)).and_then(|t| literal(t).ok()).and_then(|t| only_text(&t, &shown)) {
+            return self.filled(&format!("__formed_text({text:?})"), vec![], site);
+        }
+        let (mut values, mut borrows, mut uses, mut count) = (vec![], String::new(), String::new(), 0);
+        let mut inside = vec![];
+        for ((name, value), (_, text)) in list.into_iter().zip(shown) {
+            let value = Tree { frag: Some(Kind::Expr), kids: value, ..Tree { kind: T::Open, text: "".into(), ..site.clone() } };
+            uses.push(',');
+            if let Some(n) = name { inside.push(n); uses += "__operand = "; }
+            if text.is_some() { uses += "__operand"; inside.push(value); continue }
+            borrows += "&(__operand), ";
+            uses += &format!("*__values.{count}");
+            values.push(value);
+            count += 1;
+        }
+        values.push(format);
+        values.extend(inside);
+        self.filled(&format!("__formed(&({borrows}), &|__values, __to| write!(__to, __operand{uses}))"), values, site)
     }
 }
 

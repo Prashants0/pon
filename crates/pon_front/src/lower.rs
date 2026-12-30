@@ -343,6 +343,17 @@ fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, 
         let (from, t) = l.field(from, t, i as u32);
         l.homes[d as usize] = match from {
             Place::Locals(at) if l.tt.is_ref(t) => Place::Ptr(Local(at), 0),
+            // It may lead to something else at the next call, so it stays where it is. At offset 0 it would count as what
+            // it leads to.
+            Place::Ptr(at, off) if l.tt.is_ref(t) && l.c.decls[d as usize].mutable && l.tt.kind(env) == Some(Kind::RefMut) => {
+                l.c.decls[d as usize].mem = true;
+                if off > 0 { from } else {
+                    let (a, by, to) = (l.emit(Inst::Get(at)), l.constant(Ty::Usize, 8), l.new_local(Ty::Usize));
+                    let before = l.plain(BinOp::Sub, Ty::Usize, a, by);
+                    l.store(Place::Locals(to.0), Ty::Usize, before);
+                    Place::Ptr(to, 8)
+                }
+            }
             // What it leads to is found once: the variable itself does not change for the next call.
             Place::Ptr(..) if l.tt.is_ref(t) => {
                 let Place::Locals(to) = l.new_locals(t) else { continue };
@@ -828,6 +839,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     fn expr(&mut self, id: u32, to: To) -> Value {
         let n = self.p.nodes[id as usize];
+        if self.must_last(id) { self.not_kept(id) }
         if (self.refs || matches!(to, To::Ref(..))) && self.is_reference(self.c.ty(id)) && let Some(v) = self.reference(id, n, to) { return v }
         // A value that nobody wants goes away after all that is in the block.
         if to == To::Nowhere && matches!(n.kind, K::Block | K::If | K::Loop | K::Match) && self.tt.owns(&self.c.vars, self.c.ty(id)) { self.place(id, false); return NO_VALUE }
@@ -838,6 +850,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 let ty = self.scalar(id);
                 self.constant(ty, n.a as u64 | (n.b as u64) << 32)
             }
+            K::Bool if n.op != 0 => self.emit(Inst::Checked),
             K::Bool => self.constant(Ty::Bool, n.a as u64),
             K::Char => self.constant(Ty::U32, n.a as u64),
             K::Float | K::Const | K::Number => {
@@ -1383,7 +1396,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             K::Deref => self.place(n.a, mem),
             K::Index => self.index(n, mem),
             _ if let Some(p) = self.constant_place(id, mem) => p,
-            _ if self.tt.is_ref(self.c.ty(id)) => {
+            // Also the two words of a part of a text, as in `&&s[1..]`.
+            _ if self.tt.is_ref(self.c.ty(id)) || matches!(n.kind, K::Ref | K::Part) && self.c.ty(id) == REF_STR => {
                 let t = self.c.ty(id);
                 let p = self.new_place(t, mem);
                 self.expr_into(id, p, t);
@@ -1431,7 +1445,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             }
             K::Method if n.op < method::BY_VALUE && (self.tt.is_ref(self.c.ty(id)) || t == REF_STR) && !self.delivers(n) => self.part_by_method(n),
             K::Path if self.tt.is_unsized(t) => match self.homes[n.c as usize] {
-                at @ Place::Ptr(l, _) => View { at, len: Length::Local(Local(l.0 + 1)) },
+                at @ Place::Ptr(l, 0) => View { at, len: Length::Local(Local(l.0 + 1)) },
                 p => self.words_at(p),
             },
             K::Field | K::Deref | K::Index if self.tt.is_unsized(t) => { let p = self.raw_place(id, false); self.words_at(p) }
@@ -1962,7 +1976,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 t => self.argument(id, t, later[i], whole >> i & 1 != 0, kept >> i & 1 != 0, is_tail),
             };
         }
-        let at = if n.kind == K::Method || n.kind == K::Call && n.b as usize >= NAME && self.p.extra[n.b as usize - NAME + 1] == 0 {
+        // A method has there how many types stand after its name; what stands before the name of a function ends later.
+        let at = if n.kind == K::Method || n.kind == K::Call && n.b as usize >= NAME && self.p.extra[n.b as usize - NAME + 1] < 8 {
             self.name_site(n)
         } else { self.p.place(n.start, n.end) };
         self.finish_call(callee, types[0], ret, boxed, table, &args[..count], at, to)
@@ -2209,7 +2224,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 self.condition(n.b, yes, no, base);
             }
             K::Not => self.condition(n.a, no, yes, base),
-            K::Bool => if n.a != 0 { self.jump(yes) } else { self.leave(base, no) },
+            K::Bool if n.op == 0 => if n.a != 0 { self.jump(yes) } else { self.leave(base, no) },
             K::Is => self.fits(n, yes, no, base),
             K::Match => self.choose_between(n, Goal::Fork(yes, no, base)),
             _ => {
@@ -2422,14 +2437,15 @@ fn tracks(name: &str) -> bool {
         "i8::clamp" | "i16::clamp" | "i32::clamp" | "i64::clamp" | "i128::clamp" | "isize::clamp" |
         "u8::clamp" | "u16::clamp" | "u32::clamp" | "u64::clamp" | "u128::clamp" | "usize::clamp" | "char::clamp" |
         "[]::windows" | "[]::chunks" | "[]::chunks_mut" | "[]::chunks_exact" | "[]::chunks_exact_mut" |
-        "[]::rchunks" | "[]::rchunks_mut" | "[]::rchunks_exact" | "[]::rchunks_exact_mut" |
-        "[]::split_at" | "[]::split_at_mut" | "[]::copy_within" | "[]::swap" | "[]::swap_with_slice" |
-        "Vec::split_off" | "Vec::insert" | "Vec::remove" | "String::insert" |
+        "[]::rchunks" | "[]::rchunks_mut" | "[]::as_chunks" | "[]::as_chunks_mut" | "[]::as_rchunks" | "[]::as_rchunks_mut" | "[]::array_windows" | "[]::rchunks_exact" | "[]::rchunks_exact_mut" |
+        "[]::split_at" | "[]::split_at_mut" | "[]::copy_within" | "[]::swap" | "[]::swap_with_slice" | "[]::clone_from_slice" |
+        "Vec::split_off" | "Vec::insert" | "Vec::insert_mut" | "Vec::remove" | "String::insert" |
         "String::remove" | "String::truncate" | "String::split_off" | "String::replace_range" |
-        "String::drain" => true,
+        "String::drain" | "String::extend_from_within" => true,
         _ => matches!(name.rsplit("::").next(), Some("index" | "index_mut" | "ends" | "cut"))
             || name.starts_with("<RefCell<")
                 && (name.ends_with(" as Clone>::clone") || name.ends_with(" as Clone>::clone_from"))
+            || name.split_once("::").is_some_and(|(of, name)| (name.starts_with("strict_") || matches!(name, "wrapping_div_euclid" | "wrapping_rem_euclid")) && of.starts_with(['i', 'u']))
             || name.starts_with("<Duration as Div<")
             || name.starts_with("<Duration as DivAssign<")
             || (name.starts_with("<Instant as ") || name.starts_with("<SystemTime as "))

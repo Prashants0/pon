@@ -118,7 +118,11 @@ fn unread(ts: &[Tree], before: &mut Vec<Rc<str>>, at: (u32, u32), e: &mut Expand
         for t in part.iter().take_while(|t| t.kind != T::As) {
             if !t.kids.is_empty() { unread(&t.kids, before, at, e) } else if t.kind != T::PathSep { before.push(t.text.clone()) }
         }
-        if part.last().is_some_and(|t| t.kids.is_empty()) { e.unread.push((e.module.clone(), before.clone(), at)) }
+        if part.last().is_some_and(|t| t.kids.is_empty()) {
+            let mut path = before.clone();
+            if path.len() > 1 && let Some(name) = e.in_block(&path[0]) { path[0] = name }
+            e.unread.push((e.module.clone(), path, at))
+        }
         before.truncate(known);
     }
 }
@@ -151,6 +155,11 @@ struct Expander<'a> {
     module: Vec<Rc<str>>,
     /// How many blocks are around what is read now.
     blocks: u32,
+    /// The modules in each of these blocks, back to the last module: the name, and the one that it has in paths here, with a number,
+    /// because it means nothing outside of the block.
+    rooms: Vec<Vec<(Rc<str>, Rc<str>)>>,
+    /// How many modules in blocks there were.
+    inner: u32,
     /// For each module that was read: the one that may name it.
     modules: HashMap<String, String>,
     /// What each name of a macro without a path was taken for, by module: the number of the macro, or 0 for one of Rust.
@@ -334,7 +343,9 @@ impl Expander<'_> {
                     (Some(p), "pub") if text(&p.kids, 0) == "super" => self.path(&["super"]).unwrap_or_default(),
                     _ => here,
                 };
-                self.module.push(text(ts, i.wrapping_sub(1)).into());
+                let name = &ts[i.saturating_sub(1)].text;
+                if place == Place::Statements && !self.rooms.last().is_some_and(|r| r.iter().any(|m| m.0 == *name)) { self.add_room(name) }
+                self.module.push(if place == Place::Statements { self.in_block(name) } else { None }.unwrap_or_else(|| name.clone()));
                 self.modules.insert(self.here(), seen_in);
             }
             let first = t.kind != T::Open || self.is_first(ts, i, 1);
@@ -344,10 +355,16 @@ impl Expander<'_> {
             let body = self.body;
             self.body |= inside == Place::Statements;
             self.blocks += (inside == Place::Statements) as u32;
+            let rooms = if module { std::mem::take(&mut self.rooms) } else { vec![] };
+            if inside == Place::Statements {
+                self.rooms.push(vec![]);
+                for (n, m) in t.kids.iter().enumerate().skip(2) { if m.kind == T::LBrace && text(&t.kids, n - 2) == "mod" { self.add_room(&t.kids[n - 1].text) } }
+            }
             self.token(t, inside, made, nest)?;
+            if inside == Place::Statements { self.rooms.pop(); }
             (self.first, self.attribute, self.body) = (first, attribute, body);
             self.blocks -= (inside == Place::Statements) as u32;
-            if module { self.module.pop(); }
+            if module { self.module.pop(); self.rooms = rooms }
             // What is defined in a block is not known after it.
             let used = || ts[..i - 2].iter().rev().take_while(|x| matches!(x.kind, T::Pub | T::LParen | T::LBracket | T::Hash | T::OuterDoc)).any(|a| a.kind == T::LBracket && text(&a.kids, 0) == "macro_use");
             if t.kind == T::LBrace && !(module && i >= 2 && used()) { self.defs.truncate(known) }
@@ -427,10 +444,23 @@ impl Expander<'_> {
                 "self" if i == 0 => {}
                 "super" if may_go_up => { all.pop()?; }
                 "crate" | "self" | "super" => return None,
-                n => { all.push(n); may_go_up = false }
+                n => {
+                    // A macro has no such name, so this is only asked for a module.
+                    let inner = if i == 0 && names.len() > 1 { self.in_block(n) } else { None };
+                    if let Some(name) = inner { all.push(&name); return Some([&all.join("::"), "::", &names[1..].join("::")].concat()) }
+                    all.push(n);
+                    may_go_up = false
+                }
             }
         }
         Some(all.join("::"))
+    }
+    /// The name in paths of a module in the innermost block that has one with this name.
+    fn in_block(&self, name: &str) -> Option<Rc<str>> { self.rooms.iter().rev().flatten().find(|m| *m.0 == *name).map(|m| m.1.clone()) }
+    fn add_room(&mut self, name: &Rc<str>) {
+        self.inner += 1;
+        let inner = format!("{name}{}{}", crate::modules::BLOCK, self.inner).into();
+        if let Some(room) = self.rooms.last_mut() { room.push((name.clone(), inner)) }
     }
     /// The module that is read now.
     fn here(&self) -> String { self.module.join("::") }
@@ -951,7 +981,7 @@ pub fn expand_file(src: &str, file: &str) -> Result<Option<(String, Map)>, Vec<D
     let all = src.bytes().any(marks::is_mark);
     let ts = trees(&mut lexer, 0, "", 0, all).map_err(|d| vec![d])?;
     let mut e = Expander {
-        src, file, defs: vec![], paths: HashMap::new(), count: 0, module: vec![], blocks: 0, modules: HashMap::new(), taken: Default::default(), unread: vec![], testing: false, calls: vec![], contexts: vec![(0, 0)], numbers: HashMap::new(),
+        src, file, defs: vec![], paths: HashMap::new(), count: 0, module: vec![], blocks: 0, rooms: vec![], inner: 0, modules: HashMap::new(), taken: Default::default(), unread: vec![], testing: false, calls: vec![], contexts: vec![(0, 0)], numbers: HashMap::new(),
         expansions: vec![(0, 0)], within: 0, left: 250_000, out: vec![], edits: vec![], item: 0, attribute: false, first: true, whole: false, body: false, deep: 0,
     };
     e.scope(&ts, Place::Items, 0, 0, false).map_err(|d| vec![d])?;

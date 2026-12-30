@@ -10,7 +10,7 @@ mutable-constant | const X: &&&i32 = &mut &&5; fn main() { println!("{:?}", X); 
 mutable-constant | const X: &&str = { &mut "k" }; fn main() { println!("{:?}", X); }
 type-mismatch | const X: &&str = &(&mut "k"); fn main() { println!("{:?}", X); }
 ok | const X: &str = &*&*"k"; fn main() { println!("{:?}", X); }
-unsupported | const X: &str = &mut *"k"; fn main() { println!("{:?}", X); }
+immutable-reference | const X: &str = &mut *"k"; fn main() { println!("{:?}", X); }
 unsupported | const X: &str = &mut "k"[..]; fn main() { println!("{:?}", X); }
 ok | const X: &str = *&mut "k"; fn main() { println!("{:?}", X); }
 ok | const X: &str = *&"k"; fn main() { println!("{:?}", X); }
@@ -25,7 +25,7 @@ mutable-constant | const X: &[&str] = &mut ["a"]; fn main() { println!("{:?}", X
 mutable-constant | const X: &Option<i32> = &mut None; fn main() { println!("{:?}", X); }
 mutable-constant | const K: &str = "k"; const X: &&str = &mut K; fn main() { println!("{:?}", X); }
 ok | const K: &str = "k"; const X: &&str = &K; fn main() { println!("{:?}", X); }
-unsupported | const K: &str = "k"; const X: &str = &mut *K; fn main() { println!("{:?}", X); }
+immutable-reference | const K: &str = "k"; const X: &str = &mut *K; fn main() { println!("{:?}", X); }
 ok | static K: i32 = 1; const X: &i32 = &K; fn main() { println!("{:?}", X); }
 ok | static K: i32 = 1; static X: &i32 = &K; fn main() { println!("{:?}", X); }
 mutable-constant | static K: i32 = 1; static X: &i32 = &mut K; fn main() { println!("{:?}", X); }

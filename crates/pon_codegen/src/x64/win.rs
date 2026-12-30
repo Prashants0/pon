@@ -89,11 +89,11 @@ fn same(i: Import) -> Option<(&'static str, &'static [Ty])> {
                 CFn::Strtod => "strtod", CFn::Strtof => "strtof",
                 CFn::Pow => "pow", CFn::Sin => "sin", CFn::Cos => "cos", CFn::Tan => "tan", CFn::Atan2 => "atan2",
                 CFn::Exp => "exp", CFn::Ln => "log", CFn::Log2 => "log2", CFn::Log10 => "log10",
-                CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh",
+                CFn::Asin => "asin", CFn::Acos => "acos", CFn::Atan => "atan", CFn::Sinh => "sinh", CFn::Cosh => "cosh", CFn::Tanh => "tanh", CFn::Asinh => "asinh", CFn::Acosh => "acosh",
                 CFn::Exp2 => "exp2", CFn::ExpM1 => "expm1", CFn::Ln1p => "log1p", CFn::Cbrt => "cbrt", CFn::Hypot => "_hypot", CFn::Fma => "fma",
                 CFn::PowF => "powf", CFn::SinF => "sinf", CFn::CosF => "cosf", CFn::TanF => "tanf", CFn::Atan2F => "atan2f",
                 CFn::ExpF => "expf", CFn::LnF => "logf", CFn::Log2F => "log2f", CFn::Log10F => "log10f",
-                CFn::AsinF => "asinf", CFn::AcosF => "acosf", CFn::AtanF => "atanf", CFn::SinhF => "sinhf", CFn::CoshF => "coshf", CFn::TanhF => "tanhf",
+                CFn::AsinF => "asinf", CFn::AcosF => "acosf", CFn::AtanF => "atanf", CFn::SinhF => "sinhf", CFn::CoshF => "coshf", CFn::TanhF => "tanhf", CFn::AsinhF => "asinhf", CFn::AcoshF => "acoshf",
                 CFn::Exp2F => "exp2f", CFn::ExpM1F => "expm1f", CFn::Ln1pF => "log1pf", CFn::CbrtF => "cbrtf", CFn::HypotF => "_hypotf",
                 _ => return None,
             };

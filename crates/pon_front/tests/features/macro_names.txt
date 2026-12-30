@@ -34,3 +34,5 @@ ok | macro_rules! make { ($n:ident, $v:expr) => { macro_rules! $n { ($e:expr) =>
 macro | macro_rules! make { () => { macro_rules! println { ($e:expr) => { std::println!("x{}", $e) } } } } fn main() { make!(); println!(3); }
 ok | macro_rules! make { ($t:ty) => { macro_rules! z { ($n:ident) => { struct $n($t); } } } } make!(i32); z!(A); z!(B); fn main() { println!("{}", A(3).0 + B(4).0); }
 ok | macro_rules! tbl { ($($n:ident = $v:expr;)*) => { macro_rules! each { ($m:ident) => { $($m!($n, $v);)* } } } } tbl! { a = 1; b = 2; } macro_rules! show { ($n:ident, $v:expr) => { println!("{} {}", stringify!($n), $v); } } fn main() { each!(show); }
+unknown-variable | struct S { n: i32, k: i32 } macro_rules! a { ($e:expr) => { { const n: i32 = e; f = |S { k, .. }: S| k; } } } fn main() { a!(1); a!(2); }
+ok | use std::cmp::max; struct S { n: i32, k: i32 } macro_rules! a { ($e:expr) => { { let f = |S { k, .. }: S| k + $e; f(S { n: 1, k: 5 }) } } } fn main() { println!("{} {}", max(a!(1), 2), a!(2)); }

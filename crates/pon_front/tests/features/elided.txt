@@ -14,7 +14,7 @@ unknown-type | fn main() { let v = Vec::<T>::new(); }
 unknown-type | fn f<T>() {} fn main() { f::<Q>(); let g = f::<Q>; }
 unknown-type | fn main() { let f = <Q>::new; let x = Some::<Q>; }
 wrong-count | fn main() { let f = str::len::<Q>; }
-type-mismatch | fn main() { let f = String::from::<Q>; }
+unsupported | fn main() { let f = String::from::<Q>; }
 wrong-count | fn main() { let f = i32::pow::<Q>; }
 wrong-count | fn main() { let f = str::trim::<Q>; }
 unknown-type | fn main() { let f = str::parse::<Q, Q>; }

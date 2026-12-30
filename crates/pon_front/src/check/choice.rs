@@ -196,7 +196,7 @@ impl<'s> Checker<'_, '_, 's> {
     #[cold]
     #[inline(never)]
     pub(super) fn is_variable(&mut self, name: (u32, u32), hash: u32, ty: Tv, mutable: bool) -> bool {
-        let text = self.p.src(name.0, name.1);
+        let text = self.p.raw(name.0, name.1);
         if text == b"self" || !text.iter().all(|c| crate::lex::is_ident(*c)) { return true }
         let Some(w) = self.value_named(name, hash) else { return true };
         // `function_value` calls its parameters like the function, with numbers in place of the hash.
@@ -562,6 +562,12 @@ impl<'s> Checker<'_, '_, 's> {
         let rest = list.iter().filter(|q| self.p.is_rest(**q)).count();
         let given = (list.len() - rest) as u64;
         let few = |n: u64| n < MOST_ELEMENTS as u64;
+        // A pattern without `..` says how long the array is.
+        let mut t = t;
+        if rest == 0 && few(given) && let Some(d) = self.tt.get(t).filter(|d| d.kind == Kind::Array) {
+            let len = self.tt.vars.find(self.tt.len_type(d.len));
+            if is_var(len) { let n = self.tt.number(given); self.unify(len, n); t = self.tt.rebuilt(t, true).unwrap_or(t) }
+        }
         let m = match self.tt.get(t) {
             _ if t == ERR => return ERR,
             _ if rest > 1 => "`..` can only stand here once".to_string(),

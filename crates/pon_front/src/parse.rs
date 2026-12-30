@@ -303,6 +303,9 @@ pub const NO_TY: u8 = 0xFF;
 pub const ERR_TY: u8 = 0xFE;
 /// The written type is in `Parser::types`.
 pub const BIG_TY: u8 = 0xFD;
+/// For a Bool: true in debug builds, for what only those check; and the same as a value of the program.
+pub const ONLY_DEBUG: u8 = 1;
+pub const IS_DEBUG: u8 = 2;
 /// For a Call.
 pub const TYPED: u8 = 0xFC;
 pub const CMP: u8 = 10;
@@ -373,6 +376,11 @@ pub struct Parser<'a> {
     pub inner: Vec<[u32; 4]>,
     /// A syntax error ended parsing early.
     pub fatal: bool,
+    /// Is there an operation that can fail with known values? `certain` looks for no others.
+    pub risky: bool,
+    /// The names of variables that got a tuple, array or struct written on the spot, whose parts `certain` may know, and
+    /// how many nodes have been looked at for that. Only where a part is read does anybody look.
+    made_of_parts: (Vec<u32>, usize),
     tmp: List<u32>,
     nest: u32,
     /// Directly inside a condition, where `{` starts the body.
@@ -420,6 +428,8 @@ impl<'a> Parser<'a> {
             strs: Vec::new(), trees: Vec::new(), big: Vec::new(), types: Vec::new(), pats: Vec::new(), specs: Vec::new(), holes: Vec::new(), scope: crate::written::Scope { owner, ..Default::default() },
             diags: Vec::new(), uses: Vec::new(), blocks: Vec::new(), homes: Vec::new(), inner: Vec::new(),
             fatal: false,
+            risky: false,
+            made_of_parts: (vec![], 0),
             tmp: List::with_room(16),
             nest: 0,
             in_cond: false,
@@ -990,6 +1000,7 @@ impl<'a> Parser<'a> {
                 }
                 let up = self.up(ASG, &[lhs, rhs]);
                 let (k, op) = if t == T::Eq { (K::Assign, 0) } else { (K::AssignOp, t as u8 - T::PlusEq as u8) };
+                if k == K::AssignOp { self.risks(op, lhs, rhs, true) }
                 lhs = self.mk(k, op, start, end, [lhs, rhs, 0], up);
                 continue;
             }
@@ -1015,8 +1026,62 @@ impl<'a> Parser<'a> {
                 if l.kind == K::Bin {
                     up.depth = l.depth.max(self.nodes[rhs as usize].depth.saturating_add(1));
                 }
+                self.risks(t as u8 - T::Plus as u8, lhs, rhs, false);
                 self.mk(K::Bin, t as u8 - T::Plus as u8, start, end, [lhs, rhs, op_start], up)
             };
+        }
+    }
+
+    /// Could `certain` know the value of this?
+    fn may_be_known(&mut self, id: u32) -> bool {
+        let n = self.nodes[id as usize];
+        match n.kind {
+            K::Deref | K::Ref | K::Str => false,
+            K::Field | K::Index => self.part_may_be_known(n.a),
+            _ => true,
+        }
+    }
+    /// The same for a part of this.
+    #[inline(never)]
+    fn part_may_be_known(&mut self, of: u32) -> bool {
+        let n = self.nodes[of as usize];
+        if n.kind != K::Path { return self.has_parts(of) }
+        for i in self.made_of_parts.1..self.nodes.len() {
+            let n = self.nodes[i];
+            match n.kind {
+                K::Let if n.b != NONE && self.has_parts(n.b) => self.made_of_parts.0.push(self.extra[n.a as usize + 2]),
+                K::Assign if self.nodes[n.a as usize].kind == K::Path && self.has_parts(n.b) => self.made_of_parts.0.push(self.nodes[n.a as usize].c),
+                _ => {}
+            }
+        }
+        self.made_of_parts.1 = self.nodes.len();
+        self.made_of_parts.0.contains(&n.c)
+    }
+    /// Is this a tuple, array or struct that is written here?
+    fn has_parts(&self, mut id: u32) -> bool {
+        loop {
+            let n = &self.nodes[id as usize];
+            match n.kind {
+                K::Block if n.c != NONE => id = n.c,
+                K::Tuple | K::Array | K::Struct => return true,
+                // Perhaps one with a `struct S(..);`.
+                K::Call => return self.lx.src[self.extra[n.b as usize - 3] as usize].is_ascii_uppercase(),
+                _ => return false,
+            }
+        }
+    }
+    /// Set `risky` if this operator can fail with known values. `assigns`: it changes what stands on its left.
+    fn risks(&mut self, op: u8, a: u32, b: u32, assigns: bool) {
+        self.risky |= match op {
+            // Of what is changed, only a variable may be known, and only if nothing but simple statements stand between that
+            // and where it got its value.
+            0..=2 if assigns => matches!(self.nodes[a as usize].kind, K::Path | K::Field) && self.may_be_known(a) && self.may_be_known(b) && !(a as usize).checked_sub(1).is_some_and(|i| {
+                matches!(self.nodes[i].kind, K::If | K::Bin | K::Method | K::Call | K::While | K::For | K::Loop | K::Match | K::Index | K::Invoke | K::Print)
+            }),
+            0..=2 => self.may_be_known(a) && self.may_be_known(b),
+            // Dividing by a small number that is not zero is always right, and so is shifting by one.
+            3 | 4 | 8 | 9 => self.may_be_known(b) && { let r = &self.nodes[b as usize]; !(r.kind == K::Lit && r.b == 0 && r.a.wrapping_sub(1) < 7) },
+            _ => false,
         }
     }
 
@@ -1063,7 +1128,9 @@ impl<'a> Parser<'a> {
                 self.nest -= 1;
                 let end = self.nodes[e as usize].end;
                 self.joins(start, end, &[start, self.right(e)]);
-                if t == T::Minus && self.nodes[e as usize].kind == K::Lit { self.nodes[e as usize].flags |= NEGLIT }
+                if t == T::Minus {
+                    if self.nodes[e as usize].kind == K::Lit { self.nodes[e as usize].flags |= NEGLIT } else { self.risky |= self.may_be_known(e) }
+                }
                 let up = self.up(if mutable { ASG } else { 0 }, &[e]);
                 let kind = match t { T::Minus => K::Neg, T::Not => K::Not, T::Star => K::Deref, _ => K::Ref };
                 if t != T::AndAnd { return self.mk(kind, mutable as u8, start, end, [e, 0, 0], up) }
@@ -1202,6 +1269,7 @@ impl<'a> Parser<'a> {
                         self.mk(K::Part, r.op, start, self.lx.prev_end, [e, r.a, r.b], up)
                     } else {
                         let up = self.up(0, &[e, i]);
+                        self.risky |= self.may_be_known(i);
                         self.mk(K::Index, 0, start, self.lx.prev_end, [e, i, 0], up)
                     };
                 }
@@ -1546,7 +1614,8 @@ impl<'a> Parser<'a> {
         if self.lx.tok != T::LParen {
             let a = self.extra.len() as u32;
             self.extra.extend(name);
-            return self.mk(K::Long, 0, start, e, [a, 0, 0], leaf);
+            self.extra.extend(typed);
+            return if typed[1] > 0 { self.mk(K::Long, TYPED, start, self.lx.prev_end, [a, 0, 0], leaf) } else { self.mk(K::Long, 0, start, e, [a, 0, 0], leaf) };
         }
         let base = self.args();
         let mut up = leaf;
@@ -1910,6 +1979,9 @@ impl<'a> Parser<'a> {
 
     fn macro_call(&mut self, start: u32, name_end: u32) -> u32 {
         let name = self.src(start, name_end);
+        self.macro_of(start, name, name_end)
+    }
+    fn macro_of(&mut self, start: u32, name: &[u8], name_end: u32) -> u32 {
         let mac = match name {
             b"println" => Macro::Print(print::STDOUT, true),
             b"print" => Macro::Print(print::STDOUT, false),
@@ -1917,6 +1989,7 @@ impl<'a> Parser<'a> {
             b"eprint" => Macro::Print(print::STDERR, false),
             b"format" => Macro::Print(print::STRING, false),
             b"write" => Macro::Print(print::ARGS, false),
+            b"debug_assert" | b"debug_assert_eq" | b"debug_assert_ne" => return self.only_debug(start, name_end),
             b"writeln" => Macro::Print(print::ARGS, true),
             b"panic" => Macro::Panic("explicit panic", ""),
             b"unreachable" => Macro::Panic("internal error: entered unreachable code", "internal error: entered unreachable code: "),
@@ -1930,15 +2003,17 @@ impl<'a> Parser<'a> {
             _ => {
                 let bang = self.lx.end;
                 self.lx.next();
+                let inside = self.lx.end;
                 skip_group(&mut self.lx);
+                if name == b"cfg" && is_debug_assertions(self.src(inside, self.lx.prev_end.max(inside + 1) - 1)) {
+                    return self.mk(K::Bool, IS_DEBUG, start, self.lx.prev_end, [1, 0, 0], Up { flags: 0, depth: 0 });
+                }
                 let m = match name {
-                    b"debug_assert" => "macro `debug_assert!` is not supported; there is no debug-only check (`assert!` also runs in `--release`)".into(),
-                    b"debug_assert_eq" => "macro `debug_assert_eq!` is not supported; there is no debug-only check (`assert_eq!` also runs in `--release`)".into(),
-                    b"debug_assert_ne" => "macro `debug_assert_ne!` is not supported; there is no debug-only check (`assert_ne!` also runs in `--release`)".into(),
-                    b"format_args" => "macro `format_args!` is not supported; use `format!`, `write!` or `writeln!` instead".into(),
+                    // Without `std::` it is no macro of the parser.
+                    b"format_args" => "macro `format_args!` is only supported without a path before it".into(),
                     b"include_str" => "macro `include_str!` is not supported; use a string literal or `std::fs::read_to_string` instead".into(),
                     b"include_bytes" => "macro `include_bytes!` is not supported; use a byte string literal `b\"..\"` or `std::fs::read` instead".into(),
-                    b"cfg" => "macro `cfg!` is not supported; only `#[cfg(test)]` on items is supported, so there is no expression replacement".into(),
+                    b"cfg" => "macro `cfg!` is only supported as `cfg!(debug_assertions)`; for the rest there is `#[cfg(test)]` on items".into(),
                     b"env" | b"option_env" => format!("macro `{}!` is not supported; read environment variables at run time with `std::env::var` instead", String::from_utf8_lossy(name)),
                     b"thread_local" => "macro `thread_local!` is not supported; Pon is single-threaded, so pass `&mut` or use a local variable instead".into(),
                     b"compile_error" => "macro `compile_error!` is not supported; there is no replacement".into(),
@@ -1989,6 +2064,22 @@ impl<'a> Parser<'a> {
                 self.mk(K::AssertCmp, op, start, self.lx.prev_end, [a, b, id], up)
             }
         }
+    }
+
+    /// `debug_assert!(..)` is `if cfg!(debug_assertions) { assert!(..) }`.
+    fn only_debug(&mut self, start: u32, name_end: u32) -> u32 {
+        let cond = self.mk(K::Bool, ONLY_DEBUG, start, name_end, [1, 0, 0], Up { flags: 0, depth: 0 });
+        let mac = match self.src(start, name_end) { b"debug_assert" => b"assert".as_slice(), b"debug_assert_eq" => b"assert_eq", _ => b"assert_ne" };
+        let id = self.macro_of(start, mac, name_end);
+        if self.fatal || self.nodes[id as usize].kind == K::Err { return id }
+        let end = self.lx.prev_end;
+        self.nodes[id as usize].flags |= SEMI;
+        let a = self.extra.len() as u32;
+        self.extra.push(id);
+        let up = self.up(CF, &[id]);
+        let then = self.mk(K::Block, 0, start, end, [a, 1, NONE], up);
+        let up = self.up(CF, &[then]);
+        self.mk(K::If, 0, start, end, [cond, then, NONE], up)
     }
 
     /// The first `N` arguments of an assertion, up to the comma or parenthesis after them.
@@ -2580,4 +2671,13 @@ pub(crate) fn fragment(text: &str, start: u32, kind: Option<marks::Group>, choic
     // The `;` after a `let` is not of the fragment.
     if kind == Some(Group::Statement) && p.lx.prev_end > start + 1 && text.as_bytes()[p.lx.prev_end as usize - 1] == b';' { return Ok(p.lx.prev_end - 1) }
     Ok(p.lx.start)
+}
+/// Is this, between the brackets of `cfg!(..)`, only `debug_assertions`? A comma may follow, and comments may stand around.
+fn is_debug_assertions(src: &[u8]) -> bool {
+    let mut lx = Lexer::new(std::str::from_utf8(src).unwrap_or(""), false);
+    lx.next();
+    if lx.tok != T::Ident || &src[lx.start as usize..lx.end as usize] != b"debug_assertions" { return false }
+    lx.next();
+    if lx.tok == T::Comma { lx.next() }
+    lx.tok == T::Eof
 }
