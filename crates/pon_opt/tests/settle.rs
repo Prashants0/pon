@@ -13,7 +13,7 @@ const U: Ty = Ty::Usize;
 const CELLS: usize = 4;
 type Cells = Vec<bool>;
 
-/// Makes `fn(out, x) -> U64`.
+/// Makes `fn(out, x, &a, &b) -> U64`. The two that are only read come after the slots and the result.
 struct Gen<'a> {
     f: Fun,
     r: &'a mut Rng,
@@ -30,7 +30,28 @@ struct Gen<'a> {
     depth: u32,
 }
 impl Gen<'_> {
-    fn address(&mut self, o: usize) -> Value { if o == self.slots.len() { self.f.arg(0) } else { self.f.at(self.slots[o]) } }
+    fn address(&mut self, o: usize) -> Value { match o - o.min(self.slots.len()) { 0 if o < self.slots.len() => self.f.at(self.slots[o]), 0 => self.f.arg(0), k => self.f.arg(k as u32 + 1) } }
+    /// Gives `o` the result of a function, which looks at two things that are written already, or twice at the same one.
+    fn call(&mut self, o: usize) -> bool {
+        let k = self.r.below(self.others.len());
+        let mut new = self.ready[o].clone();
+        if new.len() < CELLS { return false }
+        let first = self.r.below(new.len() - CELLS + 1);
+        new[first..first + CELLS].copy_from_slice(&self.others[k]);
+        let mut good = vec![];
+        for (i, r) in self.ready.iter().enumerate() { for y in 0..(r.len() + 1).saturating_sub(CELLS) { if i != o && r[y..y + CELLS].iter().all(|&x| x) { good.push((i, y)) } } }
+        // Slots more often than what this function was given itself.
+        let own: Vec<_> = good.iter().copied().filter(|g| g.0 < self.slots.len()).collect();
+        let mut pick = || if own.is_empty() || self.r.one_in(4) { self.r.pick(&good) } else { self.r.pick(&own) };
+        let (a, b) = (pick(), pick());
+        if !self.becomes(o, new) { return false }
+        let mut args = vec![];
+        for (i, y) in [(o, first), a, b] { let (at, off) = (self.address(i), self.f.u(y as u64 * 8)); args.push(self.f.bin(BinOp::Add, Ty::Usize, at, off)) }
+        args.insert(1, self.f.get(self.sum));
+        let v = self.f.call(k as u32, &args, U);
+        self.add(v);
+        true
+    }
     fn add(&mut self, v: Value) {
         let (old, k, pos) = (self.f.get(self.sum), self.f.c(U, 31), self.f.pos());
         let old = self.f.i(Inst::Bin { op: BinOp::Mul, ty: U, a: old, b: k, trap: false, pos });
@@ -49,6 +70,20 @@ impl Gen<'_> {
         let mut new = self.ready[to].clone();
         new[x..x + n].copy_from_slice(&self.ready[o][y..y + n]);
         if !self.becomes(to, new) { return false }
+        // Number by number, as small structs are copied, perhaps with a write in between.
+        if self.ready[o][y..y + n].iter().all(|&r| r) && self.r.one_in(2) {
+            let from = self.address(o);
+            let list: Vec<Value> = (0..n).map(|c| self.f.load(U, from, (y + c) as i32 * 8)).collect();
+            if self.r.one_in(5) {
+                let i = if o <= self.slots.len() && self.r.one_in(2) { o } else { to };
+                let (at, c, v) = (self.address(i), self.r.below(self.ready[i].len()), self.f.get(self.sum));
+                self.f.store(U, at, c as i32 * 8, v);
+                self.ready[i][c] = true;
+            }
+            let (to, turn) = (self.address(to), if self.r.one_in(3) { self.r.below(n) } else { 0 });
+            for c in (0..n).map(|c| (c + turn) % n) { self.f.store(U, to, (x + c) as i32 * 8, list[c]) }
+            return true;
+        }
         let (to, from, x, y) = (self.address(to), self.address(o), self.f.u(x as u64 * 8), self.f.u(y as u64 * 8));
         let (to, from) = (self.f.bin(BinOp::Add, Ty::Usize, to, x), self.f.bin(BinOp::Add, Ty::Usize, from, y));
         self.f.copy(to, from, n as u32 * 8);
@@ -65,13 +100,16 @@ impl Gen<'_> {
         let v = self.f.get(self.sum);
         self.f.end(self.depth, Term::Return(Some(v)));
         for c in 0..CELLS { self.result[c] &= self.ready[self.slots.len()][c] }
+        // Nothing comes after this.
         for r in &mut self.ready { r.fill(true) }
     }
     /// Returns whether control goes on after them.
     fn statements(&mut self, most: usize, nest: u32) -> bool {
         for _ in 0..1 + self.r.below(most) {
             let (o, result) = (self.r.below(self.slots.len() + 1), self.slots.len());
-            match self.r.below(14) {
+            // What is read may also be one of the two that were given.
+            let from = if self.r.one_in(4) { result + 1 + self.r.below(2) } else { o };
+            match self.r.below(17) {
                 0 | 1 => {
                     let (at, c) = (self.address(o), self.r.below(self.ready[o].len()));
                     let v = if self.r.one_in(2) { self.f.get(self.sum) } else { self.f.c(U, self.r.next()) };
@@ -79,6 +117,7 @@ impl Gen<'_> {
                     self.ready[o][c] = true;
                 }
                 2..5 => {
+                    let o = from;
                     let list: Vec<usize> = (0..self.ready[o].len()).filter(|&c| self.ready[o][c]).collect();
                     if list.is_empty() { continue }
                     let (at, c) = (self.address(o), self.r.pick(&list));
@@ -86,6 +125,7 @@ impl Gen<'_> {
                     self.add(v);
                 }
                 5..8 => {
+                    let o = from;
                     let to = if self.r.one_in(2) { result } else { self.r.below(result + 1) };
                     let n = self.ready[to].len().min(self.ready[o].len());
                     let n = if self.r.one_in(2) { n } else { 1 + self.r.below(n) };
@@ -99,19 +139,24 @@ impl Gen<'_> {
                         if self.ready[to].len() >= self.ready[o].len() && self.copy(to, o, self.ready[o].len()) { o = to }
                     }
                 }
-                8..10 if !self.others.is_empty() => {
-                    let k = self.r.below(self.others.len());
-                    let mut new = self.ready[o].clone();
-                    if new.len() < CELLS { continue }
-                    let first = self.r.below(new.len() - CELLS + 1);
-                    new[first..first + CELLS].copy_from_slice(&self.others[k]);
-                    if !self.becomes(o, new) { continue }
-                    let (at, off) = (self.address(o), self.f.u(first as u64 * 8));
-                    let (at, x) = (self.f.bin(BinOp::Add, Ty::Usize, at, off), self.f.get(self.sum));
-                    let v = self.f.call(k as u32, &[at, x], U);
+                8 if !self.others.is_empty() => {
+                    self.call(o);
+                }
+                // `r = f(&r, &b); r = f(&a, &r);`, each result first in a slot of its own.
+                14..17 if !self.others.is_empty() => {
+                    for _ in 0..1 + self.r.below(3) {
+                        let t = self.r.below(result);
+                        if self.ready[t].len() == CELLS && self.call(t) && self.ready[o].len() == CELLS { self.copy(o, t, CELLS); }
+                    }
+                }
+                // Is it the same thing twice?
+                12 => {
+                    let (a, b) = (self.f.arg(2), self.f.arg(3));
+                    let same = self.f.cmp(CmpOp::Eq, Ty::Usize, a, b);
+                    let v = self.f.i(Inst::Cast { a: same, from: Ty::Bool, to: U });
                     self.add(v);
                 }
-                10 | 11 if nest > 0 => {
+                10 | 9 if nest > 0 => {
                     let (c, from, before) = (self.condition(), self.here(), self.ready.clone());
                     self.f.branch(self.depth, c, from + 1, 0);
                     let first = if self.r.one_in(3) { self.statements(3, nest - 1) && { self.give_back(); false } } else { self.statements(4, nest - 1) };
@@ -126,7 +171,7 @@ impl Gen<'_> {
                     if first { self.f.f.blocks[end as usize].term = Term::Jump(BlockId(next)) }
                     for (a, b) in self.ready.iter_mut().zip(then) { for c in 0..b.len() { a[c] = a[c] && second || !second && b[c]; if first { a[c] &= b[c] } } }
                 }
-                12 if nest > 0 => {
+                11 if nest > 0 && self.r.one_in(2) => {
                     let i = self.f.local(Ty::Usize);
                     let (zero, n, head) = (self.f.u(0), 2 + self.r.below(2) as u64, self.here() + 1);
                     self.f.set(i, zero);
@@ -156,11 +201,13 @@ impl Gen<'_> {
 }
 
 fn function(r: &mut Rng, sym: u32, others: &[Cells]) -> (IrFn, Cells) {
-    let mut f = Fun::new(sym, &[Ty::Usize, U], U);
+    let mut f = Fun::new(sym, &[Ty::Usize, U, Ty::Usize, Ty::Usize], U);
     f.f.promises.push(Promise { param: 0, size: CELLS as u32 * 8, unique: true, out: true });
+    f.f.promises.extend([2, 3].map(|param| Promise { param, size: CELLS as u32 * 8, unique: false, out: false }));
     let mut none: Vec<Cells> = (0..1 + r.below(4)).map(|_| vec![false; r.pick(&[1, 2, 2, 3, 4, 4, 6])]).collect();
     let slots: Vec<SlotId> = none.iter().map(|n| f.slot(n.len() as u32 * 8, 8)).collect();
     none.push(vec![false; CELLS]);
+    none.extend([vec![true; CELLS], vec![true; CELLS]]);
     let sum = f.local(U);
     let x = f.arg(1);
     f.set(sum, x);
@@ -184,7 +231,9 @@ fn results_are_the_same() {
         let mut f = Fun::new(fns.len() as u32, &[U], U);
         let (s, x) = (f.slot(CELLS as u32 * 8, 8), f.arg(0));
         let at = f.at(s);
-        let mut sum = f.call(fns.len() as u32 - 1, &[at, x], U);
+        let (a, b) = (f.slot(CELLS as u32 * 8, 8), f.slot(CELLS as u32 * 8, 8));
+        let given = [a, b].map(|s| { let at = f.at(s); for c in 0..CELLS { let v = f.c(U, r.next()); f.store(U, at, c as i32 * 8, v) } at });
+        let mut sum = f.call(fns.len() as u32 - 1, &[at, x, given[0], given[1]], U);
         for c in 0..CELLS { if ready[ready.len() - 1][c] { let v = f.load(U, at, c as i32 * 8); sum = f.bin(BinOp::Xor, U, sum, v) } }
         fns.push(f.ret(Some(sum)));
         let args: Vec<Vec<u64>> = (0..8).map(|_| vec![r.next()]).collect();
@@ -244,4 +293,143 @@ fn a_result_of_the_function_itself() {
     compare(&fns, fns[1].sym, &args, o, 20_000).unwrap();
     let f = optimize(&fns[0], &|s| fns.iter().find(|f| f.sym == s), o).func;
     assert!(!f.blocks.iter().flat_map(|b| &b.nodes).any(|&v| matches!(f.node(v).op, Op::Copy { .. } | Op::SlotAddr(_))), "{}", pon_opt::print(&f));
+}
+
+/// `fn(x)` runs `steps` a few times on `r`, where each is a call that reads two of `a`, `b` and `r`. As in `r = r.mul(&b)`, its result
+/// goes to a slot of its own first. Returns how many copies are left in each turn.
+fn copies_left(steps: &[[usize; 2]]) -> usize {
+    let left = copies(steps, false);
+    assert_eq!(copies(steps, true), left, "number by number");
+    left
+}
+/// `fn(out, x, a, b)` for `copies` and the like. It writes one number before it reads the others.
+/// `tells`: it returns whether both are the same thing. Else it only looks at them, so that a call may get the thing that one was copied from.
+fn mixer(tells: bool) -> IrFn {
+    let mut f = Fun::new(0, &[Ty::Usize, U, Ty::Usize, Ty::Usize], U);
+    f.f.promises.push(Promise { param: 0, size: CELLS as u32 * 8, unique: true, out: true });
+    f.f.promises.extend([2, 3].map(|param| Promise { param, size: CELLS as u32 * 8, unique: false, out: false }));
+    let (out, x, a, b) = (f.arg(0), f.arg(1), f.arg(2), f.arg(3));
+    for c in 0..CELLS as i32 {
+        let (p, q) = (f.load(U, a, c * 8), f.load(U, b, (3 - c) * 8));
+        let (p, three) = (f.bin(BinOp::Xor, U, p, x), f.c(U, 3));
+        let p = f.i(Inst::Bin { op: BinOp::Mul, ty: U, a: p, b: three, trap: false, pos: Pos::default() });
+        let v = f.bin(BinOp::Xor, U, p, q);
+        f.store(U, out, c * 8, v);
+    }
+    let v = if tells { let same = f.cmp(CmpOp::Eq, Ty::Usize, a, b); f.i(Inst::Cast { a: same, from: Ty::Bool, to: U }) } else { f.bin(BinOp::Xor, U, x, x) };
+    f.ret(Some(v))
+}
+/// `sum * 5 ^ x`, which depends on the order
+fn mix(g: &mut Fun, sum: Value, x: Value) -> Value {
+    let five = g.c(U, 5);
+    let v = g.i(Inst::Bin { op: BinOp::Mul, ty: U, a: sum, b: five, trap: false, pos: Pos::default() });
+    g.bin(BinOp::Xor, U, v, x)
+}
+fn copies(steps: &[[usize; 2]], numbers: bool) -> usize {
+    let f = mixer(true);
+    let mut g = Fun::new(1, &[U], U);
+    let things = [0; 3].map(|_| g.slot(CELLS as u32 * 8, 8));
+    let sum = g.local(U);
+    for (k, &s) in things.iter().enumerate() {
+        let at = g.at(s);
+        for c in 0..CELLS { let (x, n) = (g.arg(0), g.c(U, (k * 100 + c) as u64)); let v = g.bin(BinOp::Xor, U, x, n); g.store(U, at, c as i32 * 8, v) }
+    }
+    let (i, zero, start) = (g.local(Ty::Usize), g.u(0), g.arg(0));
+    g.set(i, zero);
+    g.set(sum, start);
+    g.jump(0, 1);
+    g.head(i, |g| g.u(5), 2, 3);
+    for (k, step) in steps.iter().enumerate() {
+        let t = g.slot(CELLS as u32 * 8, 8);
+        let (to, x) = (g.at(t), g.c(U, k as u64 + 7));
+        let [a, b] = step.map(|s| g.at(things[s]));
+        let v = g.call(0, &[to, x, a, b], U);
+        let (old, two) = (g.get(sum), g.c(U, 2));
+        let old = g.i(Inst::Bin { op: BinOp::Mul, ty: U, a: old, b: two, trap: false, pos: Pos::default() });
+        let v = g.bin(BinOp::Xor, U, old, v);
+        g.set(sum, v);
+        let (r, t) = (g.at(things[2]), g.at(t));
+        if numbers {
+            let list = [0, 1, 2, 3].map(|c| g.load(U, t, c * 8));
+            for c in 0..CELLS { g.store(U, r, c as i32 * 8, list[c]) }
+        } else { g.copy(r, t, CELLS as u32 * 8) }
+    }
+    g.next(i, 1);
+    let r = g.at(things[2]);
+    let mut v = g.get(sum);
+    for c in 0..CELLS { let x = g.load(U, r, c as i32 * 8); v = g.bin(BinOp::Xor, U, v, x) }
+    let fns = [f, g.ret(Some(v))];
+    let args: Vec<Vec<u64>> = (0..5).map(|x| vec![x * 0x1234_5678_9abc]).collect();
+    for passes in [!0, !pass::INLINE] { compare(&fns, fns[1].sym, &args, Options { overflow_checks: false, passes }, 20_000).unwrap(); }
+    let f = optimize(&fns[1], &|s| fns.iter().find(|f| f.sym == s), Options { overflow_checks: false, passes: !pass::INLINE }).func;
+    // What stands before the first call writes the three things.
+    let (mut copies, mut stores) = (0, 0);
+    let ops = f.blocks.iter().flat_map(|b| &b.nodes).map(|v| f.node(*v).op).skip_while(|op| !matches!(op, Op::Call { .. }));
+    for op in ops { match op { Op::Copy { .. } => copies += 1, Op::Store { .. } => stores += 1, _ => {} } }
+    assert_eq!(stores % CELLS, 0);
+    let all = copies + stores / CELLS;
+    // The loop may have been unrolled.
+    if f.blocks.iter().enumerate().any(|(b, bl)| bl.term.edges().any(|e| e.to.0 as usize <= b)) { return all }
+    assert_eq!(all % 5, 0);
+    all / 5
+}
+#[test]
+fn results_that_go_from_call_to_call() {
+    let (a, b, r) = (0, 1, 2);
+    // Two places take turns.
+    assert_eq!(copies_left(&[[r, b], [a, r]]), 0);
+    assert_eq!(copies_left(&[[r, r], [r, r]]), 0);
+    assert_eq!(copies_left(&[[r, b], [a, r], [r, a]]), 0);
+    assert_eq!(copies_left(&[[r, b], [a, r], [r, r], [b, r]]), 0);
+    // What is read nowhere is not in the way.
+    assert_eq!(copies_left(&[[a, b]]), 0);
+    // The function would write what it reads.
+    assert_eq!(copies_left(&[[r, b]]), 1);
+    assert_eq!(copies_left(&[[r, r]]), 1);
+}
+/// The numbers of `r` are loaded, then one of `changed` is written, and only then they are stored to `a`. A call that gets `a` must not get `r`.
+#[test]
+fn a_copy_of_what_was_there_before() {
+    for (changed, c) in (0..2).flat_map(|t| (0..CELLS as i32).map(move |c| (t, c))) {
+        let f = mixer(false);
+        let mut g = Fun::new(1, &[U], U);
+        let [a, b, r, t] = [0; 4].map(|_| { let s = g.slot(CELLS as u32 * 8, 8); g.at(s) });
+        for (k, at) in [a, b].into_iter().enumerate() {
+            for c in 0..CELLS { let (x, n) = (g.arg(0), g.c(U, (k * 100 + c) as u64)); let v = g.bin(BinOp::Xor, U, x, n); g.store(U, at, c as i32 * 8, v) }
+        }
+        let (x, y) = (g.c(U, 7), g.c(U, 8));
+        let mut sum = g.call(0, &[r, x, a, b], U);
+        let list = [0, 1, 2, 3].map(|c| g.load(U, r, c * 8));
+        g.store(U, [r, a][changed], c * 8, y);
+        for c in 0..CELLS { g.store(U, a, c as i32 * 8, list[c]) }
+        let v = g.call(0, &[t, y, a, b], U);
+        sum = g.bin(BinOp::Xor, U, sum, v);
+        for at in [t, r] { for c in 0..CELLS as i32 { let x = g.load(U, at, c * 8); sum = mix(&mut g, sum, x) } }
+        let fns = [f, g.ret(Some(sum))];
+        for passes in [!0, !pass::INLINE] { compare(&fns, fns[1].sym, &[vec![0], vec![0x1234_5678_9abc]], Options { overflow_checks: false, passes }, 20_000).unwrap(); }
+    }
+}
+/// `a` gets the numbers of `r`, but in another order, as in `P { x: r.y, y: r.x }`. Only in the same order may a call that gets `a` get `r`.
+#[test]
+fn the_same_numbers_in_another_order() {
+    for to in (0..CELLS.pow(CELLS as u32)).map(|k| [k % 4, k / 4 % 4, k / 16 % 4, k / 64]).filter(|to| (0..CELLS).all(|c| to.contains(&c))) {
+        let f = mixer(false);
+        let mut g = Fun::new(1, &[U], U);
+        let [a, b, r, t] = [0; 4].map(|_| { let s = g.slot(CELLS as u32 * 8, 8); g.at(s) });
+        for (k, at) in [a, b].into_iter().enumerate() {
+            for c in 0..CELLS { let (x, n) = (g.arg(0), g.c(U, (k * 100 + c) as u64)); let v = g.bin(BinOp::Xor, U, x, n); g.store(U, at, c as i32 * 8, v) }
+        }
+        let (x, y) = (g.c(U, 7), g.c(U, 8));
+        let mut sum = g.call(0, &[r, x, a, b], U);
+        let list = [0, 1, 2, 3].map(|c| g.load(U, r, c * 8));
+        for c in 0..CELLS { g.store(U, a, to[c] as i32 * 8, list[c]) }
+        let v = g.call(0, &[t, y, a, b], U);
+        sum = g.bin(BinOp::Xor, U, sum, v);
+        for at in [t, r] { for c in 0..CELLS as i32 { let x = g.load(U, at, c * 8); sum = mix(&mut g, sum, x) } }
+        let fns = [f, g.ret(Some(sum))];
+        for passes in [!0, !pass::INLINE] { compare(&fns, fns[1].sym, &[vec![0], vec![0x1234_5678_9abc]], Options { overflow_checks: false, passes }, 20_000).unwrap(); }
+        let f = optimize(&fns[1], &|s| fns.iter().find(|f| f.sym == s), Options { overflow_checks: false, passes: !pass::INLINE }).func;
+        let given: Vec<_> = f.blocks.iter().flat_map(|b| &b.nodes).filter_map(|v| match f.node(*v).op { Op::Call { args, .. } => Some(f.args(args).to_vec()), _ => None }).collect();
+        assert_eq!(given[1][2] == given[0][0], to == [0, 1, 2, 3], "{to:?}\n{}", pon_opt::print(&f));
+    }
 }

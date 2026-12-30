@@ -460,6 +460,10 @@ from a constant, while the Rust and C files start from the number of arguments);
   right away, the place for a function's result (`Promise::out`) included, if no byte of the two is in
   use at the same time. Writes to a slot that nothing reads later go away too. It runs after the first simplification, which finds
   out what was moved and needs no drop. Its work is limited, so that huge functions stay fast to compile.
+  In a loop such as `r = r.mul(&b)` two places take turns: the call reads one and writes the other, so nothing is copied. For that each write to one of
+  the two is looked at: what was written to the other before must not be read later. A copy made number by number, as those of small structs are,
+  counts as one if a call was given the slot. `walk` lets a call read the original instead of a copy of it, unless it gets the original too and
+  could compare the addresses. If the call panics, the place is half written, which nobody can see: after a panic nothing of the function runs.
 - **`bytes`**: a number put together from bytes in memory, or taken apart into them (`from_le_bytes`, or by hand), is one wide load or
   store. Loops of a few turns that write into a slot are unrolled for it, as those that read are.
 - **`among`**: a condition made of several tests of one number (`matches!(c, 'a'..='z' | 'A'..='Z' | '_')`) gets fewer of them: one range
@@ -472,10 +476,15 @@ from a constant, while the Rust and C files start from the number of arguments);
   rows of a matrix, a complex number) is done on two or four at once (`Ty::F64x2`, `F32x4`, `F32x2`). It begins at stores to neighbouring
   places and at the terms of a sum, and keeps a tree of operations only if it saves clearly more than
   the moves between lanes cost (`Op::Join`, `Op::Half`). Numbers that were written one by one just before are not read together: the
-  processor would have to wait for the stores. Vectors stay within a block and never cross a call.
+  processor would have to wait for the stores.
+- **`sums`**, just before it: numbers that a loop works on in the same way from turn to turn, such as `fx += dx * f; fy += dy * f; fz += dz * f;`, are
+  lanes of one vector for as long as the loop runs, over branches and `continue` too. That saves registers above all: ten running sums leave
+  none on x86-64 for the rest of the loop. Nothing else in the loop may look at such a number. Before the loop and behind it the lanes are
+  put together and taken apart on ways that are not part of any loop. Behind the loop a vector may be in use across a call: on ARM64 only 8 bytes of a register
+  survive one, so the allocator gives such a vector a place on the stack.
 - **Back end:** instruction selection, then a register allocator with live-range
   eviction and copy hints. Allocation quality is the largest single gain.
-- **Left out until measurements ask for them:** vectorization beyond `group` and `pairs`, general unrolling,
+- **Left out until measurements ask for them:** vectorization beyond `group`, `pairs` and `sums`, general unrolling,
   instruction scheduling, profile guidance.
 - **Jump tables:** a `match` of many numbers is a tree of comparisons for every pass before the last one. The code generators
   replace a tree that does nothing but compare one number by one comparison and one jump through a table behind the code:

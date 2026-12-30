@@ -87,12 +87,7 @@ impl Checked {
             let n = p.nodes[c.node as usize];
             let Some(sym) = tt.chosen(c.sym, &c.env) else {
                 if !tt.is_over() && tt.is_deep(c.sym, &c.env) { tt.goes_on(crate::types::Over::Type) }
-                if !tt.blocked && !tt.is_over() {
-                    // A copy already has its type arguments. Let unmade()
-                    // report a growing chain of calls, not an inference error.
-                    let code = if tt.copying.is_some() { "endless-types" } else { "unknown-type" };
-                    p.diags.push(crate::diag(code, n.start, n.end, "the types here are too large, or not known".into()));
-                }
+                if !tt.blocked && !tt.is_over() { p.diags.push(crate::diag("unknown-type", n.start, n.end, "the types here are too large, or not known".into())) }
                 continue;
             };
             p.nodes[c.node as usize].a = sym.0;

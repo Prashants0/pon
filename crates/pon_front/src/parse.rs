@@ -1556,11 +1556,15 @@ impl<'a> Parser<'a> {
         self.lx.next();
     }
 
-    /// `::std::mem::take(..)`
+    /// `::std::println!(..)`. No other name can begin with `std` or `core`, so the `::` says nothing.
     #[cold]
     fn absolute(&mut self, start: u32) -> u32 {
-        crate::written::from_root(&mut self.lx);
-        if self.lx.tok != T::Ident { return self.unexpected("an expression") }
+        let mut ahead = self.lx.clone();
+        ahead.next();
+        let inside = ahead.clone();
+        if ahead.tok != T::Ident || !matches!(self.src(ahead.start, ahead.end), b"std" | b"core") { return self.unexpected("an expression") }
+        if ![T::PathSep, T::Ident, T::Not].iter().all(|t| { ahead.next(); ahead.tok == *t }) { return self.stop_unsupported("a path that begins with `::` is only supported for a macro here; leave out the `::`") }
+        self.lx = inside;
         let id = self.name();
         if let Some(n) = self.nodes.get_mut(id as usize) { n.start = start }
         id
@@ -1719,43 +1723,28 @@ impl<'a> Parser<'a> {
     /// `<T as Trait>::name`. Apart, because `primary` is on the stack once for each level of what stands in each other.
     #[inline(never)]
     fn qualified(&mut self, start: u32, end: u32, leaf: Up) -> u32 {
-        let Some((name, typed)) = self.qualified_name(start) else { return self.err(start, end) };
-        if self.lx.tok != T::LParen {
-            let a = self.extra.len() as u32;
-            self.extra.extend(name);
-            self.extra.extend(typed);
-            return if typed[1] > 0 { self.mk(K::Long, TYPED, start, self.lx.prev_end, [a, 0, 0], leaf) } else { self.mk(K::Long, 0, start, name[3], [a, 0, 0], leaf) };
-        }
-        let base = self.args();
-        let mut up = leaf;
-        let (a, n) = self.named(name, base, &mut up);
-        if typed[1] > 0 { self.extra.extend(typed) }
-        self.mk(K::Call, if typed[1] > 0 { TYPED } else { 0 }, start, self.lx.prev_end, [start, a, n], up)
-    }
-    /// All of it before a `(`, and where the types in `::<..>` after the name are. None after an error.
-    pub(super) fn qualified_name(&mut self, start: u32) -> Option<([u32; NAME], [u32; 2])> {
         self.lx.at_angle();
         self.lx.next();
-        let t = self.whole_ty(true)?;
+        let Some(t) = self.whole_ty(true) else { return self.err(start, end) };
         let of = if self.lx.tok == T::As {
             self.lx.next();
-            if self.made.checking { self.a_path(); None } else { match crate::written::trait_ref(&mut self.lx, &mut self.diags, &mut self.scope, 0) { Some(of) => Some(of), None => { self.fatal = true; return None } } }
+            if self.made.checking { self.a_path(); None } else { match crate::written::trait_ref(&mut self.lx, &mut self.diags, &mut self.scope, 0) { Some(of) => Some(of), None => { self.fatal = true; return self.err(start, end) } } }
         } else { None };
-        if !self.lx.close_angle() { self.unexpected("`>`"); return None }
+        if !self.lx.close_angle() { return self.unexpected("`>`") }
         let at = (start, self.lx.prev_end);
-        if self.lx.tok != T::PathSep { self.unexpected("`::`"); return None }
+        if self.lx.tok != T::PathSep { return self.unexpected("`::`") }
         self.lx.next();
         let (mut s, mut e, mut hash) = (self.lx.start, self.lx.end, self.lx.hash);
-        if self.lx.tok != T::Ident { self.unexpected("a name"); return None }
+        if self.lx.tok != T::Ident { return self.unexpected("a name") }
         self.lx.next();
         let (mut t, mut of, mut at, mut typed) = (t, of, at, [0; 2]);
         let mut listed = false;
         while self.lx.tok == T::PathSep && typed[1] == 0 {
             self.lx.next();
-            if self.lx.tok == T::Ident { listed = false } else if std::mem::replace(&mut listed, true) { self.unexpected("a name"); return None }
-            if self.lx.tok != T::Ident { typed = self.angles(); if self.fatal { return None } continue }
+            if self.lx.tok == T::Ident { listed = false } else if std::mem::replace(&mut listed, true) { return self.unexpected("a name") }
+            if self.lx.tok != T::Ident { typed = self.angles(); if self.fatal { return self.err(start, end) } continue }
             let name = String::from_utf8_lossy(self.src(s, e)).into();
-            t = if of.is_some() { Type::Assoc(Box::new((t, of.take(), name))) } else if self.made.checking { t } else if let Some(t) = self.type_in(t, (start, s, e)) { t } else { return None };
+            t = if of.is_some() { Type::Assoc(Box::new((t, of.take(), name))) } else if self.made.checking { t } else if let Some(t) = self.type_in(t, (start, s, e)) { t } else { return self.err(start, end) };
             at.1 = e;
             (s, e, hash) = (self.lx.start, self.lx.end, self.lx.hash);
             self.lx.next();
@@ -1764,7 +1753,17 @@ impl<'a> Parser<'a> {
         let t = if let Some(of) = of { Type::Assoc(Box::new((t, Some(of), "".into()))) } else { t };
         self.types.push((t, at));
         let name = [self.types.len() as u32 - 1, IN_TYPES, s, e, hash];
-        Some((name, typed))
+        if self.lx.tok != T::LParen {
+            let a = self.extra.len() as u32;
+            self.extra.extend(name);
+            self.extra.extend(typed);
+            return if typed[1] > 0 { self.mk(K::Long, TYPED, start, self.lx.prev_end, [a, 0, 0], leaf) } else { self.mk(K::Long, 0, start, e, [a, 0, 0], leaf) };
+        }
+        let base = self.args();
+        let mut up = leaf;
+        let (a, n) = self.named(name, base, &mut up);
+        if typed[1] > 0 { self.extra.extend(typed) }
+        self.mk(K::Call, if typed[1] > 0 { TYPED } else { 0 }, start, self.lx.prev_end, [start, a, n], up)
     }
 
     pub fn lit_value(&self, n: Node) -> u128 {

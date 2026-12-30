@@ -90,7 +90,7 @@ const SAID: u8 = 32;
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
 pub enum Open { #[default] No, All, File, Up(u8) }
 impl Open {
-    pub fn up(self) -> u8 { match self { Open::No => 0, Open::Up(n) => n, Open::File => crate::IN_CRATE, Open::All => crate::OPEN } }
+    pub fn up(self) -> u8 { match self { Open::No => 0, Open::Up(n) => n, Open::All | Open::File => crate::OPEN } }
 }
 
 #[inline(always)]

@@ -486,7 +486,7 @@ impl<'a> Scanner<'a> {
             (at, left) = (self.draft.modules[at as usize].1, left - 1);
             while at >= BLOCKS { at = self.draft.blocks[(at - BLOCKS) as usize] }
         }
-        match &self.file { Some(f) if left > 0 && f.depth() > 0 => kept::ROOT - f.depth().saturating_sub(left as u16), _ => at }
+        match &self.file { Some(f) if left > 0 => kept::ROOT - f.depth().saturating_sub(left as u16), _ => at }
     }
     /// Is a module around it, or are there others, so that names need more than themselves?
     fn is_split(&self) -> bool { self.draft.modules.len() > 1 || self.file.is_some() }
