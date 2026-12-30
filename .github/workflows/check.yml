@@ -291,4 +291,5 @@ jobs:
           target/release/pon build --target x86_64-pc-windows-msvc --no-daemon tools/compat/thread.rs -o /tmp/out.exe 2>&1 | grep unsupported
           cargo test --release -p pon --test unwind thread_boundaries
       - if: success() || failure()
-        run: cargo test --release -p pon_front --lib instance::tests:: -- --test-threads=1 > /tmp/tests 2>&1 || { tail -80 /tmp/tests | cut -c1-220; exit 1; }
+        run: |
+          cargo test --release -p pon_front --lib instance::tests:: -- --test-threads=1 > /tmp/tests 2>&1 || { tail -80 /tmp/tests | cut -c1-220; exit 1; }
