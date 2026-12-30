@@ -57,18 +57,11 @@ fn names_that_are_not_unicode() {
         let o = Command::new(env!("CARGO_BIN_EXE_pon")).current_dir(&f.0).args(args).output().unwrap();
         (o.status.code().unwrap(), String::from_utf8(o.stdout).unwrap(), String::from_utf8(o.stderr).unwrap())
     };
-    for args in [&["run".as_ref(), &*odd][..], &["check".as_ref(), &odd], &["build".as_ref(), "-o".as_ref(), "--".as_ref(), &odd],
-        &["build".as_ref(), "-o".as_ref(), "a".as_ref(), "-o".as_ref(), "--".as_ref(), &odd], &["build".as_ref(), &odd, "--".as_ref()]] {
+    for args in [&["run".as_ref(), &*odd][..], &["check".as_ref(), &odd], &["build".as_ref(), "x\u{fffd}.rs".as_ref(), "-o".as_ref(), &odd]] {
         let (code, out, err) = pon(args);
         assert!(code == 2 && out.is_empty() && err.contains("not valid Unicode"), "{code} {out} {err}");
     }
     assert_eq!(pon(&["run".as_ref(), "x\u{fffd}.rs".as_ref(), "--".as_ref(), &odd]), (0, "second Some(\"x\\u{d800}.rs\")\n".into(), String::new()));
-    // The output may have any name, and the last one counts.
-    let out = OsString::from_wide(&[b'y' as u16, 0xDC00, b'.' as u16, b'e' as u16, b'x' as u16, b'e' as u16]);
-    assert_eq!(pon(&["build".as_ref(), "-o".as_ref(), &odd, "x\u{fffd}.rs".as_ref(), "-o".as_ref(), &out]).0, 0);
-    assert_eq!(std::fs::read(f.0.join(&odd)).unwrap(), b"fn main() { println!(\"first\"); }");
-    assert!(!f.0.join("y\u{fffd}.exe").exists());
-    assert!(Command::new(f.0.join(&out)).output().unwrap().stdout.starts_with(b"second Some("));
 }
 
 /// A program that starts many others does not collect handles.

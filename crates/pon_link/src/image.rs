@@ -220,7 +220,7 @@ impl Image {
         });
         if start >= got || got > tables || tables > writable || writable > total || writable % PAGE != 0 || total > bytes.len()
             || got % PAGE != 0 || total % PAGE != 0 || tables % 8 != 0 || bytes.len() % 4 != 0
-            || (heap != 0 && heap != HEAP_SIZE) { return Err(bad.into()); }
+            || ![0, PAGE, HEAP_SIZE, HEAP_SIZE + PAGE].contains(&heap) { return Err(bad.into()); }
         let imports = imports()?;
         let links = bytes[total..].chunks_exact(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
         let mut resolver = false;
@@ -728,7 +728,7 @@ pub fn standby_main() -> ! {
         close(4);
         if src as isize == -1 { _exit(126); }
         // The heap's state comes after the program, on pages that nothing was written to.
-        let code = mmap(null_mut(), STANDBY_CAP + HEAP_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0);
+        let code = mmap(null_mut(), STANDBY_CAP + HEAP_SIZE + PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE_ANON, -1, 0);
         if code as isize == -1 { _exit(126); }
         // Pre-fault the first 512 KB off the hot path so copying code takes ~15 us.
         let mut off = 0usize;

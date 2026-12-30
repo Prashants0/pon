@@ -80,6 +80,8 @@ pub struct Inliner<'a, 'b> {
     pub stack: Vec<SymId>,
     /// Is the call at hand, or one of those of `stack`, one that its caller does not always make?
     pub sometimes: bool,
+    /// The call is in code that runs only after a panic.
+    pub cleans: bool,
     left: u32,
     // Keep some room for small slot accessors even when
     // initialization has used the ordinary budget.
@@ -104,26 +106,50 @@ pub fn weight(i: &Inst) -> u32 {
     }
 }
 
+/// The instructions that run only after a panic: they do not count, as they run once at most and
+/// are kept away from the rest. Empty if there are none.
+pub fn after_panics(f: &IrFn) -> Vec<bool> {
+    let lands = |b: &pon_ir::Block| matches!(b.term, Term::Branch { cond, .. } if matches!(f.insts[cond.0 as usize], Inst::CallC { f: CFn::Landing, .. }));
+    if !pon_ir::cleanup() || !f.blocks.iter().any(lands) { return vec![] }
+    let mut after = vec![true; f.insts.len()];
+    let (mut seen, mut open) = (vec![false; f.blocks.len()], vec![0]);
+    while let Some(b) = open.pop() {
+        if std::mem::replace(&mut seen[b as usize], true) { continue }
+        let bl = &f.blocks[b as usize];
+        after[bl.start as usize..bl.end as usize].fill(false);
+        match &bl.term {
+            Term::Jump(t) => open.push(t.0),
+            Term::Branch { cond, then, els } => {
+                if lands(bl) { after[cond.0 as usize] = true } else { open.push(then.0) }
+                open.push(els.0);
+            }
+            _ => {}
+        }
+    }
+    after
+}
+
 impl<'a, 'b> Inliner<'a, 'b> {
     pub fn new(root: &IrFn, lookup: &'b dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&'b dyn Fn(SymId) -> Use>, on: bool, tail: Option<bool>) -> Self {
         let mut own = 0u32;
         let mut recursive = false;
         let mut has_call = false;
-        for i in &root.insts {
+        let after = after_panics(root);
+        for (n, i) in root.insts.iter().enumerate() {
             if let Inst::Call { callee, .. } = i {
                 has_call = true;
                 recursive |= *callee == root.sym;
             }
             // It may lead anywhere.
             if let Inst::CallAt { .. } = i { (has_call, recursive) = (true, true) }
-            if on { own = own.saturating_add(weight(i)); }
+            if on && !after.get(n).is_some_and(|a| *a) { own = own.saturating_add(weight(i)); }
         }
         let known = uses.map(|u| u(root.sym));
         let heat = known.map_or(HOT, |u| u.heat);
         let mut inliner = Inliner {
             lookup, uses, heat, recursive: false, seen: vec![], seen_map: crate::cfg::Map::default(), lent: vec![],
             consulted: vec![], consulted_set: crate::cfg::Map::default(),
-            stack: vec![root.sym], sometimes: false, left: 0, reserve: STATE_BONUS, loop_reserve: LOOP_GROWTH, frames: ALL_FRAMES, on: on && has_call, tail,
+            stack: vec![root.sym], sometimes: false, cleans: false, left: 0, reserve: STATE_BONUS, loop_reserve: LOOP_GROWTH, frames: ALL_FRAMES, on: on && has_call, tail,
         };
         if inliner.on && (recursive || known.map_or_else(|| inliner.reaches_root(root), |u| u.recursive)) {
             inliner.recursive = true;
@@ -185,7 +211,12 @@ impl<'a, 'b> Inliner<'a, 'b> {
         // Values that are the address of a slot or a parameter.
         let direct = |v: pon_ir::Value| match f.insts[v.0 as usize] { Inst::SlotAddr(_) => true, Inst::Get(l) => l.0 < f.param_count, _ => false };
         let slot = |v: pon_ir::Value| matches!(f.insts[v.0 as usize], Inst::SlotAddr(_));
-        for i in &f.insts {
+        let after = after_panics(f);
+        for (n, i) in f.insts.iter().enumerate() {
+            if after.get(n).is_some_and(|a| *a) {
+                own_calls += matches!(i, Inst::Call { callee, .. } if *callee == sym) as usize;
+                continue
+            }
             total += weight(i);
             match *i {
                 Inst::Load { addr, .. } | Inst::Store { addr, .. } if direct(addr) => { memory += 1; own += slot(addr) as u32 }
@@ -282,6 +313,9 @@ impl<'a, 'b> Inliner<'a, 'b> {
     pub fn choose(&mut self, callee: SymId, const_args: u32, slot_arg: bool, depth: u32) -> Option<&'a IrFn> {
         if !self.on || self.stack.len() > MAX_DEPTH || self.stack.contains(&callee) { return None }
         let i = self.info(callee, 1);
+        // A second panic ends the program when it reaches the frame that cleans up, and the callee must
+        // have cleaned up its own before that: it needs a frame.
+        if self.cleans && i.body.is_some_and(|f| f.insts.iter().any(|i| matches!(i, Inst::CallC { f: CFn::Landing, .. }))) { return None }
         let mut limit = LIMIT[self.level(depth)] + CONST_BONUS * const_args;
         // Only raise the size limit for direct calls to loops. Otherwise a cold
         // path such as growing a buffer can crowd out the hot path.

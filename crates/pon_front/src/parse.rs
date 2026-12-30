@@ -194,44 +194,69 @@ pub const FOREVER: u8 = 64;
 /// What `Node::op` means for a For, Range or Part.
 /// `Node::op` of a Raw that only the generic part of the library has.
 pub mod special {
-    pub const ORDER: u8 = 200; pub const TOTAL: u8 = 201; pub const DEFAULT: u8 = 202; pub const CLONED: u8 = 203;
+    pub const RESUME: u8 = 205;
+    pub const ORDER: u8 = 206; pub const TOTAL: u8 = 209; pub const DEFAULT: u8 = 210; pub const CLONED: u8 = 211;
     /// The size of a type, but at least 1, so that addresses can count what has none.
-    pub const STEP: u8 = 204;
+    pub const STEP: u8 = 212;
+    /// The size and alignment of a type, where both are as in Rust.
+    pub const SIZE: u8 = 250;
+    pub const ALIGN: u8 = 251;
+    /// A value of a type that has no bytes in Rust. All that it says here is that it is there.
+    pub const THERE: u8 = 252;
+    /// A number that no other type has.
+    pub const NUMBER: u8 = 253;
     /// The address that a reference holds.
-    pub const ADDRESS: u8 = 205;
+    pub const ADDRESS: u8 = 213;
     /// The other word of a wide reference, or 0.
-    pub const EXTENT: u8 = 218;
+    pub const EXTENT: u8 = 226;
     /// The reference with this address, and number of elements if it needs one.
-    pub const REFER: u8 = 206;
+    pub const REFER: u8 = 214;
     /// The value at an address, which then no longer belongs to that place; and to put one there.
-    pub const READ: u8 = 207;
-    pub const WRITE: u8 = 208;
+    pub const READ: u8 = 215;
+    pub const WRITE: u8 = 216;
+    /// The value at an address, where it stays too. Which of the two owns something is up to the program.
+    pub const PEEK: u8 = 255;
     /// A value of a type that owns nothing yet, to be filled.
-    pub const BLANK: u8 = 209;
+    pub const BLANK: u8 = 217;
     /// The same, of which every byte is 0.
-    pub const ZEROED: u8 = 210;
+    pub const ZEROED: u8 = 218;
     /// The bytes of a value from one address to another. Which of the two owns it then is up to the caller.
-    pub const COPY: u8 = 211;
+    pub const COPY: u8 = 219;
     /// The `Ordering` for -1, 0 or 1.
-    pub const ORDERING: u8 = 212;
+    pub const ORDERING: u8 = 220;
     /// Write a value as a `Formatter` says, like `{}` or `{:?}`.
-    pub const SHOWN: u8 = 213;
-    pub const SHOWN_DEBUG: u8 = 214;
+    pub const SHOWN: u8 = 221;
+    pub const SHOWN_DEBUG: u8 = 222;
     /// Give a value to a `Hasher`.
-    pub const HASHED: u8 = 215;
+    pub const HASHED: u8 = 223;
     /// Free what a number of values from an address on own.
-    pub const DROPPED: u8 = 216;
+    pub const DROPPED: u8 = 224;
     /// Free what is in a `Box`, but not its memory.
-    pub const EMPTIED: u8 = 217;
+    pub const EMPTIED: u8 = 225;
     /// Fixed array width for flattened iterators, usize::MAX - 1 for an `Option` or `Result`, or usize::MAX for a variable width.
-    pub const ARRAY_LENGTH: u8 = 219;
+    pub const ARRAY_LENGTH: u8 = 227;
+    pub const PTR_CAST: u8 = 249;
+    pub const PTR_REF: u8 = 243;
+    pub const PTR_EQ: u8 = 244;
     /// `Types::iterator_kind`.
-    pub const KIND_OF: u8 = 220;
-    /// Consume a value without running its destructor.
-    pub const FORGET: u8 = 221;
-    /// Read the discriminant value of an enum reference, or 0 for non-enums.
-    pub const DISCRIM: u8 = 222;
-    pub const ATOMIC: u8 = 223;
+    pub const KIND_OF: u8 = 228;
+    // These are true or false while code is made, and only that side of an `if` becomes code.
+    /// Can a program see when or whether a value of this type goes away?
+    pub const LOUD: u8 = 245;
+    /// Do panics free anything in this program? The type does not matter.
+    pub const UNWINDS: u8 = 246;
+    /// Can a comparison or copy of such a value run code of the program, or panic?
+    pub const CAREFUL: u8 = 247;
+    /// Does Rust collect the items of an iterator into the memory they came from? For `(I, T)`.
+    pub const IN_PLACE: u8 = 248;
+    /// What to do if there is a panic from here to the end of the block, with variables as they are then: free the memory at
+    /// one, put the value of the first back to the address in the second, or copy to the first from the second plus
+    /// the distance between the last two.
+    pub const ON_PANIC: u8 = 254;
+    /// This and the next 13 numbers are `ATOMICS`.
+    pub const ATOMIC: u8 = 229;
+    pub const FORGET: u8 = 207;
+    pub const DISCRIM: u8 = 208;
     pub const ATOMICS: &[(&[u8], pon_ir::AtomicOp)] = {
         use pon_ir::AtomicOp::*;
         &[(b"load", Load), (b"store", Store), (b"cas", CompareExchange), (b"swap", Swap),
@@ -277,7 +302,7 @@ pub struct Spec {
     pub plus: bool,
     pub alternate: bool,
     pub zero: bool,
-    /// b'x', b'X', b'o', b'b', b'e', b'E', or 0.
+    /// b'x', b'X', b'o', b'b', b'e', b'E', or 0. Only until it is checked also b'p'.
     pub radix: u8,
     /// b'<', b'^', b'>', or 0 for what suits the type.
     pub align: u8,
@@ -303,6 +328,8 @@ pub const NO_TY: u8 = 0xFF;
 pub const ERR_TY: u8 = 0xFE;
 /// The written type is in `Parser::types`.
 pub const BIG_TY: u8 = 0xFD;
+/// `&raw const a` or `&raw mut a`: a Cast of the Ref at `a`.
+pub const RAW_TY: u8 = 0xFC;
 /// For a Call.
 pub const TYPED: u8 = 0xFC;
 pub const CMP: u8 = 10;
@@ -375,6 +402,7 @@ pub struct Parser<'a> {
     pub fatal: bool,
     tmp: List<u32>,
     nest: u32,
+    pub unsafe_blocks: Vec<(u32, u32)>,
     /// Directly inside a condition, where `{` starts the body.
     in_cond: bool,
     /// In the body of a function, whose items `scan` has found.
@@ -422,6 +450,7 @@ impl<'a> Parser<'a> {
             fatal: false,
             tmp: List::with_room(16),
             nest: 0,
+            unsafe_blocks: vec![],
             in_cond: false,
             in_function: false,
             lets: 0,
@@ -527,7 +556,7 @@ impl<'a> Parser<'a> {
         loop {
             if self.made.checking && matches!(self.lx.tok, T::OuterDoc | T::Hash | T::Fn | T::Struct | T::Const | T::Impl | T::Pub | T::ItemKw) && self.item_in_block() { continue }
             if self.lx.tok == T::Hash && self.skip_allow() { continue }
-            if self.in_function && matches!(self.lx.tok, T::OuterDoc | T::Hash | T::Fn | T::Struct | T::Const | T::Impl | T::Pub | T::ItemKw) && self.skip_item(start) { items = true; continue }
+            if self.in_function && matches!(self.lx.tok, T::OuterDoc | T::Hash | T::Fn | T::Struct | T::Const | T::Impl | T::Pub | T::ItemKw | T::OtherKw) && self.skip_item(start) { items = true; continue }
             match self.lx.tok {
                 T::RBrace => break,
                 T::Semi => { self.lx.next(); continue }
@@ -592,6 +621,7 @@ impl<'a> Parser<'a> {
             if self.lx.tok == T::Hash { self.lx.next(); crate::item::skip_group(&mut self.lx) } else { self.lx.next() }
         }
         if self.lx.tok == T::Pub { self.lx.next(); if self.lx.tok == T::LParen { crate::item::skip_group(&mut self.lx) } }
+        if self.lx.tok == T::OtherKw { self.lx.next() }
         if matches!(self.lx.tok, T::Fn | T::Const | T::Struct) || matches!(text(&self.lx), b"static" | b"trait" | b"enum" | b"type") {
             // The word before the name may be another one, as in `const fn`.
             let mut lx = self.lx.clone();
@@ -599,7 +629,7 @@ impl<'a> Parser<'a> {
             self.inner.push([block, 0, lx.start, lx.end]);
         }
         // A `const fn` ends with its body.
-        let to_semi = matches!(text(&self.lx), b"type" | b"static") || self.lx.tok == T::Const && { self.lx.next(); self.lx.tok != T::Fn };
+        let to_semi = matches!(text(&self.lx), b"type" | b"static") || self.lx.tok == T::Const && { self.lx.next(); if self.lx.tok == T::OtherKw { self.lx.next() } self.lx.tok != T::Fn };
         loop {
             match self.lx.tok {
                 T::Semi => { self.lx.next(); return true }
@@ -686,7 +716,7 @@ impl<'a> Parser<'a> {
             _ => {}
         }
         // A block-like expression that starts a statement ends it, unless `.` follows.
-        if matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match | T::Lifetime | T::Open) {
+        if matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match | T::Lifetime | T::Open) || self.lx.tok == T::OtherKw && text(&self.lx) == b"unsafe" {
             let mut e = self.primary();
             if !matches!(self.lx.tok, T::Dot | T::Question) && self.has_ended(e) {
                 match self.lx.tok {
@@ -915,7 +945,7 @@ impl<'a> Parser<'a> {
             while i < s.len() && s[i].is_ascii_whitespace() { i += 1 }
             if s.get(i..i + 2) == Some(b"::") { i += 2 } else { break }
         }
-        matches!(last, b"Box" | b"Rc" | b"Weak")
+        matches!(last, b"Box" | b"Rc" | b"Arc" | b"Weak")
     }
 
     /// Extend `lhs` with binary operators, casts and assignments.
@@ -929,7 +959,7 @@ impl<'a> Parser<'a> {
                     self.lx.next();
                     let to = self.lx.start;
                     // After these, `<` is no comparison.
-                    let leads = self.lx.tok == T::And
+                    let leads = matches!(self.lx.tok, T::And | T::Star)
                         || self.lx.tok == T::Ident && (crate::item::prim(self.src(self.lx.start, self.lx.end)).is_none()
                             || self.lx.src.get(self.lx.end as usize..self.lx.end as usize + 2) == Some(b"::") && self.leads_qualified_cast())
                         || self.lx.tok == T::PathSep && self.leads_qualified_cast();
@@ -1046,6 +1076,13 @@ impl<'a> Parser<'a> {
         true
     }
 
+    /// After `&raw`: is it no variable, but `const` or `mut` follows?
+    fn raw_borrow(&mut self) -> bool {
+        let rest = self.lx.src[self.lx.end as usize..].trim_ascii_start();
+        let word = rest.iter().position(|c| !c.is_ascii_alphanumeric() && *c != b'_').unwrap_or(rest.len());
+        matches!(&rest[..word], b"const" | b"mut")
+    }
+
     /// Unary operators, `return` and `break`, then a postfix expression.
     fn prefix(&mut self) -> u32 {
         let start = self.lx.start;
@@ -1056,9 +1093,10 @@ impl<'a> Parser<'a> {
                 self.nest += 1;
                 if self.nest > MAX_NEST { return self.too_deep(start) }
                 self.lx.next();
+                let raw = matches!(t, T::And | T::AndAnd) && self.lx.tok == T::Ident && self.src(self.lx.start, self.lx.end) == b"raw" && self.raw_borrow();
+                if raw { self.lx.next() }
                 let mutable = matches!(t, T::And | T::AndAnd) && self.lx.tok == T::Mut;
-                if matches!(t, T::And | T::AndAnd) && self.lx.tok == T::Ident && text(&self.lx) == b"raw" && [&b"const"[..], b"mut"].iter().any(|w| self.lx.ahead().starts_with(w)) { return self.stop_unsupported("raw pointers are not supported") }
-                if mutable { self.lx.next() }
+                if mutable || raw { self.lx.next() }
                 let e = self.prefix();
                 self.nest -= 1;
                 let end = self.nodes[e as usize].end;
@@ -1066,8 +1104,13 @@ impl<'a> Parser<'a> {
                 if t == T::Minus && self.nodes[e as usize].kind == K::Lit { self.nodes[e as usize].flags |= NEGLIT }
                 let up = self.up(if mutable { ASG } else { 0 }, &[e]);
                 let kind = match t { T::Minus => K::Neg, T::Not => K::Not, T::Star => K::Deref, _ => K::Ref };
-                if t != T::AndAnd { return self.mk(kind, mutable as u8, start, end, [e, 0, 0], up) }
-                let e = self.mk(kind, mutable as u8, start + 1, end, [e, 0, 0], up);
+                let first = start + (t == T::AndAnd) as u32;
+                let mut e = self.mk(kind, mutable as u8, first, end, [e, 0, 0], up);
+                if raw {
+                    let up = self.up(0, &[e]);
+                    e = self.mk(K::Cast, RAW_TY, first, end, [e, mutable as u32, 0], up);
+                }
+                if t != T::AndAnd { return e }
                 let up = self.up(0, &[e]);
                 self.mk(kind, 0, start, end, [e, 0, 0], up)
             }
@@ -1378,6 +1421,12 @@ impl<'a> Parser<'a> {
             if !matches!(self.lx.tok, T::While | T::For | T::Loop | T::LBrace) { return self.unexpected("`loop`, `while`, `for` or `{` after the label") }
         }
         match self.lx.tok {
+            T::OtherKw if text(&self.lx) == b"unsafe" => {
+                self.lx.next();
+                let e = self.block(false);
+                self.unsafe_blocks.push((start, self.lx.prev_end));
+                e
+            }
             T::Ident | T::SelfValue | T::SelfType | T::Up => self.name(),
             T::Int => {
                 let s = self.src(start, end);
@@ -1445,6 +1494,23 @@ impl<'a> Parser<'a> {
             }
             T::For => self.for_loop(label),
             T::LBracket => self.array(),
+            T::Loop => {
+                self.lx.next();
+                self.around.push((label.0, label.1, false));
+                let b = self.block(false);
+                self.around.pop();
+                let up = self.up(CF, &[b]);
+                self.mk(K::Loop, 0, start, self.lx.prev_end, [b, 0, 0], up)
+            }
+            T::Match => self.match_expr(),
+            T::Const => self.stop_unsupported("`const` blocks are not supported; declare a `const NAME: T = ..;` item or write the expression directly"),
+            _ => self.leaf(start, end),
+        }
+    }
+    /// What has no expressions in it. All that does stands in few functions, which take little of the stack.
+    fn leaf(&mut self, start: u32, end: u32) -> u32 {
+        let leaf = Up { flags: 0, depth: 0 };
+        match self.lx.tok {
             T::Float => {
                 let s = self.src(start, end);
                 self.lx.next();
@@ -1455,14 +1521,6 @@ impl<'a> Parser<'a> {
                     }
                     Err((code, msg)) => { self.soft(code, start, end, msg, None); self.err(start, end) }
                 }
-            }
-            T::Loop => {
-                self.lx.next();
-                self.around.push((label.0, label.1, false));
-                let b = self.block(false);
-                self.around.pop();
-                let up = self.up(CF, &[b]);
-                self.mk(K::Loop, 0, start, self.lx.prev_end, [b, 0, 0], up)
             }
             T::Str => {
                 if self.lx.src[start as usize] == b'b' {
@@ -1487,12 +1545,10 @@ impl<'a> Parser<'a> {
                     None => self.err(start, end),
                 }
             }
-            T::Match => self.match_expr(),
-            T::Const => self.stop_unsupported("`const` blocks are not supported; declare a `const NAME: T = ..;` item or write the expression directly"),
             T::OtherKw => {
                 let w = text(&self.lx);
                 let m: std::borrow::Cow<'static, str> = match w {
-                    b"unsafe" => "`unsafe` is not supported; Pon has no unsafe code and no replacement for it".into(),
+                    b"unsafe" => "`unsafe` is only supported for blocks".into(),
                     b"async" | b"await" => "`async` is not supported; Pon has no async runtime, so write ordinary synchronous functions instead".into(),
                     b"extern" => "`extern` is not supported; Pon has no FFI or C ABI, so there is no replacement".into(),
                     _ => format!("`{}` is not supported", String::from_utf8_lossy(w)).into(),
@@ -1940,7 +1996,7 @@ impl<'a> Parser<'a> {
                     b"include_bytes" => "macro `include_bytes!` is not supported; use a byte string literal `b\"..\"` or `std::fs::read` instead".into(),
                     b"cfg" => "macro `cfg!` is not supported; only `#[cfg(test)]` on items is supported, so there is no expression replacement".into(),
                     b"env" | b"option_env" => format!("macro `{}!` is not supported; read environment variables at run time with `std::env::var` instead", String::from_utf8_lossy(name)),
-                    b"thread_local" => "macro `thread_local!` is not supported; Pon is single-threaded, so pass `&mut` or use a local variable instead".into(),
+                    b"thread_local" => "macro `thread_local!` is not supported; pass `&mut` or use a local variable instead".into(),
                     b"compile_error" => "macro `compile_error!` is not supported; there is no replacement".into(),
                     _ => format!("macro `{}!` is not supported", String::from_utf8_lossy(name)),
                 };
@@ -2347,7 +2403,7 @@ impl<'a> Parser<'a> {
         self.no_bidi(non_ascii, start, end);
     }
 
-    fn spec_index(&mut self, f: Spec) -> u32 {
+    pub fn spec_index(&mut self, f: Spec) -> u32 {
         if self.specs.is_empty() { self.specs.push(Spec::default()) }
         let i = self.specs.iter().position(|s| *s == f).unwrap_or_else(|| { self.specs.push(f); self.specs.len() - 1 });
         i as u32
@@ -2416,7 +2472,7 @@ fn spec(s: &str, at: u32) -> Result<Hole, &'static str> {
     match (it.next(), it.next()) {
         (None, _) => {}
         (Some('?'), None) => f.debug = true,
-        (Some(c @ ('x' | 'X' | 'o' | 'b' | 'e' | 'E')), None) => f.radix = c as u8,
+        (Some(c @ ('x' | 'X' | 'o' | 'b' | 'e' | 'E' | 'p')), None) => f.radix = c as u8,
         (Some('x' | 'X'), Some('?')) => return Err("`{:x?}` is not supported; use `{:?}`, or format each number with `{:x}`"),
         _ => return Err("this format is not known; there are `{}`, `{:?}`, `{:#?}`, `{:>8}`, `{:08.3}`, `{:#x}`, `{:>width$}` and their combinations"),
     }

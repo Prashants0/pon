@@ -37,10 +37,16 @@ impl Lower<'_, '_, '_> {
                 let p = self.stable(p, later);
                 let (home, value) = self.field(p, t, 0);
                 let new = if arg == NONE { Place::Zero } else { self.aside(arg, value) };
-                let out = if n.op == method::INSERT_VALUE { self.drop_value(p, t); Place::Zero } else { let out = self.target(to, t); self.copy(p, out, t); out };
+                let out = if n.op == method::INSERT_VALUE && self.cleanup {
+                    // The new value is there before the old one goes away.
+                    let out = self.new_place(t, false);
+                    self.copy(p, out, t);
+                    self.stable(out, 0)
+                } else if n.op == method::INSERT_VALUE { self.drop_value(p, t); Place::Zero } else { let out = self.target(to, t); self.copy(p, out, t); out };
                 let way = self.constant(tag, (arg != NONE) as u64);
                 self.store(p, tag, way);
                 if arg != NONE { self.copy(new, home, value) }
+                if n.op == method::INSERT_VALUE && self.cleanup { self.drop_value(out, t) }
                 if n.op == method::INSERT_VALUE { return self.refer(home, result, to) }
                 self.landed(out, t, to);
                 NO_VALUE
@@ -89,13 +95,14 @@ impl Lower<'_, '_, '_> {
         let later = CF | if arg == NONE { 0 } else { self.flags(arg) };
         let is_ref = self.tt.is_ref(self.c.ty(n.a));
         // It may stay where it is if nothing changes it or leaves it behind before it is looked at.
-        let there = is_ref || self.is_place(n.a) && later & ASG == 0 && (later & JUMP == 0 || !self.tt.owns(&self.c.vars, t));
+        let panics = self.cleanup && arg != NONE && !matches!(self.p.nodes[arg as usize].kind, K::Str | K::Lit | K::Path) && self.tt.owns(&self.c.vars, t);
+        let there = is_ref || !panics && self.is_place(n.a) && later & ASG == 0 && (later & JUMP == 0 || !self.tt.owns(&self.c.vars, t));
         let p = if there { self.place(n.a, false) } else { self.aside(n.a, t) };
         let mut p = self.stable(p, later);
         if is_ref && later & ASG != 0 { let q = self.new_place(t, false); self.copy(p, q, t); p = q }
         let moved = there && !is_ref;
-        let flight = !moved && later & JUMP != 0;
-        if flight { if id == self.tail { self.own(p, t) } else { self.own_part(p, t) } }
+        let flight = !moved && (panics || later & JUMP != 0);
+        if flight { self.own_part(p, t) }
         let message = METHODS[n.op as usize].args.first() == Some(&method::Arg::Text);
         let (mut with, mut text, mut given) = (Place::Zero, None, UNIT);
         if message {
@@ -112,7 +119,7 @@ impl Lower<'_, '_, '_> {
         let (value, other, join) = (self.label(), self.label(), self.label());
         let cond = self.second(p);
         self.end(if option { Term::Branch { cond, then: value, els: other } } else { Term::Branch { cond, then: other, els: value } });
-        let some = |l: &mut Self, part: u32| { let (from, ty) = l.field(p, t, part); l.wrap(result, 1, from, ty, moved, used) };
+        let some = |l: &mut Self, part: u32| { let (from, ty) = l.field(p, t, part); let moved = l.let_go(p, t, ty, moved); l.wrap(result, 1, from, ty, moved, used) };
         let none = |l: &mut Self| l.wrap(result, 0, Place::Zero, UNIT, false, used);
         for (label, there) in [(value, true), (other, false)] {
             self.place_label(label);
@@ -129,6 +136,7 @@ impl Lower<'_, '_, '_> {
             match (n.op, there) {
                 (method::UNWRAP | method::EXPECT | method::UNWRAP_OR | method::UNWRAP_OR_DEFAULT, true) | (method::UNWRAP_ERR | method::EXPECT_ERR, false) => {
                     let (from, ty) = self.field(p, t, part);
+                    let moved = self.let_go(p, t, ty, moved);
                     self.hand(from, ty, used, moved);
                 }
                 (method::UNWRAP | method::EXPECT | method::UNWRAP_ERR | method::EXPECT_ERR, _) => self.disappoint(n, (p, t, part), arg, text),
@@ -138,7 +146,7 @@ impl Lower<'_, '_, '_> {
                     if !option { self.lose(p, t, part, moved) }
                     self.hand(q, result, used, false);
                 }
-                (method::OK_OR, true) => { let (from, ty) = self.field(p, t, 0); self.wrap(result, 0, from, ty, moved, used) }
+                (method::OK_OR, true) => { let (from, ty) = self.field(p, t, 0); let moved = self.let_go(p, t, ty, moved); self.wrap(result, 0, from, ty, moved, used) }
                 (method::OK_OR, false) => self.wrap(result, 1, with, given, false, used),
                 (method::OK, true) | (method::ERR, false) => some(self, part),
                 (method::OK, false) | (method::ERR, true) | (method::AND, false) => none(self),
@@ -149,7 +157,10 @@ impl Lower<'_, '_, '_> {
                     let cond = self.second(with);
                     self.end(Term::Branch { cond, then: both, els: one });
                     self.place_label(both);
+                    let kept = self.drops.len();
+                    if self.cleanup { self.own_part(with, given) }
                     self.lose(p, t, 0, moved);
+                    self.drops.truncate(kept);
                     self.drop_value(with, given);
                     none(self);
                     self.unwind(base);
@@ -179,8 +190,15 @@ impl Lower<'_, '_, '_> {
     /// Free a part of the value of type `t` at `p`.
     fn lose(&mut self, p: Place, t: Tv, part: u32, moved: bool) {
         let (from, ty) = self.field(p, t, part);
+        if moved && self.cleanup && self.tt.owns(&self.c.vars, ty) {
+            // If that panics, nobody else may free it once more.
+            let aside = self.new_place(ty, false);
+            self.copy(from, aside, ty);
+            if self.let_go(p, t, ty, true) { self.forget(from, ty) }
+            return self.drop_value(aside, ty)
+        }
         self.drop_value(from, ty);
-        if moved { self.forget(from, ty) }
+        if self.let_go(p, t, ty, moved) { self.forget(from, ty) }
     }
     /// Give a variant of `result` with the value of type `t` at `from`.
     fn wrap(&mut self, result: Tv, way: u32, from: Place, t: Tv, moved: bool, to: To) {
@@ -211,7 +229,7 @@ impl Lower<'_, '_, '_> {
                 return self.end(Term::Unreachable);
             }
             let msg = match what { Some(s) => self.string(s), None => self.p.nodes[arg as usize].a };
-            return self.end(Term::Panic { msg, pos });
+            return if what.is_none() && pon_ir::threads() { self.panic_with_text(msg, pos) } else { self.end(Term::Panic { msg, pos }) };
         }
         let out = self.new_text();
         match (what, text) {

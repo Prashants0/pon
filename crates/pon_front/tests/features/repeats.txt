@@ -14,7 +14,7 @@ ok | fn f<T>(t: T) -> [T; 0] { [t; 0] } fn main() { println!("{:?}", f(String::f
 not-copy | fn f<T>(t: T) -> [T; 2] { [t; 2] } fn main() { println!("{:?}", f(1)); }
 ok | fn g() -> i32 { print!("g"); 3 } fn main() { let a = [g(); 0]; let b = [g(); 1]; let c = [g(); 3]; println!("{:?}{:?}{:?}", a, b, c); }
 ok | fn main() { let mut x = 1; let r = &mut x; let a = [r; 1]; *a[0] = 4; println!("{x}"); }
-rust unsupported | fn main() { let v = vec![String::from("x"); 1]; println!("{v:?}"); let e: [Option<String>; 1] = [None; 1]; println!("{e:?}"); const NO: Option<String> = None; let f = [NO; 3]; println!("{f:?}"); }
+ok | fn main() { let v = vec![String::from("x"); 1]; println!("{v:?}"); let e: [Option<String>; 1] = [None; 1]; println!("{e:?}"); const NO: Option<String> = None; let f = [NO; 3]; println!("{f:?}"); }
 ok | struct S { a: [Vec<i32>; 1] } fn main() { let s = S { a: [vec![1, 2]; 1] }; println!("{:?}", s.a); }
 ok | fn main() { let v = [[String::from("q"); 1]; 1]; println!("{v:?}"); let b = Box::new(3); let c = [b; 1]; println!("{}", c[0]); }
 ok | struct D(i32); impl Drop for D { fn drop(&mut self) { print!("{}", self.0); } } fn main() { let _ = [D(1); 1]; print!("a"); let _ = [D(2); 0]; print!("b"); [D(3); 1]; print!("c"); for x in [D(4); 1] { print!("x"); } }

@@ -7,8 +7,7 @@
 use super::*;
 use crate::check::children;
 use crate::consts;
-use std::cell::OnceCell;
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::HashMap;
 
 /// Parts of a set of numbers that are asked for at once.
 const MOST_PARTS: usize = 4;
@@ -40,25 +39,6 @@ enum Test {
     Decimal(Vec<(CmpOp, u64)>),
     /// All of these hold for the 128-bit integer.
     Wide(Vec<(CmpOp, u128)>),
-}
-
-impl Test {
-    /// Is it about just one value, which has no other form as 0.0 has?
-    fn is_one(&self) -> bool {
-        match self { Test::Text(_) => true, Test::Decimal(list) => matches!(list[..], [(CmpOp::Eq, n)] if n & !(1 << 63 | 1 << 31) != 0), Test::Wide(list) => matches!(list[..], [(CmpOp::Eq, _)]), Test::In(_) => false }
-    }
-    /// If this holds, does the other one? None: that is still open.
-    fn says(&self, other: &Test) -> Option<bool> { if self == other { Some(true) } else if self.is_one() && other.is_one() { Some(false) } else { None } }
-    /// The same for the same tests, and for few others.
-    fn number(&self) -> u64 {
-        let mix = |n: u64, by: u64| (n.rotate_left(5) ^ by).wrapping_mul(0x517C_C1B7_2722_0A95);
-        match self {
-            Test::In(list) => list.iter().fold(1, |n, r| mix(mix(n, r.0 as u64), r.1 as u64)),
-            Test::Text(t) => mix(2, *t as u64),
-            Test::Decimal(list) => list.iter().fold(3, |n, r| mix(mix(n, r.0 as u64), r.1)),
-            Test::Wide(list) => list.iter().fold(4, |n, r| mix(mix(mix(n, r.0 as u64), r.1 as u64), (r.1 >> 64) as u64)),
-        }
-    }
 }
 
 /// What must hold for an arm, and what its names then stand for.
@@ -93,38 +73,18 @@ pub(super) struct Choice {
 
 /// The rows that are left, each with the tests that are left.
 type Rows = Vec<(u32, Rc<[u32]>)>;
-/// They, and up to each of them a number for all before it and how many tests those have, once someone asks.
-#[derive(Default)]
-struct List { rows: Rows, sums: OnceCell<Vec<(u64, u32)>> }
 /// Often all but the first of another step, which then has the same list: that keeps a `match` on many texts small.
 #[derive(Clone)]
-struct Left { all: Rc<List>, from: usize, to: usize, /** If one of them surely fits, it is the last. */ cut: bool }
-impl std::ops::Deref for Left { type Target = [(u32, Rc<[u32]>)]; fn deref(&self) -> &Self::Target { &self.all.rows[self.from..self.to] } }
-impl From<Rows> for Left { fn from(rows: Rows) -> Self { Left { from: 0, to: rows.len(), all: Rc::new(List { rows, ..List::default() }), cut: false } } }
-impl PartialEq for Left { fn eq(&self, other: &Self) -> bool { self.len() == other.len() && (Rc::ptr_eq(&self.all, &other.all) && self.from == other.from || self[..] == other[..]) } }
+struct Left { all: Rc<Rows>, from: usize, to: usize }
+impl std::ops::Deref for Left { type Target = [(u32, Rc<[u32]>)]; fn deref(&self) -> &Self::Target { &self.all[self.from..self.to] } }
+impl From<Rows> for Left { fn from(all: Rows) -> Self { Left { from: 0, to: all.len(), all: Rc::new(all) } } }
+impl PartialEq for Left { fn eq(&self, other: &Self) -> bool { self[..] == other[..] } }
 impl Eq for Left {}
+/// The number of tests is enough of them: there may be thousands of rows for each of thousands of steps.
 impl std::hash::Hash for Left {
-    fn hash<H: std::hash::Hasher>(&self, h: &mut H) { h.write_u64(self.number()) }
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) { h.write_u64(self.iter().fold(0, |all, (row, tests)| (all.rotate_left(5) ^ *row as u64 ^ (tests.len() as u64) << 32).wrapping_mul(0x517C_C1B7_2722_0A95))) }
 }
-impl Left {
-    fn after_first(&self) -> Self { Left { from: self.from + 1, ..self.clone() } }
-    /// The number of tests is enough of them: there may be thousands of rows for each of thousands of steps.
-    fn add((sum, size): (u64, u32), (row, tests): &(u32, Rc<[u32]>)) -> (u64, u32) {
-        let one = (*row as u64 ^ (tests.len() as u64) << 32).wrapping_mul(0x517C_C1B7_2722_0A95);
-        (sum.wrapping_mul(Self::STEP).wrapping_add(one ^ one >> 29), size + 1 + tests.len() as u32)
-    }
-    const STEP: u64 = 0x9E37_79B9_7F4A_7C15;
-    fn sums(&self) -> (u64, u32) {
-        if self.from == 0 || self.len() <= 16 { return self.iter().fold((0, 0), Self::add) }
-        let sums = self.all.sums.get_or_init(|| std::iter::once((0, 0)).chain(self.all.rows.iter().scan((0, 0), |s, r| { *s = Self::add(*s, r); Some(*s) })).collect());
-        let ((a, m), (b, n)) = (sums[self.from], sums[self.to]);
-        (b.wrapping_sub(a.wrapping_mul(Self::STEP.wrapping_pow(self.len() as u32))), n - m)
-    }
-    /// The same for the same rows, whatever list they are in.
-    fn number(&self) -> u64 { self.sums().0 }
-    /// Every step leaves less than the one before.
-    fn size(&self) -> u32 { self.sums().1 }
-}
+impl Left { fn after_first(&self) -> Self { Left { from: self.from + 1, ..self.clone() } } }
 enum Step {
     /// Every value has gone elsewhere.
     Never,
@@ -149,14 +109,6 @@ impl Lower<'_, '_, '_> {
         };
         m.spots.push(Spot { up, part, ty: self.c.vars.settle(ty) });
         m.spots.len() as u32 - 1
-    }
-    /// The first of `strs` with the same text.
-    fn first_text(&mut self, s: u32) -> u32 {
-        let (strs, (known, firsts)) = (&self.p.strs, &mut self.firsts);
-        if strs.len() < 64 { return strs.iter().position(|o| *o == strs[s as usize]).map_or(s, |i| i as u32) }
-        for (i, t) in strs.iter().enumerate().skip(*known) { if !firsts.contains_key(t) { firsts.insert(t.clone(), i as u32); } }
-        *known = strs.len();
-        firsts[&strs[s as usize]]
     }
     /// Add what the pattern says of a spot to each of the rows, which are several after a `|`.
     fn rows_of<const SCAN: bool>(&mut self, m: &mut Choice, id: u32, mut spot: u32, mut rows: Vec<Row>) -> Vec<Row> {
@@ -189,7 +141,8 @@ impl Lower<'_, '_, '_> {
             P::Value => {
                 // The same text in several patterns is one test.
                 let s = self.p.nodes[p.a as usize].a;
-                test(spot, Test::Text(self.first_text(s)));
+                let first = self.p.strs.iter().position(|o| *o == self.p.strs[s as usize]);
+                test(spot, Test::Text(first.map_or(s, |i| i as u32)));
             }
             P::Range if is_128_ty(t) => {
                 let mut list = vec![];
@@ -297,7 +250,7 @@ impl Lower<'_, '_, '_> {
                     let guard = m.guards[m.rows[*row as usize].arm as usize] != NONE;
                     Step::Fits(*row, if guard { states.next(m, left.after_first()) } else { NONE })
                 }
-                Some((row, tests)) => { let first = pick(m, &left, *row, tests, &mut states); self.look(m, &left, first, &mut states) }
+                Some((row, tests)) => self.look(m, &left, pick(m, &left, *row, tests), &mut states),
             };
             steps.push(step);
         }
@@ -315,11 +268,7 @@ impl Lower<'_, '_, '_> {
             }).collect()
         };
         if !matches!(test, Test::In(_)) {
-            if left.len() >= 16 && let Some((yes, no)) = states.run(m, left, spot, test) {
-                let yes = states.next(m, yes);
-                return Step::Other(spot, test.clone(), yes, states.next(m, no));
-            }
-            let yes = after(&|t| test.says(t));
+            let yes = after(&|t| if t == test { Some(true) } else if let (Test::Text(_), Test::Text(_)) = (t, test) { Some(false) } else { None });
             let again = left[1..].iter().any(|(row, tests)| tests.iter().any(|t| { let t = &m.rows[*row as usize].tests[*t as usize]; t.0 == spot && t.1 == *test }));
             let no = if again { after(&|t| if t == test { Some(false) } else { None }).into() } else { left.after_first() };
             let yes = states.next(m, yes.into());
@@ -420,8 +369,10 @@ impl Lower<'_, '_, '_> {
     fn known_ways(&self, m: &Choice, steps: &[Step], lefts: &[Left]) -> Vec<Vec<(u32, u32)>> {
         let mut known: Vec<Option<Vec<(u32, u32)>>> = steps.iter().map(|_| None).collect();
         known[0] = Some(vec![]);
+        // Every step leaves less than the one before.
+        let size = |i: usize| lefts[i].iter().map(|r| 1 + r.1.len()).sum::<usize>();
         let mut order: Vec<usize> = (0..steps.len()).collect();
-        order.sort_by_cached_key(|i| std::cmp::Reverse(lefts[*i].size()));
+        order.sort_by_key(|i| std::cmp::Reverse(size(*i)));
         for i in order {
             let here = known[i].clone().unwrap_or_default();
             let mut tell = |to: u32, more: Option<(u32, u32)>| {
@@ -735,10 +686,29 @@ impl Lower<'_, '_, '_> {
         for &(d, spot, by_ref) in &row.names {
             let t = m.spots[spot as usize].ty;
             if by_ref || !self.tt.owns(&self.c.vars, t) { continue }
-            if still || !m.temp { let from = self.place_of(m, spot); self.forget(from, t) }
+            if still || !m.temp {
+                let whole = self.only_part(m, spot);
+                let from = self.place_of(m, whole);
+                self.forget(from, m.spots[whole as usize].ty)
+            }
             let dt = self.c.vars.settle(self.c.decls[d as usize].ty);
             self.own_decl(d, self.homes[d as usize], dt);
         }
+    }
+    /// If this part cannot say itself that it is gone: the variant that has nothing else to free, which can.
+    fn only_part(&self, m: &Choice, spot: u32) -> u32 {
+        if self.cuts.is_some() || !self.tt.is_silent(&self.c.vars, m.spots[spot as usize].ty) { return spot }
+        let mut s = spot;
+        while let Spot { up, part, .. } = m.spots[s as usize] && up != NONE && part < BACK {
+            let t = m.spots[up as usize].ty;
+            if self.tt.get(t).is_some_and(|d| !d.kind.is_compound()) || self.tt.boxed(t).is_some() { break }
+            let shape = self.shape(t);
+            let Some(&(first, count)) = shape.ways.iter().find(|w| (w.0..w.0 + w.1).contains(&part)) else { break };
+            if (first..first + count).any(|i| i != part && self.tt.owns(&self.c.vars, shape.parts[i as usize].ty)) { break }
+            if shape.tag != Ty::Unit { return up }
+            s = up;
+        }
+        spot
     }
     /// Does a text or decimal fit?
     fn holds(&mut self, p: Place, t: Tv, test: &Test) -> Value {
@@ -862,7 +832,7 @@ impl Lower<'_, '_, '_> {
         self.choose(&m, |l, arm, _| {
             let body = word(l, arm, 2);
             match goal {
-                Goal::To(to) => { l.expr(body, to); l.unwind(base); l.jump(join) }
+                Goal::To(to) => { l.whole(body, to); l.unwind(base); l.jump(join) }
                 Goal::Fork(yes, no, all) => {
                     if l.drops.len() == before { l.condition(body, yes, no, all) } else {
                         // Its value alone goes on.
@@ -916,9 +886,7 @@ impl Lower<'_, '_, '_> {
         for o in &mut rest { o.lasts = n.flags & HELD != 0 }
         self.drops.append(&mut rest);
         if n.flags & HELD != 0 && m.loud { self.drops[base - 1].lasts = true }
-        self.unwind(temps);
-        for o in &mut self.drops[temps..] { o.lasts = false }
-        self.drops.append(&mut names);
+        self.declared(temps, names);
     }
 
     /// Collect function-wide array cuts from every pattern in `body` before lowering,
@@ -1578,7 +1546,8 @@ impl Lower<'_, '_, '_> {
                     }
                     true
                 } else {
-                    self.sim_expr(n.a, outer, state, back, breaks, depth)
+                    // The numbers of a path say where its name stands.
+                    n.kind == K::Path || self.sim_expr(n.a, outer, state, back, breaks, depth)
                 }
             }
             K::Ref => self.sim_place_sub(n.a, outer, state, back, breaks, depth),
@@ -1839,7 +1808,7 @@ impl Lower<'_, '_, '_> {
                 self.expr_into(n.b, at, self.field(out, ret, 1).1);
             } else {
                 self.copy(from, at, e);
-                if is_place { self.forget(from, e) }
+                if self.let_go(p, t, e, is_place) { self.forget(from, e) }
             }
         }
         let early = std::mem::replace(&mut self.early, true);
@@ -1851,7 +1820,8 @@ impl Lower<'_, '_, '_> {
             return NO_VALUE;
         }
         let (from, value) = self.field(p, t, 0);
-        self.hand(from, value, to, is_place)
+        let moved = self.let_go(p, t, value, is_place);
+        self.hand(from, value, to, moved)
     }
 
     /// `x as T` for an enum without values in it.
@@ -1910,44 +1880,15 @@ impl Lower<'_, '_, '_> {
 struct States {
     lefts: Vec<Left>,
     seen: Option<HashMap<Left, u32>>,
-    /// For a list and a spot, where which test on it is. None: it was asked for once.
-    runs: HashMap<(*const List, u32), Option<Run>>,
-    /// How many rows from which on have a test on each spot, for a long list.
-    counts: Counts,
-}
-/// The rows of a list by their test on a spot, and those that may still fit if another one's is about one value and holds.
-struct Run { same: HashMap<u64, Vec<u32>>, open: Vec<u32> }
-struct Counts { of: *const List, from: usize, to: usize, rows: Vec<u32>, last: Vec<u32>, turn: u32 }
-impl Default for Counts { fn default() -> Self { Counts { of: std::ptr::null(), from: 0, to: 0, rows: vec![], last: vec![], turn: 0 } } }
-impl Counts {
-    /// One more or less for each spot that a row has a test on.
-    fn count(&mut self, m: &Choice, (row, tests): &(u32, Rc<[u32]>), by: u32) {
-        self.turn += 1;
-        for t in tests.iter() {
-            let s = m.rows[*row as usize].tests[*t as usize].0 as usize;
-            if self.last[s] != self.turn { self.last[s] = self.turn; self.rows[s] = self.rows[s].wrapping_add(by) }
-        }
-    }
-    /// The step before was mostly one with a few more of the same list.
-    fn of(&mut self, m: &Choice, left: &Left) -> &[u32] {
-        if self.of == Rc::as_ptr(&left.all) && self.to == left.to && self.from <= left.from {
-            for r in &left.all.rows[self.from..left.from] { self.count(m, r, u32::MAX) }
-        } else {
-            *self = Counts { of: Rc::as_ptr(&left.all), to: left.to, from: 0, rows: vec![0; m.spots.len()], last: vec![0; m.spots.len()], turn: 0 };
-            for r in left.iter() { self.count(m, r, 1) }
-        }
-        self.from = left.from;
-        &self.rows
-    }
 }
 impl States {
     /// The step with these rows left, which may be there already.
     fn next(&mut self, m: &Choice, mut left: Left) -> u32 {
         // After a row that surely fits, no other matters.
-        if !std::mem::replace(&mut left.cut, true) && let Some(i) = left.iter().position(|r| fits(m, r)) {
+        if let Some(i) = left.iter().position(|(row, tests)| tests.is_empty() && m.guards[m.rows[*row as usize].arm as usize] == NONE) {
             left.to = left.from + i + 1;
             // The others need not stay.
-            if left.len() < left.all.rows.len() / 2 && Rc::strong_count(&left.all) == 1 { left = Left { cut: true, ..left.to_vec().into() } }
+            if left.len() < left.all.len() / 2 && Rc::strong_count(&left.all) == 1 { left = left.to_vec().into() }
         }
         if let Some(seen) = &mut self.seen {
             if let Some(&id) = seen.get(&left) { return id }
@@ -1967,48 +1908,9 @@ impl States {
         id
     }
 }
-impl States {
-    /// What is left if the test of the first row holds, and if not, as `Lower::look` says. Many rows in a line may have
-    /// a test on the same spot: where each of them is needs to be found out only once.
-    fn run(&mut self, m: &Choice, left: &Left, spot: u32, test: &Test) -> Option<(Left, Left)> {
-        let run = match self.runs.entry((Rc::as_ptr(&left.all), spot)) {
-            Entry::Vacant(e) => { e.insert(None); return None }
-            Entry::Occupied(e) => e.into_mut(),
-        };
-        let rows = &left.all.rows;
-        let on = |i: u32| { let (row, tests) = &rows[i as usize]; let all = &m.rows[*row as usize].tests; tests.iter().position(|t| all[*t as usize].0 == spot).map(|k| (k, &all[tests[k] as usize].1)) };
-        let run = run.get_or_insert_with(|| {
-            let mut run = Run { same: HashMap::new(), open: vec![] };
-            for i in 0..rows.len() as u32 {
-                let t = on(i);
-                if let Some((_, t)) = t { run.same.entry(t.number()).or_default().push(i) }
-                if t.is_none_or(|t| !t.1.is_one()) { run.open.push(i) }
-                // Where there are two of them the other one says something too.
-                let (row, tests) = &rows[i as usize];
-                if tests.iter().filter(|t| m.rows[*row as usize].tests[**t as usize].0 == spot).count() > 1 { return Run { same: HashMap::new(), open: vec![] } }
-            }
-            run
-        });
-        let same = run.same.get(&test.number())?;
-        let same = &same[same.partition_point(|i| (*i as usize) < left.from)..];
-        // Another row that has it stays neither here nor there.
-        if same.first() != Some(&(left.from as u32)) || same.get(1).is_some_and(|i| (*i as usize) < left.to) { return None }
-        let without = |i: usize, k: usize| (rows[i].0, rows[i].1.iter().enumerate().filter(|t| t.0 != k).map(|t| *t.1).collect::<Rc<[u32]>>());
-        let mut yes: Rows = vec![without(left.from, on(left.from as u32)?.0)];
-        if !fits(m, &yes[0]) {
-            if test.is_one() {
-                let open = &run.open[run.open.partition_point(|i| (*i as usize) < left.from)..];
-                for r in open.iter().map(|i| *i as usize).take_while(|i| *i < left.to) { yes.push(rows[r].clone()) }
-            } else { yes.extend_from_slice(&left[1..]) }
-        }
-        Some((yes.into(), left.after_first()))
-    }
-}
-/// Does this row fit whatever the value is?
-fn fits(m: &Choice, (row, tests): &(u32, Rc<[u32]>)) -> bool { tests.is_empty() && m.guards[m.rows[*row as usize].arm as usize] == NONE }
 /// A test of the first row to do now: one on a spot that is surely there, and that says something
 /// about as many rows as possible.
-fn pick<'m>(m: &'m Choice, left: &Left, row: u32, tests: &[u32], states: &mut States) -> (u32, &'m Test) {
+fn pick<'m>(m: &'m Choice, left: &Left, row: u32, tests: &[u32]) -> (u32, &'m Test) {
     let all = &m.rows[row as usize].tests;
     // The length of a string literal is tested before its bytes.
     if m.spots[0].ty == REF_STR {
@@ -2022,14 +1924,12 @@ fn pick<'m>(m: &'m Choice, left: &Left, row: u32, tests: &[u32], states: &mut St
         #[derive(Clone)]
         struct Seen { rows: usize, last: usize, here: bool, length: u32 }
         let mut seen = vec![Seen { rows: 0, last: 0, here: false, length: NONE }; m.spots.len()];
-        if left.len() >= 64 {
-            for (s, n) in seen.iter_mut().zip(states.counts.of(m, left)) { s.rows = *n as usize }
-        } else { for (i, (row, tests)) in left.iter().enumerate() {
+        for (i, (row, tests)) in left.iter().enumerate() {
             for t in tests.iter() {
                 let s = &mut seen[m.rows[*row as usize].tests[*t as usize].0 as usize];
                 if s.last != i + 1 { (s.rows, s.last) = (s.rows + 1, i + 1) }
             }
-        } }
+        }
         for &t in tests {
             seen[spot(t) as usize].here = true;
             let s = &m.spots[spot(t) as usize];

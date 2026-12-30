@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn main(){ let c=Mutex::new(0); let _=catch_unwind(||{ let mut g=c.lock().unwrap(); *g+=1; panic!("p") }); println!("{} {}",c.is_poisoned(),*c.lock().unwrap_or_else(|e|e.into_inner())); c.clear_poison(); println!("{}",c.is_poisoned()); }

@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn take()->i32{ let r=catch_unwind(||-> i32 { if true { panic_any(3i32) } 4 }); match r { Ok(v)=>v, Err(e)=>match e.downcast::<i32>() { Ok(b)=>*b*2, Err(e)=>resume_unwind(e) } } } fn main(){ println!("{}",take()); }

@@ -5,7 +5,10 @@ use pon_ir::{AtomicOp, Ty};
 
 pub fn emit(code: &mut Vec<u32>, lse: bool, op: AtomicOp, ty: Ty, order: u64, failure: u64) {
     use AtomicOp::*;
-    if op == CompilerFence { return }
+    if op == CompilerFence {
+        if order == pon_ir::SPIN { code.push(0xd5033fdf) } // isb
+        return
+    }
     if op == Fence {
         code.push(if order == 1 { 0xd50339bf } else { 0xd5033bbf }); // dmb ishld / ish
         return

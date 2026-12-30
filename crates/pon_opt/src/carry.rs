@@ -9,8 +9,10 @@
 //! loop, or a parameter promises it, so it exists and was written; nothing else
 //! in the loop can touch it; and on every way out of the loop it has been
 //! written, unless it is in a slot or promised to nobody else, so writing it
-//! once more is allowed. Where the program panics
-//! nobody looks at memory again.
+//! once more is allowed. Where the program panics and nothing is cleaned up,
+//! nobody looks at memory again. Otherwise a panic is a way out like others, or,
+//! in the middle of a block, something that reads the place. What is only read
+//! by others can be carried too, but each write to it stays.
 use crate::cfg::*;
 use crate::mem::{self, Base, Checked, Index, Lent, Place, Slots, Write};
 use crate::walk::Range;
@@ -35,8 +37,8 @@ impl Access {
 #[derive(Clone, Default)]
 struct Use {
     single: Vec<Access>,
-    /// What everything else touches, which is not carried.
-    other: Vec<Write>,
+    /// What everything else touches, which is not carried, and whether it is written.
+    other: Vec<(Write, bool)>,
     exits: Vec<u32>,
 }
 
@@ -49,6 +51,7 @@ pub fn carry(f: &mut Func, lent: &[Lent], range: &[Range]) -> bool {
     let dom = Dom::new(n, &preds);
     let loops = Loops::new(n, &preds, &dom);
     let slots = Slots::all(f, lent);
+    let cleanup = pon_ir::cleanup();
     let mut uses = vec![Use::default(); loops.header.len()];
     // Places in slots and the blocks that use them.
     let mut used: Vec<((u32, i64, u32), u32)> = vec![];
@@ -69,13 +72,13 @@ pub fn carry(f: &mut Func, lent: &[Lent], range: &[Range]) -> bool {
                     if let Some(k) = a.in_slot() { used.push((k, b as u32)) }
                     each(&mut uses, &|u| u.single.push(a));
                 }
-                op => mem::touches(f, &slots, lent, &op, f.ty(v), limits, |w, _, _| each(&mut uses, &|u| if !u.other.contains(&w) { u.other.push(w) })),
+                op => mem::touches(f, &slots, lent, &op, f.ty(v), limits, |w, _, writes| each(&mut uses, &|u| if !u.other.contains(&(w, writes)) { u.other.push((w, writes)) })),
             }
         }
         for (side, e) in bl.term.edges().enumerate() {
             let to = e.to.0 as usize;
             // A panic prints what it was given, not what is in memory.
-            if matches!(f.blocks[to].term, Term::Panic { .. }) && f.blocks[to].nodes.is_empty() { continue }
+            if !cleanup && matches!(f.blocks[to].term, Term::Panic { .. }) && f.blocks[to].nodes.is_empty() { continue }
             let mut l = loops.of[b];
             while l != NONE && !loops.within(loops.of[to], l) { uses[l as usize].exits.push((b * 2 + side) as u32); l = loops.parent[l as usize] }
         }
@@ -86,6 +89,8 @@ pub fn carry(f: &mut Func, lent: &[Lent], range: &[Range]) -> bool {
     // entering the next one does.
     let mut on_edge: Vec<(u32, [Vec<Value>; 2])> = vec![];
     let mut first: Vec<Value> = vec![];
+    // The same store to a slot, after this one.
+    let mut both: Vec<(u32, Value, Value)> = vec![];
     // Outer loops first.
     for l in (0..uses.len()).rev() {
         let u = &uses[l];
@@ -112,19 +117,21 @@ pub fn carry(f: &mut Func, lent: &[Lent], range: &[Range]) -> bool {
             used[used.partition_point(|u| u.0 < k)..].iter().take_while(|u| u.0 == k).any(|u| u.1 != h && dom.dominates(u.1 as usize, h as usize))
         })).map(|&a| (a, true)));
         candidates.extend(u.single.iter().filter(|a| slots.lasts(&a.place)).map(|&a| (a, true)));
-        let mut chosen: Vec<(Access, bool)> = vec![];
+        let mut chosen: Vec<(Access, bool, bool)> = vec![];
         for (a, read) in candidates {
             if done[a.v.0 as usize] || !outside(a.addr) || a.place.base == Base::Text || chosen.iter().any(|c| mem::same(&c.0.place, &a.place)) || chosen.len() >= MOST { continue }
             let same = |b: &Access| b.ty == a.ty && mem::same(&b.place, &a.place);
-            if u.other.iter().any(|w| w.hits(&a.place, &slots)) { continue }
+            // Where a panic may be looked at, memory is kept as it is, and only the reads go away.
+            let stays = u.other.iter().any(|w| w.0.hits(&a.place, &slots));
+            if stays && (!cleanup || u.other.iter().any(|w| w.1 && w.0.hits(&a.place, &slots)) || !u.single.iter().any(|b| !b.store && same(b))) { continue }
             // A load does not see stores of another type, but the order of stores matters.
             if u.single.iter().any(|b| !same(b) && if b.store { mem::overlap(&b.place, &a.place, &slots) } else { Write::At(a.place.of_type(a.ty)).hits(&b.place.of_type(b.ty), &slots) }) { continue }
             let stores: Vec<u32> = u.single.iter().filter(|b| b.store && same(b)).map(|b| b.block).collect();
             let written = |e: u32| stores.iter().any(|&s| dom.dominates(s as usize, e as usize / 2));
-            if stores.is_empty() || !matches!(a.place.base, Base::Slot(_)) && !slots.lasts(&a.place) && !u.exits.iter().all(|&e| written(e)) { continue }
-            chosen.push((a, read));
+            if stores.is_empty() || !stays && !matches!(a.place.base, Base::Slot(_)) && !slots.lasts(&a.place) && !u.exits.iter().all(|&e| written(e)) { continue }
+            chosen.push((a, read, stays));
         }
-        for (a, read) in chosen {
+        for (a, read, stays) in chosen {
             let node = |f: &mut Func, op: Op, ty: Ty| { f.nodes.push(Node { op, ty }); Value(f.nodes.len() as u32 - 1) };
             let size = a.ty.size();
             f.slots.push(Slot { size, align: size });
@@ -132,6 +139,10 @@ pub fn carry(f: &mut Func, lent: &[Lent], range: &[Range]) -> bool {
             first.push(slot);
             for b in uses[l].single.iter().filter(|b| b.ty == a.ty && mem::same(&b.place, &a.place)) {
                 done[b.v.0 as usize] = true;
+                if stays && let Op::Store { a, .. } = f.nodes[b.v.0 as usize].op {
+                    both.push((b.block, b.v, node(f, Op::Store { addr: slot, off: 0, a }, Ty::Unit)));
+                    continue
+                }
                 match &mut f.nodes[b.v.0 as usize].op { Op::Load { addr, off } | Op::Store { addr, off, .. } => (*addr, *off) = (slot, 0), _ => {} }
             }
             let Access { addr, off, ty, .. } = a;
@@ -142,10 +153,14 @@ pub fn carry(f: &mut Func, lent: &[Lent], range: &[Range]) -> bool {
                 on_edge[at].1[enter as usize].extend([v, s]);
             };
             if read { for &e in preds.of(h as usize).iter().filter(|&&e| !loops.within(loops.of[e as usize / 2], l as u32)) { moved(f, e, true, (addr, off), (slot, 0)) } }
-            for &e in &uses[l].exits { moved(f, e, false, (slot, 0), (addr, off)) }
+            if !stays { for &e in &uses[l].exits { moved(f, e, false, (slot, 0), (addr, off)) } }
         }
     }
     if first.is_empty() { return false }
+    for (b, v, new) in both {
+        let nodes = &mut f.blocks[b as usize].nodes;
+        if let Some(i) = nodes.iter().position(|x| *x == v) { nodes.insert(i + 1, new) }
+    }
     for (e, [mut nodes, mut enter]) in on_edge {
         nodes.append(&mut enter);
         let new = BlockId(f.blocks.len() as u32);

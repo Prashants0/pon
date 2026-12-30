@@ -7,6 +7,10 @@ use crate::check::{By, Over};
 #[derive(Clone, Copy)]
 pub(super) enum Item { Scalar(Held), Big(Gift) }
 
+/// Where copies of a value go: into memory that belongs to nobody yet, to the end of this vector, or
+/// each instead of an element that goes away.
+enum Copies { Fresh, Added(Place), Instead }
+
 impl Lower<'_, '_, '_> {
     // -------------------------------------------- Making them
 
@@ -57,7 +61,7 @@ impl Lower<'_, '_, '_> {
         self.set_words(p, at, count, e);
         let p = self.stable(p, CF);
         // If an element leaves the function or loop, those before it are freed.
-        let jumps = (n.a..n.a + n.b).any(|i| self.flags(self.p.extra[i as usize]) & JUMP != 0);
+        let jumps = self.cleanup || (n.a..n.a + n.b).any(|i| self.flags(self.p.extra[i as usize]) & JUMP != 0);
         let mut flags = 0;
         for i in n.a..n.a + n.b { flags |= self.flags(self.p.extra[i as usize]) }
         // Until the vector is complete, each element is a separate part. A
@@ -109,10 +113,16 @@ impl Lower<'_, '_, '_> {
         }
         let v = self.view_at(p, self.vec_of(elem));
         let v = self.steady(v, CF);
-        self.put_copies(value, v.at, Held::Num(0), self.held(v.len), (e, elem), false);
+        // The value may be among what is owned, but is not when it is used up.
+        let base = self.drops.len();
+        if self.cleanup { self.own_what(What::Buffer(p)) }
+        let owned = self.drops.len() > base;
+        self.put_copies(value, v.at, Held::Num(0), self.held(v.len), (e, elem), Copies::Fresh);
+        if owned { self.drops.pop(); }
     }
     /// Put copies of a value in the elements `from..n` of a list. The last of them gets the value itself.
-    fn put_copies(&mut self, value: Item, list: Place, from: Held, n: Held, (e, elem): (Layout, Tv), full: bool) {
+    fn put_copies(&mut self, value: Item, list: Place, from: Held, n: Held, (e, elem): (Layout, Tv), where_: Copies) {
+        let full = matches!(where_, Copies::Instead);
         let whole = match value { Item::Big(g) if !self.copies(elem) => { self.disown(g.at); Some(g.at) } _ => None };
         self.each(from, n, |l, i| {
             let to = l.at_index(list, i, e);
@@ -127,14 +137,20 @@ impl Lower<'_, '_, '_> {
             if full {
                 // The old value goes away when the new one is there.
                 let new = l.new_place(elem, false);
-                l.clone_value(at, new, elem);
-                l.drop_value(to, elem);
+                l.making(What::Value(at, elem), |l| {
+                    l.clone_value(at, new, elem);
+                    l.making(What::CopyBack(new, to, elem), |l| l.drop_value(to, elem));
+                });
                 l.copy(new, to, elem);
-            } else { l.clone_value(at, to, elem) }
+            } else if let Copies::Added(p) = where_ {
+                l.making(What::Value(at, elem), |l| l.clone_value(at, to, elem));
+                if l.cleanup { l.add_length(p, Held::Num(1)) }
+            } else { l.making(What::Made(list, i, elem), |l| l.making(What::Value(at, elem), |l| l.clone_value(at, to, elem))) }
             l.jump(done);
             l.place_label(last);
-            if full { l.drop_value(to, elem) }
+            if full { l.making(What::CopyBack(at, to, elem), |l| l.drop_value(to, elem)) }
             l.copy(at, to, elem);
+            if l.cleanup && let Copies::Added(p) = where_ { l.add_length(p, Held::Num(1)) }
             l.jump(done);
             l.place_label(done);
         });
@@ -190,7 +206,7 @@ impl Lower<'_, '_, '_> {
         let p = if jumps { self.new_place(STRING, false) } else { self.target(to, STRING) };
         let p = self.stable(p, CF);
         self.expr_into(left, p, STRING);
-        if jumps { if id == self.tail { self.own(p, STRING) } else { self.own_part(p, STRING) } }
+        if jumps { self.own_part(p, STRING) }
         while self.spine.len() > base {
             let Some(m) = self.spine.pop() else { break };
             self.append_expr(p, self.p.nodes[m as usize].b);
@@ -485,8 +501,6 @@ impl Lower<'_, '_, '_> {
             }
             method::CLEAR => {
                 self.drop_all(p, zero, elem);
-                let none = self.take(zero);
-                self.set_word(p, 2, none);
             }
             method::TRUNCATE => { let n = self.number(args[0], 0); self.truncate(p, n, elem) }
             method::RESIZE => {
@@ -507,7 +521,8 @@ impl Lower<'_, '_, '_> {
                     let from = self.word(p, 2);
                     let from = self.keep_as(from, Ty::Usize);
                     let list = self.contents(p, CF);
-                    self.put_copies(value, list, from, n, (e, elem), false);
+                    self.put_copies(value, list, from, n, (e, elem), Copies::Added(p));
+                    if self.cleanup && !self.copies(elem) { return self.finish(NO_VALUE, unit(to)) }
                 }
                 self.add_length(p, more);
             }
@@ -571,8 +586,9 @@ impl Lower<'_, '_, '_> {
                 self.each(zero, more, |l, i| {
                     let (from, to) = (l.at_index(v.at, i, e), l.at_index(end, i, e));
                     l.clone_value(from, to, elem);
+                    if l.cleanup { l.add_length(p, Held::Num(1)) }
                 });
-                self.add_length(p, more);
+                if !self.cleanup { self.add_length(p, more) }
             }
         }
         self.finish(NO_VALUE, unit(to))
@@ -613,11 +629,18 @@ impl Lower<'_, '_, '_> {
         let (to, from) = (self.address(to), self.address(from));
         self.emit(Inst::CallC { f: CFn::Memmove, args: vec![to, from, size] });
     }
-    /// Free what the elements from an index on own.
+    /// Free the elements from an index on. As in Rust, they no longer belong to the vector when
+    /// the first of them goes away.
     fn drop_all(&mut self, p: Place, from: Held, elem: Tv) {
-        if !self.tt.owns(&self.c.vars, elem) { return }
-        let (list, len) = (self.contents(p, CF), self.kept_length(p));
-        self.drop_elements(list, from, len, elem);
+        let first = self.cleanup;
+        let shorten = |l: &mut Self| { let n = l.take(from); l.set_word(p, 2, n) };
+        if self.tt.owns(&self.c.vars, elem) {
+            let (list, len) = (self.contents(p, CF), self.kept_length(p));
+            if first { shorten(self) }
+            self.drop_elements(list, from, len, elem);
+            if first { return }
+        }
+        shorten(self)
     }
     /// Leave no more than `n` elements.
     fn truncate(&mut self, p: Place, n: Held, elem: Tv) {
@@ -627,8 +650,6 @@ impl Lower<'_, '_, '_> {
         self.end(Term::Branch { cond, then: less, els: done });
         self.place_label(less);
         self.drop_all(p, n, elem);
-        let n = self.take(n);
-        self.set_word(p, 2, n);
         self.jump(done);
         self.place_label(done);
     }
@@ -733,7 +754,7 @@ impl Lower<'_, '_, '_> {
                     Item::Big(Gift { at, t: elem, forget: false, flight: false, moved_id: NONE })
                 };
                 if e.size == 0 && self.copies(elem) { return NO_VALUE }
-                self.put_copies(value, v.at, Held::Num(0), len, (e, elem), true);
+                self.put_copies(value, v.at, Held::Num(0), len, (e, elem), Copies::Instead);
                 NO_VALUE
             }
             method::COPY_FROM => {
@@ -892,7 +913,44 @@ impl Lower<'_, '_, '_> {
     // -------------------------------------------- Operations of the library
 
     pub(super) fn raw(&mut self, id: u32, n: Node, to: To) -> Value {
-        if (special::ORDER..special::ATOMIC).contains(&n.op) { return self.own_raw(id, n, to) }
+        if n.op == special::PTR_EQ {
+            let address = |l: &mut Self, i: u32| {
+                let arg = l.p.extra[(n.b + i) as usize];
+                if l.tt.is_ref(l.c.ty(arg)) {
+                    let p = l.place(arg, true);
+                    l.address(p)
+                } else {
+                    let p = l.place(arg, false);
+                    l.word(p, 0)
+                }
+            };
+            let a = address(self, 0);
+            let first = self.keep_as(a, Ty::Usize);
+            let b = address(self, 1);
+            let a = self.take(first);
+            let equal = self.emit(Inst::Cmp { op: CmpOp::Eq, ty: Ty::Usize, a, b });
+            return self.finish(equal, to)
+        }
+        if matches!(n.op, special::PTR_CAST | special::PTR_REF) {
+            self.raw_access |= n.op == special::PTR_REF;
+            let a = self.p.extra[n.b as usize];
+            let from = self.c.ty(a);
+            let at = if self.tt.is_ref(from) {
+                let place = self.place(a, true);
+                self.address(place)
+            } else if from == USIZE {
+                self.expr(a, To::Value)
+            } else {
+                let place = self.place(a, false);
+                self.word(place, 0)
+            };
+            let ty = self.c.ty(id);
+            if ty == USIZE { return self.finish(at, to) }
+            let p = self.new_place(ty, false);
+            self.set_word(p, 0, at);
+            return self.hand(p, ty, to, true)
+        }
+        if !(special::ATOMIC..special::ATOMIC + special::ATOMICS.len() as u8).contains(&n.op) && n.op >= special::RESUME { return self.own_raw(id, n, to) }
         let mut args = Vec::with_capacity(n.c as usize);
         let mut later = 0;
         for i in (0..n.c).rev() {

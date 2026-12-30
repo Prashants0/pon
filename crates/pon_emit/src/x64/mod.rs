@@ -170,6 +170,18 @@ pub enum XOp {
     Sums(PacketAddr),
 }
 
+impl XOp {
+    /// Does it lead to code that panics?
+    pub fn panics(&self) -> bool {
+        match *self {
+            XOp::IntBin { trap, .. } | XOp::IntBinImm { trap, .. } | XOp::Mul { trap, .. } | XOp::MulImm { trap, .. }
+            | XOp::ShiftVar { trap, .. } | XOp::Neg { trap, .. } | XOp::BinMem { trap, .. } => trap.is_some(),
+            XOp::DivRem { traps, .. } => traps.is_some(),
+            _ => false,
+        }
+    }
+}
+
 /// The place of an operand in memory: `[b + c*(1<<scale) + off]`, where the address of the stack
 /// slot takes the place of `b` if `slot` is not NONE. `c` is NONE without an index.
 #[derive(Clone, Copy, Debug)]

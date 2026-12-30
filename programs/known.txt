@@ -2,7 +2,6 @@ found/g04 on purpose: rustc has a lint for what surely overflows, Pon has none
 found/sa04 on purpose, as g04
 found/sa05 on purpose, as g04
 found/sa06 on purpose, as g04
-found/z05 on purpose: a panic runs no drops
 found/sa08 on purpose: Rust promises no exact last digit of this function, and `rustc -O` calculates it in another way than its debug build
 found/sa09 on purpose, as sa08
 found/sb03 on purpose, as sa08
@@ -11,7 +10,6 @@ found/ks04 on purpose: a lint of rustc about calculations that always fail
 found/ks05 on purpose: a lint of rustc about calculations that always fail
 found/ks06 on purpose: a lint of rustc about calculations that always fail
 found/ue02 cleanup on panics, being repaired
-found/ue04 cleanup on panics, being repaired
 found/ue06 cleanup on panics, being repaired
 found/ue07 cleanup on panics, being repaired
 found/ue08 cleanup on panics, being repaired
@@ -29,10 +27,19 @@ found/ue21 cleanup on panics, being repaired
 found/kt01 `ref` patterns on values that last for ever, being repaired
 found/kt02 methods on values that last for ever, being repaired
 found/yg05 an own `Deref` for a reference, being repaired
+found/kg11 refused: `let _: T = x;` moves here, in Rust it does not
+found/kg12 refused: a change in the index of an array of arrays
 found/kg13 refused: a function pointer in an implementation that takes less than the one in the trait
+found/xa15 refused: a guard in `if let` in a loop, being repaired
 found/km01 a value that always fails, seen by rustc, being repaired
 found/km02 a value that always fails, seen by rustc, being repaired
 found/km03 a value that always fails, seen by rustc, being repaired
+found/by01 `as_mut` of a `Box` and of a trait of the program, being repaired
+found/by02 `as_ref` of a `Box` and of a trait of the program, being repaired
+found/by03 `as_ref` on a `Vec` with nothing that says into what, being repaired
+found/by04 refused: a `Weak` of a value that is used late, being repaired
 found/by05 refused: `as_mut` on a `&mut String`, being repaired
+found/by06 `clamp` of integers and of a trait of the program, being repaired
+found/by07 refused: `as_mut` on an array, being repaired
 found/mn07 text that a macro throws away and that Rust refuses, being repaired
 found/mn08 text that a macro throws away and that Rust refuses, being repaired

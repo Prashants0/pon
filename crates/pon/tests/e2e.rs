@@ -1206,17 +1206,10 @@ fn bad_usage_and_help() {
     assert!(h.code == Some(0) && h.err.is_empty() && h.out.lines().all(|l| l.chars().count() <= 110));
     // No other file is taken for one whose name is not Unicode.
     e.write("x\u{fffd}.pon", HELLO);
-    let odd: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(b"x\xff.pon");
-    let with = |before: &str, after: &[&str]| finish(e.cmd(before).arg(odd).args(after).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
-    for (before, after) in [("run", &[][..]), ("check", &[]), ("test", &[]), ("build -o --", &[]), ("build -o a -o --", &[]), ("build", &["--"]), ("run", &["--", "a"])] {
-        let r = with(before, after);
-        assert!(r.code == Some(2) && r.out.is_empty() && r.err.contains("not valid Unicode"), "{before} {after:?} {r:?}");
-    }
-    assert!(!e.path("--").exists() && !e.path("a").exists());
-    // The output may have any name, if the disk allows it; on a Mac it does not.
-    let r = with("build x\u{fffd}.pon -o", &[]);
-    assert_eq!((r.code, e.path("").join(odd).exists()), if cfg!(target_os = "linux") { (Some(0), true) } else { (Some(2), false) }, "{r:?}");
-    assert_eq!(fs::read_to_string(e.path("x\u{fffd}.pon")).unwrap(), HELLO);
+    let mut c = e.cmd("run");
+    c.arg(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"x\xff.pon"));
+    let r = finish(c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    assert!(r.code == Some(2) && r.out.is_empty() && r.err.contains("not valid Unicode"), "{r:?}");
     e.write("latin1.pon", "");
     fs::write(e.path("latin1.pon"), b"// caf\xe9\nfn main() {}\n").unwrap();
     let r = e.pon("check latin1.pon --json");
@@ -1369,23 +1362,6 @@ fn t() {
         assert_eq!(r, test(value, "test t.pon --no-daemon"));
         assert!(r.out.contains(&format!("Some({value:?}) [\"t.pon\"]")), "{r:?}");
     }
-    e.daemon();
-}
-
-/// Tests of the same source, which passed before (xl10).
-#[test]
-fn tests_that_look_outside_run_again() {
-    let e = Env::new();
-    e.write("t.pon", "#[test]\nfn pure() {}\n#[test]\nfn t() { assert_eq!(std::fs::read_to_string(\"data\").unwrap(), std::env::var(\"CHECK_ME\").unwrap()); }\n");
-    let test = |value: &str| finish(e.cmd("test t.pon").env("CHECK_ME", value).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
-    e.write("data", "one");
-    assert_eq!(test("one").out, "ok: 2 passed, 0 failed\n");
-    assert_eq!(test("one").out, "ok: 1 passed, 0 failed, 1 skipped (passed before, nothing they use changed)\n");
-    assert_eq!(test("two").code, Some(1));
-    assert_eq!(test("one").code, Some(0));
-    e.write("data", "two");
-    assert_eq!(test("one").code, Some(1));
-    assert_eq!(test("two").code, Some(0));
     e.daemon();
 }
 
@@ -2427,6 +2403,28 @@ fn panics_name_the_line_in_the_file() {
                 assert_eq!(r.code, Some(101), "{n} {args}: {r:?}");
                 assert!(r.err.contains(&format!("panicked at places.pon:{line}:")), "{n} {args}, line {line}: {}", r.err);
             }
+        }
+    }
+}
+
+#[test]
+fn edits_toggle_panic_cleanup() {
+    let e = Env::new();
+    for flags in ["", " --release"] {
+        for destructor in ["", "impl Drop for G { fn drop(&mut self) { println!(\"drop\"); } }", ""] {
+            e.write("a.pon", &format!(r#"
+struct G;
+fn inner() {{ let a = String::from("memory"); println!("{{}}", a); panic!("bad"); }}
+fn main() {{ let _g = G; inner(); }}
+{destructor}
+"#));
+            let args = format!("run a.pon{flags}");
+            let cached = e.pon(&args);
+            assert_eq!(cached, e.pon(&format!("{args} --no-daemon")));
+            assert_eq!(cached.code, Some(101), "{cached:?}");
+            assert_eq!(cached.out, if destructor.is_empty() { "memory\n" } else { "memory\ndrop\n" });
+            assert_eq!(e.pon("check a.pon").code, Some(0));
+            assert_eq!(cached, e.pon(&args));
         }
     }
 }

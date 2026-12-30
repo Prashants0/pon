@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn go<'s,'e>(s:&'s thread::Scope<'s,'e>, v:&'e [i32], n:usize)->thread::ScopedJoinHandle<'s,i32>{ s.spawn(move||{ if n==0 { v.iter().sum() } else { go(s,v,n-1).join().unwrap()+1 } }) } fn main(){ let v=[1,2,3]; println!("{}",thread::scope(|s|go(s,&v,3).join().unwrap())); }

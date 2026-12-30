@@ -40,7 +40,12 @@ const HALF: i32 = WIDE + 2 * READ_ROOM;
 /// The last text that `strerror` gave.
 const MESSAGE: i32 = HALF + 4;
 const MESSAGE_ROOM: i32 = 3 * WIDE_ROOM + 8;
-const _: () = assert!(MESSAGE + MESSAGE_ROOM == WIN_STATE as i32);
+#[path = "win_thread.rs"]
+mod win_thread;
+const TLS_EXIT: i32 = MESSAGE + MESSAGE_ROOM;
+const STDERR: i32 = TLS_EXIT + 8;
+const LOCKS: i32 = STDERR + 8;
+const _: () = assert!(LOCKS + 3 * 40 == WIN_STATE as i32);
 const UTF8: i32 = 65001;
 const INVALID_HANDLE: i32 = 6;
 const NO_UNICODE: i32 = 1113;
@@ -126,7 +131,7 @@ fn shim(i: Import) -> Option<CompiledFn> {
             CFn::Flush => flush(),
             CFn::Ferror => ferror(),
             CFn::Errno => errno(),
-            CFn::Strerror => strerror(),
+            CFn::StrerrorR => strerror(),
             CFn::Write => write(),
             CFn::Fgetc => fgetc(),
             CFn::Ungetc => ungetc(),
@@ -134,7 +139,7 @@ fn shim(i: Import) -> Option<CompiledFn> {
             CFn::ClockGetTime => clock_gettime(),
             CFn::Mmap => mmap(),
             CFn::Abort => abort(),
-            _ => return None,
+            c => return win_thread::shim(c),
         },
         _ => return None,
     })
@@ -408,11 +413,13 @@ fn errno() -> CompiledFn {
     a.0
 }
 
-/// strerror(edi) of an error of the system, without the end of the line. The text is kept until the next call.
+/// strerror_r(edi, rsi, rdx). Keep the destination and size across both Win64 calls.
 fn strerror() -> CompiledFn {
     let mut a = XAsm::default();
     push(a.buf(), RBX);
-    alu_ri(a.buf(), Alu::Sub, true, RSP, 64);
+    alu_ri(a.buf(), Alu::Sub, true, RSP, 80);
+    mov_mr(a.buf(), true, Mem::base(RSP, 64), RSI);
+    mov_mr(a.buf(), true, Mem::base(RSP, 72), RDX);
     a.addr(RBX, Target::Argv);
     mov_rr(a.buf(), false, R8, RDI);
     mov_imm32(a.buf(), false, RCX, 0x1200); // FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS
@@ -430,27 +437,30 @@ fn strerror() -> CompiledFn {
     mov_imm32(a.buf(), false, RCX, UTF8);
     alu_rr(a.buf(), Alu::Xor, false, RDX, RDX);
     lea(a.buf(), true, R8, Mem::base(RBX, WIDE));
-    lea(a.buf(), true, RAX, Mem::base(RBX, MESSAGE));
+    mov_rm(a.buf(), true, RAX, Mem::base(RSP, 64));
     mov_mr(a.buf(), true, Mem::base(RSP, 32), RAX);
-    mov_mi(a.buf(), true, Mem::base(RSP, 40), MESSAGE_ROOM - 1);
+    mov_rm(a.buf(), true, RAX, Mem::base(RSP, 72));
+    alu_ri(a.buf(), Alu::Sub, true, RAX, 1);
+    mov_mr(a.buf(), true, Mem::base(RSP, 40), RAX);
     mov_mi(a.buf(), true, Mem::base(RSP, 48), 0);
     mov_mi(a.buf(), true, Mem::base(RSP, 56), 0);
     call(&mut a, kernel("WideCharToMultiByte"));
     mov_rr(a.buf(), false, RAX, RAX);
     a.land(none);
+    mov_rm(a.buf(), true, RBX, Mem::base(RSP, 64));
     // White space at the end goes.
     let trim = a.here();
     test_rr(a.buf(), true, RAX, RAX);
     let empty = a.skip_jcc(Cc::E);
-    alu8_mi(a.buf(), Alu::Cmp, Mem::index(RBX, RAX, 0, MESSAGE - 1), 32);
+    alu8_mi(a.buf(), Alu::Cmp, Mem::index(RBX, RAX, 0, -1), 32);
     let end = a.skip_jcc(Cc::A);
     alu_ri(a.buf(), Alu::Sub, true, RAX, 1);
     a.back_jmp(trim);
     a.land(empty);
     a.land(end);
-    mov_mi8(a.buf(), Mem::index(RBX, RAX, 0, MESSAGE), 0);
-    lea(a.buf(), true, RAX, Mem::base(RBX, MESSAGE));
-    alu_ri(a.buf(), Alu::Add, true, RSP, 64);
+    mov_mi8(a.buf(), Mem::index(RBX, RAX, 0, 0), 0);
+    alu_rr(a.buf(), Alu::Xor, false, RAX, RAX);
+    alu_ri(a.buf(), Alu::Add, true, RSP, 80);
     pop(a.buf(), RBX);
     ret(a.buf());
     a.0
@@ -506,6 +516,8 @@ fn fwrite() -> CompiledFn {
     lea(a.buf(), true, R13, Mem::base(R13, OUT));
     // r14 = the bytes up to the last line feed
     mov_rr(a.buf(), true, R14, RDX);
+    mov_imm32(a.buf(), false, RDI, 2);
+    a.import(Import::C(CFn::Flock));
     let scan = a.here();
     test_rr(a.buf(), true, R14, R14);
     let no_line = a.skip_jcc(Cc::E);
@@ -532,6 +544,10 @@ fn fwrite() -> CompiledFn {
     a.land(nothing);
     mov_rr(a.buf(), true, RAX, R15);
     let out = a.here();
+    mov_rr(a.buf(), true, R15, RAX);
+    mov_imm32(a.buf(), false, RDI, 2);
+    a.import(Import::C(CFn::Funlock));
+    mov_rr(a.buf(), true, RAX, R15);
     alu_ri(a.buf(), Alu::Add, true, RSP, 8);
     for r in [R15, R14, R13, R12, RBX, RBP] { pop(a.buf(), r); }
     ret(a.buf());
@@ -837,6 +853,12 @@ fn exit() -> CompiledFn {
     let mut a = XAsm::default();
     alu_ri(a.buf(), Alu::Sub, true, RSP, 40);
     mov_mr(a.buf(), false, Mem::base(RSP, 32), RDI);
+    a.addr(RAX, Target::Argv);
+    mov_rm(a.buf(), true, RAX, Mem::base(RAX, TLS_EXIT));
+    test_rr(a.buf(), true, RAX, RAX);
+    let empty = a.skip_jcc(Cc::E);
+    call_reg(a.buf(), RAX);
+    a.land(empty);
     a.import(Import::C(CFn::Flush));
     mov_rm(a.buf(), false, RCX, Mem::base(RSP, 32));
     call(&mut a, kernel("ExitProcess"));
@@ -1009,6 +1031,12 @@ pub(super) fn start() -> CompiledFn {
     for field in [BEGIN, NEXT, FIRST] { mov_mr(a.buf(), true, Mem::base(RCX, OUT + field), RAX); }
     lea(a.buf(), true, RAX, Mem::base(RCX, BUFFER + ROOM));
     mov_mr(a.buf(), true, Mem::base(RCX, OUT + END), RAX);
+    mov_mi(a.buf(), true, Mem::base(RCX, STDERR), 3);
+    for i in 0..3 {
+        a.addr(RCX, Target::Argv);
+        alu_ri(a.buf(), Alu::Add, true, RCX, LOCKS + 40 * i);
+        call(&mut a, kernel("InitializeCriticalSection"));
+    }
     a.call(Target::Main);
     alu_rr(a.buf(), Alu::Xor, false, RDI, RDI);
     a.import(Import::Exit);

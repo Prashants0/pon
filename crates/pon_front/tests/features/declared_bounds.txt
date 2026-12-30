@@ -60,7 +60,7 @@ missing-trait | struct A<T: Copy> { v: T } trait R { fn f<T>(&self, a: A<T>); } 
 ok | struct A<T: Copy> { v: T } type B = A<String>; fn main() { }
 missing-trait | struct A<T: Copy> { v: T } type B = A<String>; fn f(b: B) {} fn main() { }
 ok | struct A<T: Copy> { v: T } type B<T> = A<T>; fn f(b: B<i32>) { println!("{}", b.v); } fn main() { f(A { v: 1 }); }
-unsupported | struct A<T: Copy> { v: T } const C: Option<A<String>> = None; fn main() { }
+missing-trait | struct A<T: Copy> { v: T } const C: Option<A<String>> = None; fn main() { }
 ok | struct A<T: Copy> { v: T } fn main() { let v = 5 as u8; let a = [A { v }; 1]; println!("{}", a[0].v); }
 missing-trait | struct A<T: Copy> { v: T } #[derive(Clone)] struct P; fn main() { let a = A { v: P }; }
 missing-trait | struct A<T: std::fmt::Display> { v: T } fn main() { let a = A { v: vec![1] }; }

@@ -107,6 +107,17 @@ fn frames(rva: usize, codes: &[(usize, &CompiledFn)]) -> (Vec<u8>, usize) {
         };
         if size > 128 { steps.push((size / 8) as u16); steps.push(n as u16 | 1 << 8); }
         else if size > 0 { steps.push(n as u16 | 2 << 8 | ((size / 8 - 1) as u16) << 12); }
+        // The Windows thread entry calls code with the System V convention.
+        // Its prologue also saves the ten nonvolatile Windows XMM registers.
+        // movdqu [rsp + offset], xmmN uses a one- or four-byte displacement.
+        if code.starts_with(&[0x57, 0x56, 0x48, 0x81, 0xec, 216, 0, 0, 0]) {
+            for r in 6..16 {
+                let offset = 48 + (r - 6) * 16;
+                n += 6 + usize::from(r >= 8) + 3 * usize::from(offset >= 128);
+                steps.push(offset / 16);
+                steps.push(n as u16 | 8 << 8 | r << 12);
+            }
+        }
         if steps.is_empty() { continue }
         let mut kind = vec![1, n as u8, steps.len() as u8, 0];
         // From the last to the first
