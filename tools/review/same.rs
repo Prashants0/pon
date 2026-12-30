@@ -1,0 +1,31 @@
+// Both ways out come after the additions of the turn, so the same sums are needed behind both, and one of them calls something first.
+#[inline(never)] fn say(n: usize) -> usize { println!("out at {n}"); n * 2 }
+#[inline(never)] fn two(a: &[f64], b: &[f64], stop: f64, last: usize) -> (f64, f64) {
+    let (mut x, mut y) = (0.0, 0.0); let mut i = 0;
+    loop { x += a[i]; y += a[i + 1]; i += 1; if i >= last { break } if b[i] > stop { say(i); break } }
+    (x * 3.0, y * 5.0)
+}
+#[inline(never)] fn four(a: &[f32], b: &[f32], stop: f32, last: usize) -> [f32; 4] {
+    let mut s = [0.0f32; 4]; let mut i = 0;
+    loop { s[0] += a[i]; s[1] += a[i + 1]; s[2] += a[i + 2]; s[3] += a[i + 3]; i += 1; if i >= last { break } if b[i] > stop { say(i); break } }
+    [s[0] * 3.0, s[1] * 5.0, s[2] * 7.0, s[3] * 9.0]
+}
+#[inline(never)] fn count(a: &[f64], b: &[f64], stop: f64, last: usize) -> (f64, f64, usize) {
+    let (mut x, mut y) = (0.0, 0.0); let mut i = 0; let mut k = 1;
+    loop { x += a[i]; y += a[i + 1]; i += 1; if i >= last { break } if b[i] > stop { k = say(i); if k > 9 { k += say(k); } break } }
+    (x * 3.0, y * 5.0, k)
+}
+#[inline(never)] fn next(a: &[f64], b: &[f64], stop: f64, last: usize, m: usize) -> f64 {
+    let (mut x, mut y) = (0.0, 0.0); let mut i = 0;
+    loop { x += a[i]; y += a[i + 1]; i += 1; if i >= last { break } if b[i] > stop { break } }
+    let mut t = 0.0; let mut j = 0;
+    loop { t = t * 0.5 + say(j) as f64 * x - y; j += 1; if j >= m { break } }
+    t + x - y
+}
+fn main() {
+    let a: Vec<f64> = (0..40).map(|i| i as f64 * 1.25 - 7.0).collect(); let b: Vec<f64> = (0..40).map(|i| (i * 7 % 23) as f64).collect();
+    let c: Vec<f32> = a.iter().map(|&x| x as f32).collect(); let d: Vec<f32> = b.iter().map(|&x| x as f32).collect();
+    for stop in [3.0, 15.0, 21.0, 99.0] { for last in [1, 2, 9, 30] {
+        println!("{:?} {:?} {:?} {:?}", two(&a, &b, stop, last), four(&c, &d, stop as f32, last), count(&a, &b, stop, last), next(&a, &b, stop, last, 3));
+    } }
+}

@@ -52,6 +52,8 @@ pub fn verify(f: &Func) -> Result<(), String> {
         let ok = if db == b { di < i } else { let mut x = b; while x > db { x = idom[x]; } x == db };
         if ok { Ok(f.ty(v)) } else { Err(format!("b{b}: {v:?} does not dominate its use")) }
     };
+    // Does a vector leave its block?
+    let mut far = false;
     for (b, bl) in f.blocks.iter().enumerate() {
         for (k, &v) in bl.nodes.iter().enumerate() {
             let (i, node) = (bl.params.len() + k, f.node(v));
@@ -65,9 +67,7 @@ pub fn verify(f: &Func) -> Result<(), String> {
             node.op.operands(&f.pool, |u| if let Err(e) = usable(u, b, i) { bad.get_or_insert(e); });
             if let Some(e) = bad { return Err(e); }
             let mut vectors = node.ty.is_vector();
-            let mut apart = false;
-            node.op.operands(&f.pool, |u| if f.ty(u).is_vector() { vectors = true; apart |= def[u.0 as usize].is_some_and(|d| d.0 != b) });
-            if apart { return Err(format!("b{b}: {v:?} uses a vector of another block")); }
+            node.op.operands(&f.pool, |u| if f.ty(u).is_vector() { vectors = true; far |= def[u.0 as usize].is_some_and(|d| d.0 != b) });
             if vectors && !matches!(node.op, Op::Join { .. } | Op::Half { .. } | Op::Load { .. } | Op::Store { .. } | Op::Neg { .. } | Op::Float { op: FloatOp::Sqrt, .. }
                 | Op::Bin { op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, .. }) { return Err(format!("b{b}: {v:?} cannot work on vectors: {node:?}")); }
             let t = |u| f.ty(u);
@@ -143,7 +143,7 @@ pub fn verify(f: &Func) -> Result<(), String> {
         let end = bl.params.len() + bl.nodes.len();
         for e in bl.term.edges() {
             for (&a, &p) in e.args.iter().zip(&f.blocks[e.to.0 as usize].params) {
-                if f.ty(p).is_vector() { return Err(format!("b{b}: the vector {a:?} leaves its block")); }
+                far |= f.ty(p).is_vector();
                 if usable(a, b, end)? != f.ty(p) { return Err(format!("b{b}: argument {a:?} has the wrong type")); }
             }
         }
@@ -154,6 +154,34 @@ pub fn verify(f: &Func) -> Result<(), String> {
             Term::Panic { msg, .. } if *msg as usize >= f.strs.len() => return Err(format!("b{b}: missing message")),
             _ => {}
         }
+    }
+    if far { calls(f, &def, &preds)? }
+    Ok(())
+}
+
+/// Only 8 bytes of some registers survive a call, so no vector may be in use across one.
+fn calls(f: &Func, def: &[Option<(usize, usize)>], preds: &[Vec<usize>]) -> Result<(), String> {
+    if let Some(p) = f.blocks[0].params.iter().find(|p| f.ty(**p).is_vector()) { return Err(format!("the parameter {p:?} is a vector")) }
+    let call = |v: Value| match f.node(v).op {
+        Op::Call { .. } | Op::CallAt { .. } | Op::Atomic { .. } | Op::CallC { .. } | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
+        | Op::Format { .. } | Op::FormatFixed { .. } => true,
+        Op::Bin { op: BinOp::Rem, .. } => f.ty(v).is_float(),
+        _ => false,
+    };
+    // The vectors in use at the end of each block, until nothing is new
+    let mut live = vec![vec![]; f.blocks.len()];
+    let mut work: Vec<(usize, Option<Value>)> = (0..f.blocks.len()).map(|b| (b, None)).collect();
+    while let Some((b, more)) = work.pop() {
+        if let Some(v) = more { if live[b].contains(&v) { continue } live[b].push(v) }
+        let bl = &f.blocks[b];
+        let mut now: Vec<Value> = match more { Some(v) => vec![v], None => bl.term.edges().flat_map(|e| &e.args).copied().filter(|&a| f.ty(a).is_vector()).collect() };
+        for &v in bl.nodes.iter().rev() {
+            now.retain(|&u| u != v);
+            if !now.is_empty() && call(v) { return Err(format!("b{b}: the vector {:?} is in use across {v:?}", now[0])) }
+            if more.is_none() { f.node(v).op.operands(&f.pool, |u| if f.ty(u).is_vector() { now.push(u) }) }
+        }
+        now.retain(|v| def[v.0 as usize].is_some_and(|d| d.0 != b));
+        for &p in &preds[b] { work.extend(now.iter().map(|&v| (p, Some(v)))) }
     }
     Ok(())
 }

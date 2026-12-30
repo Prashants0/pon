@@ -1,0 +1,946 @@
+diff --git a/crates/pon_opt/src/lib.rs b/crates/pon_opt/src/lib.rs
+index 5f77aeea2..195c4f9ed 100644
+--- a/crates/pon_opt/src/lib.rs
++++ b/crates/pon_opt/src/lib.rs
+@@ -30,7 +30,6 @@ mod print;
+ mod promote;
+ mod select;
+ mod settle;
+-mod sums;
+ mod thread;
+ mod walk;
+ pub use print::print;
+@@ -83,7 +82,7 @@ pub mod pass {
+     pub const AMONG: u32 = 1048576;
+     /// Read memory only behind the branch that asks for what is there.
+     pub const LATE: u32 = 2097152;
+-    /// The same operation on several floating-point numbers at once, also for as long as a loop runs.
++    /// The same operation on several floating-point numbers at once.
+     pub const PAIRS: u32 = 4194304;
+     pub const ALL: [(u32, &str); 23] = [
+         (INLINE, "inline"), (ROTATE, "rotate"), (SIMPLIFY, "simplify"), (RANGES, "ranges"), (CLEAN, "clean"),
+@@ -253,7 +252,6 @@ fn run<'a>(
+     if on(pass::THREAD) && thread::tails(&mut func) { layout = None; trace("tails", &func) }
+     if on(pass::THREAD) && !o.overflow_checks && thread::states(&mut func) { layout = None; clean::dead(&mut func); trace("states", &func) }
+     if on(pass::GROUP) && !o.overflow_checks && group::group(&mut func, x64) { layout = None; trace("group", &func) }
+-    if on(pass::PAIRS) && !o.overflow_checks && sums::sums(&mut func, &lent, x64, layout.is_some()) { layout = None; trace("sums", &func) }
+     if on(pass::PAIRS) && !o.overflow_checks && pairs::pairs(&mut func, &lent, x64) { trace("pairs", &func) }
+     if on(pass::SOON) && clean::soon(&mut func) { trace("soon", &func) }
+     cfg::finish(&mut func, layout);
+diff --git a/crates/pon_opt/src/pairs.rs b/crates/pon_opt/src/pairs.rs
+index 3b78baed4..d5f29eb7a 100644
+--- a/crates/pon_opt/src/pairs.rs
++++ b/crates/pon_opt/src/pairs.rs
+@@ -1,8 +1,7 @@
+ //! The same operation on two or four floating-point numbers at once, where a program does it to each of them: the
+ //! `x`, `y` and `z` of a vector, the elements of a matrix.
+ //!
+-//! It begins at stores to places next to each other, at the terms of a sum and at the vectors that `sums` has put together,
+-//! and goes from there to the operands. Where
++//! It begins at stores to places next to each other and at the terms of a sum, and goes from there to the operands. Where
+ //! these are not made by the same operation, they are put side by side (`Op::Join`), and where one number is needed alone,
+ //! it is taken out (`Op::Half`); a tree is used only if it saves clearly more than that takes. Every number is computed by
+ //! the operations of the program in their order, so all results are the same to the bit,
+@@ -34,12 +33,10 @@ enum Kind {
+     Join,
+     /// Half of a group of four.
+     Low, High,
+-    /// Instead of a vector that the block puts together already: the node `other`.
+-    Given,
+ }
+ 
+ #[derive(Clone, Copy, Debug)]
+-struct Group { kind: Kind, n: usize, lanes: [Value; 4], kids: [u32; 2], /** For `join_of`, or what is `Given` */ other: u32 }
++struct Group { kind: Kind, n: usize, lanes: [Value; 4], kids: [u32; 2], /** For `join_of` */ other: u32 }
+ impl Group {
+     fn lanes(&self) -> &[Value] { &self.lanes[..self.n] }
+     /// Do its lanes belong to it, so that no single operations are left for them?
+@@ -100,7 +97,7 @@ struct Plan<'a> {
+ }
+ 
+ fn arithmetic(n: &Node) -> bool {
+-    matches!(n.ty, Ty::F32 | Ty::F64) && matches!(n.op, Op::Bin { op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, .. } | Op::Neg { .. } | Op::Float { op: FloatOp::Sqrt, .. })
++    n.ty.is_float() && matches!(n.op, Op::Bin { op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, .. } | Op::Neg { .. } | Op::Float { op: FloatOp::Sqrt, .. })
+ }
+ /// Is this a computation that may stand between the operations of a vector?
+ fn simple(n: &Node) -> bool {
+@@ -109,7 +106,7 @@ fn simple(n: &Node) -> bool {
+         Op::Float { op, .. } => matches!(op, FloatOp::Sqrt | FloatOp::Abs),
+         Op::Const(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) | Op::Cmp { .. } | Op::Not(_) | Op::Neg { .. } | Op::Cast(_) | Op::Bits(_)
+         | Op::Select { .. } | Op::MulHi { .. } | Op::DivUnchecked { .. } | Op::RemUnchecked { .. } | Op::Bit { .. } | Op::Rotate { .. }
+-        | Op::Load { .. } | Op::Store { .. } | Op::Bounds { .. } | Op::Join { .. } | Op::Half { .. } => true,
++        | Op::Load { .. } | Op::Store { .. } | Op::Bounds { .. } => true,
+         _ => false,
+     }
+ }
+@@ -178,7 +175,7 @@ impl<'a> Plan<'a> {
+                     Op::Load { addr, off } => p.touch(v, addr, off, node.ty, &checked),
+                     Op::Store { addr, off, a } => { p.touch(v, addr, off, f.ty(a), &checked); p.stores.push((v, p.parts.len() as u32)) }
+                     Op::Copy { to, size, .. } => p.copies.push((v, mem::place(f, &p.slots, to, 0, size as u64, |_| None))),
+-                    Op::Bin { op: BinOp::Add, a, b, .. } if !x64 && arithmetic(node) => (p.added_to[a.0 as usize], p.added_to[b.0 as usize]) = (b, a),
++                    Op::Bin { op: BinOp::Add, a, b, .. } if !x64 && node.ty.is_float() => (p.added_to[a.0 as usize], p.added_to[b.0 as usize]) = (b, a),
+                     _ => checked.pass(f, &node.op),
+                 }
+                 if !simple(node) { p.parts.push(Part { block: b, from, to: here - 1 }); from = here }
+@@ -298,21 +295,10 @@ impl<'a> Plan<'a> {
+             all.sort_unstable();
+             for (_, at, n) in all { self.tree(&run[at..at + n]); }
+         }
+-        // The vectors that are there already, but not halves of others
+-        for (i, &v) in nodes.iter().enumerate() {
+-            if self.group(v) != NONE { continue }
+-            let Op::Join { a, b } = f.node(v).op else { continue };
+-            if nodes[i + 1..].iter().any(|&u| matches!(f.node(u).op, Op::Join { a, b } if a == v || b == v)) { continue }
+-            match (f.node(a).op, f.node(b).op) {
+-                _ if !f.ty(a).is_vector() => self.given(v, &[a, b]),
+-                (Op::Join { a: p, b: q }, Op::Join { a: r, b: s }) if self.here(a) && self.here(b) && self.need[a.0 as usize] == 1 && self.need[b.0 as usize] == 1 => self.given(v, &[p, q, r, s]),
+-                _ => {}
+-            }
+-        }
+         // The terms of sums
+         for &v in nodes.iter().rev() {
+             let Op::Bin { op: BinOp::Add | BinOp::Sub, .. } = f.node(v).op else { continue };
+-            if !arithmetic(f.node(v)) || self.group(v) != NONE { continue }
++            if !f.ty(v).is_float() || self.group(v) != NONE { continue }
+             let mut terms = vec![];
+             let mut at = v;
+             while let Op::Bin { op: BinOp::Add | BinOp::Sub, a, b, .. } = f.node(at).op && self.here(at) && self.group(at) == NONE && terms.len() < 16 { terms.push(b); at = a }
+@@ -350,30 +336,6 @@ impl<'a> Plan<'a> {
+         good
+     }
+ 
+-    /// Another way to make the vector `v` of these values, if that saves enough.
+-    fn given(&mut self, v: Value, lanes: &[Value]) {
+-        if self.budget <= 0 || lanes[1..].iter().all(|&l| l == lanes[0]) { return }
+-        let len = self.groups.len();
+-        let kid = self.build(lanes, 0);
+-        // It may be there already.
+-        let good = matches!(self.groups[kid as usize].kind, Kind::Do | Kind::Load | Kind::Low | Kind::High);
+-        if good {
+-            let mut g = Group { kind: Kind::Given, n: lanes.len(), lanes: [lanes[0]; 4], kids: [kid, NONE], other: v.0 };
+-            g.lanes[..lanes.len()].copy_from_slice(lanes);
+-            self.groups.push(g);
+-            self.apply(self.groups.len() as u32 - 1);
+-        }
+-        self.budget -= (self.groups.len() - self.first) as i64;
+-        let total = self.saved();
+-        if good && total - self.total >= ENOUGH && (!self.careful || self.order().is_some()) { (self.trees, self.total) = (self.trees + 1, total) } else { self.undo(len) }
+-    }
+-    /// The nodes that a `Given` stands for.
+-    fn instead(&self, g: &Group) -> impl Iterator<Item = Value> + use<> {
+-        let v = Value(g.other);
+-        let parts = match self.f.node(v).op { Op::Join { a, b } if g.n == 4 => [Some(a), Some(b)], _ => [None; 2] };
+-        parts.into_iter().flatten().chain([v])
+-    }
+-
+     fn push(&mut self, kind: Kind, of: &[Value]) -> u32 {
+         let g = self.groups.len() as u32;
+         let mut lanes = [of[0]; 4];
+@@ -384,7 +346,6 @@ impl<'a> Plan<'a> {
+     }
+     fn apply(&mut self, g: u32) {
+         self.count(g, -1);
+-        if self.groups[g as usize].kind == Kind::Given { for v in self.instead(&self.groups[g as usize]) { self.group_of[v.0 as usize] = g } }
+         let x = &mut self.groups[g as usize];
+         if x.kind == Kind::Join { x.other = std::mem::replace(&mut self.join_of[x.lanes[0].0 as usize], g) }
+         if x.owns() { for &v in x.lanes() { self.group_of[v.0 as usize] = g } }
+@@ -398,7 +359,6 @@ impl<'a> Plan<'a> {
+                 Kind::Store => if let Op::Store { a, .. } = self.f.node(v).op { self.need[a.0 as usize] += by },
+                 // Of four, the two halves count for themselves.
+                 Kind::Join if g.n == 2 => self.need[v.0 as usize] -= by,
+-                Kind::Given => self.need[v.0 as usize] += by,
+                 _ => {}
+             }
+         }
+@@ -413,7 +373,6 @@ impl<'a> Plan<'a> {
+             let x = self.groups[g];
+             if x.kind == Kind::Join { self.join_of[x.lanes[0].0 as usize] = if (x.other as usize) < from { x.other } else { NONE } }
+             if x.owns() { for &v in x.lanes() { self.group_of[v.0 as usize] = NONE } }
+-            if x.kind == Kind::Given { for v in self.instead(&x) { self.group_of[v.0 as usize] = NONE } }
+         }
+     }
+ 
+@@ -614,7 +573,6 @@ impl<'a> Plan<'a> {
+                 // The second one is loaded to its place.
+                 Kind::Join if self.x64 && self.near(g) => -1,
+                 Kind::Join | Kind::High => -2,
+-                Kind::Given => 2 * less,
+                 Kind::Low => -1,
+             }
+         }).sum()
+@@ -846,7 +804,6 @@ impl Writer<'_> {
+             (Kind::Join, _) if x.n == 4 => Op::Join { a, b },
+             (Kind::Join, _) => { self.single(x.lanes[0]); self.single(x.lanes[1]); Op::Join { a: x.lanes[0], b: x.lanes[1] } }
+             (Kind::Low | Kind::High, _) => Op::Half { a, high: x.kind == Kind::High },
+-            (Kind::Given, _) => { self.rep[x.other as usize] = a; self.made[g] = a; return }
+             _ => unreachable!("{x:?}"),
+         };
+         self.made[g] = self.node(op, ty);
+diff --git a/crates/pon_opt/src/sums.rs b/crates/pon_opt/src/sums.rs
+deleted file mode 100644
+index a304b8dc6..000000000
+--- a/crates/pon_opt/src/sums.rs
++++ /dev/null
+@@ -1,504 +0,0 @@
+-//! Numbers that a loop works on side by side, such as the sums `x`, `y` and `z` of all forces, become the lanes of one
+-//! vector for as long as the loop runs. That takes fewer operations, and fewer registers: with ten sums there are none
+-//! left on x86-64 for what the loop computes.
+-//!
+-//! A *track* is one such number: a parameter of the loop's header, and everything it becomes in one turn, by operations
+-//! with one other operand each and as parameters where ways meet. Tracks with the same shape go together. Nothing else in the
+-//! loop may look at them. Before the loop the lanes are put side by side, and behind it they are taken apart.
+-//! The other operands are put side by side too, or loaded at once if they stand so in memory and the loop does not
+-//! write there. `pairs`, which comes after this, makes vectors of the operations that they are from, where that is good.
+-//!
+-//! Each number is computed by the operations of the program in their order, so all results are the same to the bit,
+-//! except for the bits of a NaN, which Rust leaves open.
+-//!
+-//! Only loops without calls and without other loops inside are looked at: no vector register survives a call.
+-use crate::cfg::*;
+-use crate::mem::{self, Checked, Index, Lent, Place, Slots, Write};
+-use pon_ir::{BinOp, Ty};
+-use pon_ssa::{Block, BlockId, Edge, Func, Loc, Node, Op, Term, Value};
+-
+-/// Loops, nodes in a loop, tracks of a loop and steps of a track that are looked at.
+-const LOOPS: usize = 64;
+-const SIZE: usize = 1500;
+-const TRACKS: usize = 24;
+-const STEPS: usize = 32;
+-/// How far the operands of what is added are looked at.
+-const DEPTH: u32 = 3;
+-
+-/// What a track is at one place.
+-#[derive(Clone, Copy)]
+-enum Step {
+-    /// A parameter of this block.
+-    Param { block: u32, at: u32 },
+-    /// An operation on the step `of` and another value. `first`: the step is its first operand.
+-    Do { block: u32, of: u32, with: Value, first: bool, op: BinOp, loc: Loc },
+-}
+-struct Track { ty: Ty, steps: Vec<(Value, Step)>, /** Equal for tracks of the same shape */ shape: Vec<u32> }
+-
+-/// Where a value is used in the loop: by a node, or as an argument of an edge (block * 2 + side).
+-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+-enum User { Node(u32, Value), Edge(u32, u32) }
+-
+-struct Loop<'a> {
+-    f: &'a Func,
+-    x64: bool,
+-    blocks: Vec<u32>,
+-    inside: Vec<bool>,
+-    header: u32,
+-    /// The users in the loop of each value, by number of the value.
+-    users: Vec<(Value, User)>,
+-    /// How often each value is used in the whole function.
+-    uses: &'a [u32],
+-    block_of: &'a [u32],
+-    /// Where in its block each node stands.
+-    place: &'a [u32],
+-    /// Loads that find the same at any place in a turn behind them.
+-    steady: Vec<(Value, Place)>,
+-}
+-
+-/// Tracks that become one vector.
+-struct Pack { lanes: Vec<usize>, made: Vec<Value> }
+-
+-/// `ordered`: the blocks are in reverse postorder already.
+-pub fn sums(f: &mut Func, lent: &[Lent], x64: bool, ordered: bool) -> bool {
+-    let numbers = |f: &Func, b: &Block| b.params.iter().filter(|&&p| matches!(f.ty(p), Ty::F32 | Ty::F64)).nth(1).is_some();
+-    if f.blocks.len() < 2 || !f.blocks[1..].iter().any(|b| numbers(f, b)) { return false }
+-    if !ordered { reorder(f) }
+-    let n = f.blocks.len();
+-    let preds = Preds::new(f);
+-    let mut dom = Dom::new(n, &preds);
+-    let loops = Loops::new(n, &preds, &dom);
+-    let mut picked: Vec<usize> = (0..loops.header.len()).filter(|&l| !loops.parent.contains(&(l as u32)) && numbers(f, &f.blocks[loops.header[l] as usize])).collect();
+-    picked.truncate(LOOPS);
+-    // In the order of the program: what comes out of one loop may go into the next one.
+-    picked.sort_by_key(|&l| loops.header[l]);
+-    if picked.is_empty() { return false }
+-    let mut uses = vec![0u32; f.nodes.len()];
+-    let mut block_of = vec![NONE; f.nodes.len()];
+-    let mut place = vec![0; f.nodes.len()];
+-    for (b, bl) in f.blocks.iter().enumerate() {
+-        for &v in &bl.params { block_of[v.0 as usize] = b as u32 }
+-        for (i, &v) in bl.nodes.iter().enumerate() { place[v.0 as usize] = i as u32; block_of[v.0 as usize] = b as u32; f.node(v).op.operands(&f.pool, |u| uses[u.0 as usize] += 1) }
+-        for_term(&bl.term, |u| uses[u.0 as usize] += 1);
+-    }
+-    let slots = Slots::all(f, lent);
+-    let mut plans = vec![];
+-    for l in picked {
+-        let blocks: Vec<u32> = (0..n as u32).filter(|&b| loops.of[b as usize] == l as u32).collect();
+-        let nodes = || blocks.iter().flat_map(|&b| &f.blocks[b as usize].nodes);
+-        if nodes().count() > SIZE || nodes().any(|&v| mem::is_call(&f.node(v).op, f.ty(v))) { continue }
+-        let mut inside = vec![false; n];
+-        for &b in &blocks { inside[b as usize] = true }
+-        let mut x = Loop { f, x64, header: loops.header[l], blocks, inside, users: vec![], uses: &uses, block_of: &block_of, place: &place, steady: vec![] };
+-        x.prepare(&slots, lent);
+-        let tracks = x.tracks();
+-        let packs = x.packs(&tracks);
+-        if !packs.is_empty() { plans.push((x.blocks, x.inside, tracks, packs, x.steady)) }
+-    }
+-    if plans.is_empty() { return false }
+-    for (blocks, inside, tracks, packs, steady) in plans { write(f, &mut dom, &blocks, &inside, &tracks, packs, &steady) }
+-    crate::clean::dead(f);
+-    reorder(f);
+-    true
+-}
+-
+-impl Loop<'_> {
+-    fn prepare(&mut self, slots: &Slots, lent: &[Lent]) {
+-        let f = self.f;
+-        let mut writes: Vec<Write> = vec![];
+-        for &b in &self.blocks {
+-            let bl = &f.blocks[b as usize];
+-            let mut checked = Checked::default();
+-            for &v in &bl.nodes {
+-                let n = f.node(v);
+-                n.op.operands(&f.pool, |u| self.users.push((u, User::Node(b, v))));
+-                match n.op {
+-                    Op::Load { addr, off } if matches!(n.ty, Ty::F32 | Ty::F64) => self.steady.push((v, mem::place(f, slots, addr, off as i64, n.ty.size() as u64, |v| checked.range(f, v)).of_type(n.ty))),
+-                    Op::Load { .. } => {}
+-                    _ => {
+-                        mem::touches(f, slots, lent, &n.op, n.ty, |v| checked.range(f, v), |w, _, changes| if changes { writes.push(w) });
+-                        checked.pass(f, &n.op);
+-                    }
+-                }
+-            }
+-            if let Term::Branch { cond, .. } = bl.term { self.users.push((cond, User::Node(b, Value(NONE)))) }
+-            for (side, e) in bl.term.edges().enumerate() {
+-                for (i, &a) in e.args.iter().enumerate() { self.users.push((a, User::Edge(b * 2 + side as u32, i as u32))) }
+-            }
+-        }
+-        self.users.sort_unstable();
+-        self.steady.retain(|(_, p)| p.index != Index::Other && !writes.iter().any(|w| w.hits(p, slots)));
+-    }
+-    fn users(&self, v: Value) -> &[(Value, User)] {
+-        let at = self.users.partition_point(|u| u.0 < v);
+-        &self.users[at..][..self.users[at..].partition_point(|u| u.0 == v)]
+-    }
+-
+-    fn tracks(&self) -> Vec<Track> {
+-        let params = &self.f.blocks[self.header as usize].params;
+-        let mut all: Vec<Track> = vec![];
+-        for (i, &p) in params.iter().enumerate() {
+-            if all.len() < TRACKS && matches!(self.f.ty(p), Ty::F32 | Ty::F64) && let Some(t) = self.track(p, i as u32) { all.push(t) }
+-        }
+-        // Where two of them meet, they are none.
+-        let own = |t: &Track, v: Value| t.steps.iter().any(|s| s.0 == v);
+-        let good: Vec<bool> = all.iter().enumerate().map(|(i, t)| !all.iter().enumerate().any(|(j, o)| i != j && o.steps.iter().any(|s| own(t, s.0)))).collect();
+-        let mut good = good.into_iter();
+-        all.retain(|_| good.next().unwrap());
+-        all
+-    }
+-    fn track(&self, p: Value, at: u32) -> Option<Track> {
+-        let f = self.f;
+-        let mut steps = vec![(p, Step::Param { block: self.header, at })];
+-        let mut shape = vec![f.ty(p) as u32];
+-        let mut next = 0;
+-        let mut does = false;
+-        while next < steps.len() {
+-            let (v, of) = (steps[next].0, next as u32);
+-            next += 1;
+-            for &(_, user) in self.users(v) {
+-                match user {
+-                    User::Node(block, by) => {
+-                        let Op::Bin { op: op @ (BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div), a, b, loc, .. } = f.nodes.get(by.0 as usize)?.op else { return None };
+-                        if a == b { return None }
+-                        // Which operand of a sum or product comes first is only seen in the bits of a NaN.
+-                        let first = a == v || matches!(op, BinOp::Add | BinOp::Mul);
+-                        does = true;
+-                        shape.extend([1, block, op as u32, first as u32]);
+-                        steps.push((by, Step::Do { block, of, with: if a == v { b } else { a }, first, op, loc }));
+-                    }
+-                    User::Edge(e, i) => {
+-                        let to = edge(f, e).to.0;
+-                        if !self.inside[to as usize] { continue }
+-                        let q = f.blocks[to as usize].params[i as usize];
+-                        // Not the one of another number
+-                        if to == self.header && q != p { return None }
+-                        if !steps.iter().any(|s| s.0 == q) { shape.extend([2, to]); steps.push((q, Step::Param { block: to, at: i })) }
+-                    }
+-                }
+-                if steps.len() > STEPS { return None }
+-            }
+-        }
+-        let own = |v: Value| steps.iter().position(|s| s.0 == v);
+-        if !does || steps.iter().any(|s| matches!(s.1, Step::Do { with, .. } if own(with).is_some())) { return None }
+-        // What comes in on each edge
+-        for &b in &self.blocks {
+-            for (side, e) in f.blocks[b as usize].term.edges().enumerate() {
+-                for (k, s) in steps.iter().enumerate() {
+-                    if let Step::Param { block, at } = s.1 && block == e.to.0 { shape.extend([3, b * 2 + side as u32, k as u32, own(e.args[at as usize]).map_or(NONE, |k| k as u32)]) }
+-                }
+-            }
+-        }
+-        Some(Track { ty: f.ty(p), steps, shape })
+-    }
+-
+-    /// Are these loads of numbers one behind the other, which may as well be done later?
+-    fn row(&self, l: &[Value]) -> bool { row(&self.steady, l) }
+-
+-    /// What it saves if these values, which `block` needs, are one vector. An operation is 2.
+-    fn gain(&self, l: &[Value], block: u32, depth: u32) -> i32 {
+-        let less = l.len() as i32 - 1;
+-        let f = self.f;
+-        if l.iter().all(|&v| matches!(f.node(v).op, Op::Const(_))) { return 0 }
+-        // ARM64 multiplies all lanes by one number, and loads two at once anyway.
+-        if l[1..].iter().all(|&v| v == l[0]) { return if self.x64 { -2 } else { -1 } }
+-        if self.row(l) { return if l.iter().any(|&v| self.uses[v.0 as usize] > 1) { -1 } else if self.x64 { 2 * less } else { less } }
+-        let halves = if l.len() == 4 { self.gain(&l[..2], block, depth) + self.gain(&l[2..], block, depth) - 2 } else { -2 };
+-        let alike = |a: Value, b: Value| match (f.node(a).op, f.node(b).op) { (Op::Bin { op: p, .. }, Op::Bin { op: q, .. }) => p == q, _ => false };
+-        if depth == 0 || !l.iter().all(|&v| self.block_of[v.0 as usize] == block && self.uses[v.0 as usize] == 1 && alike(l[0], v)) { return halves }
+-        let sides = |second: bool| -> Vec<Value> { l.iter().map(|&v| match f.node(v).op { Op::Bin { a, b, .. } => if second { b } else { a }, _ => unreachable!() }).collect() };
+-        halves.max(2 * less + self.gain(&sides(false), block, depth - 1) + self.gain(&sides(true), block, depth - 1))
+-    }
+-    /// What it saves in a turn that does all of them if these tracks are one vector.
+-    fn saves(&self, tracks: &[Track], lanes: &[usize]) -> i32 {
+-        let less = lanes.len() as i32 - 1;
+-        let first = &tracks[lanes[0]];
+-        (0..first.steps.len()).map(|k| match first.steps[k].1 {
+-            Step::Do { block, .. } => {
+-                let with: Vec<Value> = lanes.iter().map(|&t| match tracks[t].steps[k].1 { Step::Do { with, .. } => with, _ => unreachable!() }).collect();
+-                2 * less + self.gain(&with, block, DEPTH)
+-            }
+-            Step::Param { .. } => 0,
+-        }).sum()
+-    }
+-    /// Are there more numbers in the loop than registers?
+-    fn crowded(&self) -> bool {
+-        let f = self.f;
+-        let float = |v: Value| f.ty(v).is_float() && !matches!(f.node(v).op, Op::Const(_));
+-        // For all of the loop: what comes from outside, and what goes from turn to turn
+-        let mut all = f.blocks[self.header as usize].params.iter().filter(|&&v| float(v)).count() as i32;
+-        // From where to where each other one is needed. The blocks are taken one after the other.
+-        let mut ends: Vec<((u32, u32), i32)> = vec![];
+-        let mut at = 0;
+-        while at < self.users.len() {
+-            let v = self.users[at].0;
+-            let users = self.users(v);
+-            at += users.len();
+-            if !float(v) { continue }
+-            let from = self.block_of[v.0 as usize];
+-            if !self.inside[from as usize] { all += 1; continue }
+-            // A number that goes to a parameter takes the register of the one before.
+-            if f.node(v).op == Op::Param || users.iter().any(|u| matches!(u.1, User::Edge(..))) { continue }
+-            let last = users.iter().map(|u| match u.1 { User::Node(b, by) => (b, self.place.get(by.0 as usize).copied().unwrap_or(NONE)), User::Edge(..) => unreachable!() }).max().unwrap();
+-            ends.extend([((from, self.place[v.0 as usize]), 1), (last, -1)]);
+-        }
+-        ends.sort_unstable();
+-        let (mut now, mut most) = (0, 0);
+-        for e in ends { now += e.1; most = most.max(now) }
+-        all + most > if self.x64 { 14 } else { 30 }
+-    }
+-    fn packs(&self, tracks: &[Track]) -> Vec<Pack> {
+-        // Every lane is a register less, but it has to be taken out behind the loop.
+-        let mut crowded = None;
+-        let mut good = |saves: i32| saves > 0 || saves == 0 && *crowded.get_or_insert_with(|| self.crowded());
+-        let mut twos: Vec<(i32, usize, usize)> = vec![];
+-        for i in 0..tracks.len() {
+-            for j in 0..tracks.len() {
+-                if i == j || tracks[i].shape != tracks[j].shape { continue }
+-                let saves = self.saves(tracks, &[i, j]);
+-                if saves >= 0 { twos.push((-saves, i, j)) }
+-            }
+-        }
+-        twos.sort_by_key(|&(saves, i, j)| (saves, i.max(j), i));
+-        let mut taken = vec![false; tracks.len()];
+-        twos.retain(|&(_, i, j)| { let free = !taken[i] && !taken[j]; if free { (taken[i], taken[j]) = (true, true) } free });
+-        let mut all: Vec<Vec<usize>> = vec![];
+-        while let Some((a, i, j)) = twos.pop() {
+-            let four = |&(b, k, l): &(i32, usize, usize)| {
+-                if tracks[i].ty != Ty::F32 || tracks[k].shape != tracks[i].shape { return None }
+-                let best = [[i, j, k, l], [k, l, i, j]].into_iter().map(|t| (self.saves(tracks, &t), t)).max_by_key(|t| (t.0, t.1[1] < t.1[3]))?;
+-                (best.0 >= -(a + b)).then_some(best)
+-            };
+-            let best = twos.iter().enumerate().filter_map(|(x, t)| Some((four(t)?, x))).max_by_key(|t| t.0.0);
+-            match best {
+-                Some(((saves, t), x)) if good(saves) => { twos.remove(x); all.push(t.to_vec()) }
+-                _ => if good(-a) { all.push(vec![i, j]) }
+-            }
+-        }
+-        all.sort();
+-        all.into_iter().map(|lanes| Pack { lanes, made: vec![] }).collect()
+-    }
+-}
+-
+-fn row(steady: &[(Value, Place)], l: &[Value]) -> bool {
+-    let place = |v: Value| steady.iter().find(|s| s.0 == v).map(|s| &s.1);
+-    l.windows(2).all(|w| match (place(w[0]), place(w[1])) {
+-        (Some(p), Some(q)) => p.base == q.base && p.index == q.index && p.size == q.size && p.off.wrapping_add(p.size as i64) == q.off,
+-        _ => false,
+-    })
+-}
+-
+-struct Writer<'a> {
+-    f: &'a mut Func,
+-    steady: &'a [(Value, Place)],
+-    /// What this block took out of vectors, if there is no call in it.
+-    parts: Vec<Value>,
+-}
+-impl Writer<'_> {
+-    fn node(&mut self, op: Op, ty: Ty) -> Value {
+-        let v = Value(self.f.nodes.len() as u32);
+-        self.f.nodes.push(Node { op, ty });
+-        v
+-    }
+-    /// The same in `out`, if it is not there already.
+-    fn once(&mut self, op: Op, ty: Ty, out: &mut Vec<Value>) -> Value {
+-        if let Some(&v) = out.iter().find(|v| *self.f.node(**v) == Node { op, ty }) { return v }
+-        let v = self.node(op, ty);
+-        out.push(v);
+-        v
+-    }
+-    /// The vector of these values. What it takes goes to `out`.
+-    fn join(&mut self, l: &[Value], out: &mut Vec<Value>) -> Value {
+-        if l.len() == 1 { return l[0] }
+-        // What was just taken out of a vector is one already. Later there may be a call in between.
+-        let part = |v: Value| match self.f.node(v).op { Op::Half { a, high } if self.parts.contains(&v) => Some((a, high)), _ => None };
+-        let whole = |a: Value, b: Value| match (part(a), part(b)) { (Some((a, false)), Some((b, true))) if a == b => Some(a), _ => None };
+-        match *l {
+-            [a, b] => if let Some(v) = whole(a, b) { return v },
+-            [a, b, c, d] => if let (Some(a), Some(b)) = (whole(a, b), whole(c, d)) && let Some(v) = whole(a, b) { return v },
+-            _ => {}
+-        }
+-        let ty = self.f.ty(l[0]);
+-        let ty = if l.len() == 4 { ty.twice().unwrap().twice() } else { ty.twice() }.unwrap();
+-        let op = if row(self.steady, l) { self.f.node(l[0]).op } else {
+-            let (a, b) = l.split_at(l.len() / 2);
+-            Op::Join { a: self.join(a, out), b: self.join(b, out) }
+-        };
+-        self.once(op, ty, out)
+-    }
+-    /// A new block on the way from `b` by this edge. It keeps the arguments.
+-    fn split(&mut self, dom: &mut Dom, b: u32, side: usize) -> u32 {
+-        let new = self.f.blocks.len() as u32;
+-        let e = edges_mut(&mut self.f.blocks[b as usize].term).nth(side).unwrap();
+-        let old = std::mem::replace(e, Edge { to: BlockId(new), args: vec![] });
+-        let to = old.to.0 as usize;
+-        let loop_depth = self.f.blocks[to].loop_depth;
+-        self.f.blocks.push(Block { params: vec![], nodes: vec![], term: Term::Jump(old), loop_depth });
+-        dom.idom.push(b);
+-        // All other ways to it come from itself.
+-        if self.entries(dom, to as u32).len() == 1 { dom.idom[to] = new }
+-        new
+-    }
+-    /// The edges to a block that do not come from itself, as in a loop.
+-    fn entries(&self, dom: &Dom, to: u32) -> Vec<(u32, usize)> {
+-        let under = |mut b: u32| { while b > 0 && b != to { b = dom.idom[b as usize] } b == to };
+-        self.f.blocks.iter().enumerate().flat_map(|(b, bl)| bl.term.edges().enumerate().filter(|(_, e)| e.to.0 == to).map(move |(side, _)| (b as u32, side))).filter(|e| !under(e.0)).collect()
+-    }
+-    /// A block for what has to be done before `x`: a new one if that is the header of a loop with one way in.
+-    fn before(&mut self, dom: &mut Dom, x: u32) -> u32 {
+-        let all = self.f.blocks.iter().flat_map(|b| b.term.edges()).filter(|e| e.to.0 == x).count();
+-        match self.entries(dom, x)[..] { [(b, side)] if all > 1 => self.split(dom, b, side), _ => x }
+-    }
+-    /// Lane `i` of `n` in the vector `a`
+-    fn lane(&mut self, a: Value, i: usize, n: usize, ty: Ty, out: &mut Vec<Value>) -> Value {
+-        let a = if n == 4 { self.once(Op::Half { a, high: i >= 2 }, Ty::F32x2, out) } else { a };
+-        self.once(Op::Half { a, high: i % 2 == 1 }, ty, out)
+-    }
+-}
+-
+-fn write(f: &mut Func, dom: &mut Dom, blocks: &[u32], inside: &[bool], tracks: &[Track], mut packs: Vec<Pack>, steady: &[(Value, Place)]) {
+-    let mut w = Writer { f, steady, parts: vec![] };
+-    // The vector of each step, and which lane of it every old value is.
+-    let mut lane_of: Vec<(Value, usize, usize, usize)> = vec![];
+-    let mut gone: Vec<Value> = vec![];
+-    for (n, p) in packs.iter_mut().enumerate() {
+-        let ty = tracks[p.lanes[0]].ty;
+-        let ty = if p.lanes.len() == 4 { ty.twice().unwrap().twice() } else { ty.twice() }.unwrap();
+-        for k in 0..tracks[p.lanes[0]].steps.len() {
+-            for (i, &t) in p.lanes.iter().enumerate() { lane_of.push((tracks[t].steps[k].0, n, k, i)) }
+-            let made = match tracks[p.lanes[0]].steps[k].1 {
+-                Step::Param { .. } => w.node(Op::Param, ty),
+-                Step::Do { block, of, first, op, loc, .. } => {
+-                    // What comes from another loop may have been replaced since.
+-                    let with: Vec<Value> = p.lanes.iter().map(|&t| {
+-                        let steps = &tracks[t].steps;
+-                        match w.f.node(steps[k].0).op { Op::Bin { a, b, .. } => if a == steps[of as usize].0 { b } else { a }, _ => unreachable!() }
+-                    }).collect();
+-                    let mut out = vec![];
+-                    let (a, b) = (p.made[of as usize], w.join(&with, &mut out));
+-                    let (a, b) = if first { (a, b) } else { (b, a) };
+-                    let v = w.node(Op::Bin { op, a, b, trap: false, loc }, ty);
+-                    out.push(v);
+-                    // In the place of the last one everything is there.
+-                    let nodes = &mut w.f.blocks[block as usize].nodes;
+-                    let at = p.lanes.iter().map(|&t| nodes.iter().position(|&v| v == tracks[t].steps[k].0).unwrap()).max().unwrap();
+-                    nodes.splice(at + 1..at + 1, out);
+-                    gone.extend(p.lanes.iter().map(|&t| tracks[t].steps[k].0));
+-                    v
+-                }
+-            };
+-            p.made.push(made);
+-        }
+-    }
+-    lane_of.sort_unstable();
+-    let lane = |v: Value| lane_of.binary_search_by_key(&v, |l| l.0).ok().map(|i| lane_of[i]);
+-    // Behind the loop each number is taken out in the first block on the way to where it is needed.
+-    let mut taken: Vec<((u32, Value), Value)> = vec![];
+-    let mut front: Vec<(u32, Vec<Value>)> = vec![];
+-    let mut before = std::collections::HashMap::new();
+-    let mut next = 0;
+-    // New blocks take arguments along.
+-    while next < w.f.blocks.len() {
+-        let b = next;
+-        next += 1;
+-        if inside.get(b).is_some_and(|x| *x) { continue }
+-        let mut needs = vec![];
+-        let mut note = |v: Value| if lane(v).is_some() { needs.push(v) };
+-        let bl = &w.f.blocks[b];
+-        for &v in &bl.nodes { w.f.node(v).op.operands(&w.f.pool, &mut note) }
+-        for_term(&bl.term, &mut note);
+-        if needs.is_empty() { continue }
+-        let mut x = b as u32;
+-        while !inside.get(dom.idom[x as usize] as usize).is_some_and(|x| *x) { x = dom.idom[x as usize] }
+-        // If that is the header of another loop, before it
+-        x = *before.entry(x).or_insert_with(|| w.before(dom, x));
+-        needs.sort_unstable();
+-        needs.dedup();
+-        for &v in &needs {
+-            if taken.iter().any(|t| t.0 == (x, v)) { continue }
+-            let (_, p, k, i) = lane(v).unwrap();
+-            let at = front.iter().position(|f| f.0 == x).unwrap_or_else(|| { front.push((x, vec![])); front.len() - 1 });
+-            let (a, n, ty) = (packs[p].made[k], packs[p].lanes.len(), w.f.ty(v));
+-            taken.push(((x, v), w.lane(a, i, n, ty, &mut front[at].1)));
+-        }
+-        let new = |v: Value| taken.iter().find(|t| t.0 == (x, v)).map_or(v, |t| t.1);
+-        let Func { blocks, nodes, pool, .. } = &mut *w.f;
+-        for &v in &blocks[b].nodes { map_operands(&mut nodes[v.0 as usize].op, pool, new) }
+-        map_term(&mut blocks[b].term, new);
+-    }
+-    for (x, out) in front { w.f.blocks[x as usize].nodes.splice(0..0, out); }
+-    // The ways out get a block of their own for what they take along.
+-    for &b in blocks {
+-        for side in 0..2 {
+-            let Some(e) = w.f.blocks[b as usize].term.edges().nth(side) else { break };
+-            if inside.get(e.to.0 as usize).is_some_and(|x| *x) || !e.args.iter().any(|&a| lane(a).is_some()) { continue }
+-            let mut e = e.clone();
+-            let mut out = vec![];
+-            let mut made: Vec<(Value, Value)> = vec![];
+-            for a in &mut e.args {
+-                let Some((v, p, k, i)) = lane(*a) else { continue };
+-                *a = match made.iter().find(|m| m.0 == v) { Some(m) => m.1, None => {
+-                    let (from, n, ty) = (packs[p].made[k], packs[p].lanes.len(), w.f.ty(v));
+-                    let l = w.lane(from, i, n, ty, &mut out);
+-                    made.push((v, l));
+-                    l
+-                } };
+-            }
+-            let new = w.split(dom, b, side) as usize;
+-            w.f.blocks[new].nodes = out;
+-            w.f.blocks[new].term = Term::Jump(e);
+-        }
+-    }
+-    // The arguments of all edges to parameters that are lanes now
+-    let mut params: Vec<(u32, u32, usize, usize, usize)> = vec![];
+-    for (n, p) in packs.iter().enumerate() {
+-        for (i, &t) in p.lanes.iter().enumerate() {
+-            for (k, s) in tracks[t].steps.iter().enumerate() { if let Step::Param { block, at } = s.1 { params.push((block, at, n, k, i)) } }
+-        }
+-    }
+-    params.sort_unstable();
+-    let of = |to: u32| &params[params.partition_point(|p| p.0 < to)..params.partition_point(|p| p.0 <= to)];
+-    // Not in a block with another way on, which may be part of another loop
+-    for b in 0..w.f.blocks.len() as u32 {
+-        if inside.get(b as usize).is_some_and(|x| *x) || !matches!(w.f.blocks[b as usize].term, Term::Branch { .. }) { continue }
+-        for side in 0..2 { if !of(w.f.blocks[b as usize].term.edges().nth(side).unwrap().to.0).is_empty() { w.split(dom, b, side); } }
+-    }
+-    for b in 0..w.f.blocks.len() {
+-        let mut term = std::mem::replace(&mut w.f.blocks[b].term, Term::Unreachable);
+-        for e in edges_mut(&mut term) {
+-            let l = of(e.to.0);
+-            if l.is_empty() { continue }
+-            let mut out = vec![];
+-            let mut args: Vec<Value> = e.args.iter().enumerate().filter(|(i, _)| !l.iter().any(|p| p.1 as usize == *i)).map(|a| *a.1).collect();
+-            for &(_, at, n, k, i) in l {
+-                if i != 0 { continue }
+-                let from = e.args[at as usize];
+-                args.push(if let Some((_, _, m, _)) = lane(from) { packs[n].made[m] } else {
+-                    let mut lanes = vec![from; packs[n].lanes.len()];
+-                    for p in l.iter().filter(|p| (p.2, p.3) == (n, k)) { lanes[p.4] = e.args[p.1 as usize] }
+-                    let nodes = &w.f.blocks[b].nodes;
+-                    let call = nodes.iter().any(|&v| mem::is_call(&w.f.node(v).op, w.f.ty(v)));
+-                    w.parts = if call { vec![] } else { nodes.iter().copied().filter(|&v| matches!(w.f.node(v).op, Op::Half { .. })).collect() };
+-                    // Loads of the loop may be done again only there.
+-                    let steady = std::mem::replace(&mut w.steady, if inside.get(b).is_some_and(|x| *x) { steady } else { &[] });
+-                    let v = w.join(&lanes, &mut out);
+-                    w.steady = steady;
+-                    v
+-                });
+-            }
+-            e.args = args;
+-            w.f.blocks[b].nodes.extend(out);
+-        }
+-        w.f.blocks[b].term = term;
+-    }
+-    let mut to = params.iter().map(|p| p.0).collect::<Vec<_>>();
+-    to.dedup();
+-    for b in to {
+-        let l = of(b);
+-        let mut at = 0;
+-        let bl = &mut w.f.blocks[b as usize];
+-        bl.params.retain(|_| { at += 1; !l.iter().any(|p| p.1 == at - 1) });
+-        bl.params.extend(l.iter().filter(|p| p.4 == 0).map(|p| packs[p.2].made[p.3]));
+-    }
+-    for &b in blocks { w.f.blocks[b as usize].nodes.retain(|v| !gone.contains(v)) }
+-}
+diff --git a/crates/pon_opt/tests/pairs.rs b/crates/pon_opt/tests/pairs.rs
+index 30c4f5f9d..746fc570f 100644
+--- a/crates/pon_opt/tests/pairs.rs
++++ b/crates/pon_opt/tests/pairs.rs
+@@ -1,6 +1,6 @@
+ //! The same operation on several numbers at once. PON_CASES, PON_SEED.
+ mod common;
+-use common::{End, compare, random::Rng, run_ir, run_ssa};
++use common::{compare, random::Rng, run_ir, run_ssa};
+ use pon_ir::*;
+ use pon_opt::{Options, Use, optimize_in_program_for, pass};
+ use pon_ssa::{Func, Op};
+@@ -14,20 +14,17 @@ fn front(src: &str) -> (Vec<IrFn>, SymId) {
+     pon_front::complete(&mut funcs, &sigs);
+     (funcs, sigs.intern("work"))
+ }
+-/// Steps for one run of a program
+-const FUEL: u64 = 1_000_000;
+ /// The function `work` on ARM64 and on x86-64, after the first one gave the right answers with it.
+ fn best(src: &str, inputs: &[Vec<u64>]) -> [Func; 2] {
+     let (fns, work) = front(src);
+     // Without inlining, so that it stays apart.
+     let o = Options { overflow_checks: false, passes: !pass::INLINE };
+-    for o in [o, Options { passes: u32::MAX, ..o }, Options { passes: pass::PAIRS, ..o }] { compare(&fns, fns[0].sym, inputs, o, FUEL).unwrap_or_else(|e| panic!("{e}\n{src}")); }
++    for o in [o, Options { passes: u32::MAX, ..o }, Options { passes: pass::PAIRS, ..o }] { compare(&fns, fns[0].sym, inputs, o, 50_000).unwrap_or_else(|e| panic!("{e}\n{src}")); }
+     [Platform::LinuxArm64, Platform::LinuxX64].map(|p| {
+         let map: HashMap<SymId, Func> = fns.iter().map(|f| (f.sym, optimize_in_program_for(f, &|s| fns.iter().find(|f| f.sym == s), &|_| Use::default(), o, p).func)).collect();
+         for f in map.values() { pon_ssa::verify::verify(f).unwrap_or_else(|e| panic!("{e}\n{src}\n{}", pon_opt::print(f))); }
+         for a in inputs {
+-            let (want, got) = (run_ir(&fns, fns[0].sym, a, false, FUEL), run_ssa(&map, fns[0].sym, a, FUEL * 8, &HashMap::new()));
+-            assert_ne!(want.1, End::GaveUp, "too few steps to compare anything\n{src}");
++            let (want, got) = (run_ir(&fns, fns[0].sym, a, false, 50_000), run_ssa(&map, fns[0].sym, a, 400_000, &HashMap::new()));
+             assert_eq!((&want.0, &want.1), (&got.0, &got.1), "{a:?}\n{src}\n{}", map.values().map(pon_opt::print).collect::<String>());
+         }
+         map[&work].clone()
+@@ -46,8 +43,7 @@ fn count(f: &Func) -> (usize, usize, usize, usize) {
+     )
+ }
+ /// `body` works on three arrays; all of their numbers and what it returns are compared.
+-fn arrays(ty: &str, body: &str) -> [(usize, usize, usize, usize); 2] { arrays_of(ty, body).map(|f| count(&f)) }
+-fn arrays_of(ty: &str, body: &str) -> [Func; 2] {
++fn arrays(ty: &str, body: &str) -> [(usize, usize, usize, usize); 2] {
+     // The sign of what is no number is nobody's business.
+     let table = |k: f64| (0..16).map(|i| format!("{:.2}{ty}", i as f64 * k + 0.25)).collect::<Vec<_>>().join(", ");
+     let (p, q) = (table(0.5), table(-1.75));
+@@ -67,7 +63,7 @@ fn main_(s: u64) -> u64 {{
+ fn bits(x: {ty}) -> u64 {{ if x != x {{ 1 }} else {{ x.to_bits() as u64 }} }}
+ fn work(a: &mut [{ty}; 16], b: &mut [{ty}; 16], c: &mut [{ty}; 16], i: usize, t: {ty}) -> {ty} {{ {body} }}
+ ");
+-    best(&src, &[vec![0], vec![1], vec![0x1234_5678_9abc_def0], vec![u64::MAX], vec![987_654_321_123]])
++    best(&src, &[vec![0], vec![1], vec![0x1234_5678_9abc_def0], vec![u64::MAX], vec![987_654_321_123]]).map(|f| count(&f))
+ }
+ 
+ #[test]
+@@ -194,108 +190,3 @@ fn shape(r: &mut Rng, depth: usize, vars: usize) -> String {
+     }
+ }
+ fn shape_of_lane(r: &mut Rng, vars: usize) -> String { let k = r.below(4).to_string(); shape(r, 2, vars).replace('#', &k).replace('@', "Q") }
+-
+-/// Does the parameter of a block hold a vector?
+-fn stays(f: &Func) -> bool { f.blocks.iter().flat_map(|b| &b.params).any(|&p| f.ty(p).is_vector()) }
+-/// `turn` is what a loop over `j` does to the sums `x`, `y`, `z` and `n`.
+-fn summed(ty: &str, turn: &str) -> [bool; 2] {
+-    arrays_of(ty, &format!("
+-        let mut x = 0.0{ty}; let mut y = 0.0{ty}; let mut z = t; let mut n = 0.0{ty};
+-        let mut j = 0usize;
+-        while j < 13 {{ {turn} j += 1; }}
+-        c[i] = x; c[(i + 1) % 16] = y; c[(i + 2) % 16] = z; n")).map(|f| { println!("{}", pon_opt::print(&f)); stays(&f) })
+-}
+-#[test]
+-fn sums_side_by_side() {
+-    for ty in ["f64", "f32"] {
+-        assert_eq!(summed(ty, "x += a[j]; y += a[j + 1];"), [true; 2]);
+-        // Behind a branch, with more than one way on
+-        assert_eq!(summed(ty, "if b[j] > t { x += a[j]; y += a[j + 1]; z += a[j + 2]; }"), [true; 2]);
+-        assert_eq!(summed(ty, "if b[j] < t { j += 2; continue; } x += a[j]; y += a[j + 1];"), [true; 2]);
+-        assert_eq!(summed(ty, "if b[j] < t { x = b[j + 1] - x; y = b[j + 2] - y; } x -= a[j]; y -= a[j + 1]; if b[j] > 9.0 { break; } x *= t; y *= t;"), [true; 2]);
+-        // What is added was loaded before the loop wrote there: loading it again would give something else.
+-        for write in ["a[j] = t;", "a[j + 1] = t;", "a[i] = 7.0;", "if b[j] > t { a[j + 1] = b[j]; }"] {
+-            summed(ty, &format!("let p = a[j]; let q = a[j + 1]; {write} x += p; y += q;"));
+-            summed(ty, &format!("let p = a[j]; let q = a[j + 1]; let r = a[j + 2]; {write} if b[j] > 1.0 {{ x -= p; y -= q; z -= r; }}"));
+-        }
+-        // One of them is looked at, they are not alike, or each comes from the other one.
+-        assert_eq!(summed(ty, "x += a[j]; y += a[j + 1]; if y > 9.0 { n += 1.0; }"), [false; 2]);
+-        assert_eq!(summed(ty, "x += a[j]; y -= a[j + 1];"), [false; 2]);
+-        assert_eq!(summed(ty, "let o = x; x = y + a[j]; y = o + a[j + 1];"), [false; 2]);
+-        // Each with itself
+-        for step in ["x -= x * b[j]; y -= y * b[j + 1];", "x = (x + a[j]) * (x - t); y = (y + a[j + 1]) * (y - t);", "x *= x; y *= y;"] { assert_eq!(summed(ty, step), [false; 2]) }
+-        // The second loop takes what the first one made.
+-        assert_eq!(summed(ty, "x += a[j]; y += a[j + 1]; j += 1; } j = 0; while j < 9 { z -= x; n -= y; z *= b[j]; n *= b[j + 1];"), [true; 2]);
+-        // No register for vectors survives a call.
+-        assert_eq!(summed(ty, &format!("x += a[j]; y += a[j + 1]; n += bits(b[j]) as {ty};")), [false; 2]);
+-    }
+-}
+-
+-/// Random loops with sums, some of which can go together.
+-#[test]
+-fn random_sums() {
+-    let number = |name: &str, or: u64| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(or);
+-    let (first, cases) = (number("PON_SEED", 1), number("PON_CASES", if cfg!(debug_assertions) { 120 } else { 500 }));
+-    let mut vectors = 0;
+-    for seed in first..first + cases {
+-        let mut r = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+-        let ty = if r.one_in(3) { "f64" } else { "f32" };
+-        let groups: Vec<usize> = (0..1 + r.below(3)).map(|_| r.pick(&[2, 3, 4, 4])).collect();
+-        let each = |f: &dyn Fn(usize, usize) -> String| groups.iter().enumerate().flat_map(|(g, &n)| (0..n).map(move |k| (g, k))).map(|(g, k)| f(g, k)).collect::<String>();
+-        let mut body = String::new();
+-        let start = r.pick(&["0.0", "t", "b[3]"]).to_string();
+-        body += &each(&|g, k| format!("let mut s{g}{k}: {ty} = {}; ", if k == 1 { &start } else { "0.0" }));
+-        let outer = r.one_in(2);
+-        if outer { body += "let mut k = 0usize; while k < 3 { " }
+-        for _ in 0..1 + r.below(2) {
+-            body += "let mut j = 0usize; while j < 11 { j += 1; ";
+-            turn(&mut r, &groups, 2, &mut body);
+-            body += "} ";
+-            if r.one_in(2) { body += &each(&|g, k| format!("c[(i + {}) % 16] = s{g}{k}; ", g * 4 + k)) }
+-            if r.one_in(3) { body += &format!("b[5] = bits(b[6]) as {ty}; ") }
+-        }
+-        if outer { body += "k += 1; } " }
+-        body += &each(&|g, k| format!("c[{}] += s{g}{k}; ", g * 4 + k));
+-        body += "t";
+-        for f in arrays_of(ty, &body) { vectors += stays(&f) as u64 }
+-    }
+-    println!("{vectors} functions with vectors for a whole loop");
+-    assert!(cases < 100 || vectors > cases / 4);
+-}
+-/// What one turn does.
+-fn turn(r: &mut Rng, groups: &[usize], depth: usize, out: &mut String) {
+-    for _ in 0..1 + r.below(3) {
+-        let c = r.below(12);
+-        let test = r.pick(&["b[j] > t", "j % 3 == 1", "a[j] < b[j]", "j > i"]);
+-        match c {
+-            0 => *out += &format!("if {test} {{ {} }} ", r.pick(&["continue;", "break;"])),
+-            1..=3 if depth > 0 => {
+-                *out += &format!("if {test} {{ ");
+-                turn(r, groups, depth - 1, out);
+-                if r.one_in(2) { *out += "} else { "; turn(r, groups, depth - 1, out) }
+-                *out += "} ";
+-            }
+-            // Loaded, perhaps written, and only then used
+-            5 => {
+-                let (g, at) = (r.below(groups.len()), r.pick(&["j", "j", "i % 8", "2"]));
+-                *out += "{ ";
+-                for k in 0..groups[g] { *out += &format!("let p{k} = a[{at} + {k}]; ") }
+-                *out += &format!("if {test} {{ a[{at} + {}] = {}; }} ", r.below(4), r.pick(&["t", "b[j]", "1.5"]));
+-                if r.one_in(2) { *out += &format!("a[{at} + {}] = b[i]; ", r.below(4)) }
+-                let op = r.pick(&["+", "-", "*"]);
+-                for k in 0..groups[g] { *out += &format!("s{g}{k} = s{g}{k} {op} p{k}; ") }
+-                *out += "} ";
+-            }
+-            4 if r.one_in(3) => *out += r.pick(&["a[j] = t; ", "a[(i + j) % 16] += 1.0; ", "b[2] = a[j]; ", "if s00 > 99.0 { break; } "]),
+-            _ => {
+-                let g = r.below(groups.len());
+-                let e = shape(r, 2, 0).replace("c[", "b[").replace('@', "P");
+-                let e = if r.one_in(2) { format!("a[j + # % 5]") } else { e };
+-                let st = r.pick(&["s = s + E; ", "s = s + E; ", "s = s - E; ", "s = E - s; ", "s = s * E; ", "s = s + E; s = s * t; ", "s = E; ", "s = s - s * E; ", "s = (s + t) * (s - E); ", "s = s - O; ", "s = O - s; s = s * E; "]);
+-                // Another sum, which may be from the loop before
+-                let o = r.pick(&(0..groups.len()).filter(|&o| groups[o] >= groups[g]).collect::<Vec<_>>());
+-                for k in 0..groups[g] { if !r.one_in(25) { *out += &st.replace('s', &format!("s{g}{k}")).replace('O', &format!("s{o}{k}")).replace('E', &e.replace('#', &k.to_string())) } }
+-            }
+-        }
+-    }
+-}
+diff --git a/crates/pon_ssa/src/interp.rs b/crates/pon_ssa/src/interp.rs
+index 185a988bf..a7e121f98 100644
+--- a/crates/pon_ssa/src/interp.rs
++++ b/crates/pon_ssa/src/interp.rs
+@@ -450,12 +450,11 @@ impl<'a> Interp<'a> {
+             if ty.is_float() || (lo..=hi).contains(&x) { return Ok(()) }
+             Err(Stop::Broken(format!("{v:?} = {:?} is {x}, which is not in {lo}..={hi}", f.node(v).op)))
+         };
+-        let (mut b, mut incoming) = (0usize, args.iter().map(|&a| (a, false, 0)).collect::<Vec<_>>());
++        let (mut b, mut incoming) = (0usize, args.iter().map(|&a| (a, false)).collect::<Vec<_>>());
+         loop {
+             let bl = &f.blocks[b];
+             for (p, a) in bl.params.iter().zip(&incoming) {
+-                (val[p.0 as usize], undefined[p.0 as usize]) = (a.0, a.1);
+-                if !high.is_empty() { high[p.0 as usize] = a.2 }
++                (val[p.0 as usize], undefined[p.0 as usize]) = *a;
+                 if !a.1 { check(*p, a.0)? }
+             }
+             for &v in &bl.nodes {
+@@ -634,7 +633,7 @@ impl<'a> Interp<'a> {
+                 Term::Panic { msg, loc } => return Err(Stop::Panic(f.strs[*msg as usize].clone(), *loc)),
+                 Term::Unreachable => return Err(Stop::Broken("reached Unreachable".into())),
+             };
+-            incoming = e.args.iter().map(|v| (val[v.0 as usize], undefined[v.0 as usize], high.get(v.0 as usize).copied().unwrap_or(0))).collect();
++            incoming = e.args.iter().map(|v| (val[v.0 as usize], undefined[v.0 as usize])).collect();
+             b = e.to.0 as usize;
+         }
+     }
+diff --git a/crates/pon_ssa/src/verify.rs b/crates/pon_ssa/src/verify.rs
+index 3e94c7225..c87fc1394 100644
+--- a/crates/pon_ssa/src/verify.rs
++++ b/crates/pon_ssa/src/verify.rs
+@@ -52,8 +52,6 @@ pub fn verify(f: &Func) -> Result<(), String> {
+         let ok = if db == b { di < i } else { let mut x = b; while x > db { x = idom[x]; } x == db };
+         if ok { Ok(f.ty(v)) } else { Err(format!("b{b}: {v:?} does not dominate its use")) }
+     };
+-    // Does a vector leave its block?
+-    let mut far = false;
+     for (b, bl) in f.blocks.iter().enumerate() {
+         for (k, &v) in bl.nodes.iter().enumerate() {
+             let (i, node) = (bl.params.len() + k, f.node(v));
+@@ -67,7 +65,9 @@ pub fn verify(f: &Func) -> Result<(), String> {
+             node.op.operands(&f.pool, |u| if let Err(e) = usable(u, b, i) { bad.get_or_insert(e); });
+             if let Some(e) = bad { return Err(e); }
+             let mut vectors = node.ty.is_vector();
+-            node.op.operands(&f.pool, |u| if f.ty(u).is_vector() { vectors = true; far |= def[u.0 as usize].is_some_and(|d| d.0 != b) });
++            let mut apart = false;
++            node.op.operands(&f.pool, |u| if f.ty(u).is_vector() { vectors = true; apart |= def[u.0 as usize].is_some_and(|d| d.0 != b) });
++            if apart { return Err(format!("b{b}: {v:?} uses a vector of another block")); }
+             if vectors && !matches!(node.op, Op::Join { .. } | Op::Half { .. } | Op::Load { .. } | Op::Store { .. } | Op::Neg { .. } | Op::Float { op: FloatOp::Sqrt, .. }
+                 | Op::Bin { op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, .. }) { return Err(format!("b{b}: {v:?} cannot work on vectors: {node:?}")); }
+             let t = |u| f.ty(u);
+@@ -143,7 +143,7 @@ pub fn verify(f: &Func) -> Result<(), String> {
+         let end = bl.params.len() + bl.nodes.len();
+         for e in bl.term.edges() {
+             for (&a, &p) in e.args.iter().zip(&f.blocks[e.to.0 as usize].params) {
+-                far |= f.ty(p).is_vector();
++                if f.ty(p).is_vector() { return Err(format!("b{b}: the vector {a:?} leaves its block")); }
+                 if usable(a, b, end)? != f.ty(p) { return Err(format!("b{b}: argument {a:?} has the wrong type")); }
+             }
+         }
+@@ -155,33 +155,5 @@ pub fn verify(f: &Func) -> Result<(), String> {
+             _ => {}
+         }
+     }
+-    if far { calls(f, &def, &preds)? }
+-    Ok(())
+-}
+-
+-/// Only 8 bytes of some registers survive a call, so no vector may be in use across one.
+-fn calls(f: &Func, def: &[Option<(usize, usize)>], preds: &[Vec<usize>]) -> Result<(), String> {
+-    if let Some(p) = f.blocks[0].params.iter().find(|p| f.ty(**p).is_vector()) { return Err(format!("the parameter {p:?} is a vector")) }
+-    let call = |v: Value| match f.node(v).op {
+-        Op::Call { .. } | Op::CallAt { .. } | Op::Atomic { .. } | Op::CallC { .. } | Op::PrintStr(_) | Op::PrintVal(_) | Op::PrintFixed { .. } | Op::PrintBytes { .. }
+-        | Op::Format { .. } | Op::FormatFixed { .. } => true,
+-        Op::Bin { op: BinOp::Rem, .. } => f.ty(v).is_float(),
+-        _ => false,
+-    };
+-    // The vectors in use at the end of each block, until nothing is new
+-    let mut live = vec![vec![]; f.blocks.len()];
+-    let mut work: Vec<(usize, Option<Value>)> = (0..f.blocks.len()).map(|b| (b, None)).collect();
+-    while let Some((b, more)) = work.pop() {
+-        if let Some(v) = more { if live[b].contains(&v) { continue } live[b].push(v) }
+-        let bl = &f.blocks[b];
+-        let mut now: Vec<Value> = match more { Some(v) => vec![v], None => bl.term.edges().flat_map(|e| &e.args).copied().filter(|&a| f.ty(a).is_vector()).collect() };
+-        for &v in bl.nodes.iter().rev() {
+-            now.retain(|&u| u != v);
+-            if !now.is_empty() && call(v) { return Err(format!("b{b}: the vector {:?} is in use across {v:?}", now[0])) }
+-            if more.is_none() { f.node(v).op.operands(&f.pool, |u| if f.ty(u).is_vector() { now.push(u) }) }
+-        }
+-        now.retain(|v| def[v.0 as usize].is_some_and(|d| d.0 != b));
+-        for &p in &preds[b] { work.extend(now.iter().map(|&v| (p, Some(v)))) }
+-    }
+     Ok(())
+ }
