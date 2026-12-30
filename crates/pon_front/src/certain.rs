@@ -296,25 +296,30 @@ impl Known<'_, '_, '_> {
         t < PRIMS || (tt.as_struct(t).is_some_and(|s| s.variants.is_none() && s.closure.is_none() && !s.object) || matches!(tt.kind(t), Some(Kind::Tuple | Kind::Array)))
             && !tt.needs_drop(vars, t) && self.size(t).is_some_and(|s| s.0 < 1024)
     }
-    /// The size and alignment for rustc, which puts fields with large ones first.
+    /// The size and alignment for rustc, which puts fields with large ones first. That of a struct may be too large.
     fn size(&self, t: Tv) -> Option<(u64, u64)> {
         let (tt, vars) = (self.c.tt, self.c.vars);
         let t = vars.settle(t);
-        let all = |parts: &[Tv]| {
+        let all = |parts: &[Tv], ordered: bool| {
             let (mut size, mut align) = (0u64, 1);
-            for p in parts { let s = self.size(*p)?; (size, align) = (size.saturating_add(s.0), align.max(s.1)) }
+            for p in parts {
+                let s = self.size(*p)?;
+                // With `#[repr(C)]`, of which nothing is kept, a struct has room between its fields.
+                if ordered { size = size.checked_next_multiple_of(s.1)? }
+                (size, align) = (size.saturating_add(s.0), align.max(s.1))
+            }
             Some((size.checked_next_multiple_of(align)?, align))
         };
         if is_param(t) { return None }
         if let Some(d) = tt.get(t) {
             match d.kind {
-                Kind::Tuple => return all(tt.parts_of(d)),
+                Kind::Tuple => return all(tt.parts_of(d), false),
                 Kind::Array if is_open(d.len) => return None,
                 Kind::Array => return self.size(d.elem).map(|e| (e.0.saturating_mul(d.len), e.1)),
                 _ => {}
             }
         } else if let Some(s) = tt.as_struct(t).filter(|s| s.variants.is_none() && s.closure.is_none() && !s.object) {
-            return all(&tt.fields_of(s).iter().map(|f| f.ty).collect::<Vec<_>>())
+            return all(&tt.fields_of(s).iter().map(|f| f.ty).collect::<Vec<_>>(), true)
         }
         if !tt.is_ref(t) && tt.any(vars, t, &is_param) { return None }
         let l = tt.layout(vars, t);
@@ -324,7 +329,8 @@ impl Known<'_, '_, '_> {
     fn part(&self, id: u32, i: u32) -> Option<u128> {
         let (p, id) = (self.p, self.end(id));
         let n = p.nodes[id as usize];
-        if is_in(n.kind, MADE) && !self.c.tt.params.is_empty() && self.has_params(id, n) { return None }
+        // It is made as a whole, also where only a part of it is used.
+        if is_in(n.kind, MADE) && (!self.is_followed(self.c.ty(id)) || !self.c.tt.params.is_empty() && self.has_params(id, n)) { return None }
         match n.kind {
             K::Tuple | K::Array if n.kind == K::Tuple || n.op != VEC => if i < n.b { self.get(p.extra[(n.a + i) as usize]) } else { None },
             K::Struct if n.c == NONE => {
