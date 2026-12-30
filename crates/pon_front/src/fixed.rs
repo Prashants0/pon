@@ -53,6 +53,7 @@ impl Look<'_, '_, '_> {
             // The nodes of text in patterns are of no expression.
             K::Match | K::Is | K::Bind if self.p.pats.iter().any(|q| q.kind == P::Value && self.p.nodes[q.a as usize].kind == K::Str && (n.start..n.end).contains(&q.start)) => never("this compares text in a pattern"),
             K::Same if self.behind(id) != STRUCT => never("this compares with a function of a trait"),
+            K::Bool if n.op == IS_DEBUG => here("`cfg!(debug_assertions)`"),
             K::Concat => never("this makes a String"),
             K::AssertCmp => never("this prints values if they differ; write `assert!(a == b)`"),
             K::Print if n.op != print::PANIC => never("this makes or prints text"),
@@ -197,6 +198,6 @@ const STD: &[&str] = &[
     "[]::last_chunk_mut", "[]::split_at_checked", "[]::split_at_mut_checked", "[]::split_first_chunk", "[]::split_first_chunk_mut",
     "[]::split_last_chunk", "[]::split_last_chunk_mut", "[]::trim_ascii", "[]::trim_ascii_end", "[]::trim_ascii_start", "array_from_mut",
     "array_from_ref", "Result::flatten", "[]::as_mut_array", "char::encode_utf16", "char::make_ascii_lowercase", "char::make_ascii_uppercase", "char::is_control", "char::len_utf16", "char_from_digit", "char_from_u32", "cold_path", "discriminant", "empty",
-    "f32::classify", "f32::next_down", "f32::next_up", "f64::classify", "f64::next_down", "f64::next_up", "mem_forget", "slice_from_mut",
+    "f32::classify", "f32::next_down", "f32::next_up", "f64::classify", "f64::next_down", "f64::next_up", "mem_forget", "needs_drop", "slice_from_mut",
     "slice_from_ref", "str::is_ascii", "str::split_at_checked", "str::trim_ascii", "str::trim_ascii_end", "str::trim_ascii_start",
 ];

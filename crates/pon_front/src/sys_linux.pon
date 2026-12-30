@@ -391,20 +391,21 @@ fn sys_next(handle: usize) -> IoResult<Option<(OsString, u8)>> {
 // Linux resolves descriptor paths via /proc/self/fd/<fd> when /proc is mounted.
 // F_GETFL (= 3) returns access mode in the low two bits.
 fn sys_file_debug(fd: i32, f: &mut Formatter<'_>) -> FmtResult {
-    write!(f, "File {{ fd: {}", fd)?;
+    let mut d = f.debug_struct("File");
+    d.field("fd", &fd);
     let mut link = format!("/proc/self/fd/{}", fd).into_bytes();
     link.push(0);
     let mut path = [0u8; 4096];
     let n = c_readlink(address(&link[..]), address(&mut path), path.len());
     if n > 0 {
-        write!(f, ", path: {:?}", os_bytes(&path[..n as usize]))?;
+        d.field("path", &os_bytes(&path[..n as usize]));
     }
     let flags = c___fcntl(fd, 3, 0);
     if flags >= 0 {
         let mode = flags & 3;
-        write!(f, ", read: {}, write: {}", mode != 1, mode != 0)?;
+        d.field("read", &(mode != 1)).field("write", &(mode != 0));
     }
-    f.write_str(" }")
+    d.finish()
 }
 
 // CLOCK_MONOTONIC = 1, CLOCK_REALTIME = 0.
@@ -996,7 +997,7 @@ fn sys_copy(src: &File, info: &Metadata, to: &Path) -> IoResult<u64> {
 }
 
 struct OffsetError(());
-impl Debug for OffsetError { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("TryFromIntError(PosOverflow)") } }
+impl Debug for OffsetError { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("TryFromIntError").field(&IntErrorKind::PosOverflow).finish() } }
 impl Display for OffsetError {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("number too large to fit in target type") }
 }

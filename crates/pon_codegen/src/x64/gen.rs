@@ -7,6 +7,7 @@
 //! - `u8`, `u16`, `u32`, `bool` are zero-extended to 64 bits (`bool` is 0 or 1).
 //! - `i8`, `i16` are sign-extended to 32 bits; upper 32 bits of `i8`/`i16`/`i32` unspecified.
 //! - Callee-saved registers: `rbx, rbp, r12, r13, r14, r15`.
+use crate::table::{FEW_X64, Tables};
 use crate::x64::atomic;
 use crate::x64::enc::*;
 use crate::*;
@@ -108,6 +109,9 @@ struct XGen {
     true_str: Option<u32>,
     false_str: Option<u32>,
     print_fmt: Vec<u8>,
+    tables: Tables,
+    /// Where the address of a table is, and which one.
+    table_at: Vec<(usize, usize)>,
 }
 
 impl XGen {
@@ -136,6 +140,7 @@ impl XGen {
         self.true_str = None;
         self.false_str = None;
         self.print_fmt.clear();
+        self.table_at.clear();
     }
 
     fn here(&self) -> usize { self.code.len() }
@@ -166,6 +171,7 @@ impl XGen {
 
     fn run(&mut self, f: &IrFn) -> CompiledFn {
         self.reset();
+        self.tables.find(f, FEW_X64);
         self.plan_layout(f);
 
         // Prologue: push rbp; mov rbp, rsp; save callee-saved regs; allocate frame (with stack probe if > 4 KB).
@@ -191,6 +197,7 @@ impl XGen {
         self.block_off.resize(f.blocks.len(), 0);
         for (bi, block) in f.blocks.iter().enumerate() {
             self.block_off[bi] = self.here();
+            if self.tables.is_gone(bi) { continue }
             self.emit_block(f, bi as u32, block);
         }
 
@@ -215,6 +222,9 @@ impl XGen {
         for (at, target) in std::mem::take(&mut self.block_fixups) {
             let dst = self.block_off[target.0 as usize];
             patch_rel32(&mut self.code, at, dst);
+        }
+        for (at, n) in std::mem::take(&mut self.table_at) {
+            table_words(&mut self.code, at, self.tables.list[n].plan.to.iter().map(|b| self.block_off[b.0 as usize]));
         }
 
         CompiledFn {
@@ -734,7 +744,9 @@ impl XGen {
         // A comparison that only decides the branch leaves its result in the flags.
         let mut end = block.end;
         let mut flags = None;
-        if let Term::Branch { cond, .. } = &block.term && cond.0 + 1 == end && cond.0 >= block.start && let Inst::Cmp { op, ty, .. } = &f.insts[cond.0 as usize]
+        let table = self.tables.at(bi as usize);
+        if let Some(n) = table { end = self.tables.list[n].get + 1 }
+        else if let Term::Branch { cond, .. } = &block.term && cond.0 + 1 == end && cond.0 >= block.start && let Inst::Cmp { op, ty, .. } = &f.insts[cond.0 as usize]
             && (!ty.is_float() || !matches!(op, CmpOp::Eq | CmpOp::Ne))
         {
             end -= 1;
@@ -753,6 +765,16 @@ impl XGen {
                 self.emit_inst(f, i);
             }
             i += 1;
+        }
+        if let Some(n) = table {
+            let t = &self.tables.list[n];
+            let bits = if t.is_round() { t.ty.bits() } else { t.ty.bits().max(32) };
+            let (get, from, last, other) = (t.get, t.first(), t.plan.to.len() as i32 - 1, t.plan.other);
+            let v = self.in_reg(RAX, Value(get));
+            let (at, table) = table_jump(&mut self.code, bits, v, from, last, RAX, R11);
+            self.block_fixups.push((at, other));
+            self.table_at.push((table, n));
+            return;
         }
         let cc = flags.map(|i| {
             let Inst::Cmp { op, ty, a, b } = &f.insts[i as usize] else { unreachable!() };
@@ -1049,7 +1071,7 @@ impl XGen {
                     Ty::U16 => { movzx_rm16(&mut self.code, RAX, m); self.store_int(i, RAX); }
                     Ty::I32 | Ty::U32 => { mov_rm(&mut self.code, false, RAX, m); self.store_int(i, RAX); }
                     Ty::I64 | Ty::U64 | Ty::Usize => { mov_rm(&mut self.code, true, RAX, m); self.store_int(i, RAX); }
-                    Ty::Unit => unreachable!(),
+                    Ty::Unit | Ty::F32x2 | Ty::F32x4 | Ty::F64x2 => unreachable!(),
                 }
             }
             Inst::Store { ty, addr, off, a } => {

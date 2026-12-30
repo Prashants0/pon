@@ -44,6 +44,9 @@ const FEW_FOUND: usize = 32;
 /// How many lifetimes may be in them.
 const MAX_SLOTS: usize = 1 << 14;
 
+/// So often `deref` may lead on to another type with one.
+const MOST_TARGETS: usize = 50;
+
 impl<'s> Types<'s> {
     // -------------------------------------------- Equal types
 
@@ -516,6 +519,55 @@ impl<'s> Types<'s> {
         let found = all.into_iter().next();
         found.ok_or_else(|| Trouble::Report("unknown-type", format!("`{}` has no associated type `{name}` here; write `<{0} as Trait>::{name}`", self.show(&self.vars, base)), None))
     }
+    /// What the shared owners and borrow guards of the library lead to.
+    pub fn shared_target(&self, t: Tv) -> Option<Tv> {
+        let s = self.as_struct(t)?;
+        if !instance::is_std(s.sym) { return None }
+        match self.sigs.name(s.sym) {
+            "Cow" | "Rc" | "Ref" | "RefMut" | "LazyCell" | "PeekMut" => s.args.first().map(|t| self.vars.find(*t)),
+            _ => None,
+        }
+    }
+    /// Rust can look through this type, but only by calling Deref::deref.
+    pub fn custom_deref(&mut self, t: Tv) -> bool {
+        if self.as_struct(t).is_none() || self.boxed(t).is_some() { return false }
+        let Some((of, _)) = instance::std_item("Deref") else { return false };
+        self.used(of);
+        self.attempt(|tt| matches!(tt.ask(&Trait { of, args: vec![t] }, 0), Answer::Yes(_)))
+    }
+
+    /// Is it a type of the program, and is there a `Deref` for any of them? Most programs have none, and then this is quick.
+    pub fn may_lead_on(&self, t: Tv) -> bool {
+        self.sigs.has_impls() && self.as_struct(t).is_some_and(|s| s.closure.is_none() && !instance::is_std(s.sym))
+            && instance::std_item("Deref").is_some_and(|d| self.sigs.has_own_impl(d.0, self.tests))
+    }
+    /// What the `Deref` of a type of the program leads to.
+    pub fn own_target(&mut self, t: Tv) -> Option<Tv> {
+        if !self.may_lead_on(t) || !self.custom_deref(t) { return None }
+        let is = Trait { of: instance::std_item("Deref")?.0, args: vec![t] };
+        self.project(is, "Target").ok().map(|t| self.vars.find(t))
+    }
+    /// The same, if going on like this comes to an end.
+    pub fn custom_target(&mut self, t: Tv) -> Option<Tv> {
+        let to = self.own_target(t)?;
+        let mut last = to;
+        for _ in 0..MOST_TARGETS {
+            last = self.last_target(last);
+            let Some(next) = self.own_target(last) else { return Some(to) };
+            last = next;
+        }
+        None
+    }
+    /// What stands behind all references and pointers of the library.
+    pub fn last_target(&self, mut t: Tv) -> Tv {
+        loop {
+            t = self.vars.find(t);
+            while let Some(d) = self.get(t).filter(|d| matches!(d.kind, Kind::Ref | Kind::RefMut)) { t = self.vars.find(d.elem) }
+            if t == REF_STR { return STR }
+            let Some(to) = self.boxed(t).or_else(|| self.shared_target(t)) else { return t };
+            t = to;
+        }
+    }
     /// What the associated type `name` of a trait is.
     pub fn project(&mut self, is: Trait, name: &str) -> Result<Tv, Trouble> {
         if let Some(e) = self.equal.iter().find(|e| *e.1 == *name && self.all_same(&e.0, &is)) { return Ok(e.2) }
@@ -641,6 +693,16 @@ impl<'s> Types<'s> {
         let args = vec![t; 1 + matches!(k, Known::PartialEq | Known::PartialOrd) as usize];
         self.attempt(|tt| matches!(tt.ask(&Trait { of: instance::known_sym(k as usize), args }, 0), Answer::Yes(_)))
     }
+    /// While probing eq/ne on a reference, the other operand is still
+    /// unknown. Either the referent can compare or an impl applies directly
+    /// to the reference. An impl for an unrelated reference does not count.
+    pub(crate) fn reference_can_compare(&mut self, is: &Trait, to: Tv) -> bool {
+        let inner = Trait { of: is.of, args: vec![to, is.args[1]] };
+        if !matches!(self.attempt(|tt| tt.ask(&inner, 0)), Answer::No) { return true }
+        self.sigs.impls_for(is.of, self.tests, self.impl_owner(is.args[0]), self.heads(&is.args))
+            .any(|sym| self.may_fit(sym, is) && self.attempt(|tt| tt.fit(sym, is, 0, true).is_some()))
+    }
+
     /// Has a type this trait? If only one way fits, what that says of the open types is taken over.
     pub fn ask(&mut self, is: &Trait, depth: u32) -> Answer {
         if depth > MAX_DEPTH { self.goes_on(Over::Trait) }
@@ -917,7 +979,7 @@ impl<'s> Types<'s> {
                     }
                 }
                 _ if method == "clamp" && is.of == instance::known_sym(Known::Ord as usize)
-                    && let t = self.find(is.args[0]) && (crate::types::is_int_ty(t) || t == CHAR)
+                    && let t = self.vars.settle(is.args[0]) && (crate::types::is_int_ty(t) || t == CHAR)
                     && let Some((f, _)) = instance::std_item(&format!("{}::clamp", crate::item::prim_name(t))) => {
                     (of, env) = (f, vec![]);
                 }

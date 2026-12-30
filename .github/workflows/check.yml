@@ -21,9 +21,10 @@ jobs:
       - uses: actions/checkout@v7
         with: { ref: 640cc7585872fe498bc2349573c3a8ae0d1931d9, path: old1 }
       - uses: actions/checkout@v7
-        with: { ref: f83395ac9213d94f14290f20ec95c87707a1aeed, path: old2 }
+        with: { ref: 3458f22876991aaad225a64617048afdfccd358a, path: old2 }
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1; lscpu | grep Model
       - run: |
           for d in old1 old2 .; do (cd $d; CARGO_TARGET_DIR=$RUNNER_TEMP/t$(basename $d) cargo build --release -p pon); done
-          cp $RUNNER_TEMP/told1/release/pon before; cp $RUNNER_TEMP/told2/release/pon layouts; cp $RUNNER_TEMP/t./release/pon bits
-      - run: python3 speed/run.py 25 before=./before layouts=./layouts bits=./bits -- speed/vm.rs speed/cells.rs speed/decimals.rs crates/pon_fuzz/bench/{scanner,machine,formula,stack,nbody}.pon
+          cp $RUNNER_TEMP/told1/release/pon before; cp $RUNNER_TEMP/told2/release/pon main; cp $RUNNER_TEMP/t./release/pon now
+      - run: python3 speed/run.py 25 before=./before main=./main now=./now -- speed/vm.rs speed/cells.rs speed/decimals.rs crates/pon_fuzz/bench/{scanner,machine,formula,stack,nbody}.pon
+      - run: python3 speed/run.py 15 main=./main now=./now -- --large programs/large/{chess,deflate,convert,vm}.rs crates/pon_fuzz/bench/{nbody,scanner,sort,primes,mandel,collatz,mix}.pon

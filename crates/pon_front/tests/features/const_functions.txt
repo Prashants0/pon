@@ -1,0 +1,154 @@
+// What a `const fn` can do, and constants that call one.
+ok | const fn f(n: u32) -> u32 { let mut i = 0; let mut s = 0; while i < n { s += i; i += 1; } s } const X: u32 = f(5); fn main() { println!("{X} {}", f(4)); }
+ok | const fn f(n: u32) -> u32 { let mut s = 0; let mut i = 0; loop { if i == n { break s; } s += i; i += 1; } } const X: u32 = f(5); fn main() { println!("{X}"); }
+ok | const fn f(n: u32) -> u32 { match n { 0 => 1, 1 | 2 => 5, 3..=9 => n * 2, x if x > 50 => 7, _ => 0 } } const X: [u32; 5] = [f(0), f(2), f(4), f(60), f(20)]; fn main() { println!("{X:?}"); }
+ok | const fn add(x: &mut i32, y: i32) { *x += y; } const X: i32 = { let mut a = 1; add(&mut a, 5); a }; fn main() { println!("{X}"); }
+ok | const fn swap(a: &mut [i32; 3], i: usize, j: usize) { let t = a[i]; a[i] = a[j]; a[j] = t; } const X: [i32; 3] = { let mut a = [1, 2, 3]; swap(&mut a, 0, 2); a }; fn main() { println!("{X:?}"); }
+ok | const fn sort<const N: usize>(mut a: [i32; N]) -> [i32; N] { let mut i = 0; while i < N { let mut j = i; while j > 0 && a[j - 1] > a[j] { let t = a[j]; a[j] = a[j - 1]; a[j - 1] = t; j -= 1; } i += 1; } a } const X: [i32; 5] = sort([5, 3, 1, 4, 2]); fn main() { println!("{X:?}"); }
+ok | const fn id<T: Copy>(x: T) -> T { x } const X: i32 = id(3); const Y: &str = id("a"); fn main() { println!("{X} {Y}"); }
+ok | const fn first<T: Copy>(x: &[T]) -> Option<T> { if x.is_empty() { None } else { Some(x[0]) } } const X: Option<i32> = first(&[3, 4]); const Y: Option<u8> = first(&[]); fn main() { println!("{X:?} {Y:?}"); }
+ok | trait T { const N: usize; } struct A; struct B; impl T for A { const N: usize = 3; } impl T for B { const N: usize = 5; } const fn n<X: T>() -> usize { X::N * 2 } const S: usize = n::<A>() + n::<B>(); fn main() { println!("{S} {}", [0; n::<A>()].len()); }
+ok | trait T { const N: usize; const D: usize = Self::N * 2; } struct A; impl T for A { const N: usize = 3; } const X: usize = A::D; const fn f<X: T>() -> usize { X::D + X::N } const Y: usize = f::<A>(); fn main() { println!("{X} {Y}"); }
+ok | struct S { a: i32 } impl S { const fn new(a: i32) -> Self { S { a } } const fn get(&self) -> i32 { self.a } const fn set(&mut self, a: i32) { self.a = a; } const fn with(mut self, a: i32) -> Self { self.a += a; self } } const X: S = S::new(3).with(4); const Y: i32 = { let mut s = S::new(1); s.set(9); s.get() + X.get() }; fn main() { println!("{} {}", X.a, Y); }
+ok | const fn f(s: &str) -> usize { let b = s.as_bytes(); let mut i = 0; let mut n = 0; while i < b.len() { if b[i] == b'a' { n += 1; } i += 1; } n } const X: usize = f("banana"); fn main() { println!("{X}"); }
+ok | const fn hash(s: &str) -> u64 { let b = s.as_bytes(); let mut h: u64 = 0xcbf29ce484222325; let mut i = 0; while i < b.len() { h ^= b[i] as u64; h = h.wrapping_mul(0x100000001b3); i += 1; } h } const X: u64 = hash("hello"); fn main() { println!("{X} {}", hash("hello") == X); }
+ok | const fn crc() -> [u32; 256] { let mut t = [0u32; 256]; let mut i = 0; while i < 256 { let mut c = i as u32; let mut k = 0; while k < 8 { c = if c & 1 != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 }; k += 1; } t[i] = c; i += 1; } t } static T: [u32; 256] = crc(); fn main() { println!("{} {}", T[1], T[255]); }
+ok | const fn fact(n: u64) -> u64 { if n == 0 { 1 } else { n * fact(n - 1) } } const X: u64 = fact(10); fn main() { println!("{X}"); }
+ok | const fn gcd(a: u32, b: u32) -> u32 { if b == 0 { a } else { gcd(b, a % b) } } const X: u32 = gcd(48, 18); fn main() { println!("{X}"); }
+ok | const fn f(x: Option<i32>) -> i32 { match x { Some(v) => v, None => -1 } } const X: i32 = f(Some(3)) + f(None); fn main() { println!("{X}"); }
+ok | const fn f(x: Option<i32>) -> i32 { if let Some(v) = x { v } else { -1 } } const X: i32 = f(Some(3)) + f(None); fn main() { println!("{X}"); }
+ok | const fn f(x: Option<i32>) -> i32 { let Some(v) = x else { return -1 }; v } const X: i32 = f(Some(3)) + f(None); fn main() { println!("{X}"); }
+ok | const fn f(x: Result<i32, u8>) -> Option<i32> { match x { Ok(v) if v > 1 => Some(v), Ok(_) => None, Err(e) => Some(e as i32) } } const X: Option<i32> = f(Ok(3)); fn main() { println!("{X:?} {:?}", f(Err(2))); }
+ok | #[derive(Clone, Copy, Debug)] enum E { A, B(i32), C { x: u8 } } const fn f(e: E) -> i32 { match e { E::A => 0, E::B(x) => x, E::C { x } => x as i32 } } const X: i32 = f(E::A) + f(E::B(3)) + f(E::C { x: 4 }); fn main() { println!("{X}"); }
+ok | #[derive(Clone, Copy, Debug)] enum E { A, B(i32) } impl E { const fn next(self) -> E { match self { E::A => E::B(1), E::B(n) if n > 2 => E::A, E::B(n) => E::B(n + 1) } } } const X: E = E::A.next().next(); fn main() { println!("{X:?}"); }
+ok | const fn f(a: &[i32]) -> i32 { match a { [] => 0, [x] => *x, [x, .., y] => *x + *y } } const X: i32 = f(&[1, 2, 3]); fn main() { println!("{X}"); }
+ok | const fn sum(a: &[i32]) -> i32 { match a { [] => 0, [x, rest @ ..] => *x + sum(rest) } } const X: i32 = sum(&[1, 2, 3]); fn main() { println!("{X}"); }
+ok | const fn f(x: u8) -> char { match x { b'a'..=b'z' => 'l', b'0'..=b'9' => 'd', _ => '?' } } const X: [char; 3] = [f(b'q'), f(b'5'), f(b' ')]; fn main() { println!("{X:?}"); }
+ok | const fn f() -> i32 { let mut s = 0; 'a: loop { let mut i = 0; while i < 10 { i += 1; if i % 2 == 0 { continue; } s += i; if s > 20 { break 'a; } } } s } const X: i32 = f(); fn main() { println!("{X}"); }
+ok | const fn f(x: i32) -> i32 { assert!(x > 0, "must be positive"); x } const X: i32 = f(3); fn main() { println!("{X} {}", f(1)); f(-1); }
+constant-overflow | const fn f(x: i32) -> i32 { assert!(x > 0, "must be positive"); x } const X: i32 = f(-3); fn main() { println!("{X}"); }
+ok | const fn f(x: Option<i32>) -> i32 { match x { Some(v) => v, None => panic!("no value") } } const X: i32 = f(Some(1)); fn main() { println!("{X}"); f(None); }
+ok | const fn f(x: Option<i32>) -> i32 { x.unwrap() + x.expect("a") } const X: i32 = f(Some(1)); fn main() { println!("{X}"); }
+ok | const fn f(a: i32, b: i32) -> (i32, i32) { (a / b, a % b) } const X: (i32, i32) = f(17, 5); const Y: i32 = f(17, 5).1; fn main() { println!("{X:?} {Y}"); }
+ok | const fn f(p: &(i32, [u8; 3])) -> &u8 { &p.1[1] } const X: u8 = *f(&(1, [4, 5, 6])); fn main() { println!("{X}"); }
+ok | const fn max(a: usize, b: usize) -> usize { if a > b { a } else { b } } struct B<const N: usize>([u8; N]); fn main() { let b = B::<{ max(3, 5) }>([0; 5]); println!("{}", b.0.len()); }
+ok | struct S<T, const N: usize> { a: [Option<T>; N], n: usize } impl<T: Copy, const N: usize> S<T, N> { const fn new() -> Self { S { a: [None; N], n: 0 } } const fn push(mut self, t: T) -> Self { self.a[self.n] = Some(t); self.n += 1; self } } const X: S<i32, 4> = S::new().push(3).push(4); fn main() { println!("{} {:?}", X.n, X.a); }
+ok | const fn f<T>(x: &T) -> &T { x } const X: &i32 = f(&3); fn main() { println!("{X}"); }
+ok | const fn f<T>(a: T, _b: &T) -> T { a } fn main() { println!("{}", f(String::from("a"), &String::new())); }
+ok | const fn wrap<T>(x: T) -> Option<T> { Some(x) } fn main() { println!("{:?}", wrap(String::from("a"))); }
+ok | const fn f(mut n: u32) -> u32 { let mut c = 0; while n != 1 { n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 }; c += 1; } c } const X: u32 = f(27); fn main() { println!("{X}"); }
+ok | const fn f(x: f64) -> f64 { x * 2.0 + 1.0 } const X: f64 = f(1.5); fn main() { println!("{X}"); }
+ok | const fn f(b: &[u8]) -> u32 { let mut n = 0; let mut i = 0; while i < b.len() { n = n * 10 + (b[i] - b'0') as u32; i += 1; } n } const X: u32 = f(b"1234"); fn main() { println!("{X}"); }
+ok | const fn eq(a: &str, b: &str) -> bool { let (a, b) = (a.as_bytes(), b.as_bytes()); if a.len() != b.len() { return false; } let mut i = 0; while i < a.len() { if a[i] != b[i] { return false; } i += 1; } true } const X: bool = eq("ab", "ab"); fn main() { println!("{X} {}", eq("a", "b")); }
+not-constant | const fn f(n: u32) -> u32 { for i in 0..n {} n } fn main() {}
+not-constant | const fn f(a: &str, b: &str) -> bool { a == b } fn main() {}
+not-constant | const fn f<T: PartialEq>(a: T, b: T) -> bool { a == b } fn main() {}
+unsupported | const fn f(v: Vec<i32>) -> usize { 3 } fn main() { }
+ok | const fn f(v: &Vec<i32>) -> usize { v.len() } fn main() { println!("{}", f(&vec![1, 2])); }
+ok | const fn f(v: &String) -> usize { v.len() } fn main() { println!("{}", f(&String::from("ab"))); }
+unsupported | const fn f() -> Vec<i32> { Vec::new() } static X: usize = f().len(); fn main() { let mut v = f(); v.push(1); println!("{v:?}"); }
+rust unsupported | const fn f() -> String { String::new() } const X: String = f(); fn main() { println!("{X:?}"); }
+rust unsupported | const V: Vec<i32> = Vec::new(); fn main() { let mut v = V; v.push(3); println!("{v:?} {:?}", V); }
+ok | const fn f(x: &mut [i32]) { let mut i = 0; while i < x.len() { x[i] *= 2; i += 1; } } const X: [i32; 3] = { let mut a = [1, 2, 3]; f(&mut a); a }; fn main() { println!("{X:?}"); }
+ok | const fn f(x: &mut Option<i32>) -> Option<i32> { x.take() } const X: (Option<i32>, Option<i32>) = { let mut a = Some(1); let b = f(&mut a); (a, b) }; fn main() { println!("{X:?}"); }
+ok | const fn f(x: &mut (i32, i32)) -> &mut i32 { &mut x.1 } const X: (i32, i32) = { let mut a = (1, 2); *f(&mut a) = 7; a }; fn main() { println!("{X:?}"); }
+ok | const fn f(x: i32) -> i32 { const K: i32 = 5; x * K } const X: i32 = f(3); fn main() { println!("{X}"); }
+ok | const fn f(x: i32) -> i32 { const fn g(x: i32) -> i32 { x + 1 } g(g(x)) } const X: i32 = f(3); fn main() { println!("{X}"); }
+ok | const fn f(x: u32) -> u32 { x.pow(2).wrapping_add(1).count_ones() + x.leading_zeros() + x.saturating_sub(9) } const X: u32 = f(7); fn main() { println!("{X}"); }
+ok | const fn f(x: u8) -> Option<u8> { match x.checked_add(250) { Some(v) => Some(v), None => x.checked_sub(1) } } const X: [Option<u8>; 2] = [f(3), f(9)]; fn main() { println!("{X:?}"); }
+ok | const fn f(c: char) -> bool { c.is_ascii_digit() || c.is_ascii_uppercase() } const X: bool = f('A'); fn main() { println!("{X}"); }
+ok | const fn f(x: &[u8]) -> &[u8] { let (a, b) = x.split_at(2); if a.len() > b.len() { a } else { b } } const X: &[u8] = f(&[1, 2, 3, 4, 5]); fn main() { println!("{X:?}"); }
+ok | const fn f(x: &[u8]) -> Option<&u8> { x.first() } const X: Option<&u8> = f(&[7, 8]); fn main() { println!("{X:?}"); }
+rust unsupported | const fn f(n: i32) -> i32 { let c = |x: i32| x + 1; n } const X: i32 = f(3); fn main() { println!("{X}"); }
+ok | const fn f(g: fn(i32) -> i32) -> fn(i32) -> i32 { g } fn main() { println!("{}", f(|x| x + 1)(2)); }
+ok | const fn f(n: usize) -> bool { let mut i = 2; while i * i <= n { if n % i == 0 { return false; } i += 1; } n > 1 } const P: [bool; 10] = { let mut a = [false; 10]; let mut i = 0; while i < 10 { a[i] = f(i); i += 1; } a }; fn main() { println!("{P:?}"); }
+ok | const fn build() -> [[u8; 3]; 3] { let mut m = [[0; 3]; 3]; let mut i = 0; while i < 3 { let mut j = 0; while j < 3 { m[i][j] = (i * 3 + j) as u8; j += 1; } i += 1; } m } const M: [[u8; 3]; 3] = build(); fn main() { println!("{M:?}"); }
+ok | const fn f(mut o: Option<u32>) -> u32 { let mut s = 0; while let Some(x) = o { s += x; o = if x > 0 { Some(x - 1) } else { None }; } s } const X: u32 = f(Some(4)); fn main() { println!("{X}"); }
+ok | const fn f(o: Option<u32>, p: Option<u32>) -> u32 { if let Some(x) = o && let Some(y) = p && x < y { x } else if let Some(y) = p { y } else { 0 } } const X: [u32; 3] = [f(Some(1), Some(2)), f(None, Some(3)), f(None, None)]; fn main() { println!("{X:?}"); }
+ok | const X: Result<&str, std::str::Utf8Error> = std::str::from_utf8(b"abc"); fn main() { println!("{X:?}"); }
+ok | const X: &str = match std::str::from_utf8(b"abc") { Ok(s) => s, Err(_) => panic!("bad") }; fn main() { println!("{X}"); }
+ok | const X: Result<u32, std::num::ParseIntError> = u32::from_str_radix("ff", 16); fn main() { println!("{X:?}"); }
+ok | const X: (i32, i32) = { let mut a = 1; let mut b = 2; std::mem::swap(&mut a, &mut b); (a, b) }; fn main() { println!("{X:?}"); }
+ok | const X: (i32, i32) = { let mut a = 1; let b = std::mem::replace(&mut a, 5); (a, b) }; fn main() { println!("{X:?}"); }
+ok | const X: [i32; 3] = { let mut a = [1, 2, 3]; a.swap(0, 2); a }; fn main() { println!("{X:?}"); }
+ok | const X: [i32; 3] = { let mut a = [1, 2, 3]; a.reverse(); a }; fn main() { println!("{X:?}"); }
+ok | const X: [u8; 4] = { let mut a = [0; 4]; let (l, r) = a.split_at_mut(2); l.copy_from_slice(&[1, 2]); r.copy_from_slice(&[3, 4]); a }; fn main() { println!("{X:?}"); }
+ok | const X: u32 = u32::from_le_bytes([1, 2, 3, 4]); const Y: [u8; 4] = 0x01020304u32.to_be_bytes(); fn main() { println!("{X} {Y:?}"); }
+ok | const X: f64 = (-1.5f64).abs(); const Y: f64 = 2.0f64.max(3.0); fn main() { println!("{X} {Y}"); }
+ok | const X: Option<char> = char::from_u32(97); const Y: Option<char> = char::from_digit(7, 10); const Z: Option<u32> = 'f'.to_digit(16); fn main() { println!("{X:?} {Y:?} {Z:?}"); }
+ok | use std::num::NonZeroU32; const X: NonZeroU32 = NonZeroU32::new(5).unwrap(); const Y: Option<NonZeroU32> = NonZeroU32::new(0); fn main() { println!("{X} {Y:?}"); }
+ok | use std::num::NonZeroU32; const X: NonZeroU32 = match NonZeroU32::new(5) { Some(x) => x, None => panic!() }; fn main() { println!("{}", X.get()); }
+ok | use std::time::Duration; const X: Duration = Duration::from_millis(1500); const Y: u64 = X.as_secs(); fn main() { println!("{X:?} {Y}"); }
+ok | const X: &[u8] = b" ab ".trim_ascii(); const Y: &str = " ab ".trim_ascii(); fn main() { println!("{X:?} {Y:?}"); }
+ok | const X: Option<(&u8, &[u8])> = b"abc".split_first(); const Y: Option<(&u8, &[u8])> = b"abc".split_last(); fn main() { println!("{X:?} {Y:?}"); }
+ok | const X: Option<&[u8; 2]> = b"abc".first_chunk::<2>(); fn main() { println!("{X:?}"); }
+ok | const fn f(x: Option<&i32>) -> Option<i32> { x.copied() } const X: Option<i32> = f(Some(&4)); fn main() { println!("{X:?}"); }
+ok | const fn f(x: &Option<i32>) -> i32 { match x.as_ref() { Some(v) => *v, None => 0 } } const X: i32 = f(&Some(4)); fn main() { println!("{X:?}"); }
+ok | const fn f(x: Option<i32>) -> bool { x.is_some() && !x.is_none() } const X: bool = f(Some(1)); fn main() { println!("{X}"); }
+ok | const fn f(x: Result<i32, i32>) -> bool { x.is_ok() || x.is_err() } const X: bool = f(Ok(1)); fn main() { println!("{X}"); }
+ok | const fn f(x: u8) -> bool { matches!(x, b'a'..=b'z' | b'_') } const X: [bool; 2] = [f(b'c'), f(b'C')]; fn main() { println!("{X:?}"); }
+ok | use std::cell::{Cell, RefCell}; struct S { a: Cell<i32>, b: RefCell<i32> } impl S { const fn new(x: i32) -> S { S { a: Cell::new(x), b: RefCell::new(x) } } } const X: S = S::new(4); fn main() { let s = X; s.a.set(5); *s.b.borrow_mut() += 1; println!("{} {}", s.a.get(), s.b.borrow()); }
+ok | const fn f(x: &str) -> &str { let (a, _) = x.split_at(2); a } const X: &str = f("abcd"); fn main() { println!("{X}"); }
+ok | const X: usize = "abc".len(); const Y: bool = "".is_empty(); const Z: usize = [1, 2, 3].len(); fn main() { println!("{X} {Y} {Z}"); }
+ok | const fn f(x: u128) -> u128 { let mut r = 1; let mut i = 0; while i < 100 { r = r * 2 % x; i += 1; } r } const X: u128 = f(1 << 90); const Y: i128 = i128::MIN / 3; fn main() { println!("{X} {Y}"); }
+rust unsupported | const fn f(x: i32) -> i32 { unsafe { x } } const X: i32 = f(1); fn main() { println!("{X}"); }
+ok | mod m { pub const fn f(x: i32) -> i32 { g(x) * K } const fn g(x: i32) -> i32 { x + 1 } const K: i32 = 7; pub struct P { x: i32 } impl P { pub const ZERO: P = P { x: 0 }; pub const fn x(&self) -> i32 { self.x } } } const X: i32 = m::f(2) + m::P::ZERO.x(); fn main() { println!("{X}"); }
+ok | const fn f(x: i32) -> i32 { let x = x + 1; { let x = x * 2; if x > 5 { return x; } } x } const X: (i32, i32) = (f(1), f(5)); fn main() { println!("{X:?}"); }
+ok | static A: [i32; 3] = [1, 2, 3]; static B: &[i32] = &A; const fn f(x: &[i32]) -> i32 { x[1] } static C: i32 = f(&A) + A[2]; fn main() { println!("{B:?} {C}"); }
+ok | const fn f<const N: usize>(a: [u8; N]) -> [u8; N] { let mut b = [0; N]; let mut i = 0; while i < N { b[N - 1 - i] = a[i]; i += 1; } b } const X: [u8; 3] = f([1, 2, 3]); fn main() { println!("{X:?} {:?}", f(*b"ab")); }
+ok | const fn cat<const A: usize, const B: usize, const C: usize>(a: &str, b: &str) -> [u8; C] { assert!(A + B == C); let mut o = [0; C]; let mut i = 0; while i < A { o[i] = a.as_bytes()[i]; i += 1; } while i < C { o[i] = b.as_bytes()[i - A]; i += 1; } o } const X: [u8; 5] = cat::<2, 3, 5>("ab", "cde"); fn main() { println!("{X:?}"); }
+ok | struct S<T>(T); impl<T: Copy> S<T> { const fn get(&self) -> T { self.0 } const fn map2(self, x: T) -> (T, T) { (self.0, x) } } const X: i32 = S(3).get(); const Y: (u8, u8) = S(1).map2(2); fn main() { println!("{X} {Y:?}"); }
+ok | struct S<T>(T); impl<T> S<T> { const fn new(x: T) -> Self { S(x) } const fn r(&self) -> &T { &self.0 } fn into(self) -> T { self.0 } } const X: S<i32> = S::new(3); static Y: S<&str> = S::new("a"); fn main() { println!("{} {}", X.into(), Y.r()); }
+constant-overflow | const fn f(x: i32) -> i32 { x / 0i32.wrapping_add(x) } const X: i32 = f(0); fn main() { println!("{X}"); }
+constant-overflow | const fn f(x: usize) -> i32 { [1, 2, 3][x] } const X: i32 = f(3); fn main() { println!("{X}"); }
+unsupported | const fn f(x: i32) -> i32 { x + 1 } const X: i32 = f(i32::MAX); fn main() { println!("{X}"); }
+ok | const fn f(x: i32) -> i32 { x + 1 } fn main() { let y = f(i32::MAX); println!("{y}"); }
+rust unsupported | const fn f() -> ! { panic!("never") } fn main() { if std::env::args().count() > 5 { f() } }
+ok | const fn f(x: i32) -> i32 { if x < 0 { unreachable!() } else if x == 0 { unimplemented!() } else if x == 1 { todo!() } x } const X: i32 = f(3); fn main() { println!("{X}"); }
+ok | const fn f(x: i32) -> i32 { debug_assert!(x > 0); x } const X: i32 = f(3); fn main() { println!("{X}"); }
+not-constant | const fn f(x: i32) -> i32 { assert_eq!(x, 3); x } fn main() {}
+not-constant | const fn f(x: i32) -> String { format!("{x}") } fn main() {}
+not-constant | const fn f(x: i32) { println!("{x}") } fn main() {}
+not-constant | const fn f(x: Option<i32>) -> Option<i32> { let y = x?; Some(y) } fn main() {}
+not-constant | const fn f(x: Option<i32>) -> i32 { x.unwrap_or(3) } const X: i32 = f(None); fn main() { println!("{X}"); }
+unsupported | const fn f(x: Option<i32>) -> Option<i32> { x.map(|x| x + 1) } fn main() {}
+not-constant | const fn f(x: i32) -> i64 { x.into() } fn main() {}
+not-constant | const fn f(x: i32) -> i64 { i64::from(x) } fn main() {}
+not-constant | const fn f(x: &i32) -> i32 { x.clone() } fn main() {}
+not-constant | const fn f() -> i32 { Default::default() } fn main() {}
+not-constant | const fn f(a: i32, b: i32) -> i32 { a.max(b) } fn main() {}
+not-constant | const fn f(a: [i32; 2]) -> bool { a == [1, 2] } fn main() {}
+ok | const fn f(a: (i32, i32)) -> bool { a.0 == a.1 && a.0 != 3 } const X: bool = f((1, 1)); fn main() { println!("{X}"); }
+ok | const fn f(a: &i32, b: &i32) -> bool { *a == *b } const X: bool = f(&1, &1); fn main() { println!("{X}"); }
+not-constant | const fn f(a: &i32, b: &i32) -> bool { a == b } fn main() {}
+ok | const fn f(a: &mut [i32; 3]) { a[0] += 1; a[1] -= 1; a[2] <<= 2; } static X: [i32; 3] = { let mut a = [1; 3]; f(&mut a); a }; fn main() { println!("{X:?}"); }
+syntax | trait T { const fn f(); } fn main() {}
+not-constant | trait T { fn f() -> i32; } struct S; impl T for S { fn f() -> i32 { 3 } } const X: i32 = S::f(); fn main() {}
+unsupported | const fn f(x: Box<i32>) -> i32 { *x } fn main() {}
+not-constant | const fn f<F: Fn() -> i32>(x: F) -> i32 { x() } fn main() {}
+unsupported | const fn f(n: u64) -> u64 { let mut i = 0; while i < n { i += 1; } i } const X: u64 = f(3_000_000); fn main() { println!("{X}"); }
+ok | const fn f(n: u64) -> u64 { let mut i = 0; while i < n { i += 1; } i } fn main() { const Y: u64 = f(100); let z = [0; f(3) as usize]; println!("{Y} {}", z.len()); }
+ok | #[derive(Clone, Copy, PartialEq, Eq, Debug)] struct Color(u8, u8, u8); impl Color { const RED: Color = Color::rgb(255, 0, 0); const ALL: [Color; 2] = [Self::RED, Color::rgb(1, 2, 3)]; const fn rgb(r: u8, g: u8, b: u8) -> Self { Self(r, g, b) } const fn hex(s: &str) -> Self { let b = s.as_bytes(); const fn h(c: u8) -> u8 { match c { b'0'..=b'9' => c - b'0', b'a'..=b'f' => c - b'a' + 10, _ => panic!("hex") } } Self(h(b[0]) * 16 + h(b[1]), h(b[2]) * 16 + h(b[3]), h(b[4]) * 16 + h(b[5])) } } const C: Color = Color::hex("ff8000"); fn main() { println!("{:?} {:?} {:?}", C, Color::ALL, C == Color(255, 128, 0)); }
+ok | struct Bits<const N: usize>; impl<const N: usize> Bits<N> { const WORDS: usize = N.div_ceil(64); const OK: () = assert!(N > 0); fn f() -> usize { let _ = Self::OK; Self::WORDS } } fn main() { println!("{}", Bits::<130>::f()); }
+constant-overflow | struct Bits<const N: usize>; impl<const N: usize> Bits<N> { const OK: () = assert!(N > 0, "empty"); fn f() -> usize { let () = Self::OK; N } } fn main() { println!("{}", Bits::<0>::f()); }
+ok | const fn f(x: u32) -> u32 { x.isqrt() + x.ilog2() + x.ilog(3) + x.rotate_left(3) + x.swap_bytes() % 7 + x.abs_diff(9) + x.next_power_of_two() + x.div_euclid(3) + x.rem_euclid(5) } const X: u32 = f(77); fn main() { println!("{X}"); }
+ok | const fn f(x: i32) -> (i32, bool) { x.overflowing_mul(3) } const X: (i32, bool) = f(i32::MAX); const Y: i32 = (-7i32).signum() + (-7i32).unsigned_abs() as i32 + i32::MAX.wrapping_neg().saturating_mul(2) / 1000; fn main() { println!("{X:?} {Y}"); }
+ok | mod m { pub struct P { x: i32 } impl P { pub const ZERO: P = P { x: 0 }; pub const fn x(&self) -> i32 { self.x } } } const X: i32 = m::P::ZERO.x(); fn main() { println!("{X}"); }
+private | mod m { pub struct P { x: i32 } impl P { pub const ZERO: P = P { x: 0 }; } } const X: i32 = m::P::ZERO.x; fn main() { println!("{X}"); }
+private | mod m { pub struct P { x: i32 } impl P { pub const ZERO: P = P { x: 0 }; } } const X: m::P = m::P { x: 1 }; fn main() { }
+private | mod m { pub struct P { x: i32, pub y: i32 } impl P { pub const ZERO: P = P { x: 0, y: 4 }; pub const N: usize = P::ZERO.x as usize + 2; } } const X: m::P = m::P { y: 1, ..m::P::ZERO }; fn main() { }
+ok | mod m { pub struct P { x: i32, pub y: i32 } impl P { pub const ZERO: P = P { x: 0, y: 4 }; pub const N: usize = P::ZERO.x as usize + 2; } } const X: i32 = m::P::ZERO.y; fn main() { let a = [0u8; m::P::N]; println!("{} {X}", a.len()); }
+ok | mod m { pub struct P { x: i32 } impl P { pub const N: i32 = { let P { x } = P { x: 3 }; x }; } } const Y: i32 = m::P::N; fn main() { println!("{Y}"); }
+private | mod m { pub struct P { x: i32 } impl P { pub const A: P = P { x: 3 }; } } const Y: i32 = { let m::P { x } = m::P::A; x }; fn main() { println!("{Y}"); }
+ok | mod m { pub struct P { x: i32 } impl P { pub const A: P = P { x: 3 }; } } const Y: i32 = { let m::P { .. } = m::P::A; 4 }; fn main() { println!("{Y}"); }
+private | mod m { pub struct P(i32, pub i32); impl P { pub const A: P = P(3, 4); } } const Y: i32 = m::P::A.0; fn main() { println!("{Y}"); }
+ok | mod m { pub struct P(i32, pub i32); impl P { pub const A: P = P(3, 4); } } const Y: i32 = m::P::A.1; fn main() { println!("{Y}"); }
+rust unsupported | mod m { pub mod n { pub struct P { pub(super) x: i32, z: i32 } impl P { pub const A: P = P { x: 3, z: 1 }; } } pub const B: i32 = n::P::A.x; } const Y: i32 = m::B; fn main() { println!("{Y}"); }
+unsupported | mod m { pub mod n { pub struct P { pub(super) x: i32, z: i32 } impl P { pub const A: P = P { x: 3, z: 1 }; } } pub const B: i32 = n::P::A.z; } const Y: i32 = m::B; fn main() { println!("{Y}"); }
+ok | mod m { #[derive(Clone, Copy, PartialEq, Debug, Default)] pub struct P { x: i32 } impl P { pub const A: P = P { x: 3 }; } } fn main() { println!("{:?} {}", m::P::A, m::P::A == m::P::default()); }
+ok | struct S<T>(T); impl<T: Copy> S<T> { const fn map2(self, x: T) -> (T, T) { (self.0, x) } } const Y: (u8, u8) = S(1).map2(2); fn main() { println!("{Y:?}"); }
+unsupported | struct S<T>(T); impl<T> S<T> { const fn map2(self, x: u8) -> u8 { x } } const Y: u8 = S(1).map2(2); fn main() { println!("{Y:?}"); }
+unsupported | struct S<T>(T); impl<T> S<T> { const fn into(self) -> T { self.0 } } const Y: u8 = S(1).into(); fn main() { println!("{Y:?}"); }
+ok | struct S<T: Copy>(T); const fn f<T: Copy>(s: S<T>) -> u8 { 3 } const Y: u8 = f(S(1)); fn main() { println!("{Y:?}"); }
+ok | const fn f<T: Copy>(s: T) -> u8 { let a = s; let _ = a; 3 } const Y: u8 = f(1); fn main() { println!("{Y:?}"); }
+unsupported | const fn f<T: Clone>(s: T) -> u8 { 3 } const Y: u8 = f(1); fn main() { println!("{Y:?}"); }
