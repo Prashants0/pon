@@ -37,20 +37,41 @@ enum LocalHome {
 }
 
 struct TrapStub {
+    pad: Option<BlockId>,
     trap: u32,
     pos: Pos,
     jumps: Vec<usize>,
 }
 
 struct BoundsStub {
+    pad: Option<BlockId>,
     pos: Pos,
-    index: Value,
-    len: Value,
     /// Byte offset of jump into this stub.
     jump: usize,
-    /// Temporary slots holding `index` and `len` at the check point.
-    index_off: i32,
-    len_off: i32,
+    /// Where `index` and `len` are at the check point.
+    index: Opnd,
+    len: Opnd,
+}
+
+/// Where a value of the block is. Constants and addresses of slots are made where they are used, and
+/// a `Get` reads the local itself if nothing sets that before its last use.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Home {
+    /// The bits as in a register.
+    Const(u64),
+    Reg(u8),
+    /// At this offset from rbp: an own temporary, or a local.
+    Mem(i32),
+    /// The address rbp plus this.
+    Addr(i32),
+}
+
+/// The right operand of an instruction.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Opnd {
+    Reg(u8),
+    Mem(i32),
+    Imm(i32),
 }
 
 #[derive(Default)]
@@ -60,6 +81,8 @@ struct XGen {
     relocs: Vec<Reloc>,
     strs: Vec<Vec<u8>>,
     unwind: Vec<(u32, u32)>,
+    pad: Option<BlockId>,
+    resumes: Vec<usize>,
     callers: Vec<Caller>,
 
     // Per-function layout
@@ -67,7 +90,10 @@ struct XGen {
     unset_locals: Vec<usize>,
     saved_regs: Vec<u8>,
     slot_offs: Vec<i32>,  // negative offset from rbp for each IrFn::slots[s]
-    val_slot: Vec<i32>,   // negative offset from rbp for each Value in the function (reused per block)
+    homes: Vec<Home>,
+    /// The value that is in rax, or xmm0 if it is a float, and has not been written to its temporary yet.
+    /// The next instruction takes it from there, or it is written before that.
+    pending: Option<Value>,
     last_use: Vec<u32>,
     free_temps: Vec<i32>,
     next_temp_off: i32,   // grows more negative as temp slots are allocated
@@ -82,7 +108,7 @@ struct XGen {
     bounds_stubs: Vec<BoundsStub>,
     panic_jumps: Vec<usize>,
     bounds_jumps: Vec<usize>,
-    panic_bytes_jumps: Vec<usize>,
+    panic_bytes_jumps: Vec<(usize, Option<BlockId>)>,
     true_str: Option<u32>,
     false_str: Option<u32>,
     print_fmt: Vec<u8>,
@@ -94,12 +120,15 @@ impl XGen {
         self.relocs.clear();
         self.strs.clear();
         self.unwind.clear();
+        self.resumes.clear();
+        self.pad = None;
         self.callers.clear();
         self.local_homes.clear();
         self.unset_locals.clear();
         self.saved_regs.clear();
         self.slot_offs.clear();
-        self.val_slot.clear();
+        self.homes.clear();
+        self.pending = None;
         self.last_use.clear();
         self.free_temps.clear();
         self.block_off.clear();
@@ -119,7 +148,12 @@ impl XGen {
 
     fn call(&mut self, target: Target) {
         let at = call_rel32(&mut self.code, 0);
+        self.record_call();
         self.relocs.push(Reloc { at: at as u32, kind: RelocKind::Disp32, target });
+    }
+
+    fn record_call(&mut self) {
+        if pon_ir::cleanup() { self.unwind.push((self.here() as u32, self.pad.map_or(u32::MAX, |p| p.0))); }
     }
 
     fn addr(&mut self, dst: u8, target: Target) {
@@ -153,9 +187,7 @@ impl XGen {
             push(&mut self.code, r);
         }
 
-        // We patch the frame allocation after emitting all blocks (since `min_temp_off` is finalized then).
-        // Reserve a fixed-size prologue slot (or emit directly if we know exact temp count!).
-        // Even better: `plan_layout` ALREADY assigned `val_slot[v]` and computed exact `min_temp_off`!
+        // `plan_layout` has given every value its place, so the size of the frame is known.
         let total_below_rbp = (-self.min_temp_off).max(saved_bytes) + self.out_arg_space;
         let aligned_below_rbp = (total_below_rbp as u64).next_multiple_of(16).min(MAX_FRAME) as i32;
         let sub_rsp = aligned_below_rbp - saved_bytes;
@@ -170,7 +202,11 @@ impl XGen {
         self.block_off.resize(f.blocks.len(), 0);
         for (bi, block) in f.blocks.iter().enumerate() {
             self.block_off[bi] = self.here();
-            self.emit_block(f, bi, block);
+            self.pad = match block.term {
+                Term::Branch { cond, then, .. } if matches!(f.insts[cond.0 as usize], Inst::CallC { f: CFn::Landing, .. }) => Some(then),
+                _ => None,
+            };
+            self.emit_block(f, bi as u32, block);
         }
 
         // Epilogue (shared by all `Term::Return`).
@@ -188,7 +224,22 @@ impl XGen {
         ret(&mut self.code);
 
         // Cold trap / bounds / panic stubs.
+        self.pad = None;
         self.emit_stubs(f);
+        if pon_ir::cleanup() && (!self.unwind.is_empty() || !self.resumes.is_empty()) {
+            // A landing pad runs with the call's frame intact. Resume restores
+            // the caller exactly as a return would, leaving its PC on the stack.
+            let cold = self.here();
+            for at in self.resumes.drain(..) { patch_rel32(&mut self.code, at, cold); }
+            for (_, pad) in &mut self.unwind {
+                *pad = if *pad == u32::MAX { cold } else { self.block_off[*pad as usize] } as u32;
+            }
+            if sub_rsp > 0 { alu_ri(&mut self.code, Alu::Add, true, RSP, sub_rsp); }
+            for &r in self.saved_regs.iter().rev() { pop(&mut self.code, r); }
+            pop(&mut self.code, RBP);
+            let at = jmp_rel32(&mut self.code, 0);
+            self.relocs.push(Reloc { at: at as u32, kind: RelocKind::Disp32, target: Target::Runtime(Runtime::Unwind) });
+        }
 
         // Patch all block-to-block jumps.
         for (at, target) in std::mem::take(&mut self.block_fixups) {
@@ -243,19 +294,34 @@ impl XGen {
         // unset reads, compute block-local `last_use` (asserting IR single-block value rule),
         // and find outgoing stack space.
         let mut def_block = vec![u32::MAX; f.insts.len()];
+        // How deep each block is in loops, taking all from the target of a jump back to the jump for one.
+        let mut depth = vec![0i32; f.blocks.len() + 1];
         for (bi, b) in f.blocks.iter().enumerate() {
             for i in b.start..b.end {
                 def_block[i as usize] = bi as u32;
             }
+            let mut to = |t: BlockId| if t.0 as usize <= bi { depth[t.0 as usize] += 1; depth[bi + 1] -= 1; };
+            match &b.term {
+                Term::Jump(t) => to(*t),
+                Term::Branch { then, els, .. } => { to(*then); to(*els); }
+                _ => {}
+            }
         }
+        for bi in 1..depth.len() { depth[bi] += depth[bi - 1]; }
+        // Registers that calls overwrite are free for locals where nothing is called.
+        let mut calls = false;
+        let mut copies = false;
         self.last_use.resize(f.insts.len(), u32::MAX);
         for (bi, b) in f.blocks.iter().enumerate() {
+            let weight = 8u32.pow(depth[bi].clamp(0, 5) as u32);
             for i in b.start..b.end {
                 let inst = &f.insts[i as usize];
+                calls |= self.calls(inst);
+                copies |= matches!(inst, Inst::Copy { .. });
                 match inst {
                     Inst::Get(l) => {
                         let li = l.0 as usize;
-                        local_uses[li] += 1;
+                        local_uses[li] = local_uses[li].saturating_add(weight);
                         local_read[li] = true;
                         if bi == 0 && !entry_set[li] {
                             read_before_set[li] = true;
@@ -263,7 +329,7 @@ impl XGen {
                     }
                     Inst::Set(l, _) => {
                         let li = l.0 as usize;
-                        local_uses[li] += 1;
+                        local_uses[li] = local_uses[li].saturating_add(weight);
                         if bi == 0 {
                             entry_set[li] = true;
                         }
@@ -321,18 +387,27 @@ impl XGen {
             }
         }
 
-        // Pick up to 5 hottest non-float locals for callee-saved GPRs (rbx, r12..r15).
+        // The hottest non-float locals live in registers: those that calls overwrite if there are none
+        // (except where parameters arrive), then the callee-saved rbx, r12..r15.
         let mut cand: Vec<(u32, usize)> = (0..n_locals)
             .filter(|&l| !f.locals[l].is_float() && local_uses[l] >= 2)
             .map(|l| (local_uses[l], l))
             .collect();
         cand.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        cand.truncate(CALLEE_REGS.len());
+        let int_params = (0..f.param_count as usize).filter(|&p| !f.locals[p].is_float()).count();
+        let mut regs: Vec<u8> = vec![];
+        if !calls {
+            regs.push(R10);
+            regs.extend((int_params..6).rev().map(|k| INT_ARG_REGS[k]).filter(|&r| matches!(r, R8 | R9) || !copies && matches!(r, RSI | RDI)));
+        }
+        let free = regs.len();
+        regs.extend(CALLEE_REGS);
+        cand.truncate(regs.len());
 
         self.local_homes.resize(n_locals, LocalHome::Stack(0));
         for (k, &(_, l)) in cand.iter().enumerate() {
-            let reg = CALLEE_REGS[k];
-            self.saved_regs.push(reg);
+            let reg = regs[k];
+            if k >= free { self.saved_regs.push(reg); }
             self.local_homes[l] = LocalHome::Reg(reg);
         }
 
@@ -364,8 +439,37 @@ impl XGen {
             off -= 8 - rem8;
         }
 
-        // Assign reusable 8-byte temp slots to block-local Values (freed once after last_use).
-        self.val_slot.resize(f.insts.len(), 0);
+        // Constants and addresses need no temporary, nor does a local that keeps its value until the last use.
+        const TEMP: Home = Home::Mem(0);
+        self.homes.resize(f.insts.len(), TEMP);
+        let mut next_set = vec![(u32::MAX, 0u32); n_locals]; // (block, position)
+        for (bi, b) in f.blocks.iter().enumerate() {
+            for i in (b.start..b.end).rev() {
+                match &f.insts[i as usize] {
+                    Inst::Const { ty, bits } => self.homes[i as usize] = Home::Const(match ty {
+                        Ty::I8 => (*bits as i8) as i32 as u32 as u64,
+                        Ty::I16 => (*bits as i16) as i32 as u32 as u64,
+                        _ => *bits,
+                    }),
+                    Inst::Checked => self.homes[i as usize] = Home::Const(1),
+                    Inst::SlotAddr(s) => self.homes[i as usize] = Home::Addr(self.slot_offs[s.0 as usize]),
+                    Inst::Set(l, _) => next_set[l.0 as usize] = (bi as u32, i),
+                    Inst::Get(l) => {
+                        let (block, at) = next_set[l.0 as usize];
+                        let last = self.last_use[i as usize];
+                        if last != u32::MAX && (block != bi as u32 || last <= at) {
+                            self.homes[i as usize] = match self.local_homes[l.0 as usize] {
+                                LocalHome::Reg(r) => Home::Reg(r),
+                                LocalHome::Stack(off) => Home::Mem(off),
+                            };
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        // Assign reusable 8-byte temp slots to the other block-local Values (freed once after last_use).
         let mut freed = vec![false; f.insts.len()];
         self.next_temp_off = off;
         self.min_temp_off = off;
@@ -378,7 +482,7 @@ impl XGen {
                 // Release inputs AFTER assigning `i`'s output so an instruction's output slot
                 // never aliases its input slot, and free each Value at most once even if `inst`
                 // references the same Value multiple times.
-                if self.inst_ty(f, inst) != Ty::Unit {
+                if self.homes[i as usize] == TEMP && self.last_use[i as usize] != u32::MAX {
                     let slot = if let Some(s) = self.free_temps.pop() {
                         s
                     } else {
@@ -386,16 +490,29 @@ impl XGen {
                         self.min_temp_off = self.min_temp_off.min(self.next_temp_off);
                         self.next_temp_off
                     };
-                    self.val_slot[i as usize] = slot;
+                    self.homes[i as usize] = Home::Mem(slot);
                 }
                 visit_inst_uses(inst, |v| {
                     let idx = v.0 as usize;
-                    if self.last_use[idx] == i && !freed[idx] && self.val_slot[idx] != 0 {
+                    if self.last_use[idx] == i && !freed[idx] && let Home::Mem(slot) = self.homes[idx] && slot < base_off {
                         freed[idx] = true;
-                        self.free_temps.push(self.val_slot[idx]);
+                        self.free_temps.push(slot);
                     }
                 });
             }
+        }
+    }
+
+    /// Does the code of the instruction call anything, except to end the program?
+    fn calls(&self, inst: &Inst) -> bool {
+        match inst {
+            Inst::Call { .. } | Inst::CallAt { .. } | Inst::CallC { .. } | Inst::Fma { .. } | Inst::Atomic { .. }
+            | Inst::PrintStr(_) | Inst::PrintVal { .. } | Inst::PrintFixed { .. } | Inst::PrintBytes { .. }
+            | Inst::Format { .. } | Inst::FormatFixed { .. } | Inst::PanicBytes { .. } => true,
+            Inst::Bin { op: BinOp::Rem, ty, .. } => ty.is_float(),
+            Inst::Float { op, .. } => !matches!(op, FloatOp::Sqrt | FloatOp::Abs),
+            Inst::Copy { size, .. } => *size > 128,
+            _ => false,
         }
     }
 
@@ -470,21 +587,154 @@ impl XGen {
     }
 
     fn load_int(&mut self, dst: u8, v: Value) {
-        mov_rm(&mut self.code, true, dst, Mem::base(RBP, self.val_slot[v.0 as usize]));
+        if self.pending == Some(v) {
+            self.pending = None;
+            if dst != RAX { mov_rr(&mut self.code, true, dst, RAX); }
+            return;
+        }
+        match self.homes[v.0 as usize] {
+            Home::Const(c) => mov_imm(&mut self.code, dst, c, false),
+            Home::Reg(r) => mov_rr(&mut self.code, true, dst, r),
+            Home::Mem(off) => mov_rm(&mut self.code, true, dst, Mem::base(RBP, off)),
+            Home::Addr(off) => lea(&mut self.code, true, dst, Mem::base(RBP, off)),
+        }
+    }
+
+    /// `a` to rax and `b` to rcx.
+    fn load_both(&mut self, a: Value, b: Value) {
+        if self.pending == Some(b) { self.load_int(RCX, b); self.load_int(RAX, a); } else { self.load_int(RAX, a); self.load_int(RCX, b); }
+    }
+
+    fn constant(&self, v: Value) -> Option<u64> {
+        match self.homes[v.0 as usize] { Home::Const(c) => Some(c), _ => None }
+    }
+
+    /// `v` as the right operand of an instruction of 64 or 32 bits. What cannot be one goes to rcx.
+    fn operand(&mut self, x: bool, v: Value) -> Opnd {
+        if self.pending != Some(v) {
+            match self.homes[v.0 as usize] {
+                Home::Const(c) if !x => return Opnd::Imm(c as u32 as i32),
+                Home::Const(c) if c as i64 == c as i32 as i64 => return Opnd::Imm(c as i32),
+                Home::Reg(r) => return Opnd::Reg(r),
+                Home::Mem(off) => return Opnd::Mem(off),
+                _ => {}
+            }
+        }
+        self.load_int(RCX, v);
+        Opnd::Reg(RCX)
+    }
+
+    /// The same in a register.
+    fn in_reg(&mut self, scratch: u8, v: Value) -> u8 {
+        if self.pending != Some(v) && let Home::Reg(r) = self.homes[v.0 as usize] { return r; }
+        self.load_int(scratch, v);
+        scratch
+    }
+
+    fn alu(&mut self, op: Alu, x: bool, dst: u8, b: Opnd) {
+        match b {
+            Opnd::Reg(r) => alu_rr(&mut self.code, op, x, dst, r),
+            Opnd::Mem(off) => alu_rm(&mut self.code, op, x, dst, Mem::base(RBP, off)),
+            Opnd::Imm(c) => alu_ri(&mut self.code, op, x, dst, c),
+        }
+    }
+
+    /// The place `addr + off`; the address goes to rax if it is in no register.
+    fn place(&mut self, addr: Value, off: i32) -> Mem {
+        if self.pending != Some(addr) {
+            match self.homes[addr.0 as usize] {
+                Home::Reg(r) => return Mem::base(r, off),
+                Home::Addr(slot) if let Some(o) = slot.checked_add(off) => return Mem::base(RBP, o),
+                _ => {}
+            }
+        }
+        self.load_int(RAX, addr);
+        Mem::base(RAX, off)
     }
 
     fn store_int(&mut self, i: u32, src: u8) {
-        mov_mr(&mut self.code, true, Mem::base(RBP, self.val_slot[i as usize]), src);
+        if self.last_use[i as usize] == u32::MAX { return; }
+        if src == RAX { self.pending = Some(Value(i)); return; }
+        let Home::Mem(off) = self.homes[i as usize] else { unreachable!() };
+        mov_mr(&mut self.code, true, Mem::base(RBP, off), src);
     }
 
     fn load_fp(&mut self, dst: u8, ty: Ty, v: Value) {
-        let m = Mem::base(RBP, self.val_slot[v.0 as usize]);
-        if ty == Ty::F32 { movss_rm(&mut self.code, dst, m); } else { movsd_rm(&mut self.code, dst, m); }
+        if self.pending == Some(v) {
+            self.pending = None;
+            if dst != XMM0 { movaps_rr(&mut self.code, dst, XMM0); }
+            return;
+        }
+        match self.homes[v.0 as usize] {
+            Home::Const(0) => pxor(&mut self.code, dst, dst),
+            // r11 holds nothing while operands are read.
+            Home::Const(c) if ty == Ty::F32 => {
+                mov_imm32(&mut self.code, false, R11, c as u32 as i32);
+                mov_xg(&mut self.code, false, dst, R11);
+            }
+            Home::Const(c) => {
+                mov_imm(&mut self.code, R11, c, false);
+                mov_xg(&mut self.code, true, dst, R11);
+            }
+            Home::Mem(off) => {
+                let m = Mem::base(RBP, off);
+                if ty == Ty::F32 { movss_rm(&mut self.code, dst, m); } else { movsd_rm(&mut self.code, dst, m); }
+            }
+            Home::Reg(_) | Home::Addr(_) => unreachable!(),
+        }
     }
 
-    fn store_fp(&mut self, i: u32, ty: Ty, src: u8) {
-        let m = Mem::base(RBP, self.val_slot[i as usize]);
-        if ty == Ty::F32 { movss_mr(&mut self.code, m, src); } else { movsd_mr(&mut self.code, m, src); }
+    /// `a` to xmm0 and `b` to xmm1.
+    fn load_both_fp(&mut self, ty: Ty, a: Value, b: Value) {
+        if self.pending == Some(b) { self.load_fp(XMM1, ty, b); self.load_fp(XMM0, ty, a); } else { self.load_fp(XMM0, ty, a); self.load_fp(XMM1, ty, b); }
+    }
+
+    /// The result is in xmm0.
+    fn store_fp(&mut self, i: u32) {
+        if self.last_use[i as usize] != u32::MAX { self.pending = Some(Value(i)); }
+    }
+
+    /// Writes the pending value to its temporary, unless instruction `i` is its only use that is left
+    /// and reads it before it writes to rax or xmm0.
+    fn settle(&mut self, f: &IrFn, i: u32) {
+        let Some(v) = self.pending else { return };
+        if self.last_use[v.0 as usize] == i && self.takes(f, &f.insts[i as usize], v) { return; }
+        self.write_pending(f);
+    }
+
+    fn write_pending(&mut self, f: &IrFn) {
+        let Some(v) = self.pending.take() else { return };
+        let Home::Mem(off) = self.homes[v.0 as usize] else { unreachable!() };
+        let m = Mem::base(RBP, off);
+        match self.val_ty(f, v) {
+            Ty::F32 => movss_mr(&mut self.code, m, XMM0),
+            Ty::F64 => movsd_mr(&mut self.code, m, XMM0),
+            _ => mov_mr(&mut self.code, true, m, RAX),
+        }
+    }
+
+    /// Whether the code for `inst` can read `v` from rax or xmm0.
+    fn takes(&self, f: &IrFn, inst: &Inst, v: Value) -> bool {
+        let mut count = 0;
+        visit_inst_uses(inst, |u| count += (u == v) as u32);
+        if count != 1 { return false; }
+        let args_ok = |args: &[Value]| {
+            let float = self.val_ty(f, v).is_float();
+            if float {
+                args.iter().find(|&&a| self.val_ty(f, a).is_float()) == Some(&v)
+            } else {
+                args.iter().filter(|&&a| !self.val_ty(f, a).is_float()).count() <= 6
+            }
+        };
+        match inst {
+            Inst::Call { args, .. } => args_ok(args),
+            Inst::CallAt { args, .. } => args_ok(args),
+            Inst::CallC { args, .. } => args_ok(args),
+            Inst::Fma { a, .. } => *a == v,
+            Inst::PrintStr(_) | Inst::PrintFixed { .. } => false,
+            Inst::PrintVal { ty, .. } => ty.is_float(),
+            _ => true,
+        }
     }
 
     fn extend_abi(&mut self, ty: Ty, reg: u8) {
@@ -500,25 +750,57 @@ impl XGen {
 
     fn emit_trap_jcc(&mut self, cc: Cc, trap: u32, pos: Pos) {
         let at = jcc_rel32(&mut self.code, cc, 0);
-        if let Some(s) = self.trap_stubs.iter_mut().rev().take(4).find(|s| s.trap == trap && s.pos == pos) {
+        if let Some(s) = self.trap_stubs.iter_mut().rev().take(4).find(|s| s.trap == trap && s.pos == pos && s.pad == self.pad) {
             s.jumps.push(at);
         } else {
-            self.trap_stubs.push(TrapStub { trap, pos, jumps: vec![at] });
+            self.trap_stubs.push(TrapStub { pad: self.pad, trap, pos, jumps: vec![at] });
         }
     }
 
-    fn emit_block(&mut self, f: &IrFn, _bi: usize, block: &Block) {
+    fn emit_block(&mut self, f: &IrFn, bi: u32, block: &Block) {
+        self.pending = None;
+        // A comparison that only decides the branch leaves its result in the flags.
+        let mut end = block.end;
+        let mut flags = None;
+        if let Term::Branch { cond, .. } = &block.term && cond.0 + 1 == end && cond.0 >= block.start && let Inst::Cmp { op, ty, .. } = &f.insts[cond.0 as usize]
+            && (!ty.is_float() || !matches!(op, CmpOp::Eq | CmpOp::Ne))
+        {
+            end -= 1;
+            flags = Some(cond.0);
+        }
         let mut i = block.start;
-        while i < block.end {
+        while i < end {
             // Batch consecutive `PrintStr`/`PrintVal`(int/bool)/`PrintFixed` into one `printf` call.
             if self.starts_print_batch(&f.insts[i as usize]) {
-                i = self.emit_print_batch(f, i, block.end);
+                self.write_pending(f);
+                i = self.emit_print_batch(f, i, end);
                 continue;
             }
-            self.emit_inst(f, i);
+            if !self.silent(f, i) {
+                self.settle(f, i);
+                self.emit_inst(f, i);
+            }
             i += 1;
         }
-        self.emit_term(f, &block.term);
+        let cc = flags.map(|i| {
+            let Inst::Cmp { op, ty, a, b } = &f.insts[i as usize] else { unreachable!() };
+            self.settle(f, i);
+            self.compare(*op, *ty, *a, *b)
+        });
+        self.emit_term(f, &block.term, cc, BlockId(bi + 1));
+    }
+
+    /// Instructions without code: their values are made or read where they are used.
+    fn silent(&self, f: &IrFn, i: u32) -> bool {
+        match &f.insts[i as usize] {
+            Inst::Const { .. } | Inst::Checked | Inst::SlotAddr(_) => true,
+            Inst::Get(l) => self.last_use[i as usize] == u32::MAX || match (self.local_homes[l.0 as usize], self.homes[i as usize]) {
+                (LocalHome::Reg(r), Home::Reg(h)) => r == h,
+                (LocalHome::Stack(off), Home::Mem(h)) => off == h,
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     fn starts_print_batch(&self, inst: &Inst) -> bool {
@@ -623,51 +905,18 @@ impl XGen {
 
     fn emit_inst(&mut self, f: &IrFn, i: u32) {
         match &f.insts[i as usize] {
-            Inst::Const { ty, bits } => {
-                if ty.is_float() {
-                    if *bits == 0 {
-                        pxor(&mut self.code, XMM0, XMM0);
-                    } else if *ty == Ty::F32 {
-                        mov_imm32(&mut self.code, false, RAX, *bits as u32 as i32);
-                        mov_xg(&mut self.code, false, XMM0, RAX);
-                    } else {
-                        mov_imm(&mut self.code, RAX, *bits, true);
-                        mov_xg(&mut self.code, true, XMM0, RAX);
-                    }
-                    self.store_fp(i, *ty, XMM0);
-                } else {
-                    let v = match ty {
-                        Ty::I8 => (*bits as i8) as i32 as u32 as u64,
-                        Ty::I16 => (*bits as i16) as i32 as u32 as u64,
-                        _ => *bits,
-                    };
-                    mov_imm(&mut self.code, RAX, v, true);
-                    self.store_int(i, RAX);
-                }
-            }
-            Inst::Checked => {
-                mov_imm32(&mut self.code, false, RAX, 1);
-                self.store_int(i, RAX);
-            }
-            Inst::Get(l) => {
-                let ty = f.locals[l.0 as usize];
-                match self.local_homes[l.0 as usize] {
-                    LocalHome::Reg(r) => self.store_int(i, r),
-                    LocalHome::Stack(off) => {
-                        if ty.is_float() {
-                            if ty == Ty::F32 {
-                                movss_rm(&mut self.code, XMM0, Mem::base(RBP, off));
-                            } else {
-                                movsd_rm(&mut self.code, XMM0, Mem::base(RBP, off));
-                            }
-                            self.store_fp(i, ty, XMM0);
-                        } else {
-                            mov_rm(&mut self.code, true, RAX, Mem::base(RBP, off));
-                            self.store_int(i, RAX);
-                        }
+            Inst::Const { .. } | Inst::Checked | Inst::SlotAddr(_) => unreachable!("silent"),
+            Inst::Get(l) => match self.local_homes[l.0 as usize] {
+                LocalHome::Reg(r) => self.store_int(i, r),
+                LocalHome::Stack(off) => {
+                    let m = Mem::base(RBP, off);
+                    match f.locals[l.0 as usize] {
+                        Ty::F32 => { movss_rm(&mut self.code, XMM0, m); self.store_fp(i); }
+                        Ty::F64 => { movsd_rm(&mut self.code, XMM0, m); self.store_fp(i); }
+                        _ => { mov_rm(&mut self.code, true, RAX, m); self.store_int(i, RAX); }
                     }
                 }
-            }
+            },
             Inst::Set(l, v) => {
                 let ty = f.locals[l.0 as usize];
                 match self.local_homes[l.0 as usize] {
@@ -681,8 +930,11 @@ impl XGen {
                                 movsd_mr(&mut self.code, Mem::base(RBP, off), XMM0);
                             }
                         } else {
-                            self.load_int(RAX, *v);
-                            mov_mr(&mut self.code, true, Mem::base(RBP, off), RAX);
+                            let m = Mem::base(RBP, off);
+                            match self.homes[v.0 as usize] {
+                                Home::Const(c) if c as i64 == c as i32 as i64 => mov_mi(&mut self.code, true, m, c as i32),
+                                _ => { let r = self.in_reg(RAX, *v); mov_mr(&mut self.code, true, m, r); }
+                            }
                         }
                     }
                 }
@@ -711,7 +963,7 @@ impl XGen {
                         mov_xg(&mut self.code, true, XMM1, RAX);
                         xorpd_rr(&mut self.code, XMM0, XMM1);
                     }
-                    self.store_fp(i, *ty, XMM0);
+                    self.store_fp(i);
                 } else {
                     self.load_int(RAX, *a);
                     match ty {
@@ -746,12 +998,11 @@ impl XGen {
                 self.load_fp(XMM2, *ty, *c);
                 let imp = if *ty == Ty::F32 { Import::FmaF } else { Import::C(CFn::Fma) };
                 self.call(Target::Import(imp));
-                self.store_fp(i, *ty, XMM0);
+                self.store_fp(i);
             }
             Inst::Bit { op, ty, a } => self.emit_bit(i, *op, *ty, *a),
             Inst::Rotate { left, ty, a, b } => {
-                self.load_int(RAX, *a);
-                self.load_int(RCX, *b);
+                self.load_both(*a, *b);
                 let op = if *left { Shift::Rol } else { Shift::Ror };
                 match ty.bits() {
                     8 => { shift8_cl(&mut self.code, op, RAX); self.extend_abi(*ty, RAX); }
@@ -764,8 +1015,7 @@ impl XGen {
             }
             Inst::MulHi { ty, a, b } => {
                 let x = ty.bits() == 64;
-                self.load_int(RAX, *a);
-                self.load_int(RCX, *b);
+                self.load_both(*a, *b);
                 if ty.is_signed() {
                     imul1(&mut self.code, x, RCX);
                 } else {
@@ -787,8 +1037,11 @@ impl XGen {
                 self.emit_call_args(f, call_args);
                 self.load_int(R11, fn_val);
                 call_reg(&mut self.code, R11);
+                self.record_call();
                 self.store_call_ret(i, *ret);
             }
+            Inst::CallC { f: CFn::Landing, .. } => {}
+            Inst::CallC { f: CFn::Resume, .. } => self.resumes.push(jmp_rel32(&mut self.code, 0)),
             Inst::CallC { f: cfn, args } => {
                 self.emit_call_args(f, args);
                 // Variadic C calls (`open`, `openat`, `fcntl`, `syscall`) require `al` = XMM arg count.
@@ -798,7 +1051,12 @@ impl XGen {
                 } else {
                     mov_imm32(&mut self.code, false, RAX, n_fp);
                 }
-                let target = if *cfn == CFn::Abort { Target::Runtime(Runtime::Abort) } else { Target::Import(Import::C(*cfn)) };
+                let target = match cfn {
+                    CFn::Abort => Target::Runtime(Runtime::Abort),
+                    CFn::Block => Target::Runtime(Runtime::Block),
+                    CFn::Attempt => Target::Runtime(Runtime::Attempt),
+                    _ => Target::Import(Import::C(*cfn)),
+                };
                 self.call(target);
                 self.store_call_ret(i, cfn.sig().1);
             }
@@ -807,10 +1065,6 @@ impl XGen {
                 self.store_int(i, RAX);
             }
             Inst::Atomic { op, ty, args } => self.emit_atomic(f, i, *op, *ty, args),
-            Inst::SlotAddr(s) => {
-                lea(&mut self.code, true, RAX, Mem::base(RBP, self.slot_offs[s.0 as usize]));
-                self.store_int(i, RAX);
-            }
             Inst::StrAddr(s) => {
                 let id = self.intern_str(f.strs[*s as usize].as_bytes());
                 self.addr(RAX, Target::Str(id));
@@ -821,11 +1075,10 @@ impl XGen {
                 self.store_int(i, RAX);
             }
             Inst::Load { ty, addr, off } => {
-                self.load_int(RAX, *addr);
-                let m = Mem::base(RAX, *off);
+                let m = self.place(*addr, *off);
                 match ty {
-                    Ty::F32 => { movss_rm(&mut self.code, XMM0, m); self.store_fp(i, *ty, XMM0); }
-                    Ty::F64 => { movsd_rm(&mut self.code, XMM0, m); self.store_fp(i, *ty, XMM0); }
+                    Ty::F32 => { movss_rm(&mut self.code, XMM0, m); self.store_fp(i); }
+                    Ty::F64 => { movsd_rm(&mut self.code, XMM0, m); self.store_fp(i); }
                     Ty::I8 => { movsx_rm8(&mut self.code, false, RAX, m); self.store_int(i, RAX); }
                     Ty::I16 => { movsx_rm16(&mut self.code, false, RAX, m); self.store_int(i, RAX); }
                     Ty::U8 | Ty::Bool => { movzx_rm8(&mut self.code, RAX, m); self.store_int(i, RAX); }
@@ -836,18 +1089,27 @@ impl XGen {
                 }
             }
             Inst::Store { ty, addr, off, a } => {
-                self.load_int(RAX, *addr);
-                let m = Mem::base(RAX, *off);
+                // The value first if it is in rax, where the address may go.
+                let value = (!ty.is_float() && self.pending == Some(*a)).then(|| { self.load_int(RCX, *a); RCX });
+                let m = self.place(*addr, *off);
                 if ty.is_float() {
                     self.load_fp(XMM0, *ty, *a);
                     if *ty == Ty::F32 { movss_mr(&mut self.code, m, XMM0); } else { movsd_mr(&mut self.code, m, XMM0); }
-                } else {
-                    self.load_int(RCX, *a);
+                } else if value.is_none() && let Some(c) = self.constant(*a) && (ty.size() < 8 || c as i64 == c as i32 as i64) {
                     match ty.size() {
-                        1 => mov_mr8(&mut self.code, m, RCX),
-                        2 => mov_mr16(&mut self.code, m, RCX),
-                        4 => mov_mr(&mut self.code, false, m, RCX),
-                        8 => mov_mr(&mut self.code, true, m, RCX),
+                        1 => mov_mi8(&mut self.code, m, c as i8),
+                        2 => mov_mi16(&mut self.code, m, c as i16),
+                        4 => mov_mi(&mut self.code, false, m, c as i32),
+                        8 => mov_mi(&mut self.code, true, m, c as i32),
+                        _ => unreachable!(),
+                    }
+                } else {
+                    let r = value.unwrap_or_else(|| self.in_reg(RCX, *a));
+                    match ty.size() {
+                        1 => mov_mr8(&mut self.code, m, r),
+                        2 => mov_mr16(&mut self.code, m, r),
+                        4 => mov_mr(&mut self.code, false, m, r),
+                        8 => mov_mr(&mut self.code, true, m, r),
                         _ => unreachable!(),
                     }
                 }
@@ -891,18 +1153,15 @@ impl XGen {
                 }
             }
             Inst::Bounds { index, len, pos } => {
-                self.load_int(RAX, *index);
-                self.load_int(RCX, *len);
-                alu_rr(&mut self.code, Alu::Cmp, true, RAX, RCX);
+                let (index, len) = if self.pending == Some(*len) {
+                    self.load_int(RCX, *len);
+                    (self.in_reg(RAX, *index), Opnd::Reg(RCX))
+                } else {
+                    (self.in_reg(RAX, *index), self.operand(true, *len))
+                };
+                self.alu(Alu::Cmp, true, index, len);
                 let jump = jcc_rel32(&mut self.code, Cc::AE, 0);
-                self.bounds_stubs.push(BoundsStub {
-                    pos: *pos,
-                    index: *index,
-                    len: *len,
-                    jump,
-                    index_off: self.val_slot[index.0 as usize],
-                    len_off: self.val_slot[len.0 as usize],
-                });
+                self.bounds_stubs.push(BoundsStub { pad: self.pad, pos: *pos, jump, index: Opnd::Reg(index), len });
             }
             Inst::PrintVal { ty, a } => {
                 debug_assert!(ty.is_float());
@@ -940,7 +1199,7 @@ impl XGen {
                 self.load_int(R9, *len);
                 self.emit_position(*pos);
                 let at = jmp_rel32(&mut self.code, 0);
-                self.panic_bytes_jumps.push(at);
+                self.panic_bytes_jumps.push((at, self.pad));
             }
             Inst::PrintStr(_) | Inst::PrintFixed { .. } => unreachable!("handled by emit_print_batch"),
         }
@@ -949,13 +1208,17 @@ impl XGen {
     fn emit_bin(&mut self, i: u32, op: BinOp, ty: Ty, a: Value, b: Value, trap: bool, pos: Pos) {
         if ty.is_float() {
             let single = ty == Ty::F32;
-            self.load_fp(XMM0, ty, a);
-            self.load_fp(XMM1, ty, b);
+            let fop = match op { BinOp::Add => Some(FpOp::Add), BinOp::Sub => Some(FpOp::Sub), BinOp::Mul => Some(FpOp::Mul), BinOp::Div => Some(FpOp::Div), _ => None };
+            let (a, b) = if self.pending == Some(b) && matches!(op, BinOp::Add | BinOp::Mul) { (b, a) } else { (a, b) };
+            if let Some(fop) = fop && self.pending != Some(b) && let Home::Mem(off) = self.homes[b.0 as usize] {
+                self.load_fp(XMM0, ty, a);
+                fp_rm(&mut self.code, fop, single, XMM0, Mem::base(RBP, off));
+                self.store_fp(i);
+                return;
+            }
+            self.load_both_fp(ty, a, b);
             match op {
-                BinOp::Add => fp_rr(&mut self.code, FpOp::Add, single, XMM0, XMM1),
-                BinOp::Sub => fp_rr(&mut self.code, FpOp::Sub, single, XMM0, XMM1),
-                BinOp::Mul => fp_rr(&mut self.code, FpOp::Mul, single, XMM0, XMM1),
-                BinOp::Div => fp_rr(&mut self.code, FpOp::Div, single, XMM0, XMM1),
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => fp_rr(&mut self.code, fop.unwrap(), single, XMM0, XMM1),
                 BinOp::Rem => {
                     if single {
                         cvtss2sd(&mut self.code, XMM0, XMM0);
@@ -968,13 +1231,17 @@ impl XGen {
                 }
                 _ => unreachable!(),
             }
-            self.store_fp(i, ty, XMM0);
+            self.store_fp(i);
             return;
         }
 
         let x = ty.bits() == 64;
-        self.load_int(RAX, a);
-        self.load_int(RCX, b);
+        if self.bin_direct(op, ty, a, b, trap, pos) {
+            self.store_int(i, RAX);
+            return;
+        }
+        let divisor = self.constant(b);
+        self.load_both(a, b);
 
         match op {
             BinOp::Add | BinOp::Sub => {
@@ -1041,9 +1308,17 @@ impl XGen {
                 let zero_trap = if is_div { T_DIV_ZERO } else { T_REM_ZERO };
                 let ovf_trap = if is_div { T_DIV } else { T_REM };
                 // Check divisor == 0 (in 32-bit for narrow/32-bit types, 64-bit for 64-bit).
-                test_rr(&mut self.code, x, RCX, RCX);
-                self.emit_trap_jcc(Cc::E, zero_trap, pos);
-                if ty.is_signed() {
+                let by = divisor.map(|c| if x { c as i64 } else { c as i32 as i64 });
+                if by.is_none_or(|c| c == 0) {
+                    test_rr(&mut self.code, x, RCX, RCX);
+                    self.emit_trap_jcc(Cc::E, zero_trap, pos);
+                }
+                if ty.is_signed() && by.is_some_and(|c| c != -1) {
+                    if x { cqo(&mut self.code); } else { cdq(&mut self.code); }
+                    idiv(&mut self.code, x, RCX);
+                    if !is_div { mov_rr(&mut self.code, x, RAX, RDX); }
+                    self.extend_abi(ty, RAX);
+                } else if ty.is_signed() {
                     // Guard against signed MIN / -1 (always trap if `trap`, else wrap: MIN / -1 = MIN, MIN % -1 = 0).
                     let min_val: i64 = match ty.bits() {
                         8 => i8::MIN as i64,
@@ -1130,65 +1405,89 @@ impl XGen {
         self.store_int(i, RAX);
     }
 
-    fn emit_cmp(&mut self, i: u32, op: CmpOp, ty: Ty, a: Value, b: Value) {
-        if ty.is_float() {
-            let single = ty == Ty::F32;
-            self.load_fp(XMM0, ty, a);
-            self.load_fp(XMM1, ty, b);
-            let ucomi = |code: &mut Vec<u8>, x0, x1| {
-                if single { ucomiss(code, x0, x1); } else { ucomisd(code, x0, x1); }
-            };
-            match op {
-                CmpOp::Eq => {
-                    // Ordered equal: ZF=1 && PF=0
-                    ucomi(&mut self.code, XMM0, XMM1);
-                    setcc(&mut self.code, Cc::E, RAX);
-                    setcc(&mut self.code, Cc::NP, RCX);
-                    alu8_rr(&mut self.code, Alu::And, RAX, RCX);
-                    movzx_rr8(&mut self.code, RAX, RAX);
-                }
-                CmpOp::Ne => {
-                    // Unordered or not equal: ZF=0 || PF=1
-                    ucomi(&mut self.code, XMM0, XMM1);
-                    setcc(&mut self.code, Cc::NE, RAX);
-                    setcc(&mut self.code, Cc::P, RCX);
-                    alu8_rr(&mut self.code, Alu::Or, RAX, RCX);
-                    movzx_rr8(&mut self.code, RAX, RAX);
-                }
-                CmpOp::Gt => {
-                    // CF=0 && ZF=0 -> false on NaN (where CF=1, ZF=1, PF=1)
-                    ucomi(&mut self.code, XMM0, XMM1);
-                    setcc(&mut self.code, Cc::A, RAX);
-                    movzx_rr8(&mut self.code, RAX, RAX);
-                }
-                CmpOp::Ge => {
-                    // CF=0 -> false on NaN
-                    ucomi(&mut self.code, XMM0, XMM1);
-                    setcc(&mut self.code, Cc::AE, RAX);
-                    movzx_rr8(&mut self.code, RAX, RAX);
-                }
-                CmpOp::Lt => {
-                    // Swap operands: b > a -> false on NaN
-                    ucomi(&mut self.code, XMM1, XMM0);
-                    setcc(&mut self.code, Cc::A, RAX);
-                    movzx_rr8(&mut self.code, RAX, RAX);
-                }
-                CmpOp::Le => {
-                    // Swap operands: b >= a -> false on NaN
-                    ucomi(&mut self.code, XMM1, XMM0);
-                    setcc(&mut self.code, Cc::AE, RAX);
-                    movzx_rr8(&mut self.code, RAX, RAX);
-                }
+    /// The most frequent operations, with the right operand where it is. The result is in rax.
+    fn bin_direct(&mut self, op: BinOp, ty: Ty, a: Value, b: Value, trap: bool, pos: Pos) -> bool {
+        let bits = ty.bits();
+        let x = bits == 64;
+        if let BinOp::Shl | BinOp::Shr = op {
+            let Some(count) = self.constant(b) else { return false };
+            if trap && count >= bits as u64 { return false; }
+            let count = (count & (bits as u64 - 1)) as u8;
+            self.load_int(RAX, a);
+            if count == 0 { return true; }
+            let sop = if op == BinOp::Shl { Shift::Shl } else if ty.is_signed() { Shift::Sar } else { Shift::Shr };
+            match bits {
+                8 => { shift8_imm(&mut self.code, sop, RAX, count); self.extend_abi(ty, RAX); }
+                16 => { shift16_imm(&mut self.code, sop, RAX, count); self.extend_abi(ty, RAX); }
+                _ => shift_imm(&mut self.code, sop, x, RAX, count),
             }
-            self.store_int(i, RAX);
-            return;
+            return true;
         }
+        let bitwise = matches!(op, BinOp::And | BinOp::Or | BinOp::Xor);
+        if bits < 32 && !bitwise || matches!(op, BinOp::Div | BinOp::Rem) { return false; }
+        if op == BinOp::Mul && trap && !ty.is_signed() { return false; }
+        let (a, b) = if op != BinOp::Sub && (self.pending == Some(b) || self.constant(a).is_some()) { (b, a) } else { (a, b) };
+        let rhs = if self.pending == Some(b) {
+            self.load_both(a, b);
+            Opnd::Reg(RCX)
+        } else {
+            self.load_int(RAX, a);
+            self.operand(x, b)
+        };
+        match op {
+            BinOp::Mul => match rhs {
+                Opnd::Reg(r) => imul_rr(&mut self.code, x, RAX, r),
+                Opnd::Mem(off) => imul_rm(&mut self.code, x, RAX, Mem::base(RBP, off)),
+                Opnd::Imm(c) => imul_rri(&mut self.code, x, RAX, RAX, c),
+            },
+            _ => {
+                let alu = match op { BinOp::Add => Alu::Add, BinOp::Sub => Alu::Sub, BinOp::And => Alu::And, BinOp::Or => Alu::Or, _ => Alu::Xor };
+                self.alu(alu, x, RAX, rhs);
+            }
+        }
+        if trap && !bitwise {
+            let (cc, id) = match op {
+                BinOp::Add => (if ty.is_signed() { Cc::O } else { Cc::B }, T_ADD),
+                BinOp::Sub => (if ty.is_signed() { Cc::O } else { Cc::B }, T_SUB),
+                _ => (Cc::O, T_MUL),
+            };
+            self.emit_trap_jcc(cc, id, pos);
+        }
+        true
+    }
 
+    /// Compares, and returns the condition that holds then. Not for == and != of floats, which take two.
+    fn compare(&mut self, op: CmpOp, ty: Ty, a: Value, b: Value) -> Cc {
+        if ty.is_float() {
+            self.load_both_fp(ty, a, b);
+            // A NaN sets the carry and the zero flag: both conditions are false.
+            let (x, y, cc) = match op {
+                CmpOp::Gt => (XMM0, XMM1, Cc::A),
+                CmpOp::Ge => (XMM0, XMM1, Cc::AE),
+                CmpOp::Lt => (XMM1, XMM0, Cc::A),
+                CmpOp::Le => (XMM1, XMM0, Cc::AE),
+                CmpOp::Eq | CmpOp::Ne => unreachable!(),
+            };
+            if ty == Ty::F32 { ucomiss(&mut self.code, x, y); } else { ucomisd(&mut self.code, x, y); }
+            return cc;
+        }
         let x = ty.bits() == 64;
-        self.load_int(RAX, a);
-        self.load_int(RCX, b);
-        alu_rr(&mut self.code, Alu::Cmp, x, RAX, RCX);
-        let cc = match (op, ty.is_signed()) {
+        let (op, a, b) = if self.pending == Some(b) || self.pending != Some(a) && self.constant(a).is_some() {
+            let op = match op {
+                CmpOp::Lt => CmpOp::Gt,
+                CmpOp::Le => CmpOp::Ge,
+                CmpOp::Gt => CmpOp::Lt,
+                CmpOp::Ge => CmpOp::Le,
+                op => op,
+            };
+            (op, b, a)
+        } else {
+            (op, a, b)
+        };
+        let lhs = self.in_reg(RAX, a);
+        let rhs = self.operand(x, b);
+        self.alu(Alu::Cmp, x, lhs, rhs);
+        match (op, ty.is_signed()) {
             (CmpOp::Eq, _) => Cc::E,
             (CmpOp::Ne, _) => Cc::NE,
             (CmpOp::Lt, true) => Cc::L,
@@ -1199,8 +1498,22 @@ impl XGen {
             (CmpOp::Le, false) => Cc::BE,
             (CmpOp::Gt, false) => Cc::A,
             (CmpOp::Ge, false) => Cc::AE,
-        };
-        setcc(&mut self.code, cc, RAX);
+        }
+    }
+
+    fn emit_cmp(&mut self, i: u32, op: CmpOp, ty: Ty, a: Value, b: Value) {
+        if ty.is_float() && let CmpOp::Eq | CmpOp::Ne = op {
+            self.load_both_fp(ty, a, b);
+            if ty == Ty::F32 { ucomiss(&mut self.code, XMM0, XMM1); } else { ucomisd(&mut self.code, XMM0, XMM1); }
+            // Equal and ordered: ZF=1 && PF=0; the opposite: ZF=0 || PF=1.
+            let (z, p, alu) = if op == CmpOp::Eq { (Cc::E, Cc::NP, Alu::And) } else { (Cc::NE, Cc::P, Alu::Or) };
+            setcc(&mut self.code, z, RAX);
+            setcc(&mut self.code, p, RCX);
+            alu8_rr(&mut self.code, alu, RAX, RCX);
+        } else {
+            let cc = self.compare(op, ty, a, b);
+            setcc(&mut self.code, cc, RAX);
+        }
         movzx_rr8(&mut self.code, RAX, RAX);
         self.store_int(i, RAX);
     }
@@ -1209,7 +1522,7 @@ impl XGen {
         if from == to {
             if from.is_float() {
                 self.load_fp(XMM0, from, a);
-                self.store_fp(i, to, XMM0);
+                self.store_fp(i);
             } else {
                 self.load_int(RAX, a);
                 self.store_int(i, RAX);
@@ -1220,7 +1533,7 @@ impl XGen {
         if from.is_float() && to.is_float() {
             self.load_fp(XMM0, from, a);
             if from == Ty::F32 { cvtss2sd(&mut self.code, XMM0, XMM0); } else { cvtsd2ss(&mut self.code, XMM0, XMM0); }
-            self.store_fp(i, to, XMM0);
+            self.store_fp(i);
             return;
         }
         // Int -> Float
@@ -1253,7 +1566,7 @@ impl XGen {
                 }
                 _ => unreachable!(),
             }
-            self.store_fp(i, to, XMM0);
+            self.store_fp(i);
             return;
         }
         // Float -> Int (Rust saturating cast!)
@@ -1396,7 +1709,7 @@ impl XGen {
                 }
             }
         }
-        self.store_fp(i, ty, XMM0);
+        self.store_fp(i);
     }
 
     fn emit_bit(&mut self, i: u32, op: BitOp, ty: Ty, a: Value) {
@@ -1558,7 +1871,7 @@ impl XGen {
     fn store_call_ret(&mut self, i: u32, ret: Ty) {
         if ret == Ty::Unit { return; }
         if ret.is_float() {
-            self.store_fp(i, ret, XMM0);
+            self.store_fp(i);
         } else {
             self.store_int(i, RAX);
         }
@@ -1604,19 +1917,21 @@ impl XGen {
         }
     }
 
-    fn emit_term(&mut self, f: &IrFn, term: &Term) {
+    /// `cc` is the condition of a branch if the comparison has just been made.
+    fn emit_term(&mut self, f: &IrFn, term: &Term, cc: Option<Cc>, next: BlockId) {
         match term {
-            Term::Jump(target) => {
-                let at = jmp_rel32(&mut self.code, 0);
-                self.block_fixups.push((at, *target));
-            }
+            Term::Jump(target) => self.goto(*target, next),
+            Term::Branch { els, .. } if self.pad.is_some() => self.goto(*els, next),
             Term::Branch { cond, then, els } => {
-                self.load_int(RAX, *cond);
-                test8_rr(&mut self.code, RAX, RAX);
-                let j_then = jcc_rel32(&mut self.code, Cc::NE, 0);
-                self.block_fixups.push((j_then, *then));
-                let j_els = jmp_rel32(&mut self.code, 0);
-                self.block_fixups.push((j_els, *els));
+                let cc = cc.unwrap_or_else(|| {
+                    let r = self.in_reg(RAX, *cond);
+                    test8_rr(&mut self.code, r, r);
+                    Cc::NE
+                });
+                let (cc, to, other) = if *then == next { (cc.invert(), *els, *then) } else { (cc, *then, *els) };
+                let at = jcc_rel32(&mut self.code, cc, 0);
+                self.block_fixups.push((at, to));
+                self.goto(other, next);
             }
             Term::Return(v) => {
                 if let Some(v) = v {
@@ -1640,6 +1955,12 @@ impl XGen {
         }
     }
 
+    fn goto(&mut self, to: BlockId, next: BlockId) {
+        if to == next { return; }
+        let at = jmp_rel32(&mut self.code, 0);
+        self.block_fixups.push((at, to));
+    }
+
     fn emit_position(&mut self, pos: Pos) {
         if pos == Pos::CALLER {
             mov_rm(&mut self.code, true, R10, Mem::base(RBP, 8));
@@ -1659,8 +1980,13 @@ impl XGen {
             for j in s.jumps { patch_rel32(&mut self.code, j, here); }
             mov_imm32(&mut self.code, false, RDI, s.trap as i32);
             self.emit_position(s.pos);
-            let at = jmp_rel32(&mut self.code, 0);
-            self.panic_jumps.push(at);
+            if let Some(pad) = s.pad {
+                self.pad = Some(pad);
+                self.addr(RCX, Target::FnLine);
+                self.call(Target::Runtime(Runtime::Panic));
+                ud2(&mut self.code);
+                self.pad = None;
+            } else { self.panic_jumps.push(jmp_rel32(&mut self.code, 0)); }
         }
         if !self.panic_jumps.is_empty() {
             let tail = self.here();
@@ -1674,12 +2000,24 @@ impl XGen {
         for s in bstubs {
             let here = self.here();
             patch_rel32(&mut self.code, s.jump, here);
-            let _ = (s.index, s.len);
-            mov_rm(&mut self.code, true, RDI, Mem::base(RBP, s.index_off));
-            mov_rm(&mut self.code, true, R8, Mem::base(RBP, s.len_off));
+            // Neither of them is in the other's place: r8 and rdi hold locals only where nothing is
+            // called, so the length goes to rcx first.
+            for (to, from) in [(RCX, s.len), (RDI, s.index)] {
+                match from {
+                    Opnd::Reg(r) => if r != to { mov_rr(&mut self.code, true, to, r) },
+                    Opnd::Mem(off) => mov_rm(&mut self.code, true, to, Mem::base(RBP, off)),
+                    Opnd::Imm(c) => mov_imm(&mut self.code, to, c as i64 as u64, false),
+                }
+            }
+            mov_rr(&mut self.code, true, R8, RCX);
             self.emit_position(s.pos);
-            let at = jmp_rel32(&mut self.code, 0);
-            self.bounds_jumps.push(at);
+            if let Some(pad) = s.pad {
+                self.pad = Some(pad);
+                self.addr(RCX, Target::FnLine);
+                self.call(Target::Runtime(Runtime::PanicBounds));
+                ud2(&mut self.code);
+                self.pad = None;
+            } else { self.bounds_jumps.push(jmp_rel32(&mut self.code, 0)); }
         }
         if !self.bounds_jumps.is_empty() {
             let tail = self.here();
@@ -1689,11 +2027,14 @@ impl XGen {
             ud2(&mut self.code);
         }
         if !self.panic_bytes_jumps.is_empty() {
-            let tail = self.here();
-            for j in std::mem::take(&mut self.panic_bytes_jumps) { patch_rel32(&mut self.code, j, tail); }
-            self.addr(RCX, Target::FnLine);
-            self.call(Target::Runtime(Runtime::PanicBytes));
-            ud2(&mut self.code);
+            for (j, pad) in std::mem::take(&mut self.panic_bytes_jumps) {
+                let tail = self.here();
+                patch_rel32(&mut self.code, j, tail);
+                self.pad = pad;
+                self.addr(RCX, Target::FnLine);
+                self.call(Target::Runtime(Runtime::PanicBytes));
+                ud2(&mut self.code);
+            }
         }
     }
 }

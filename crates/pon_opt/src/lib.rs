@@ -163,6 +163,11 @@ pub fn optimize_traced<'a>(
 fn run<'a>(
     f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> Use>, o: Options, platform: Platform, trace: &mut dyn FnMut(&'static str, &Func),
 ) -> Optimized {
+    let mut watched = |n: &'static str, f: &Func| {
+        if pon_ir::cleanup() && cfg!(debug_assertions) && let Err(e) = pon_ssa::verify::landings(f) { panic!("{n}: {e}\n{}", print(f)) }
+        trace(n, f)
+    };
+    let trace: &mut dyn FnMut(&'static str, &Func) = &mut watched;
     let mut passes = o.passes;
     let (mut func, consulted, lent) = build::build(f, body, uses, o.overflow_checks, passes & pass::INLINE != 0, passes & pass::ROTATE != 0, passes & pass::TAIL != 0);
     trace("build", &func);
@@ -226,6 +231,7 @@ fn run<'a>(
     if (on(pass::DIVISION) || on(pass::STRENGTH)) && lower::lower(&mut func, &ranges, on(pass::DIVISION), on(pass::STRENGTH)) { trace("lower", &func) }
     if on(pass::GROUP) && !o.overflow_checks && group::rows(&mut func) { layout = None; trace("rows", &func) }
     if on(pass::THREAD) && thread::tails(&mut func) { layout = None; trace("tails", &func) }
+    if on(pass::THREAD) && !o.overflow_checks && thread::states(&mut func) { layout = None; clean::dead(&mut func); trace("states", &func) }
     if on(pass::GROUP) && !o.overflow_checks && group::group(&mut func) { layout = None; trace("group", &func) }
     cfg::finish(&mut func, layout);
     trace("finish", &func);

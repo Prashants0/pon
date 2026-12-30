@@ -281,6 +281,8 @@ impl<'s> Types<'s> {
             if let Some(clash) = self.contradiction() { return Err(clash) }
             if left.len() == count { return wrong.map_or(Ok(()), Err) }
         }
+        // What `T::A: 'a` speaks of must be there too.
+        for (t, _) in g.lasting.iter().filter(|l| !matches!(l.0, Type::Param(_) | Type::Opaque(_))) { self.resolve_unsized(t)?; }
         if !self.frame.std && !(g.loose.is_empty() && g.lasting.is_empty()) { self.nothing_asked(sym, g)? }
         // What a trait says of its own types is looked at when something asks for them.
         if let Some(t) = self.trait_sig(sym) && !is_std(sym) {
@@ -974,6 +976,30 @@ impl<'s> Types<'s> {
     }
     /// Is there an `impl` of `k` for just this type? What is not sure is not taken for granted.
     pub fn written(&self, vars: &Vars, t: Tv, k: Known) -> bool { if self.nest == 0 { self.tried.set(0) } self.has_impl(vars, instance::known_sym(k as usize), t, 0) }
+    /// Is there an `unsafe impl` of `Send` or `Sync` for such a type? Then what that asks for, if it is for this one.
+    pub(crate) fn marked(&self, t: Tv, need: u8) -> Option<Option<Vec<(Tv, u8)>>> {
+        let of = instance::std_item(if need == SEND { "Send" } else { "Sync" })?.0;
+        let mut any = false;
+        for i in self.sigs.impls_for(of, self.tests, self.impl_owner(t), [self.head(t), instance::ANY_HEAD]) {
+            let Some(sig) = self.impl_sig(i) else { continue };
+            let this = instance::expand_alias(self.sigs, is_std(i), &sig.around.this);
+            let name = match this.as_ref() { Type::Named(n) => &**n, Type::Of(o) => &*o.name, _ => continue };
+            if self.sigs.look(name, is_std(i)).map(|f| f.0) != self.as_struct(t).map(|s| s.sym) { continue }
+            any = true;
+            let g = &sig.around.gen_;
+            let mut env = vec![None; g.types.len()];
+            if !self.is_like(&self.vars, this.as_ref(), t, is_std(i), &mut env) { continue }
+            let mut more = vec![];
+            let fits = g.bounds.iter().all(|b| {
+                let (Type::Param(p), true, Some(of)) = (&b.ty, b.of.args.is_empty() && b.of.assoc.is_empty(), self.look_trait(&b.of.name, is_std(i))) else { return false };
+                let Some(t) = env[*p as usize] else { return false };
+                let bit = self.auto_trait(of);
+                if bit != 0 { more.push((t, bit)); true } else { self.meets(&self.vars, of, t, 1) }
+            });
+            if fits { return Some(Some(more)) }
+        }
+        any.then_some(None)
+    }
     fn meets(&self, vars: &Vars, of: SymId, t: Tv, depth: u32) -> bool {
         let t = vars.find(t);
         if self.givens.iter().any(|g| g.of == of && g.args.iter().all(|a| self.same(*a, t))) { return true }

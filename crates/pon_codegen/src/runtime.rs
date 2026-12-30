@@ -24,7 +24,7 @@ pub fn all_for(platform: Platform, report: Option<u32>) -> Vec<(Runtime, Compile
     ];
     all.push((Runtime::FindSite, find_site()));
     all.push((Runtime::FindCaller, find_caller()));
-    if cleanup() { all.push((Runtime::Unwind, unwind())) }
+    if cleanup() { all.extend([(Runtime::Unwind, unwind()), (Runtime::Attempt, attempt()), (Runtime::Block, block())]) }
     all
 }
 
@@ -185,10 +185,6 @@ fn print(a: &mut Asm, fd: u32, format: &str) {
     a.put(&[movz(false, 0, fd, 0)]);
     a.import(Import::Dprintf);
 }
-fn panic_exit(a: &mut Asm, format: &str) {
-    print(a, 2, format);
-    exit(a);
-}
 
 fn exit(a: &mut Asm) {
     a.put(&[movz(false, 0, 101, 0)]);
@@ -210,7 +206,15 @@ fn find_site() -> CompiledFn {
     a.put(&[ldr_w(14, 9, 0), shifted(SUBS, true, ZR, 14, 12, LSL, 0)]);
     let found = a.skip(b_cond(EQ));
     let past = a.skip(b_cond(HI));
+    let mut frame = None;
     if cleanup() {
+        // Bit zero marks a frame descriptor. Its restore address also
+        // bounds the range of return addresses in this function.
+        a.put(&[shift_imm(LSL, false, 15, 14, 31)]);
+        let exact = a.skip(cbz(false, 15));
+        a.put(&[mov(15, ZR), ldr_w(14, 9, 1), shifted(SUBS, true, ZR, 14, 12, LSL, 0)]);
+        frame = Some(a.skip(b_cond(HS)));
+        a.land(exact);
         a.put(&[ldr_w(14, 9, 1), add_imm(true, 9, 9, 8), shift_imm(LSR, false, 14, 14, 31),
             shifted(ADD, true, 9, 9, 14, LSL, 3), shifted(ADD, true, 9, 9, 14, LSL, 2)]);
     } else { a.put(&[add_imm(true, 9, 9, 16)]) }
@@ -220,6 +224,7 @@ fn find_site() -> CompiledFn {
     a.land(past);
     a.put(&[mov(14, ZR), RET]);
     a.land(found);
+    if let Some(frame) = frame { a.land(frame) }
     if cleanup() {
         a.put(&[ldr_w(14, 9, 1), shifted(AND, false, 13, 14, 13, LSL, 0), shift_imm(LSR, false, 14, 14, 31)]);
         let none = a.skip(cbz(false, 14));
@@ -254,7 +259,17 @@ fn find_caller() -> CompiledFn {
 // that frame's saved registers and branches back here with the next LR.
 fn unwind() -> CompiledFn {
     let mut a = Asm::default();
-    a.put(&[mov(17, LR), mov(12, LR)]);
+    if threads() {
+        a.put(&[stp_pre(FP, LR, SP, -16)]);
+        a.call(Target::Runtime(Runtime::Block));
+        a.put(&[mov(9, 0), ldp_post(FP, LR, SP, 16)]);
+    } else { a.address(9, Target::Panicking) }
+    a.put(&[ldr_x(10, 9, 1), shifted(SUBS, true, ZR, 10, FP, LSL, 0)]);
+    let other = a.skip(b_cond(NE));
+    print(&mut a, 2, "panic in a destructor during cleanup\nthread caused non-unwinding panic. aborting.\n");
+    a.import(Import::C(CFn::Abort));
+    a.land(other);
+    a.put(&[str_x(FP, 9, 0), mov(17, LR), mov(12, LR)]);
     a.call(Target::Runtime(Runtime::FindSite));
     a.put(&[mov(LR, 17), movn(false, 11, 0x8000, 1), shifted(SUBS, false, ZR, 13, 11, LSL, 0)]);
     let found = a.skip(b_cond(NE));
@@ -268,17 +283,115 @@ fn unwind() -> CompiledFn {
     a.0
 }
 
+/// What each thread has for itself, in words: 0 and 1 are explained at `start_unwind`, 2 leads to the last panic that
+/// nobody has caught yet (see `record`), 3 to the name of the thread, which ends in NUL, 4 and more belong to the
+/// library. For the main thread it is at `Target::Panicking`, and there the last word is the key of the others and 1,
+/// if there are any.
+fn block() -> CompiledFn {
+    let mut a = Asm::default();
+    a.address(0, Target::Panicking);
+    if threads() {
+        a.put(&[ldr_x(1, 0, BLOCK_WORDS as u32 - 1)]);
+        let many = a.skip(cbnz(true, 1));
+        a.put(&[RET]);
+        a.land(many);
+        a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0), sub_imm(true, 0, 1, 1)]);
+        a.import(Import::C(CFn::KeyGet));
+        a.put(&[ldp_post(FP, LR, SP, 16)]);
+        let main = a.skip(cbz(true, 0));
+        a.put(&[RET]);
+        a.land(main);
+        a.address(0, Target::Panicking);
+    }
+    a.put(&[RET]);
+    a.0
+}
+
+fn attempt() -> CompiledFn {
+    let mut a = Asm::default();
+    a.put(&[stp_pre(FP, LR, SP, -48), add_imm(true, FP, SP, 0), stp(0, 1, SP, 32)]);
+    a.call(Target::Runtime(Runtime::Block));
+    a.put(&[ldp(2, 3, 0, 0), stp(2, 3, SP, 16), ldp(9, 0, SP, 32), BLR | 9 << 5]);
+    let pc = a.here();
+    a.put(&[movz(false, 0, 0, 0), ldp_post(FP, LR, SP, 48), RET]);
+    a.0.unwind.push((pc * 4, a.here() * 4));
+    a.call(Target::Runtime(Runtime::Block));
+    a.put(&[ldp(2, 3, SP, 16), stp(2, 3, 0, 0), movz(false, 0, 1, 0), ldp_post(FP, LR, SP, 48), RET]);
+    a.0
+}
+
+/// Before a message, if there can be threads: `thread 'name' (number) `. Others wait with theirs until this one is done.
+fn begin_message(a: &mut Asm) {
+    if !threads() { return }
+    a.import(Import::C(CFn::Stderr));
+    a.put(&[ldr_x(0, 0, 0)]);
+    a.import(Import::C(CFn::Flock));
+    a.call(Target::Runtime(Runtime::Block));
+    a.put(&[sub_imm(true, SP, SP, 32), ldr_x(3, 0, 3)]);
+    let named = a.skip(cbnz(true, 3));
+    a.address(4, Target::Panicking);
+    a.text(3, "<unnamed>");
+    a.text(5, "main");
+    a.put(&[shifted(SUBS, true, ZR, 0, 4, LSL, 0), csel(true, 3, 5, 3, EQ)]);
+    a.land(named);
+    a.put(&[str_x(3, SP, 0), movz(true, 0, 0, 0), add_imm(true, 1, SP, 8)]);
+    a.import(Import::C(CFn::ThreadNumber));
+    print(a, 2, "\nthread '%s' (%llu) ");
+    a.put(&[add_imm(true, SP, SP, 32)]);
+}
+fn end_message(a: &mut Asm) {
+    if !threads() { return }
+    a.import(Import::C(CFn::Stderr));
+    a.put(&[ldr_x(0, 0, 0)]);
+    a.import(Import::C(CFn::Funlock));
+}
+/// What a panic says, for those who catch it, in five words: the panic before it, a kind, two words, and the column of
+/// its place. With kind 0 they are a text that lasts and ends in NUL. With 1 they are a copy, and its length. With 2
+/// they are an index and a length. With 3 they are a `Box<dyn Any + Send>`. With 4 they are a
+/// text that lasts and its length. The words are in x19 and x20 before.
+fn record(a: &mut Asm, kind: u32) {
+    if !threads() { return }
+    let mut lasts = None;
+    if kind == 1 {
+        // See `pon_ir::LASTS`.
+        a.put(&[ldr_x(9, SP, 3), movz(true, 22, 4, 0), subs_imm(true, ZR, 9, 0)]);
+        lasts = Some(a.skip(b_cond(LT)));
+        a.put(&[movz(true, 22, 1, 0), add_imm(true, 0, 20, 1)]);
+        a.import(Import::C(CFn::Malloc));
+        a.put(&[mov(21, 0), mov(1, 19), mov(2, 20)]);
+        let none = a.skip(cbz(true, 0));
+        a.import(Import::C(CFn::Memcpy));
+        a.land(none);
+        a.put(&[mov(19, 21)]);
+    }
+    if let Some(lasts) = lasts { a.land(lasts) }
+    a.put(&[movz(false, 0, 40, 0)]);
+    a.import(Import::C(CFn::Malloc));
+    a.put(&[if kind == 1 { mov(9, 22) } else { movz(true, 9, kind, 0) }, str_x(9, 0, 1), stp(19, 20, 0, 16), ldr_x(9, SP, 2), str_x(9, 0, 4), mov(19, 0)]);
+    link_record(a);
+}
+/// The record at x19 is the last one now.
+fn link_record(a: &mut Asm) {
+    a.call(Target::Runtime(Runtime::Block));
+    a.put(&[ldr_x(9, 0, 2), str_x(9, 19, 0), str_x(19, 0, 2)]);
+}
+
 fn propagate(a: &mut Asm) {
     if !cleanup() { return exit(a) }
-    a.address(9, Target::Panicking);
-    a.put(&[ldr_x(10, 9, 0)]);
-    let first = a.skip(cbz(true, 10));
-    print(a, 2, "panic in a destructor during cleanup\nthread caused non-unwinding panic. aborting.\n");
-    a.import(Import::C(CFn::Abort));
-    a.land(first);
-    a.put(&[movz(true, 10, 1, 0), str_x(10, 9, 0), ldp(19, 20, SP, 48), ldp(21, 22, SP, 64),
-        add_imm(true, SP, SP, 80), ldp_post(FP, LR, SP, 16)]);
+    start_unwind(a);
+    a.put(&[ldp(19, 20, SP, 48), ldp(21, 22, SP, 64), add_imm(true, SP, SP, 80), ldp_post(FP, LR, SP, 16)]);
     a.branch(Target::Runtime(Runtime::Unwind));
+}
+
+// The first word says which frame is cleaned up, if any, and the second
+// which one was when the last panic began: a `drop` that it has called may
+// clean up after itself, but if the panic gets there, the program aborts.
+fn start_unwind(a: &mut Asm) {
+    if threads() {
+        a.call(Target::Runtime(Runtime::Block));
+        a.put(&[mov(9, 0)]);
+    } else { a.address(9, Target::Panicking) }
+    a.put(&[ldr_x(10, 9, 0), str_x(10, 9, 1), movz(true, 10, 1, 0), str_x(10, 9, 0)]);
 }
 
 /// Linux AAPCS64 panic prologue, matching `propagate`'s stack layout when `cleanup()` is enabled.
@@ -342,7 +455,10 @@ fn panic(linux: bool, report: Option<u32>) -> CompiledFn {
     }
     // Never returns, so x19 needs no saving, here and below.
     a.put(&[str_x(4, SP, 3), mov(19, 4)]);
+    begin_message(&mut a);
     print(&mut a, 2, "panicked at %s:%u:%u:\n%s\n");
+    end_message(&mut a);
+    record(&mut a, 0);
     if let Some(fd) = report {
         a.put(&[str_x(19, SP, 0)]);
         print(&mut a, fd, "%s\n");
@@ -368,7 +484,10 @@ fn panic_bounds(linux: bool, report: Option<u32>) -> CompiledFn {
     }
     panic_frame(&mut a);
     a.put(&[str_x(4, SP, 3), str_x(0, SP, 4), mov(19, 4), mov(20, 0)]);
+    begin_message(&mut a);
     print(&mut a, 2, "panicked at %s:%u:%u:\nindex out of bounds: the len is %llu but the index is %llu\n");
+    end_message(&mut a);
+    record(&mut a, 2);
     if let Some(fd) = report {
         a.put(&[str_x(19, SP, 0), str_x(20, SP, 1)]);
         print(&mut a, fd, "index out of bounds: the len is %llu but the index is %llu\n");
@@ -379,17 +498,23 @@ fn panic_bounds(linux: bool, report: Option<u32>) -> CompiledFn {
 
 fn panic_bytes(linux: bool, report: Option<u32>) -> CompiledFn {
     let mut a = Asm::default();
-    if linux {
-        panic_frame_linux(&mut a);
-        a.put(&[mov(19, 4), mov(20, 5)]);
-        panic_loc_linux(&mut a);
-    } else {
-        panic_frame(&mut a);
-        a.put(&[mov(19, 4), mov(20, 5)]);
-    }
+    if linux { panic_frame_linux(&mut a) } else { panic_frame(&mut a) }
+    a.put(&[mov(19, 4), mov(20, 5)]);
+    if linux { panic_loc_linux(&mut a) }
+    // Without a length it is no message, but a panic that somebody caught and goes on with: see `record`.
+    let again = threads().then(|| { a.put(&[adds_imm(true, ZR, 20, 1)]); a.skip(b_cond(EQ)) });
+    if threads() { a.put(&[str_x(20, SP, 3), logic_imm(AND, true, 20, 20, bitmask(!pon_ir::LASTS, true).unwrap())]) }
+    begin_message(&mut a);
     print(&mut a, 2, "panicked at %s:%u:%u:\n");
     for fd in [Some(2), report].into_iter().flatten() { write_line(&mut a, fd) }
+    end_message(&mut a);
+    record(&mut a, 1);
     propagate(&mut a);
+    if let Some(again) = again {
+        a.land(again);
+        link_record(&mut a);
+        propagate(&mut a);
+    }
     a.0
 }
 /// Write the x20 bytes at x19 and a line feed.
@@ -428,8 +553,14 @@ fn print_bytes() -> CompiledFn {
     a.put(&[ldr_x(2, SP, 2), shifted(SUBS, true, ZR, 0, 2, 0, 0)]);
     let ok = a.skip(b_cond(EQ));
     a.call(Target::Runtime(Runtime::PrintError));
+    let pc = a.here();
     a.land(ok);
     a.put(&[ldp_post(FP, LR, SP, 32), RET]);
+    if cleanup() {
+        a.0.unwind.push((pc * 4, a.here() * 4));
+        a.put(&[ldp_post(FP, LR, SP, 32)]);
+        a.branch(Target::Runtime(Runtime::Unwind));
+    }
     a.0
 }
 
@@ -439,16 +570,25 @@ fn print_error(linux: bool) -> CompiledFn {
     a.import(Import::C(CFn::Errno));
     a.put(&[ldr_w(0, 0, 0), cmp(0, 9)]);
     let closed = a.skip(b_cond(EQ));
-    if linux {
-        a.put(&[mov(19, 0)]);
-        a.import(Import::C(CFn::Strerror));
-        a.put(&[mov(2, 0), mov_w(3, 19)]);
-    } else {
-        a.put(&[sub_imm(true, SP, SP, 16), str_x(0, SP, 1)]);
-        a.import(Import::C(CFn::Strerror));
-        a.put(&[str_x(0, SP, 0)]);
+    // Keep the message alongside the varargs until dprintf returns.
+    a.put(&[sub_imm(true, SP, SP, 1040), str_x(0, SP, 1), add_imm(true, 1, SP, 16),
+        str_x(1, SP, 0), str_x(ZR, SP, 2), movz(true, 2, 1024, 0)]);
+    a.import(Import::C(CFn::StrerrorR));
+    begin_message(&mut a);
+    if linux { a.put(&[ldr_x(2, SP, 0), ldr_w(3, SP, 2)]) }
+    print(&mut a, 2, "failed printing to stdout: %s (os error %d)\n");
+    end_message(&mut a);
+    if threads() {
+        a.put(&[stp_pre(19, 20, SP, -16)]);
+        a.text(19, "failed printing to stdout");
+        record(&mut a, 0);
+        a.put(&[ldp_post(19, 20, SP, 16)]);
     }
-    panic_exit(&mut a, "failed printing to stdout: %s (os error %d)\n");
+    if cleanup() {
+        start_unwind(&mut a);
+        a.put(&[add_imm(true, SP, SP, 1040), ldp_post(FP, LR, SP, 16)]);
+        a.branch(Target::Runtime(Runtime::Unwind));
+    } else { exit(&mut a) }
     a.land(closed);
     a.put(&[ldp_post(FP, LR, SP, 16), RET]);
     a.0
@@ -461,7 +601,13 @@ fn print_float(mode: u32) -> CompiledFn {
     a.call(Target::Runtime(Runtime::FormatF64));
     a.put(&[mov(2, 0), add_imm(true, 1, SP, 0)]);
     a.call(Target::Runtime(Runtime::PrintBytes));
+    let pc = a.here();
     a.put(&[add_imm(true, SP, SP, FORMAT_ROOM), ldp_post(FP, LR, SP, 16), RET]);
+    if cleanup() {
+        a.0.unwind.push((pc * 4, a.here() * 4));
+        a.put(&[add_imm(true, SP, SP, FORMAT_ROOM), ldp_post(FP, LR, SP, 16)]);
+        a.branch(Target::Runtime(Runtime::Unwind));
+    }
     a.0
 }
 

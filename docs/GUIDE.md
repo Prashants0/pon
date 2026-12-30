@@ -2,7 +2,7 @@
 
 Pon is a subset of Rust (edition 2024) with its own very fast compiler. **Write plain Rust.** What Pon accepts means exactly
 what it means in Rust, including overflow panics and borrow rules. What it does not support, it refuses with a clear error.
-As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lose buffered output.
+A panic runs observable destructors, including the flush of a `BufWriter`.
 
 ## Work loop
 
@@ -39,8 +39,7 @@ appear after a fix. A program is one file.
   `collect` into every collection, into `String` and into `Result<Vec<_>, _>`.
 - `match` with guards, nested patterns, ranges, `|`, `@`, slice patterns; `if let` with `&&`, `while let`, `let .. else`, `matches!`.
 - Labels: `'outer: loop`, `break 'outer value`, `continue 'outer`, `'found: { .. break 'found x; .. }`.
-- `impl Drop`, for own types: values go away where and in the order they do in Rust, also those that the library keeps. Two things differ:
-  a panic runs no `drop`, as in Rust with `panic = "abort"`, and a `HashMap` drops its entries in an order of its own.
+- `impl Drop`, for own types: values go away where and in the order they do in Rust, also those that the library keeps. A `HashMap` drops its entries in an order of its own.
 - Errors: `?` with `From`, `Box<dyn std::error::Error>`, `map_err`, `ok_or`; `main` returning `ExitCode`, `Result<(), E>` or `Result<ExitCode, E>`, and `std::process::exit`.
 - Arithmetic that surely overflows, divides by zero or reads past the end is an error only where Rust needs a constant (constants, lengths of arrays,
   patterns). Elsewhere rustc has a lint for it; Pon has no lints, and the program panics when it gets there.
@@ -82,8 +81,50 @@ or that a `use` is missing.
 | `use Option::Some as S`: the names `Some`, `None`, `Ok` and `Err` in a `use` | the names themselves; they are known everywhere |
 | `x as Name` where `Name` is another name of a reference, a `fn` pointer or a `Box`, and `x as T` where `T` is no number, `bool`, `char` or pointer but the type that `x` has, as a tuple | the type itself after `as`, or `let y: Name = x;` |
 | `macro_rules!` | a function, a generic function or a trait; or the code itself |
-| `static mut`, `unsafe`, threads | functions; `&mut` for what changes |
+| `static mut`, `unsafe trait`, an `unsafe fn` in a trait or as a value, threads | functions; `&mut` for what changes; a closure with an `unsafe` block |
+| `size_of` of an enum with fields, or of a type with an `impl Drop`; `transmute`; raw pointers to slices | the size as a number; `to_bits` or a cast of a pointer; an address and a length |
+| `std::time`, `std::fs` and other files, own `impl Read` or `Write` | input through `stdin()` and arguments, output through `print!` |
 | `Cow` | `String`, `Vec<T>` |
 | `ne`, `lt`, `max` or `nth`, `count` in an `impl` of `PartialEq`, `PartialOrd`, `Ord`, `Iterator` | only `eq`, `partial_cmp`, `cmp`, `next` and `size_hint` |
 | a function whose parameters need more than 8 registers (a `&str`, slice, `i128` or `u128` needs 2) | a struct for some of them |
 | `capacity()`, `LowerExp`/`UpperExp` bounds or impls | nothing like it; leave it out |
+
+
+## Raw pointers
+
+Use `*const T` to read and `*mut T` to read or write a sized value. A matching reference can
+supply a pointer. Only a mutable reference can supply a mutable pointer.
+
+```rust
+let mut count = 0i32;
+let p: *mut i32 = &mut count;
+unsafe { *p += 1; }
+assert_eq!(count, 1);
+```
+
+Dereferencing requires an `unsafe { ... }` block. The caller must ensure the address is aligned,
+live and valid for the access, and respect existing references. A read by value requires `Copy`.
+Ordinary borrowing and type checks still apply inside the block.
+
+A `&mut` that becomes a pointer is borrowed for a moment, as in `&mut *x`, so nothing else may
+borrow `x` at that point. A pointer itself keeps no borrow.
+
+Pointers support equality, order, `Hash`, `Default` (null), casts to and from every integer type,
+`as *const _`, `addr`, `is_null`, `cast`, `cast_const` on mutable pointers and `cast_mut` on constant pointers. A
+reference to an array can become a pointer to its first element. `{:p}` and `{:?}` print the address;
+`{:p}` also takes a reference to a sized value, a `Box` or an `Rc`. Use `std::ptr::null` or `null_mut` for a
+null pointer. Casting a pointer does not grant permission to write through it.
+
+`std::ptr` and the methods of pointers have `add`, `sub`, `offset`, `offset_from`, `read`, `write`, `copy`, `swap`,
+`replace`, `drop_in_place`, `as_ref` and `as_mut`, and there are `NonNull`, `ManuallyDrop`, `MaybeUninit`, `mem::forget`,
+`Box::into_raw`, `Box::from_raw`, `Box::leak`, `slice::from_raw_parts`, `Vec::set_len` and `Vec::from_raw_parts`.
+Your own `unsafe fn` and `unsafe impl Send` or `Sync` work as in Rust.
+
+`std::cell::UnsafeCell<T>::get` returns a mutable raw pointer through a shared reference. You
+must still prevent data races and conflicting references. With exclusive access, use `get_mut`
+or consume the cell with `into_inner`.
+
+`std::sync::atomic::AtomicPtr<T>` stores a `*mut T`. Loads, stores, swaps and compare-exchange
+operations synchronize access to the pointer. Dereferencing a pointer loaded from an atomic still
+requires `unsafe` and a live pointee. `fetch_ptr_add` and `fetch_ptr_sub` count elements.
+`fetch_byte_add` and `fetch_byte_sub` count bytes.

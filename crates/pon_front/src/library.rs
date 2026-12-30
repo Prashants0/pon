@@ -114,7 +114,10 @@ macro_rules! memory {
             Raw { name: "c__NSGetExecutablePath", args: &[USIZE, USIZE], ret: I32, what: Do::C(CFn::ExePath) },
             Raw { name: "c_confstr", args: &[I32, USIZE, USIZE], ret: USIZE, what: Do::C(CFn::Confstr) },
             Raw { name: "c_errno", args: &[], ret: USIZE, what: Do::C(CFn::Errno) },
-            Raw { name: "c_strerror", args: &[I32], ret: USIZE, what: Do::C(CFn::Strerror) },
+            Raw { name: "c_strerror_r", args: &[I32, USIZE, USIZE], ret: I32, what: Do::C(CFn::StrerrorR) },
+            Raw { name: "c_stderr", args: &[], ret: USIZE, what: Do::C(CFn::Stderr) },
+            Raw { name: "c_flock", args: &[USIZE], ret: UNIT, what: Do::C(CFn::Flock) },
+            Raw { name: "c_funlock", args: &[USIZE], ret: UNIT, what: Do::C(CFn::Funlock) },
             Raw { name: "c_write", args: &[I32, USIZE, USIZE], ret: I64, what: Do::C(CFn::Write) },
             Raw { name: "c_exit", args: &[I32], ret: UNIT, what: Do::C(CFn::Exit) },
             Raw { name: "c_stdout", args: &[], ret: USIZE, what: Do::C(CFn::Stdout) },
@@ -135,6 +138,22 @@ macro_rules! memory {
             Raw { name: "c_ferror", args: &[USIZE], ret: I32, what: Do::C(CFn::Ferror) },
             Raw { name: "c_flush", args: &[USIZE], ret: I32, what: Do::C(CFn::Flush) },
             Raw { name: "c_argv", args: &[], ret: USIZE, what: Do::C(CFn::Argv) },
+            Raw { name: "c_block", args: &[], ret: USIZE, what: Do::C(CFn::Block) },
+            Raw { name: "c_attempt", args: &[USIZE, USIZE], ret: I32, what: Do::C(CFn::Attempt) },
+            Raw { name: "c_pthread_create", args: &[USIZE, USIZE, USIZE, USIZE], ret: I32, what: Do::C(CFn::ThreadCreate) },
+            Raw { name: "c_pthread_join", args: &[USIZE, USIZE], ret: I32, what: Do::C(CFn::ThreadJoin) },
+            Raw { name: "c_pthread_detach", args: &[USIZE], ret: I32, what: Do::C(CFn::ThreadDetach) },
+            Raw { name: "c_pthread_attr_init", args: &[USIZE], ret: I32, what: Do::C(CFn::ThreadAttrInit) },
+            Raw { name: "c_pthread_attr_setstacksize", args: &[USIZE, USIZE], ret: I32, what: Do::C(CFn::ThreadAttrStack) },
+            Raw { name: "c_pthread_attr_destroy", args: &[USIZE], ret: I32, what: Do::C(CFn::ThreadAttrDrop) },
+            Raw { name: "c_pthread_setname_np", args: &[USIZE], ret: I32, what: Do::C(CFn::ThreadName) },
+            Raw { name: "c_pthread_key_create", args: &[USIZE, USIZE], ret: I32, what: Do::C(CFn::KeyCreate) },
+            Raw { name: "c_pthread_setspecific", args: &[USIZE, USIZE], ret: I32, what: Do::C(CFn::KeySet) },
+            Raw { name: "c_sched_yield", args: &[], ret: I32, what: Do::C(CFn::Yield) },
+            Raw { name: "c___ulock_wait", args: &[U32, USIZE, U64, U32], ret: I32, what: Do::C(CFn::WaitOn) },
+            Raw { name: "c___ulock_wake", args: &[U32, USIZE, U64], ret: I32, what: Do::C(CFn::WakeOn) },
+            Raw { name: "c_sysconf", args: &[I32], ret: I64, what: Do::C(CFn::Sysconf) },
+            Raw { name: "c_atexit", args: &[USIZE], ret: I32, what: Do::C(CFn::AtExit) },
             Raw { name: "c_getenv", args: &[USIZE], ret: USIZE, what: Do::C(CFn::Getenv) },
             Raw { name: "malloc", args: &[USIZE], ret: USIZE, what: Do::C(CFn::Malloc) },
             Raw { name: "realloc", args: &[USIZE, USIZE], ret: USIZE, what: Do::C(CFn::Realloc) },
@@ -241,6 +260,7 @@ pub static RAW: &[Raw] = memory! {
     Usize USIZE, "load_usize" "store_usize"
     F64 F64, "load_f64" "store_f64"
 };
+
 
 /// Sets of characters, each a line; see `in_table`.
 pub const TABLES: &str = include_str!("tables.txt");

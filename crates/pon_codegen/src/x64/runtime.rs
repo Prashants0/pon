@@ -263,12 +263,7 @@ fn propagate(a: &mut XAsm) {
     }
     a.addr(R10, Target::Panicking);
     mov_rm(a.buf(), true, R11, Mem::base(R10, 0));
-    test_rr(a.buf(), true, R11, R11);
-    let first = a.skip_jcc(Cc::E);
-    dprintf_msg(a, 2, "panic in a destructor during cleanup\nthread caused non-unwinding panic. aborting.\n");
-    a.import(Import::C(CFn::Abort));
-    ud2(a.buf());
-    a.land(first);
+    mov_mr(a.buf(), true, Mem::base(R10, 8), R11);
     mov_mi(a.buf(), true, Mem::base(R10, 0), 1);
     mov_rm(a.buf(), true, RBX, Mem::base(RBP, -8));
     mov_rm(a.buf(), true, R12, Mem::base(RBP, -16));
@@ -471,6 +466,17 @@ fn find_caller() -> CompiledFn {
 /// Top of stack holds the return PC of the call whose frame is exposed.
 fn unwind() -> CompiledFn {
     let mut a = XAsm::default();
+    // Abort only when the nested panic reaches the frame being cleaned.
+    a.addr(R10, Target::Panicking);
+    mov_rm(a.buf(), true, R11, Mem::base(R10, 8));
+    alu_rr(a.buf(), Alu::Cmp, true, R11, RBP);
+    let other = a.skip_jcc(Cc::NE);
+    pop(a.buf(), R10);
+    dprintf_msg(&mut a, 2, "panic in a destructor during cleanup\nthread caused non-unwinding panic. aborting.\n");
+    a.import(Import::C(CFn::Abort));
+    ud2(a.buf());
+    a.land(other);
+    mov_mr(a.buf(), true, Mem::base(R10, 0), RBP);
     pop(a.buf(), R10); // return PC
     a.call(Target::Runtime(Runtime::FindSite));
     alu_ri(a.buf(), Alu::Cmp, false, R8, 0x7FFF_FFFF);
@@ -492,6 +498,19 @@ fn unwind() -> CompiledFn {
 }
 
 /// `rdi` = ptr, `rsi` = len.
+/// Print helpers have no saved registers besides rbp.
+fn print_cleanup(a: &mut XAsm) {
+    if !cleanup() { return }
+    let pc = a.here() as u32;
+    let normal = a.skip_jmp();
+    let pad = a.here() as u32;
+    a.0.unwind.push((pc, pad));
+    mov_rr(a.buf(), true, RSP, RBP);
+    pop(a.buf(), RBP);
+    a.jmp(Target::Runtime(Runtime::Unwind));
+    a.land(normal);
+}
+
 fn print_bytes() -> CompiledFn {
     let mut a = XAsm::default();
     push(a.buf(), RBP);
@@ -508,6 +527,7 @@ fn print_bytes() -> CompiledFn {
     alu_rm(a.buf(), Alu::Cmp, true, RAX, Mem::base(RBP, -16));
     let ok = a.skip_jcc(Cc::E);
     a.call(Target::Runtime(Runtime::PrintError));
+    print_cleanup(&mut a);
     a.land(ok);
     alu_ri(a.buf(), Alu::Add, true, RSP, 16);
     pop(a.buf(), RBP);
@@ -525,11 +545,24 @@ fn print_error() -> CompiledFn {
     alu_ri(a.buf(), Alu::Cmp, false, RDI, 9); // EBADF
     let closed = a.skip_jcc(Cc::E);
     mov_mr(a.buf(), false, Mem::base(RBP, -4), RDI);
-    a.import(Import::C(CFn::Strerror));
-    mov_rr(a.buf(), true, RDX, RAX);
+    // Room for the message, below what is kept above.
+    alu_ri(a.buf(), Alu::Sub, true, RSP, 1024);
+    mov_rr(a.buf(), true, RSI, RSP);
+    mov_mi(a.buf(), true, Mem::base(RSP, 0), 0);
+    mov_imm32(a.buf(), false, RDX, 1024);
+    a.import(Import::C(CFn::StrerrorR));
+    mov_rr(a.buf(), true, RDX, RSP);
     mov_rm(a.buf(), false, RCX, Mem::base(RBP, -4));
     dprintf_msg(&mut a, 2, "failed printing to stdout: %s (os error %d)\n");
-    exit_101(&mut a);
+    if cleanup() {
+        a.addr(R10, Target::Panicking);
+        mov_rm(a.buf(), true, R11, Mem::base(R10, 0));
+        mov_mr(a.buf(), true, Mem::base(R10, 8), R11);
+        mov_mi(a.buf(), true, Mem::base(R10, 0), 1);
+        mov_rr(a.buf(), true, RSP, RBP);
+        pop(a.buf(), RBP);
+        a.jmp(Target::Runtime(Runtime::Unwind));
+    } else { exit_101(&mut a); }
     a.land(closed);
     alu_ri(a.buf(), Alu::Add, true, RSP, 16);
     pop(a.buf(), RBP);
@@ -548,6 +581,7 @@ fn print_float(mode: u32) -> CompiledFn {
     mov_rr(a.buf(), true, RDI, RSP);
     mov_rr(a.buf(), true, RSI, RAX);
     a.call(Target::Runtime(Runtime::PrintBytes));
+    print_cleanup(&mut a);
     alu_ri(a.buf(), Alu::Add, true, RSP, FORMAT_ROOM as i32);
     pop(a.buf(), RBP);
     ret(a.buf());

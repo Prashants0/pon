@@ -62,6 +62,8 @@ pub enum Sig {
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct FnSig {
     pub params: Vec<Type>, pub ret: Type, pub has_self: bool,
+    /// It is an `unsafe fn`.
+    pub danger: bool,
     pub generics: Option<Arc<Generics>>,
     /// Who uses a function with type parameters makes a copy of it, and needs its text.
     pub body: Option<Arc<Body>>,
@@ -91,6 +93,8 @@ pub struct StructSig {
     pub derives: u16,
     /// Of which type the numbers of the variants are.
     pub numbers: Prim,
+    /// What `#[repr(..)]` says of how it is laid out: `item::C` and the like.
+    pub laid: u8,
     pub generics: Option<Arc<Generics>>,
     /// Relative `(lines_above, col)` of `Clone` inside `#[derive(Clone)]`, or `(0, 0)`.
     pub clone_at: (u32, u32),
@@ -128,7 +132,7 @@ pub struct AssocSig { pub name: Box<str>, pub bounds: Vec<TraitRef>, /** It may 
 pub struct MethodSig { pub name: Box<str>, pub sig: FnSig, pub default: bool }
 /// `impl Trait for Type`, whose functions are items of their own.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct ImplSig { pub around: Arc<Around>, pub of: TraitRef, pub assoc: Vec<(Box<str>, Type)>, pub methods: Vec<Box<str>> }
+pub struct ImplSig { pub around: Arc<Around>, pub of: TraitRef, pub danger: bool, pub assoc: Vec<(Box<str>, Type)>, pub methods: Vec<Box<str>> }
 /// `type Name<T> = ..;`
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct AliasSig { pub generics: Option<Arc<Generics>>, pub ty: Type }
@@ -807,6 +811,15 @@ pub fn unmade(sym: SymId, sigs: &Sigs) -> (Option<&str>, Diag) {
     (name, diag("endless-types", 0, 0, m))
 }
 
+/// The error that there is only in a copy for certain types.
+#[cold]
+pub(crate) fn copy_fails(sym: SymId, sigs: &Sigs) -> Option<Diag> {
+    let made = sigs.made_from(sym)?;
+    let instance::Made::Copy { of, args } = &*made else { return None };
+    let d = copied(sym, *of, args, sigs)?.err()?.into_iter().next()?;
+    matches!(d.code, "constant-overflow" | "recursive-constant" | "unsupported").then_some(d)
+}
+
 /// What profilers and debuggers show for a function: its name, without the types that it is made for.
 pub fn label(sym: SymId, sigs: &Sigs) -> String {
     match sigs.made_from(sym).as_deref() {
@@ -973,7 +986,9 @@ fn begin<'t>(text: &'t str, name: &'t str, sig: &Sig, sigs: &'t Sigs) -> (parse:
     while matches!(p.lx.tok, lex::T::Hash | lex::T::OuterDoc) {
         if p.lx.tok == lex::T::OuterDoc { p.lx.next() } else if !item::attribute(&mut p.lx, &mut p.diags, &mut attrs) { return (p, None, attrs, 0) }
     }
-    let start = item::item_start(&mut p.lx, &mut p.diags, &mut attrs.open, &mut line, owner.is_some());
+    let start = item::item_start(&mut p.lx, &mut p.diags, &mut attrs, &mut line, owner.is_some());
+    // As in Rust, that is only worth a warning there.
+    if attrs.danger { p.unsafe_blocks.push((0, u32::MAX)) }
     (p, if start == Some(item::Start::ConstFn) { Some(item::Start::Fn) } else { start }, attrs, line)
 }
 /// The code of a `const fn` or constant without type parameters, from its text.
@@ -1018,7 +1033,7 @@ fn declared(p: parse::Parser, tt: &types::Types, sym: SymId) -> Result<Lowered, 
 fn empty(sym: SymId, uses: Vec<SymId>) -> Lowered {
     let block = Block { start: 0, end: 0, term: Term::Return(None), loop_depth: 0 };
     let ir = IrFn {
-        sym, locals: vec![], param_count: 0, ret: Ty::Unit, insts: vec![], blocks: vec![block], slots: vec![], promises: vec![], strs: vec![], tables: vec![],
+        raw_access: false, sym, locals: vec![], param_count: 0, ret: Ty::Unit, insts: vec![], blocks: vec![block], slots: vec![], promises: vec![], strs: vec![], tables: vec![],
     };
     Lowered { ir, callees: vec![], uses }
 }
@@ -1172,7 +1187,7 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
     tt.wants.clear();
     tt.weigh();
     if tt.is_over() { return Err(finish(p.diags)) }
-    if h.constant && !matches!(mode, Mode::Copy(_)) && tt.may_hold_cell(&tt.vars, ret) && p.diags.is_empty() && !tt.blocked {
+    if h.constant && !matches!(mode, Mode::Copy(_)) && (tt.may_hold_cell(&tt.vars, ret) || tt.owns(&tt.vars, ret)) && p.diags.is_empty() && !tt.blocked {
         tt.sigs.keep_cell(sym, consts::shows_cell(&p, consts::Typed { tys: &checked.tys, vars: &tt.vars, tt, wraps: None }, body));
     }
     if known.is_some() && !matches!(mode, Mode::Copy(_)) && p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, tt, h.constant)) }
@@ -1290,3 +1305,37 @@ fn distance(a: &[u8], b: &[u8], limit: usize) -> usize {
 
 #[cfg(test)]
 mod tests;
+
+/// Inspect expanded declarations, including imports under aliases. Avoid a
+/// second lexical pass on programs without any candidate library names.
+pub fn panic_policy(src: &str, items: &[Item], release: bool) -> pon_ir::Cleanup {
+    use pon_ir::Cleanup;
+    let mut observable = items.iter().any(|item| matches!(&item.sig, Sig::Impl(s)
+        if s.methods.iter().any(|name| &**name == "drop")));
+    let names = ["BufWriter", "LineWriter", "File", "OpenOptions", "ReadDir", "read_dir", "Child", "Command", "thread", "catch_unwind"];
+    // None of them can be reached without naming `std`.
+    if src.contains("std") && names.iter().any(|name| src.contains(name)) {
+        let mut thread = false;
+        let mut start = false;
+        let mut process = false;
+        let mut child = false;
+        let mut l = lex::Lexer::new(src, false);
+        loop {
+            l.next();
+            if l.tok == lex::T::Eof { break }
+            if l.tok != lex::T::Ident { continue }
+            match &src[l.start as usize..l.end as usize] {
+                "catch_unwind" => return Cleanup::Threads { release },
+                "thread" => thread = true,
+                "spawn" | "scope" | "Builder" | "current" | "park" | "park_timeout" => start = true,
+                "process" => process = true,
+                "Child" | "Command" => child = true,
+                "BufWriter" | "LineWriter" | "File" | "OpenOptions" | "ReadDir" | "read_dir" => observable = true,
+                _ => {}
+            }
+        }
+        if thread && start { return Cleanup::Threads { release } }
+        observable |= process && child;
+    }
+    if observable { Cleanup::Observable { release } } else { Cleanup::Off }
+}

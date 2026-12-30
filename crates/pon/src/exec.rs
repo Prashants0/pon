@@ -73,16 +73,16 @@ impl Times {
 
 fn runtime(platform: Platform) -> &'static [(Runtime, CompiledFn)] {
     if platform == Platform::host() {
-        static R: OnceLock<Vec<(Runtime, CompiledFn)>> = OnceLock::new();
-        R.get_or_init(|| pon_codegen::runtime_for(platform))
+        static R: [OnceLock<Vec<(Runtime, CompiledFn)>>; 3] = [const { OnceLock::new() }; 3];
+        R[pon_ir::cleanup() as usize + pon_ir::threads() as usize].get_or_init(|| pon_codegen::runtime_for(platform))
     } else {
         // Cross-target builds run outside the daemon and exit immediately.
         Box::leak(pon_codegen::runtime_for(platform).into_boxed_slice())
     }
 }
 fn test_runtime() -> &'static [(Runtime, CompiledFn)] {
-    static R: OnceLock<Vec<(Runtime, CompiledFn)>> = OnceLock::new();
-    R.get_or_init(|| pon_codegen::runtime_reporting(pon_link::REPORT_FD as u32))
+    static R: [OnceLock<Vec<(Runtime, CompiledFn)>>; 3] = [const { OnceLock::new() }; 3];
+    R[pon_ir::cleanup() as usize + pon_ir::threads() as usize].get_or_init(|| pon_codegen::runtime_reporting(pon_link::REPORT_FD as u32))
 }
 
 fn failed(req: &Request, code: &str, message: &str) -> Done {
@@ -99,9 +99,6 @@ pub fn execute(
     if !req.target.is_supported() {
         return Step::Done(failed(req, "unsupported", &format!("target `{}` is not implemented yet", req.target.triple())));
     }
-    if pon_ir::cleanup() && req.target.arch() == pon_ir::Arch::X64 {
-        return Step::Done(failed(req, "unsupported", &format!("panic cleanup for target `{}` is not implemented yet", req.target.triple())));
-    }
     if source.len() > (u32::MAX / 2) as usize { return Step::Done(failed(req, "file-too-large", "the file is larger than 2 GB")); }
     let src = match String::from_utf8(source) {
         Ok(s) => s,
@@ -114,13 +111,20 @@ pub fn execute(
         }
     };
     let compile_debug = !req.release && req.cmd != Cmd::Check;
+    engine.cleanup_request = if req.cmd == Cmd::Check { pon_ir::Cleanup::Off } else {
+        let release = req.release;
+        match std::env::var("PON_TEST_UNWIND").as_deref() {
+            Ok("1") => pon_ir::Cleanup::All { release },
+            Ok("0") => pon_ir::Cleanup::Off,
+            _ => pon_ir::Cleanup::Observable { release },
+        }
+    };
     let Stats { total, redone, scan_ns, compile_ns } = engine.update_file(src, compile_debug, &req.file);
     times.add("scan", Duration::from_nanos(scan_ns));
     times.add("compile", Duration::from_nanos(compile_ns));
     let _ = write!(times.text, " ({redone} of {total} functions)");
-    // Re-check after `update_file` in case cleanup policy is activated dynamically (xk02).
-    if pon_ir::cleanup() && req.target.arch() == pon_ir::Arch::X64 {
-        return Step::Done(failed(req, "unsupported", &format!("panic cleanup for target `{}` is not implemented yet", req.target.triple())));
+    if pon_ir::threads() && req.target != Platform::MacArm64 {
+        return Step::Done(failed(req, "unsupported", &format!("threads for target `{}` are not implemented yet", req.target.triple())));
     }
 
     let mut diags = engine.diags();
@@ -340,6 +344,7 @@ struct Running {
 
 /// Runs tests side by side, driven by events from a `Queue`.
 pub struct TestRun {
+    cleanup: pon_ir::Cleanup,
     snapshot: Snapshot,
     /// Identifies the code being tested, for `Engine::record_pass`.
     pub generation: u64,
@@ -363,6 +368,7 @@ impl TestRun {
         let all = tests.len();
         tests.retain(|t| !t.cached || t.expects.ignored);
         TestRun {
+            cleanup: pon_ir::Cleanup::current(),
             snapshot: engine.snapshot(false), generation: engine.generation(),
             file: req.file.clone(), json: req.json, limit: req.limit, times,
             outcomes: tests.iter().map(|_| None).collect(), skipped: all - tests.len(),
@@ -393,6 +399,7 @@ impl TestRun {
 
     fn start(&mut self, test: usize, queue: &Queue, cwd: Option<RawFd>) -> Result<(), String> {
         let text = |e: std::io::Error| e.to_string();
+        self.cleanup.select();
         let image = Image::load(&self.snapshot.program(self.tests[test].sym, &self.file, test_runtime()))?;
         if self.null.is_none() {
             self.null = Some(std::fs::File::open("/dev/null").map_err(text)?.into());

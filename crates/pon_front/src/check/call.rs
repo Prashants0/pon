@@ -120,7 +120,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             m
         };
         // What only Pon's library has a trait for, or has no `impl` for yet.
-        let ours = is_std(w.is.of) && self.sigs.name(w.is.of) == "List" && self.tt.as_struct(self.res(w.is.args[0])).is_some_and(|s| is_std(s.sym)) || self.tt.owner(self.res(w.is.args[0])).is_some_and(|o| self.sigs.name(o.0) == "Rc") && self.sigs.name(w.is.of) == "From";
+        let ours = is_std(w.is.of) && self.sigs.name(w.is.of) == "List" && self.tt.as_struct(self.res(w.is.args[0])).is_some_and(|s| is_std(s.sym)) || self.tt.owner(self.res(w.is.args[0])).is_some_and(|o| matches!(self.sigs.name(o.0), "Rc" | "Arc")) && self.sigs.name(w.is.of) == "From";
         self.report(if ours { "unsupported" } else { "missing-trait" }, w.at, m, None);
     }
     /// All types that can be known are: numbers get the usual ones, and what is still wanted is told.
@@ -140,6 +140,8 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         }
         self.tt.changes.set(self.tt.changes.get() + 1);
         self.select();
+        // As in rustc, casts can still say what `*p += 1` is about.
+        if !self.casts.is_empty() && self.p.diags.is_empty() && !self.tt.blocked { self.pointer_casts(); self.select() }
         if !self.p.diags.is_empty() || self.tt.blocked { return self.tt.wants.clear() }
         if !self.open.is_empty() {
             self.last = true;
@@ -270,7 +272,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let mut given = typed[0]..if typed[1] as usize == named { typed[0] + typed[1] } else { typed[0] };
         for name in own {
             let number = g.type_of(env.len());
-            let t = if name.is_empty() { None } else { given.next().and_then(|i| { if self.says(i) { says.push((env.len() as u32, i)) } self.written_as(BIG_TY, i, number, true) }) };
+            let t = if name.is_empty() { None } else { given.next().and_then(|i| { if self.says_for(i) { says.push((env.len() as u32, i)) } self.written_as(BIG_TY, i, number, true) }) };
             env.push(t.unwrap_or_else(|| self.tt.new_var()));
         }
         self.want_bounds(sym, &g.bounds, &env, at);
@@ -475,7 +477,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                     for t in all {
                         self.p.types.push((t, at));
                         let i = self.p.types.len() as u32 - 1;
-                        if self.says(i) { says.push((args.len() as u32, i)) }
+                        if self.says_for(i) { says.push((args.len() as u32, i)) }
                         let t = self.written_as(BIG_TY, i, None, true).unwrap_or_else(|| self.tt.new_var());
                         args.push(t);
                     }
@@ -621,7 +623,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let is = |path: &str| if is_std(of) { crate::names::find(path) == Some(name) } else { *path == *name };
         // In its own `impl`, a trait is always there.
         if let Some(i) = self.p.scope.owner.filter(|o| o.starts_with('<')).and_then(|o| self.sigs.find(o.as_bytes(), crate::lex::hash(o.as_bytes()))) && let Some(i) = self.tt.impl_sig(i) && self.tt.look_trait(&i.of.name, false) == Some(of) { return Some(true) }
-        if is_std(of) && crate::names::is_prelude(name) { return Some(true) }
+        if is_std(of) && (crate::names::is_prelude(name) || matches!(name, "AnyDyn" | "AnyBox")) { return Some(true) }
         if let Some((m, home)) = home { return if m.brings(home, is) { Some(true) } else { m.may_bring(home, is).then_some(false) } }
         if self.tt.uses_of(is) { return Some(true) }
         let mut found = None;
@@ -664,6 +666,8 @@ impl<'p, 's> Checker<'_, 'p, 's> {
 
     /// Does the written type number `i` name lifetimes?
     pub(super) fn says(&self, i: u32) -> bool { self.plan.is_none() && self.tt.says(&self.p.types[i as usize].0) }
+    /// The same for what a function is called for: what it demands may be demanded of a type parameter here.
+    fn says_for(&self, i: u32) -> bool { self.says(i) || self.is_template && self.plan.is_none() && self.p.types[i as usize].0.names_param() }
     pub(super) fn said_type(&mut self, t: Type, at: (u32, u32)) -> Option<u32> {
         if self.plan.is_some() || !self.tt.says(&t) { return None }
         self.p.types.push((t, at));
@@ -801,7 +805,12 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                         self.c.needs_flow = true;
                         let t = self.any(a, Exp::Has(r));
                         let t = self.res(t);
-                        if let (Some((_, have)), Some((_, to))) = (self.pointee(t), self.pointee(r)) && self.unify(have, to) {
+                        if let Some((have, _)) = self.tt.raw_pointer(t) && self.unify(have, self.behind(r)) {
+                            // Compare the addresses directly. A null operand
+                            // cannot be converted into a reference.
+                            self.p.nodes[id as usize] = Node { kind: K::Raw, op: special::PTR_EQ, ..n };
+                            self.heavy = true;
+                        } else if let (Some((_, have)), Some((_, to))) = (self.pointee(t), self.pointee(r)) && self.unify(have, to) {
                             self.refer(a, t, r, true);
                         } else if t != ERR && t != NEVER { self.mismatch(a, t, r, false) }
                     } else { self.argument(a, r) }
@@ -818,6 +827,12 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                     let of = |c: &Self, t: Tv| c.tt.owner(t).map(|o| o.1).or(c.pointee(t).map(|p| p.1));
                     let list = self.tt.owner(self.res(t)).is_some_and(|x| self.tt.kind(x.1) == Some(Kind::Array));
                     let goal = hint.filter(|h| of(self, *h).is_some_and(|o| self.tt.is_object(o) || list && self.tt.kind(o) == Some(Kind::Slice)));
+                    // A `&mut` becomes a raw pointer before anything else is known of it.
+                    let goal = goal.or_else(|| {
+                        let (h, t) = (hint?, self.res(t));
+                        let (elem, mutable) = self.tt.raw_pointer(h)?;
+                        (self.is_unknown(self.res(want)) && self.tt.is_ref(t) && (!mutable || self.tt.kind(t) == Some(Kind::RefMut)) && self.tt.fits_type(self.behind(t), elem)).then_some(h)
+                    });
                     self.coerce(a, t, goal.unwrap_or(want));
                     if let Some(g) = goal { self.unify(want, g); }
                     let m = self.node(a);
@@ -1012,6 +1027,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     fn call_method(&mut self, id: u32, n: Node, name: [u32; NAME], pick: Pick<'s>, whole: bool, exp: Exp) -> Tv {
         let at = (name[2], name[3]);
         let callee = if whole { pick.callee } else { self.fresh(pick.callee.sym, pick.callee.f, pick.callee.env, [name[0], name[1]], at) };
+        if !whole { self.careful(id, n, callee.f, at) }
         let (params, ret) = self.signature(&callee, at);
         if !whole && self.tt.is_object(self.res(callee.env.first().copied().unwrap_or(ERR))) { self.on_object(&callee, at) }
         for _ in 0..pick.stars { self.star(n.a) }

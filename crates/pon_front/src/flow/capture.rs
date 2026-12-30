@@ -501,7 +501,7 @@ impl Flow<'_, '_, '_> {
         match kind {
             Calls::Once => {
                 let v = if self.is_ref(n.a) { let p = self.behind(n.a, false); self.take_at(&p, of, at, false) } else { self.value(n.a) };
-                self.borrows.push(Borrow::value(v, of, at));
+                self.operand(v, of, at);
                 run = v;
             }
             kind => {
@@ -522,6 +522,7 @@ impl Flow<'_, '_, '_> {
             } else { self.involved(at) }
         }
         self.release(base, result, self.span(id));
+        self.panics();
         result
     }
     /// The lifetime of the closure, if that is what keeps this variable.

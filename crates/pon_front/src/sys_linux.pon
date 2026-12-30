@@ -82,8 +82,13 @@ fn sys_kind(code: i32) -> ErrorKind {
 
 // errno belongs to this thread. Capture it before any other library call.
 fn sys_errno() -> i32 { load_i32(c_errno()) }
-// strerror returns a NUL-terminated string owned by libc.
-fn sys_error_text(code: i32) -> String { c_text(c_strerror(code)).unwrap() }
+// strerror_r fills caller-owned storage, including for unknown errno values.
+fn sys_error_text(code: i32) -> String {
+    let mut text = [0u8; 1024];
+    let p = address(&mut text);
+    c_strerror_r(code, p, 1024);
+    c_text(p).unwrap()
+}
 
 // Linux standard stream operations using POSIX `getline`.
 fn input(buf: &mut String, one: bool) -> Result<usize, IoError> {
@@ -1251,3 +1256,10 @@ pub const ENV_EXE_EXTENSION: &str = "";
 pub const ENV_DLL_PREFIX: &str = "lib";
 pub const ENV_DLL_SUFFIX: &str = ".so";
 pub const ENV_DLL_EXTENSION: &str = "so";
+
+// FILE locks are recursive. Hold them across direct buffer access too.
+fn sys_lock(file: usize) -> usize { c_flock(file); file }
+fn sys_lock_stdin() -> usize { sys_lock(load_usize(c_stdin())) }
+fn sys_lock_stdout() -> usize { sys_lock(load_usize(c_stdout())) }
+fn sys_lock_stderr() -> usize { sys_lock(load_usize(c_stderr())) }
+fn sys_unlock(file: usize) { c_funlock(file); }
