@@ -997,7 +997,7 @@ impl Isel {
         let nodes = &f.blocks[self.cur as usize].nodes;
         let Op::Packet { kind, lane, b: than, .. } = f.node(last).op else { return None };
         let n = match kind {
-            pon_ssa::Packet::Sum if lane == Ty::U32 && f.ty(last).bits() == 64 => 8,
+            pon_ssa::Packet::Sum if pon_ssa::widens(lane, f.ty(last)) => pon_ssa::packets(lane),
             pon_ssa::Packet::Count(_) if lane.size() == 1 => 4,
             _ => return None,
         };
@@ -1112,12 +1112,11 @@ impl Isel {
                 };
                 self.access(f, op, addr, off, NONE, value);
             }
-            Op::Vector { a, b, c, .. } => {
+            Op::Vector { e, a, b, c, .. } => {
                 self.expressions = true;
                 let d = if ty == Ty::Unit { NONE } else { self.vreg(f, v) };
                 let a = self.reg(f, true, a);
-                let b = self.reg(f, f.ty(b).bits() == 64, b);
-                let c = self.reg(f, f.ty(c).bits() == 64, c);
+                let [b, c] = [(b, pon_ssa::Lane::ScalarB), (c, pon_ssa::Lane::ScalarC)].map(|(v, scalar)| if e.only_far(scalar) { a } else { self.reg(f, f.ty(v).bits() == 64, v) });
                 self.t.push(Mi { k: K::Packet, a, b, c, d, n: v.0, ..Mi::default() });
             }
             Op::Packet { a, b, .. } => {

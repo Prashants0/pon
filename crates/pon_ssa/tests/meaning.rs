@@ -65,6 +65,108 @@ fn fill_copies_unwritten_lanes() {
     assert_eq!(pon_ssa::interp::Interp::new(&funcs, 100).call(SymId(0), &[]), Ok(0));
 }
 
+/// `false & x` is false and `true | x` is true, whatever `x` is, and a number next to an unset one in a vector stays what it is.
+/// But a Bool that is unset may be any byte, so `true | x` holds without being the number 1.
+#[test]
+fn what_an_unset_number_cannot_change() {
+    use pon_ssa::{Block, BlockId, Edge, Func, Node, Op, Term, Value};
+    let node = |op, ty| Node { ty, op };
+    let loc = pon_ssa::Loc { func: SymId(0), pos: Pos::default() };
+    let bin = |op, a, b| Op::Bin { op, a: Value(a), b: Value(b), trap: false, loc };
+    let run = |ret: Ty, more: Vec<Node>, blocks: Vec<Block>, args: &[u64]| {
+        let nodes = vec![node(Op::Param, Ty::Bool), node(Op::SlotAddr(SlotId(0)), Ty::Usize), node(Op::SlotAddr(SlotId(1)), Ty::Usize)];
+        let slot = Slot { size: 16, align: 16 };
+        let f = Func { sym: SymId(0), ret, slots: vec![slot, slot], promises: vec![], mixes: false, strs: vec![], tables: vec![], pool: vec![], nodes: [nodes, more].concat(), blocks };
+        pon_ssa::verify::verify(&f).unwrap();
+        let funcs = [(f.sym, f)].into_iter().collect();
+        pon_ssa::interp::Interp::new(&funcs, 100).call(SymId(0), args)
+    };
+    let block = |params: Vec<Value>, nodes: std::ops::Range<u32>, term| Block { params, nodes: nodes.map(Value).collect(), term, loop_depth: 0 };
+    let ret = |v| Term::Return(Some(Value(v)));
+    // 3: any byte, 4: any number, 5: 0 or 1, 6 to 9: what is asked, 10 and 11: the answers.
+    // `how`: the last one decides a branch, a select, or is itself the result, as a Bool or as a number.
+    let ask = |what: &[Op], given: u64, how: usize| {
+        let mut l = vec![node(Op::Load { addr: Value(1), off: 0 }, Ty::Bool), node(Op::Load { addr: Value(1), off: 0 }, Ty::I64), node(Op::Cmp { op: CmpOp::Gt, a: Value(4), b: Value(4) }, Ty::Bool)];
+        l.extend(what.iter().map(|&op| node(op, Ty::Bool)));
+        let last = Value(l.len() as u32 + 2);
+        let (n, first) = (last.0 + 1, vec![Value(0)]);
+        l.extend([node(Op::Const(1), Ty::U64), node(Op::Const(0), Ty::U64)]);
+        let edge = |to| Edge { to: BlockId(to), args: vec![] };
+        match how {
+            0 => run(Ty::U64, l, vec![block(first, 1..n + 2, Term::Branch { cond: last, then: edge(1), els: edge(2) }), block(vec![], 0..0, ret(n)), block(vec![], 0..0, ret(n + 1))], &[given]),
+            1 => { l.push(node(Op::Select { cond: last, a: Value(n), b: Value(n + 1) }, Ty::U64)); run(Ty::U64, l, vec![block(first, 1..n + 3, ret(n + 2))], &[given]) }
+            2 => run(Ty::Bool, l, vec![block(first, 1..n + 2, ret(last.0))], &[given]),
+            _ => { l.push(node(Op::Cast(last), Ty::U64)); run(Ty::U64, l, vec![block(first, 1..n + 3, ret(n + 2))], &[given]) }
+        }
+    };
+    let (and, or) = (BinOp::And, BinOp::Or);
+    let not = |v| Op::Not(Value(v));
+    // What is asked, the parameter, the answer as a condition and as a number. None: it depends on the unset one.
+    let cases: Vec<(Vec<Op>, u64, Option<u64>, Option<u64>)> = vec![
+        (vec![bin(and, 0, 3)], 0, Some(0), Some(0)), (vec![bin(and, 3, 0)], 0, Some(0), Some(0)), (vec![bin(and, 0, 5)], 0, Some(0), Some(0)),
+        (vec![bin(and, 0, 3)], 1, None, None), (vec![bin(and, 5, 0)], 1, None, None), (vec![bin(and, 3, 5)], 0, None, None),
+        (vec![bin(or, 0, 5)], 1, Some(1), Some(1)), (vec![bin(or, 5, 0)], 1, Some(1), Some(1)),
+        (vec![bin(or, 0, 3)], 1, Some(1), None), (vec![bin(or, 3, 0)], 1, Some(1), None),
+        (vec![bin(or, 0, 3)], 0, None, None), (vec![bin(or, 0, 5)], 0, None, None), (vec![bin(or, 3, 5)], 1, None, None),
+        // What is made of `true | x`: only its lowest bit is known.
+        (vec![bin(or, 0, 3), bin(and, 6, 0)], 1, Some(1), Some(1)), (vec![bin(or, 0, 3), bin(and, 6, 6)], 1, Some(1), None), (vec![bin(or, 0, 3), bin(or, 3, 6)], 1, Some(1), None),
+        (vec![bin(or, 0, 3), bin(and, 6, 3)], 1, None, None), (vec![bin(or, 0, 3), bin(and, 6, 5)], 1, None, None), (vec![bin(or, 0, 3), not(6)], 1, None, None),
+        // An unset number that is 0 or 1 stays that, whichever of the two.
+        (vec![not(5), bin(or, 6, 0)], 1, Some(1), Some(1)), (vec![bin(and, 3, 5), bin(or, 6, 0)], 1, Some(1), Some(1)), (vec![bin(BinOp::Xor, 5, 0), bin(or, 6, 0)], 1, Some(1), Some(1)),
+        (vec![not(3), bin(or, 6, 0)], 1, Some(1), None), (vec![bin(BinOp::Xor, 3, 0), bin(or, 6, 0)], 1, Some(1), None),
+        // Through a select, with the side that is taken.
+        (vec![Op::Select { cond: Value(0), a: Value(5), b: Value(3) }, bin(or, 6, 0)], 1, Some(1), Some(1)), (vec![Op::Select { cond: Value(0), a: Value(3), b: Value(5) }, bin(or, 6, 0)], 1, Some(1), None),
+        (vec![bin(or, 0, 3), Op::Select { cond: Value(6), a: Value(0), b: Value(3) }], 1, Some(1), Some(1)),
+    ];
+    for (what, given, holds, number) in &cases {
+        for how in 0..4 {
+            let r = ask(what, *given, how);
+            match if how < 2 { holds } else { number } {
+                Some(x) => assert_eq!(r, Ok(*x), "{what:?} with {given}, {how}"),
+                None => assert!(matches!(&r, Err(Stop::Broken(m)) if m.contains("never written")), "{what:?} with {given}, {how}: {r:?}"),
+            }
+        }
+    }
+
+    // Of two or four numbers side by side all but one are there. They are moved together and calculated with, and then each one is looked at.
+    let two = 2.5f64.to_bits();
+    for (ty, lane, one) in [(Ty::F64x2, Ty::F64, 1.5f64.to_bits()), (Ty::F32x4, Ty::F32, 1.5f32.to_bits() as u64), (Ty::F32x2, Ty::F32, 1.5f32.to_bits() as u64)] {
+        let (n, size) = (ty.size() / lane.size(), lane.size() as i32);
+        for hole in 0..n {
+            for at in 0..n {
+                // `goes`: the vector goes on to another block before it is written.
+                for (op, goes) in [None, Some(BinOp::Add), Some(BinOp::Mul)].into_iter().flat_map(|op| [(op, false), (op, true)]) {
+                    let mut l = vec![node(Op::Const(one), lane)];
+                    l.extend((0..n).filter(|&i| i != hole).map(|i| node(Op::Store { addr: Value(1), off: i as i32 * size, a: Value(3) }, Ty::Unit)));
+                    let v = l.len() as u32 + 3;
+                    l.push(node(Op::Load { addr: Value(1), off: 0 }, ty));
+                    let moved = if let Some(op) = op { l.push(node(bin(op, v, v), ty)); v + 1 } else { v };
+                    let last = l.len() as u32 + 3;
+                    if goes { l.push(node(Op::Param, ty)) }
+                    l.push(node(Op::Store { addr: Value(2), off: 0, a: Value(if goes { last } else { moved }) }, Ty::Unit));
+                    l.push(node(Op::Load { addr: Value(2), off: at as i32 * size }, lane));
+                    let end = l.len() as u32 + 3;
+                    let blocks = if goes {
+                        vec![block(vec![Value(0)], 1..last, Term::Jump(Edge { to: BlockId(1), args: vec![Value(moved)] })), block(vec![Value(last)], last + 1..end, ret(end - 1))]
+                    } else { vec![block(vec![Value(0)], 1..end, ret(end - 1))] };
+                    let r = run(lane, l, blocks, &[0]);
+                    let float = |x: u64| if lane == Ty::F64 { f64::from_bits(x) } else { f32::from_bits(x as u32) as f64 };
+                    let want = match op { None => 1.5, Some(BinOp::Add) => 3.0, _ => 2.25 };
+                    if at == hole { assert!(matches!(&r, Err(Stop::Broken(m)) if m.contains("never written")), "{ty:?} {op:?} {goes} {hole} {at}: {r:?}") }
+                    else { assert_eq!(r.map(float), Ok(want), "{ty:?} {op:?} {goes} {hole} {at}") }
+                }
+            }
+        }
+    }
+    for high in [false, true] {
+        for (a, b) in [(3, 4), (4, 3)] {
+            let l = vec![node(Op::Load { addr: Value(1), off: 0 }, Ty::F64), node(Op::Const(two), Ty::F64), node(Op::Join { a: Value(a), b: Value(b) }, Ty::F64x2), node(Op::Neg { a: Value(5), trap: false, loc }, Ty::F64x2), node(Op::Half { a: Value(6), high }, Ty::F64)];
+            let r = run(Ty::F64, l, vec![block(vec![Value(0)], 1..8, ret(7))], &[0]);
+            if (if high { b } else { a }) == 4 { assert_eq!(r, Ok((-2.5f64).to_bits())) } else { assert!(matches!(&r, Err(Stop::Broken(m)) if m.contains("never written")), "{r:?}") }
+        }
+    }
+}
+
 /// A result that `select` does not choose may be unset, but making it must not trap or read memory anywhere.
 #[test]
 fn what_is_not_chosen_still_happens() {
