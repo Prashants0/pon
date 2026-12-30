@@ -5,7 +5,7 @@ use super::*;
 use crate::builtin::{Arg, Gives, HOLDER, Needs};
 use crate::types::Kind as T;
 use crate::instance::is_std;
-use crate::written::{ANON, BOUND, FIRST, LINK, Lt, STATIC, TraitRef};
+use crate::written::{ANON, BOUND, ALWAYS_SO, FIRST, LINK, Lt, STATIC, TraitRef};
 use std::rc::Rc;
 
 /// The regions of a value: `n` of them in `Loans::pool`, from `at` on.
@@ -15,6 +15,10 @@ pub(super) struct Val { pub at: u32, pub n: u32 }
 pub(super) const NO: Val = Val { at: 0, n: 0 };
 /// Of a text that lasts for ever.
 pub(super) const EVER: Val = Val { at: 0, n: 1 };
+/// Those of the library that keep in Rust what a trait says of a type with their lifetime, so that this cannot become shorter.
+const FIXED: [&str; 18] = ["Lines", "Split", "SplitN", "SplitWhitespace", "SplitTerminator", "SplitInclusive", "RSplit", "RSplitN", "RSplitTerminator", "MatchIndices", "Matches", "RMatchIndices",
+    "RMatches", "BTreeUnion", "BTreeDifference", "BTreeSymmetricDifference", "SplitPaths", "Formatter"];
+
 impl Val {
     pub fn sub(self, from: usize, n: usize) -> Val { if n == 0 || self.n == 0 { NO } else { Val { at: self.at + from as u32, n: n as u32 } } }
     /// All but the first, which for a reference are those of what it leads to.
@@ -31,14 +35,21 @@ pub(super) enum Way {
     /// It stays the same.
     Both,
 }
-impl Way { fn turned(self) -> Way { match self { Way::Along => Way::Against, Way::Against => Way::Along, w => w } } }
+impl Way {
+    fn turned(self) -> Way { match self { Way::Along => Way::Against, Way::Against => Way::Along, w => w } }
+    /// The way of what stands for the parameter `k` in something that changes like this.
+    fn of(self, [along, against]: [u64; 2], k: usize) -> Way {
+        match (along >> k & 1, against >> k & 1) { (1, 1) => Way::Both, (0, 1) => self.turned(), _ => self }
+    }
+    fn mark(self, [along, against]: &mut [u64; 2], k: usize) { *along |= ((self != Way::Against) as u64) << k; *against |= ((self != Way::Along) as u64) << k }
+}
 
 /// What the declaration of a struct or enum says about its lifetimes and type parameters.
 #[derive(Default, PartialEq)]
 pub(super) struct Facts {
-    /// Those that must stay the same, because something can be written with them, as bits.
-    fixed: u64,
-    fixed_types: u64,
+    /// Those that are used along, and those that are used against, as bits. What can be written with is both.
+    lives: [u64; 2],
+    types: [u64; 2],
     /// The first of these lasts at least as long as the second.
     pub longer: Vec<(Lt, Lt)>,
     /// The same for all that is in a type: a parameter, or an associated type of one.
@@ -187,9 +198,8 @@ impl Flow<'_, '_, '_> {
         }
         if lives == 0 && args.is_empty() { return }
         let facts = self.facts(sym);
-        let of = |fixed: u64, k: usize| if fixed >> k & 1 != 0 { Way::Both } else { way };
-        for k in 0..lives { f(self, *i, of(facts.fixed, k as usize)); *i += 1 }
-        for (k, a) in args.iter().enumerate() { self.each_slot(*a, i, of(facts.fixed_types, k), f) }
+        for k in 0..lives { f(self, *i, way.of(facts.lives, k as usize)); *i += 1 }
+        for (k, a) in args.iter().enumerate() { self.each_slot(*a, i, way.of(facts.types, k), f) }
     }
 
     /// Is this a function by its name whose own type arguments have lifetimes? They are a part of its type.
@@ -365,7 +375,7 @@ impl Flow<'_, '_, '_> {
             l if l >= BOUND && n.own => NOBODY,
             l if l >= BOUND && n.calls => EACH + (l - BOUND) as u32,
             l if l >= BOUND => self.declared_by_bound(l, n.at),
-            LINK => ALWAYS,
+            LINK | ALWAYS_SO => ALWAYS,
             l => n.named.get((l - FIRST) as usize).copied().unwrap_or_else(|| { self.unknown(n.at); ALWAYS }),
         }
     }
@@ -397,15 +407,21 @@ impl Flow<'_, '_, '_> {
                 let sym = self.known[i].0;
                 let Some(Sig::Struct(s)) = self.tt.sigs.signature(sym) else { i += 1; continue };
                 let mut new = Facts::default();
-                // Shared access permits writing T through either cell.
-                if is_std(sym) && matches!(self.tt.sigs.name(sym), "Cell" | "RefCell") { new.fixed_types = 1 }
+                // Some of the library do not say in their fields what is in them. Shared access permits writing T through either cell.
+                if is_std(sym) {
+                    let name = self.tt.sigs.name(sym);
+                    (new.lives, new.types) = ([!0, 0], [!0, matches!(name, "Cell" | "RefCell" | "UnsafeCell" | "RawMut" | "AtomicPtr" | "OnceLock" | "Mutex" | "RwLock" | "LazyLock") as u64]);
+                    // Neither lifetime of a Scope can be shortened to a single spawn.
+                    if name == "Scope" { new.lives = [!0; 2]; }
+                    if FIXED.contains(&name) { (new.lives, new.types) = ([!0; 2], [!0; 2]) }
+                }
                 if let Some(g) = &s.generics {
                     // Longer than any other is for ever.
                     let any = |l: Lt| if l >= BOUND { STATIC } else { l };
                     for l in g.outlives.iter().filter(|l| l.0 >= FIRST) { add(&mut new.longer, (l.0, any(l.1))) }
                     for (t, l) in &g.lasting { self.lasts(&mut new, t, any(*l), is_std(sym)) }
                 }
-                for f in s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)) { self.learn(&f.ty, false, is_std(sym), &mut new) }
+                for f in s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)) { self.learn(&f.ty, Way::Along, is_std(sym), &mut new) }
                 // `T::A::A::..` has no end.
                 if new.lasting.len() > 256 { self.involved((0, 0)); new.lasting.truncate(256); self.known[i].1 = Rc::new(new) }
                 else if *self.known[i].1 != new { self.known[i].1 = Rc::new(new); change = true }
@@ -418,50 +434,55 @@ impl Flow<'_, '_, '_> {
     fn lasts(&self, new: &mut Facts, t: &Type, l: Lt, std: bool) {
         let (mut lives, mut types) = (vec![], vec![]);
         crate::instance::components(self.tt.sigs, std, t, &mut lives, &mut types);
-        if l != STATIC && !(FIRST..LINK).contains(&l) { return }
-        for longer in lives { if (FIRST..LINK).contains(&longer) && longer != l { add(&mut new.longer, (longer, l)) } }
+        if l != STATIC && !(FIRST..ALWAYS_SO).contains(&l) { return }
+        for longer in lives { if (FIRST..ALWAYS_SO).contains(&longer) && longer != l { add(&mut new.longer, (longer, l)) } }
         for t in types { add(&mut new.lasting, (t, l)) }
     }
     /// What one field adds to that.
-    fn learn(&mut self, t: &Type, both: bool, std: bool, new: &mut Facts) {
+    fn learn(&mut self, t: &Type, way: Way, std: bool, new: &mut Facts) {
         let t = &*crate::instance::expand_alias(self.tt.sigs, std, t);
-        let mark = |new: &mut Facts, l: Lt, both: bool| if both && (FIRST..LINK).contains(&l) { new.fixed |= 1 << (l - FIRST) };
+        let mark = |new: &mut Facts, l: Lt, way: Way| if (FIRST..ALWAYS_SO).contains(&l) { way.mark(&mut new.lives, (l - FIRST) as usize) };
         match t {
             Type::Ref(l, inner) | Type::RefMut(l, inner) => {
-                mark(new, *l, both || matches!((t, &**inner), (Type::RefMut(..), Type::Dyn(of)) if of.1 == LINK));
+                mark(new, *l, if matches!((t, &**inner), (Type::RefMut(..), Type::Dyn(of)) if of.1 == LINK) { Way::Both } else { way });
                 // The library's own references for ever are pointers: `Rc` drops what they lead to.
                 if !std || *l != STATIC { self.lasts(new, inner, *l, std) }
-                self.learn(inner, both || matches!(t, Type::RefMut(..)), std, new);
+                self.learn(inner, if matches!(t, Type::RefMut(..)) { Way::Both } else { way }, std, new);
             }
-            Type::Slice(t) | Type::Vec(t) | Type::Option(t) => self.learn(t, both, std, new),
-            Type::Array(a) => self.learn(&a.0, both, std, new),
-            Type::Tuple(parts) => for p in parts { self.learn(p, both, std, new) },
-            Type::Result(b) => { self.learn(&b.0, both, std, new); self.learn(&b.1, both, std, new) }
-            Type::Param(i) => new.fixed_types |= (both as u64) << i,
-            // What follows from a type says nothing of how that changes, and what a function is given goes the
-            // other way.
-            Type::Assoc(_) | Type::Pointer(_) => {
-                t.walk(&mut |t| if let Type::Param(i) = t { new.fixed_types |= 1 << i });
-                for l in t.lifetimes() { mark(new, l, true) }
-                if let Type::Pointer(of) = t { for p in of.parts() { self.learn(p, true, std, new) } }
+            Type::Slice(t) | Type::Vec(t) | Type::Option(t) => self.learn(t, way, std, new),
+            Type::Array(a) => self.learn(&a.0, way, std, new),
+            Type::Tuple(parts) => for p in parts { self.learn(p, way, std, new) },
+            Type::Result(b) => { self.learn(&b.0, way, std, new); self.learn(&b.1, way, std, new) }
+            Type::Param(i) => way.mark(&mut new.types, *i as usize),
+            // What a function is given goes the other way.
+            Type::Pointer(of) => {
+                for p in &of.args { self.learn(p, way.turned(), std, new) }
+                for (_, p) in &of.assoc { self.learn(p, way, std, new) }
+            }
+            // What follows from a type says nothing of how that changes.
+            Type::Assoc(_) => {
+                t.walk(&mut |t| if let Type::Param(i) = t { Way::Both.mark(&mut new.types, *i as usize) });
+                for l in t.lifetimes() { mark(new, l, Way::Both) }
             }
             Type::Dyn(of) => {
-                for p in of.0.parts() { self.learn(p, true, std, new); p.walk(&mut |t| if let Type::Param(i) = t { new.fixed_types |= 1 << i }) }
-                if of.1 != LINK { mark(new, of.1, both) }
-                for l in of.0.parts().flat_map(Type::lifetimes) { mark(new, l, true) }
+                for p in of.0.parts() { self.learn(p, Way::Both, std, new); p.walk(&mut |t| if let Type::Param(i) = t { Way::Both.mark(&mut new.types, *i as usize) }) }
+                if of.1 != LINK { mark(new, of.1, way) }
+                for l in of.0.parts().flat_map(Type::lifetimes) { mark(new, l, Way::Both) }
             }
             Type::Of(of) => {
                 let Some((sym, sig)) = self.tt.sigs.look(&of.name, std) else { return };
                 let is_struct = matches!(sig, Sig::Struct(_));
                 if is_struct && !self.known.iter().any(|k| k.0 == sym) { self.known.push((sym, Rc::default())) }
                 let known = self.known.iter().find(|k| k.0 == sym).map(|k| k.1.clone()).unwrap_or_default();
-                for (i, l) in of.lives.iter().enumerate() { mark(new, *l, both || !is_struct || known.fixed >> i & 1 != 0) }
+                // Where nothing is known yet, that comes with the next turn.
+                let inner = |known: [u64; 2], i: usize| if !is_struct { Some(Way::Both) } else if (known[0] | known[1]) >> i & 1 == 0 { None } else { Some(way.of(known, i)) };
+                for (i, l) in of.lives.iter().enumerate() { if let Some(way) = inner(known.lives, i) { mark(new, *l, way) } }
                 let life = |l: Lt| if !(FIRST..LINK).contains(&l) { Some(l) } else { of.lives.get((l - FIRST) as usize).copied() };
                 for (a, b) in &known.longer {
-                    if let (Some(a), Some(b)) = (life(*a), life(*b)) && (FIRST..LINK).contains(&a) && ((FIRST..LINK).contains(&b) || b == STATIC) && a != b { add(&mut new.longer, (a, b)) }
+                    if let (Some(a), Some(b)) = (life(*a), life(*b)) && (FIRST..ALWAYS_SO).contains(&a) && ((FIRST..ALWAYS_SO).contains(&b) || b == STATIC) && a != b { add(&mut new.longer, (a, b)) }
                 }
                 for (t, l) in &known.lasting { if let Some(l) = life(*l) { self.lasts(new, &crate::instance::subst_type(t, &of.lives, &of.args), l, std) } }
-                for (i, a) in of.args.iter().enumerate() { self.learn(a, both || !is_struct || known.fixed_types >> i & 1 != 0, std, new) }
+                for (i, a) in of.args.iter().enumerate() { if let Some(way) = inner(known.types, i) { self.learn(a, way, std, new) } }
             }
             _ => {}
         }

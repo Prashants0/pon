@@ -99,6 +99,17 @@ impl<'s> Checker<'_, '_, 's> {
         self.tt.compound(Kind::Option, &[of])
     }
 
+    /// The number of the variant with this name. If one of many is asked for often, there is a table of them.
+    fn way_named(&mut self, sym: SymId, all: &'s [crate::VariantSig], name: &[u8]) -> Option<usize> {
+        let find = || all.iter().position(|v| v.name.as_bytes() == name);
+        if all.len() < 64 { return find() }
+        let i = self.ways.iter().position(|w| w.0 == sym).unwrap_or_else(|| { self.ways.push((sym, 0, Default::default())); self.ways.len() - 1 });
+        let (_, asked, table) = &mut self.ways[i];
+        *asked += 1;
+        if *asked < 16 { return find() }
+        if table.is_empty() { *table = all.iter().enumerate().rev().map(|(i, v)| (v.name.as_bytes(), i)).collect() }
+        table.get(name).copied()
+    }
     /// The variant that a name stands for, or None if it is something else. After an error in its
     /// declaration, its type is ERR.
     fn way(&mut self, name: [u32; NAME], exp: Exp) -> Option<Way> { self.way_in(name, exp, Space::Value) }
@@ -134,7 +145,7 @@ impl<'s> Checker<'_, '_, 's> {
         let Sig::Struct(sig) = found else { return None };
         // The one of `Infallible` stands for none.
         if crate::is_std(sym) && self.sigs.name(sym) == "Infallible" && !self.tt.frame.std { return None }
-        let way = sig.variants.as_ref()?.iter().position(|v| v.name.as_bytes() == name)?;
+        let way = self.way_named(sym, sig.variants.as_ref()?, name)?;
         // Keep non-stable kinds in the representation for OS error reporting.
         // They cannot be named in a program, so a match still needs a catch-all.
         if !self.tt.frame.std && crate::is_std(sym) && self.sigs.name(sym) == "ErrorKind"
@@ -352,6 +363,16 @@ impl<'s> Checker<'_, '_, 's> {
             match self.way(name, Exp::Has(self.innermost(t))) {
                 Some(w) => { self.say_type(says::PATTERN | id, name, w.way == NONE, w.ty); return self.variant_pattern(id, p, w, t, mode, names) }
                 None if name[1] != 0 || !self.real(name).0.is_empty() => value = self.constant_node(K::Long, at, [p.a - NAME as u32, 0, 0]),
+                // A path that a macro got is never a variable.
+                None if let Some((_, Sig::Const(c))) = self.global(name) && !c.place => {
+                    let scope = std::mem::take(&mut self.scope);
+                    let node = self.constant_node(K::Path, at, [name[2], name[3], name[4]]);
+                    let q = &mut self.p.pats[id as usize];
+                    (q.kind, q.a) = (P::Value, node);
+                    self.pat(id, t, mode, names);
+                    self.scope = scope;
+                    return;
+                }
                 None => { self.report("unknown-variant", at, format!("`{}` is no variant or constant", self.text(at)), None); return self.no_pattern(id) }
             }
         }
@@ -528,7 +549,7 @@ impl<'s> Checker<'_, '_, 's> {
                     let s = self.tt.as_struct(ty).map_or(&[][..], |s| &self.tt.fields_of(s)[first as usize..]);
                     let missing: Vec<String> = s.iter().zip(&seen).filter(|f| !f.1 && !f.0.private).map(|f| format!("`{}`", f.0.name)).collect();
                     let m = format!("the pattern leaves out {}; name it, or write `..` at the end", if missing.is_empty() { "what is private".into() } else { missing.join(", ") });
-                    let before = self.p.src(p.start, p.end - 1).trim_ascii_end();
+                    let before = self.p.raw(p.start, p.end - 1).trim_ascii_end();
                     let text = match before.last() { Some(b'{') => " .. ", Some(b',') => " ..", _ => ", .." };
                     self.report("missing-field", at, m, Some(insert(p.start + before.len() as u32, text, "leave out the rest")));
                 }
@@ -717,7 +738,7 @@ impl<'s> Checker<'_, '_, 's> {
         } else if how == Mode::Move { self.c.needs_flow |= !self.tt.is_copy(&self.tt.vars, t) }
         if how != mode { self.by_ref = true }
         self.p.pats[id as usize].flags |= if mode != Mode::Move { IMPLICIT } else { 0 };
-        let same = |c: &Self, d: u32| { let d = &c.c.decls[d as usize]; d.hash == hash && c.p.src(d.start, d.end) == c.p.src(s, e) && c.p.sees(s, d.start) };
+        let same = |c: &Self, d: u32| { let d = &c.c.decls[d as usize]; d.hash == hash && c.p.raw(d.start, d.end) == c.p.src(s, e) && c.p.sees(s, d.start) };
         let told = names.iter().any(|n| same(self, n.0));
         if told { self.report("duplicate-name", (s, e), format!("`{}` is bound more than once in this pattern", self.text((s, e))), None) }
         let known = self.same.iter().copied().find(|n| same(self, n.0));
@@ -828,7 +849,12 @@ impl<'s> Checker<'_, '_, 's> {
         let base = self.scope.len();
         let by_ref = std::mem::replace(&mut self.by_ref, false);
         self.takes(p, n.b, t);
-        if self.by_ref && !matches!(self.node(n.b).kind, K::Path | K::Field | K::Index | K::Deref) { self.p.nodes[id as usize].flags |= HELD }
+        if self.by_ref && !matches!(self.node(n.b).kind, K::Path | K::Field | K::Index | K::Deref) { self.p.nodes[id as usize].flags |= HELD } else if self.by_ref {
+            // `let ref r = *c.borrow();` is `let r = &*c.borrow();`.
+            let mut of = n.b;
+            while let node @ Node { kind: K::Field | K::Index | K::Deref, .. } = self.node(of) { of = if node.kind == K::Deref && node.op == LENT { node.b } else { node.a } }
+            if of != n.b && self.node(of).kind == K::Ref { self.extend(of, LASTS) }
+        }
         self.by_ref = by_ref;
         self.covers.push((id, t));
         if n.c == NONE { return }

@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+struct W(*mut i32); unsafe impl Send for W {} impl W { fn get(&self)->*mut i32 { self.0 } } fn main(){ let mut n=1; let w=W(&mut n); thread::spawn(move||{ let p=w.get(); println!("{}",p.is_null()); }).join().unwrap(); }

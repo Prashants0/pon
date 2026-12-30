@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+struct G{ a:Vec<i32>, b:Vec<i32> } impl G { fn run(&mut self){ thread::scope(|s|{ s.spawn(||self.a.push(1)); s.spawn(||self.b.push(2)); }); } } fn main(){ let mut g=G{a:vec![],b:vec![]}; g.run(); println!("{:?} {:?}",g.a,g.b); }

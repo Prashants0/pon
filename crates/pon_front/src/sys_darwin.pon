@@ -10,6 +10,13 @@
 //   are mapped in `pon_ir::Import::symbol_for(Platform)` so this file stays shared across
 //   both macOS ARM64 and macOS x86-64.
 
+// FILE locks are recursive. Hold them across direct buffer access too.
+fn sys_lock(file: usize) -> usize { c_flock(file); file }
+fn sys_lock_stdin() -> usize { sys_lock(load_usize(c_stdin())) }
+fn sys_lock_stdout() -> usize { sys_lock(load_usize(c_stdout())) }
+fn sys_lock_stderr() -> usize { sys_lock(load_usize(c_stderr())) }
+fn sys_unlock(file: usize) { c_funlock(file); }
+
 // Darwin stdio owns the input buffer. Reading and putting back the first
 // byte fills it without consuming a byte from the next Stdin handle.
 fn sys_stdin_fill() -> IoResult<&'static [u8]> {
@@ -83,8 +90,13 @@ fn sys_kind(code: i32) -> ErrorKind {
 
 // errno belongs to this thread. Capture it before any other library call.
 fn sys_errno() -> i32 { load_i32(c_errno()) }
-// strerror returns a NUL-terminated string owned by libc.
-fn sys_error_text(code: i32) -> String { c_text(c_strerror(code)).unwrap() }
+// strerror_r fills caller-owned storage, including for unknown errno values.
+fn sys_error_text(code: i32) -> String {
+    let mut text = [0u8; 1024];
+    let p = address(&mut text);
+    c_strerror_r(code, p, 1024);
+    c_text(p).unwrap()
+}
 
 // Darwin standard stream operations.
 // fgetln shares the stream buffer between every handle. The returned slice is
@@ -533,13 +545,13 @@ fn sys_spawn(cmd: &Command, capture: bool) -> IoResult<Child> {
     let stdin = input.map(|file| ChildStdin { file });
     let stdout = output.map(|file| ChildStdout { file });
     let stderr = errors.map(|file| ChildStderr { file });
-    Ok(Child { pid, status: None, stdin, stdout, stderr })
+    Ok(Child { pid, status: None, handle: None, stdin, stdout, stderr })
 }
 // WNOHANG leaves a running child untouched.
-fn sys_wait(pid: i32, nonblocking: bool) -> IoResult<Option<ExitStatus>> {
+fn sys_wait(child: &Child, nonblocking: bool) -> IoResult<Option<ExitStatus>> {
     let mut status = 0i32;
     loop {
-        let r = c_waitpid(pid, address(&mut status), if nonblocking { 1 } else { 0 });
+        let r = c_waitpid(child.pid, address(&mut status), if nonblocking { 1 } else { 0 });
         if r == 0 { return Ok(None); }
         if r > 0 { return Ok(Some(ExitStatus { status })); }
         let e = IoError::last_os_error();
@@ -547,7 +559,7 @@ fn sys_wait(pid: i32, nonblocking: bool) -> IoResult<Option<ExitStatus>> {
     }
 }
 // SIGKILL targets only the process ID returned by posix_spawnp.
-fn sys_kill(pid: i32) -> IoResult<()> { assert!(pid > 0); sys_status(c_kill(pid, 9)) }
+fn sys_kill(child: &Child) -> IoResult<()> { assert!(child.pid > 0); sys_status(c_kill(child.pid, 9)) }
 // The high byte is the exit code when no signal was reported.
 fn sys_code(status: i32) -> Option<i32> {
     if status & 127 == 0 { Some((status >> 8) & 255) } else { None }
@@ -802,6 +814,38 @@ fn sys_seek(fd: i32, pos: SeekFrom) -> IoResult<u64> {
     if n < 0 { Err(IoError::last_os_error()) } else { Ok(n as u64) }
 }
 
+// Threads. A word that threads wait on has 32 bits.
+/// Sleep until somebody wakes those that wait on this word, if it is still `value`. This may end at any time. With 0
+/// it waits for ever, and else for so many microseconds at most.
+fn sys_sleep_on(at: usize, value: u32, micros: u32) { c___ulock_wait(0x1000001, at, value as u64, micros); }
+fn sys_wake_one(at: usize) { c___ulock_wake(0x1000001, at, 0); }
+fn sys_wake_all(at: usize) { c___ulock_wake(0x1000101, at, 0); }
+/// Start a thread that calls `code(data)`. Gives what it is known by, or the number of the error.
+fn sys_thread(stack: usize, code: usize, data: usize) -> Result<usize, i32> {
+    let mut attr = [0usize; 8];
+    let mut id = 0usize;
+    c_pthread_attr_init(address(&mut attr));
+    // The least that a stack has, and whole pages.
+    let size = stack.max(16384).div_ceil(16384).saturating_mul(16384);
+    let size = if size % 16384 == 0 { size } else { usize::MAX / 16384 * 16384 };
+    if c_pthread_attr_setstacksize(address(&mut attr), size) != 0 { return Err(22) }
+    let failed = c_pthread_create(address(&mut id), address(&mut attr), code, data);
+    c_pthread_attr_destroy(address(&mut attr));
+    if failed == 0 { Ok(id) } else { Err(failed) }
+}
+fn sys_thread_join(id: usize) { if c_pthread_join(id, 0) != 0 { panic!("failed to join thread") } }
+fn sys_thread_leave(id: usize) { c_pthread_detach(id); }
+/// The name that other programs see. `at` is that with a NUL after it, and the system takes 63 bytes.
+fn sys_name_thread(name: &str) {
+    let mut short = [0u8; 64];
+    memcpy(address(&mut short), address(name), name.len().min(63));
+    c_pthread_setname_np(address(&short));
+}
+/// A place for a word that every thread has for itself.
+fn sys_key() -> usize { let mut key = 0usize; if c_pthread_key_create(address(&mut key), 0) != 0 { panic!("out of TLS keys") } key }
+fn sys_set_key(key: usize, value: usize) { c_pthread_setspecific(key, value); }
+fn sys_processors() -> usize { c_sysconf(58).max(1) as usize }
+
 fn sys_canonicalize(path: &Path) -> IoResult<PathBuf> {
     let c = sys_path(path)?;
     let p = c_realpath(address(&c[..]), 0);
@@ -842,7 +886,6 @@ fn sys_chmod(path: &Path, mode: u32) -> IoResult<()> {
 }
 
 pub const ENV_OS: &str = "macos";
-pub const ENV_ARCH: &str = "aarch64";
 pub const ENV_FAMILY: &str = "unix";
 pub const ENV_EXE_SUFFIX: &str = "";
 pub const ENV_EXE_EXTENSION: &str = "";

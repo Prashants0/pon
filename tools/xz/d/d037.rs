@@ -1,0 +1,3 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0) } }
+fn main(){ let r=thread::spawn(||{ let _d=D(3); let x:Option<i32>=None; x.expect("nothing"); }).join(); if let Err(e)=r { println!("{:?} {:?}",e.downcast_ref::<String>(),e.downcast_ref::<&str>()); } let r=thread::spawn(||{ let v:Result<i32,String>=Err("q".into()); v.unwrap(); }).join(); println!("{:?}",r.unwrap_err().downcast_ref::<String>()); }

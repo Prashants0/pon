@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn sum(v:&[i32])->i32{ if v.len()<3 { return v.iter().sum() } let (a,b)=v.split_at(v.len()/2); thread::scope(|s|{ let h=s.spawn(||sum(a)); sum(b)+h.join().unwrap() }) } fn main(){ println!("{}",sum(&(0..40).collect::<Vec<_>>())); }

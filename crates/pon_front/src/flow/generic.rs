@@ -8,7 +8,7 @@ use super::*;
 use crate::instance::{self, is_std};
 use crate::traits::{Answer, Reason, Trait};
 use crate::types::Kind as T;
-use crate::written::{ANON, Lt, LINK, Bound, TraitRef};
+use crate::written::{ANON, ALWAYS_SO, Lt, LINK, Bound, TraitRef};
 
 /// How deeply implementations are followed that need others. What is deeper is refused. More than what `traits` allows,
 /// so that this says nothing new.
@@ -29,9 +29,9 @@ pub(super) struct Signature { pub params: Vec<u32>, pub ret: Vec<u32>, types: (T
 
 /// Types of the library that only let go what they have when they go away: Rust says `#[may_dangle]` of what is in them.
 /// Every other one with an `impl Drop` may look at it.
-const LETS_GO: [&str; 5] = ["Box", "Rc", "Weak", "VecDeque", "BTreeMap"];
+const LETS_GO: [&str; 7] = ["Box", "Rc", "Weak", "Arc", "ArcWeak", "VecDeque", "BTreeMap"];
 /// Those that look at it in Rust, but have no `impl Drop` here.
-const LATE: [&str; 10] = ["BTreeSetIntoIter", "Drain", "DrainText", "DequeDrain", "HashDrain", "HashSetDrain", "ArrayIter", "BTreeIntoIter", "BTreeIntoKeys", "BTreeIntoValues"];
+const LATE: [&str; 11] = ["BTreeSetIntoIter", "Drain", "DrainText", "DequeDrain", "HashDrain", "HashSetDrain", "ArrayIter", "BTreeIntoIter", "BTreeIntoKeys", "BTreeIntoValues", "ScopedJoinHandle"];
 
 /// A bound that says that something has a trait.
 struct Given<'s> {
@@ -130,7 +130,8 @@ impl<'s> Flow<'_, '_, 's> {
     /// The bounds that can be relied on here, and what names mean in them.
     fn relied_on(&mut self) -> Vec<(&'s [Bound], Scope)> { std::iter::once((self.tt.frame.bounds, self.scope_here())).chain(self.promises.clone()).collect() }
     fn promised_by(&mut self, ty: &Type, by: &'s TraitRef, n: &Scope) {
-        if self.tt.look_trait(&by.name, is_std(n.of)).is_none_or(is_std) { return }
+        // Of those of the library, only `Any` says something.
+        if self.tt.look_trait(&by.name, is_std(n.of)).is_none_or(|t| is_std(t) && self.tt.sigs.name(t) != "Any") { return }
         let found = self.tt.inside(n.of, n.env.clone(), |tt| { let this = tt.resolve_unsized(ty).ok()?; tt.trait_ref(this, by).ok() });
         let Some((is, _)) = found else { return };
         let outer = self.declared_here.replace((false, vec![]));
@@ -184,6 +185,12 @@ impl<'s> Flow<'_, '_, 's> {
         for (t, run) in self.tt.hiding.clone().into_iter().zip(self.hides.clone()) { self.well_formed(t, &run, n.at) }
         for (k, list) in g.opaque.iter().enumerate() { for of in list { self.holds(&Type::Opaque(k as u8), of, Names { sound: false, ..n }, 0) } }
     }
+    /// Does this one of the library itself look at what it has when it goes away?
+    fn looks(&self, s: &crate::types::Struct) -> bool {
+        if !is_std(s.sym) { return false }
+        let name = self.tt.sigs.name(s.sym);
+        LATE.contains(&name) || s.custom & Known::Drop.bit() != 0 && !LETS_GO.contains(&name)
+    }
     /// May something use what is in a value of this type when it goes away?
     pub(super) fn ends_late(&self, t: Tv) -> bool { self.uses_late(t, &mut vec![]) }
     fn uses_late(&self, t: Tv, seen: &mut Vec<Tv>) -> bool {
@@ -191,18 +198,46 @@ impl<'s> Flow<'_, '_, 's> {
         if is_param(t) { return self.tt.is_opaque(t) && !self.tt.is_copy(&self.tt.vars, t) }
         if self.tt.is_object(t) { return true }
         if let Some(s) = self.tt.as_struct(t) { return if s.closure.is_some() { self.tt.fields_of(s).iter().any(|f| self.uses_late(f.ty, seen)) } else {
-            if s.lives == 0 && s.args.is_empty() || seen.contains(&t) { return false }
+            if s.lives == 0 && s.args.is_empty() || seen.contains(&t) || self.tt.never_drops(s) { return false }
             if s.marked() { return true }
             seen.push(t);
             let name = if is_std(s.sym) { self.tt.sigs.name(s.sym) } else { "" };
-            // In Rust this one has nothing.
-            if name == "Empty" { return false }
+            // In Rust the one has nothing, and the other only counts that it goes away.
+            if matches!(name, "Empty" | "Weak") { return false }
             // Some of the library have only an address of what is theirs: then the type arguments say what that is.
-            LATE.contains(&name) || !name.is_empty() && s.custom & Known::Drop.bit() != 0 && !LETS_GO.contains(&name) || self.tt.fields_of(s).iter().any(|f| self.uses_late(f.ty, seen))
+            self.looks(s) || self.tt.fields_of(s).iter().any(|f| self.uses_late(f.ty, seen))
                 || !name.is_empty() && s.lives == 0 && s.args.iter().any(|a| self.uses_late(*a, seen))
         } }
         let Some(d) = self.tt.get(t).filter(|_| !self.tt.is_ref(t)) else { return false };
         if d.kind.is_compound() { self.tt.parts_of(d).iter().any(|p| self.uses_late(*p, seen)) } else { self.uses_late(d.elem, seen) }
+    }
+    /// The regions in a value of this type that something in it may use when it goes away: those of a type with a
+    /// `drop`, but not those of what is only beside it.
+    pub(super) fn looked_at(&mut self, t: Tv, v: Val, seen: &mut Vec<(Tv, Vec<u32>)>, out: &mut Vec<u32>) {
+        let t = self.tt.vars.settle(t);
+        let run = self.regions_of(v).to_vec();
+        if run.is_empty() || !self.ends_late(t) { return }
+        // The same type again with the same lifetimes adds nothing.
+        if seen.iter().any(|s| s.0 == t && s.1 == run) { return }
+        let all = |out: &mut Vec<u32>| for r in &run { if !out.contains(r) { out.push(*r) } };
+        if is_param(t) || self.tt.is_object(t) || seen.len() > 50 { return all(out) }
+        let parts: Vec<Tv> = if let Some(s) = self.tt.as_struct(t) {
+            if s.marked() || self.looks(s) { return all(out) }
+            if s.closure.is_none() && is_std(s.sym) && s.lives == 0 {
+                let args = s.args.clone();
+                let (_, types) = self.arguments_in(t, v);
+                for (a, run) in args.iter().zip(&types) { let v = self.pooled(run); self.looked_at(*a, v, seen, out) }
+            }
+            let Some(s) = self.tt.as_struct(t) else { return };
+            self.tt.fields_of(s).iter().map(|f| f.ty).collect()
+        } else if let Some(d) = self.tt.get(t).filter(|_| !self.tt.is_ref(t)) {
+            if !d.kind.is_compound() { return self.looked_at(d.elem, v, seen, out) }
+            self.tt.parts_of(d).to_vec()
+        } else { return };
+        seen.push((t, run));
+        for (i, p) in parts.iter().enumerate() {
+            if self.ends_late(*p) { let v = self.part_val(t, i as u32, v); self.looked_at(*p, v, seen, out) }
+        }
     }
     /// The regions `run` of a type have what its type parameters stand for, also where no value says so.
     pub(super) fn tie(&mut self, t: Tv, run: &[u32], at: (u32, u32)) {
@@ -751,7 +786,7 @@ impl<'s> Flow<'_, '_, 's> {
             *run = rest;
             // One that a function in it declares itself is nobody else's.
             if l >= crate::written::BOUND { return }
-            let known = match l { ANON => return, crate::written::STATIC | LINK => Some(ALWAYS), l => found.named.get((l - crate::written::FIRST) as usize).copied().filter(|r| *r != NONE) };
+            let known = match l { ANON => return, crate::written::STATIC | LINK | ALWAYS_SO => Some(ALWAYS), l => found.named.get((l - crate::written::FIRST) as usize).copied().filter(|r| *r != NONE) };
             match known { Some(k) => f.equate(&[k], &[r], found.at), None => found.named[(l - crate::written::FIRST) as usize] = r }
         };
         let whole = instance::expand_alias(self.tt.sigs, found.std, t);
@@ -820,6 +855,27 @@ impl<'s> Flow<'_, '_, 's> {
             let Some((this, true)) = self.tt.inside(n.of, n.env.clone(), |tt| Some((tt.resolve(&b.ty, "", At::Fn).ok()?, tt.look(&b.of.name).is_some_and(|f| instance::calls(f.0).is_some())))) else { continue };
             if self.tt.same(this, t) { return Some(self.written_call(&b.of, n.names((0, 0)))) }
         } }
+        // Or a trait of the program asks for it.
+        for (list, n) in self.relied_on() { for b in list {
+            if self.tt.look_trait(&b.of.name, is_std(n.of)).is_none_or(is_std) { continue }
+            let found = self.tt.inside(n.of, n.env.clone(), |tt| { let this = tt.resolve_unsized(&b.ty).ok()?; tt.trait_ref(this, &b.of).ok() });
+            let Some((is, _)) = found.filter(|f| self.tt.same(f.0.args[0], t)) else { continue };
+            let runs = self.runs_of(run.to_vec(), Some(&b.of), &is, n.names((0, 0)));
+            if let Some(s) = self.asked_call(&is, runs, 0) { return Some(s) }
+        } }
+        None
+    }
+    /// The `Fn(A) -> B` that a trait asks for.
+    fn asked_call(&mut self, is: &Trait, mut runs: Vec<Vec<u32>>, depth: u32) -> Option<Signature> {
+        let sig = self.tt.trait_sig(is.of).filter(|_| depth < MAX_DEPTH)?;
+        let named = runs.split_off(is.args.len()).concat();
+        let n = Names { of: is.of, env: &is.args, named: &named, types: &runs, calls: false, own: false, anon: Anon::New, sound: false, at: (0, 0), hidden: None };
+        for s in &sig.supers {
+            if self.tt.look_trait(&s.name, is_std(is.of)).is_some_and(|f| instance::calls(f).is_some()) { return Some(self.written_call(s, n)) }
+            let Ok((up, _)) = self.tt.inside(is.of, is.args.clone(), |tt| tt.trait_ref(is.args[0], s)) else { continue };
+            let next = self.runs_of(runs[0].clone(), Some(s), &up, n);
+            if let Some(s) = self.asked_call(&up, next, depth + 1) { return Some(s) }
+        }
         None
     }
     /// The same for `Fn(A) -> B`, where names mean what `n` says.

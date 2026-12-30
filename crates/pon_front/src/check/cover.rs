@@ -23,10 +23,18 @@ enum Q {
 const BEYOND: i128 = 1 << 100;
 /// How many steps are too many. rustc takes long over such patterns too.
 const LIMIT: u32 = 200_000;
+/// How many parts one after the other may tell values apart: each is a call inside of that for the one before.
+const DEEP: u32 = 6_000;
+/// How many parts may wait at once, which all are in memory.
+const PARTS: usize = 16_000_000;
 /// How many cases without a `|` the patterns of a `match` may stand for.
 const CASES: usize = 5_000;
 /// Name no more cases than this.
 const SHOWN: usize = 4;
+
+/// The steps so far, how many are inside of each other, and how many parts these have before them.
+#[derive(Default)]
+struct Steps { all: u32, deep: u32, parts: usize }
 
 /// Values that are not covered, one text for each part.
 type Missing = Vec<Vec<String>>;
@@ -70,8 +78,8 @@ impl Checker<'_, '_, '_> {
                 K::Bind if n.c == NONE => vec![self.simple(self.p.extra[n.a as usize])],
                 _ => vec![Q::Any],
             };
-            let mut steps = if self.p.pats.iter().any(|p| p.kind == P::Or) && self.cases(n) > CASES { LIMIT + 1 } else { 0 };
-            if steps == 0 && rows.iter().any(|q| matches!(q, Q::Any)) { continue }
+            let mut steps = Steps { all: if self.p.pats.iter().any(|p| p.kind == P::Or) && self.cases(n) > CASES { LIMIT + 1 } else { 0 }, deep: 0, parts: 0 };
+            if steps.all == 0 && rows.iter().any(|q| matches!(q, Q::Any)) { continue }
             let sure = match n.kind { K::Match => self.has_value(n.a) || t == NEVER || self.is_std_never(t), K::Bind => self.has_value(n.b), _ => true };
             let missing = {
                 let rows: Vec<Vec<&Q>> = rows.iter().map(|q| vec![q]).collect();
@@ -79,7 +87,7 @@ impl Checker<'_, '_, '_> {
                 // Only now it matters whether some of these can have no value.
                 if missing.is_empty() { missing } else { self.missing(&[(t, sure)], &rows, &mut steps, true) }
             };
-            if steps > LIMIT {
+            if steps.all > LIMIT {
                 self.report("unsupported", (n.start, n.end), "these patterns are too complicated to tell whether they cover every value; take them apart".into(), None);
             } else if !missing.is_empty() { self.not_covered(n, &missing) }
         }
@@ -143,7 +151,7 @@ impl Checker<'_, '_, '_> {
         let fix = if n.c == 0 { insert(n.end - 1, &format!(" {arm} "), "add an arm for the rest") } else {
             let last = |k| self.p.extra[(n.b + 3 * (n.c - 1) + k) as usize];
             let first = self.p.pats[last(0) as usize].start;
-            let before = self.p.src(0, first);
+            let before = self.p.raw(0, first);
             let line = before.iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1);
             let own = before[line..].iter().all(u8::is_ascii_whitespace);
             let gap = if own { format!("\n{}", self.text((line as u32, first))) } else { " ".into() };
@@ -320,14 +328,32 @@ impl Checker<'_, '_, '_> {
     fn is_std_never(&self, t: Tv) -> bool { self.tt.as_struct(self.tt.vars.settle(t)).is_some_and(|s| crate::is_std(s.sym) && self.sigs.name(s.sym) == "Infallible") }
     /// Whether every value of the type is of that variant, which has no parts: the others can have no value.
     pub(super) fn is_only_way(&self, t: Tv, way: u32) -> bool {
-        self.count_ways(t) == Some(1) || self.missing(&[(t, true)], &[vec![&Q::Parts(way, vec![])]], &mut 0, true).is_empty()
+        self.count_ways(t) == Some(1) || self.missing(&[(t, true)], &[vec![&Q::Parts(way, vec![])]], &mut Steps::default(), true).is_empty()
     }
 
     /// Values of these types that none of the rows covers, at most about `SHOWN`. With `false`, rustc wants a
     /// pattern even for those that cannot be made, as a reference leads there. `empty`: the others may be left out.
-    fn missing(&self, types: &[(Tv, bool)], rows: &[Vec<&Q>], steps: &mut u32, empty: bool) -> Missing {
-        *steps += 1 + rows.len() as u32 / 8;
-        if *steps > LIMIT || empty && types.iter().any(|t| t.1 && self.has_none(t.0)) { return vec![] }
+    fn missing(&self, types: &[(Tv, bool)], rows: &[Vec<&Q>], steps: &mut Steps, empty: bool) -> Missing {
+        // Parts that every row fits, whatever they are, tell nothing.
+        let same = if types.len() < 16 || rows.is_empty() { 0 } else { (0..types.len()).take_while(|i| rows.iter().all(|r| matches!(r[*i], Q::Any))).count() };
+        if same > 1 {
+            if empty && types.iter().any(|t| t.1 && self.has_none(t.0)) { return vec![] }
+            let rows: Vec<Vec<&Q>> = rows.iter().map(|r| r[same..].to_vec()).collect();
+            let found = self.missing(&types[same..], &rows, steps, empty);
+            return found.into_iter().map(|m| std::iter::repeat_n("_".to_string(), same).chain(m).collect()).collect();
+        }
+        steps.all += 1 + rows.len() as u32 / 8;
+        steps.deep += 1;
+        let parts = types.len() * (1 + rows.len());
+        steps.parts += parts;
+        if steps.deep > DEEP || steps.parts > PARTS { steps.all = LIMIT + 1 }
+        let found = self.missing_from(types, rows, steps, empty);
+        steps.deep -= 1;
+        steps.parts -= parts;
+        found
+    }
+    fn missing_from<'q>(&self, types: &[(Tv, bool)], rows: &[Vec<&'q Q>], steps: &mut Steps, empty: bool) -> Missing {
+        if steps.all > LIMIT || empty && types.iter().any(|t| t.1 && self.has_none(t.0)) { return vec![] }
         let Some(&(t, mut sure)) = types.first() else { return if rows.is_empty() { vec![vec![]] } else { vec![] } };
         if rows.is_empty() { return vec![types.iter().map(|_| "_".to_string()).collect()] }
         let mut t = self.tt.vars.settle(t);
@@ -393,6 +419,11 @@ impl Checker<'_, '_, '_> {
             }
             let mut used = vec![false; ways.unwrap_or(1) as usize];
             for r in rows { if let Q::Parts(w, _) = r[0] { used[*w as usize] = true } }
+            // The rows that fit each variant, if there are many.
+            let mut each: Vec<Vec<&Vec<&Q>>> = vec![vec![]; if rows.len() < 64 { 0 } else { used.len() }];
+            if !each.is_empty() { for r in rows {
+                match r[0] { Q::Any => for (e, _) in each.iter_mut().zip(&used).filter(|u| *u.1) { e.push(r) }, Q::Parts(w, _) => each[*w as usize].push(r), _ => {} }
+            } }
             let mut unused = None;
             let any = !used.contains(&true);
             for w in 0..used.len() as u32 {
@@ -408,7 +439,7 @@ impl Checker<'_, '_, '_> {
                 }
                 let mut inner: Vec<(Tv, bool)> = (first..first + count).map(|i| (self.part_type(t, i), sure)).collect();
                 inner.extend(rest);
-                let fitting: Vec<Vec<&Q>> = rows.iter().filter_map(|r| {
+                let one = |r: &Vec<&'q Q>| {
                     let mut new: Vec<&Q> = match r[0] {
                         Q::Any => vec![&Q::Any; count as usize],
                         Q::Parts(v, parts) if *v == w => parts.iter().collect(),
@@ -416,7 +447,8 @@ impl Checker<'_, '_, '_> {
                     };
                     new.extend(&r[1..]);
                     Some(new)
-                }).collect();
+                };
+                let fitting: Vec<Vec<&Q>> = match each.get(w as usize) { Some(few) => few.iter().filter_map(|r| one(r)).collect(), None => rows.iter().filter_map(one).collect() };
                 for m in self.missing(&inner, &fitting, steps, empty) {
                     let (parts, after) = m.split_at(count as usize);
                     let mut m = vec![self.way_text(t, w, parts)];

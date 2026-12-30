@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn main(){ let l=LazyLock::new(||{ if true { panic!("a") } 1 }); println!("{}",catch_unwind(||println!("{}",*l)).is_err()); let e=catch_unwind(||println!("{}",*l)).unwrap_err(); println!("{:?} {:?}",e.downcast_ref::<&str>(),e.downcast_ref::<String>()); }

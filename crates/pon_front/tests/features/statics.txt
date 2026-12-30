@@ -59,7 +59,7 @@ ok | static F: f64 = 2.5; static C: char = 'x'; static B: bool = true; static U:
 ok | static F32: f32 = 2.5; static BIG: u128 = (1u128 << 100) + 7; static NEG: i128 = -(1i128 << 99) - 3;\Nfn main() { println!("{} {} {} {}", F32 * 2.0, BIG, NEG, BIG + 1); }
 ok | static A: i32 = 3;\Nfn f<T: Copy>(x: &'static T) -> T { *x }\Nfn main() { println!("{}", f(&A)); let v: Vec<&'static i32> = vec![&A, &A]; println!("{:?}", v); }
 ok | trait Sh { fn a(&self) -> i32; } struct K(i32); impl Sh for K { fn a(&self) -> i32 { self.0 } } static A: K = K(3);\Nfn g() -> &'static dyn Sh { &A }\Nfn main() { println!("{}", g().a()); }
-rust unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("drop"); } } static A: D = D(3);\Nfn main() { println!("{}", A.0); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("drop"); } } static A: D = D(3);\Nfn main() { println!("{}", A.0); }
 syntax | static _A: i32 = 3; static _: i32 = 4;\Nfn main() { }
 reserved-name | static x: i32 = 3;\Nfn main() { println!("{x}"); let y = x; let c = { let x = 5; x }; println!("{}", c + y); }
 ok | fn main() {\N    static A: i32 = 3;\N    static B: [i32; 2] = [A, A + 1];\N    fn g() -> i32 { 1 }\N    println!("{A} {:?} {}", B, g());\N}

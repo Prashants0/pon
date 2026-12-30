@@ -404,15 +404,19 @@ impl Isel {
             End::Jump => self.push(K::Jump, 0, NONE, NONE, 0),
             End::Branch => {
                 let Term::Branch { cond, .. } = f.blocks[b as usize].term else { unreachable!() };
-                let c = self.cond(f, cond, false, false, 0);
-                let (enc, a, fl) = match c {
-                    Cond::Flags(cc) => (b_cond(cc), NONE, READS_FLAGS),
-                    Cond::Zero(v, x, true) => (cbz(x, 0), v, 0),
-                    Cond::Zero(v, x, false) => (cbnz(x, 0), v, 0),
-                    Cond::Bit(v, bit, set) => (tbz(set, bit), v, 0),
-                };
-                self.push(K::Branch, enc, a, NONE, 0);
-                self.t.last_mut().unwrap().fl = fl;
+                if matches!(f.node(cond).op, Op::CallC { f: CFn::Landing, .. }) {
+                    self.push(K::Branch, 0, NONE, NONE, 0);
+                } else {
+                    let c = self.cond(f, cond, false, false, 0);
+                    let (enc, a, fl) = match c {
+                        Cond::Flags(cc) => (b_cond(cc), NONE, READS_FLAGS),
+                        Cond::Zero(v, x, true) => (cbz(x, 0), v, 0),
+                        Cond::Zero(v, x, false) => (cbnz(x, 0), v, 0),
+                        Cond::Bit(v, bit, set) => (tbz(set, bit), v, 0),
+                    };
+                    self.push(K::Branch, enc, a, NONE, 0);
+                    self.t.last_mut().unwrap().fl = fl;
+                }
             }
             End::Ret => {
                 let v = returned(f, cfg, b);
@@ -1017,8 +1021,13 @@ impl Isel {
                 self.calls.last_mut().unwrap().more = v.0 + 1;
             }
             Op::CallAt { args } => self.call_to(f, v, None, f.args(args)),
+            Op::CallC { f: CFn::Landing, .. } => {}
             Op::CallC { f: c, args } => {
                 let target = match c {
+                    // Our allocator is for one thread only.
+                    CFn::Malloc | CFn::Realloc | CFn::Free if pon_ir::threads() => Target::Import(Import::C(c)),
+                    CFn::Attempt => Target::Runtime(Runtime::Attempt),
+                    CFn::Block => Target::Runtime(Runtime::Block),
                     CFn::Malloc => Target::Runtime(Runtime::Malloc),
                     CFn::Realloc => Target::Runtime(Runtime::Realloc),
                     CFn::Free => Target::Runtime(Runtime::Free),
@@ -2116,7 +2125,8 @@ impl Isel {
                         (Some(c), _) => fmt.extend_from_slice(pon_ssa::mem::text(ty, c).as_bytes()),
                         (None, op) => {
                             let v = if ty.bits() == 64 { self.strip(f, a) } else { self.strip_w(f, a) };
-                            let v = self.whole(f, v);
+                            // An address is a constant too.
+                            let v = if con(f, v).is_some() { self.reg(f, true, v) } else { self.whole(f, v) };
                             self.pool.push(Arg { v, float: ty.is_float(), c: Con::Num(0) });
                             tys.push(ty);
                             match op {

@@ -72,3 +72,9 @@ fn names() { same_as_rust("names") }
 fn back() { same_as_rust("back") }
 #[test]
 fn captures() { same_as_rust("captures") }
+#[test]
+fn moved_parts() { same_as_rust("moved_parts") }
+#[test]
+fn moved_forms() { same_as_rust("moved_forms") }
+#[test]
+fn moved_layout() { same_as_rust("moved_layout") }

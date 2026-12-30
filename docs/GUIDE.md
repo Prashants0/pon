@@ -2,7 +2,7 @@
 
 Pon is a subset of Rust (edition 2024) with its own very fast compiler. **Write plain Rust.** What Pon accepts means exactly
 what it means in Rust, including overflow panics and borrow rules. What it does not support, it refuses with a clear error.
-As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lose buffered output.
+A panic runs observable destructors, including the flush of a `BufWriter`.
 
 ## Work loop
 
@@ -22,6 +22,7 @@ appear after a fix. A program is one file.
   `#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]`.
 - Tests: `#[test]`, `#[should_panic]`, `#[should_panic(expected = "part of the message")]`, `#[ignore]`, and `#[cfg(test)]` before any item.
   Ordinary code cannot use what is only for tests. One difference, on purpose: `run` and `build` also report errors inside such code, which rustc leaves out there.
+  For `test`, as for `rustc --test`, ordinary code sees traits and `impl` blocks with `#[cfg(test)]` too; if that would change what it means, `test` reports an error.
 - `#[repr(u8)]` and other integers for the numbers of an enum, `#[repr(C)]`, `align`, `transparent`; not `packed`. `#[allow(..)]`, `#[must_use]`, `#[doc(hidden)]`,
   `#[inline]`, `#[cold]`, `#[deprecated]` and the like are read, and change nothing.
 - Generics with bounds and `where`, `const N: usize`, `impl Trait` for parameters and results, associated types, operators
@@ -39,8 +40,7 @@ appear after a fix. A program is one file.
   `collect` into every collection, into `String` and into `Result<Vec<_>, _>`.
 - `match` with guards, nested patterns, ranges, `|`, `@`, slice patterns; `if let` with `&&`, `while let`, `let .. else`, `matches!`.
 - Labels: `'outer: loop`, `break 'outer value`, `continue 'outer`, `'found: { .. break 'found x; .. }`.
-- `impl Drop`, for own types: values go away where and in the order they do in Rust, also those that the library keeps. Two things differ:
-  a panic runs no `drop`, as in Rust with `panic = "abort"`, and a `HashMap` drops its entries in an order of its own.
+- `impl Drop`, for own types: values go away where and in the order they do in Rust, also those that the library keeps. A `HashMap` drops its entries in an order of its own.
 - Errors: `?` with `From`, `Box<dyn std::error::Error>`, `map_err`, `ok_or`; `main` returning `ExitCode`, `Result<(), E>` or `Result<ExitCode, E>`, and `std::process::exit`.
 - Arithmetic that surely overflows, divides by zero or reads past the end is an error only where Rust needs a constant (constants, lengths of arrays,
   patterns). Elsewhere rustc has a lint for it; Pon has no lints, and the program panics when it gets there.
@@ -50,6 +50,12 @@ appear after a fix. A program is one file.
   Use `stdin`, `stdout`, `Cursor`, `BufWriter`, `BufReader` and `io::Result` with `?`.
 - Open files with `File` or `OpenOptions`. Use `std::fs` to read, write, copy, rename, inspect and remove files and directories.
   Paths use `Path`, `PathBuf`, `OsStr` and `OsString`.
+- On macOS and Linux, use `std::thread::spawn` for owned data and `std::thread::scope` for borrowed data.
+  A scope waits for its children before it returns. Use `join` to wait for thread-local destructors as well.
+  The library includes `Arc`, locks, condition variables, barriers, one-time initialization and bounded or unbounded channels.
+  Use `thread_local!` with simple `static` declarations at module level. The generated keys support method calls.
+- Catch a panic with `std::panic::catch_unwind` and resume it with `resume_unwind`. For an explicit assertion,
+  pass `AssertUnwindSafe(|| ...)` directly to `catch_unwind`. Threads and panic catching on Windows are unsupported.
 - Measure elapsed time with `Instant`, read the clock with `SystemTime`, or pass a `Duration` to `std::thread::sleep`.
 - Pass arguments with `pon run FILE.pon -- ARG ..`. Use `std::env` for arguments, variables and the working directory.
   Use `args_os` to preserve non-UTF-8 arguments. During `pon run`, `current_exe()` identifies the Pon runner.
@@ -62,7 +68,9 @@ appear after a fix. A program is one file.
 ### Macros
 
 `file!`, `line!`, `column!`, `concat!`, `stringify!`, `dbg!`, `vec!`, `matches!` and those for printing, asserting and
-stopping are there. Macros of your own (`macro_rules!`) are not, so far.
+stopping are there. Macros of your own work as in Rust: all kinds of fragments, repetitions, macros in macros, names that do not
+mix with those of the caller, `#[macro_use]`, `#[macro_export]`, `$crate` and `use name;`. Not there: `#[macro_use]` from other files, rules
+for attributes, procedural macros. What Pon cannot do surely right gives the error `unsupported` at the call.
 
 ## Not there yet, and what to write instead
 
@@ -81,9 +89,51 @@ or that a `use` is missing.
 | `use m::*` where `m` has a private type with `#[derive(..)]` and gets another of that name from a `*` | a `use` that writes out the names |
 | `use Option::Some as S`: the names `Some`, `None`, `Ok` and `Err` in a `use` | the names themselves; they are known everywhere |
 | `x as Name` where `Name` is another name of a reference, a `fn` pointer or a `Box`, and `x as T` where `T` is no number, `bool`, `char` or pointer but the type that `x` has, as a tuple | the type itself after `as`, or `let y: Name = x;` |
-| `macro_rules!` | a function, a generic function or a trait; or the code itself |
-| `static mut`, `unsafe`, threads | functions; `&mut` for what changes |
+| a `struct`, `enum`, `trait` or `impl` that a macro puts into a function, used more than once | the item outside of the function |
+| `#[derive]` macros and attributes of your own | the code itself, or a `macro_rules!` |
+| `static mut`, `unsafe trait`, an `unsafe fn` in a trait or as a value | functions, `&mut` for what changes, a closure with an `unsafe` block |
+| `size_of` of an enum with fields, or of a type with an `impl Drop`, `transmute`, raw pointers to slices | the size as a number, `to_bits` or a cast of a pointer, an address and a length |
 | `Cow` | `String`, `Vec<T>` |
 | `ne`, `lt`, `max` or `nth`, `count` in an `impl` of `PartialEq`, `PartialOrd`, `Ord`, `Iterator` | only `eq`, `partial_cmp`, `cmp`, `next` and `size_hint` |
 | a function whose parameters need more than 8 registers (a `&str`, slice, `i128` or `u128` needs 2) | a struct for some of them |
 | `capacity()`, `LowerExp`/`UpperExp` bounds or impls | nothing like it; leave it out |
+
+
+## Raw pointers
+
+Use `*const T` to read and `*mut T` to read or write a sized value. A matching reference can
+supply a pointer. Only a mutable reference can supply a mutable pointer.
+
+```rust
+let mut count = 0i32;
+let p: *mut i32 = &mut count;
+unsafe { *p += 1; }
+assert_eq!(count, 1);
+```
+
+Dereferencing requires an `unsafe { ... }` block. The caller must ensure the address is aligned,
+live and valid for the access, and respect existing references. A read by value requires `Copy`.
+Ordinary borrowing and type checks still apply inside the block.
+
+A `&mut` that becomes a pointer is borrowed for a moment, as in `&mut *x`, so nothing else may
+borrow `x` at that point. A pointer itself keeps no borrow.
+
+Pointers support equality, order, `Hash`, `Default` (null), casts to and from every integer type,
+`as *const _`, `addr`, `is_null`, `cast`, `cast_const` on mutable pointers and `cast_mut` on constant pointers. A
+reference to an array can become a pointer to its first element. `{:p}` and `{:?}` print the address;
+`{:p}` also takes a reference to a sized value, a `Box` or an `Rc`. Use `std::ptr::null` or `null_mut` for a
+null pointer. Casting a pointer does not grant permission to write through it.
+
+`std::ptr` and the methods of pointers have `add`, `sub`, `offset`, `offset_from`, `read`, `write`, `copy`, `swap`,
+`replace`, `drop_in_place`, `as_ref` and `as_mut`, and there are `NonNull`, `ManuallyDrop`, `MaybeUninit`, `mem::forget`,
+`Box::into_raw`, `Box::from_raw`, `Box::leak`, `slice::from_raw_parts`, `Vec::set_len` and `Vec::from_raw_parts`.
+Your own `unsafe fn` and `unsafe impl Send` or `Sync` work as in Rust.
+
+`std::cell::UnsafeCell<T>::get` returns a mutable raw pointer through a shared reference. You
+must still prevent data races and conflicting references. With exclusive access, use `get_mut`
+or consume the cell with `into_inner`.
+
+`std::sync::atomic::AtomicPtr<T>` stores a `*mut T`. Loads, stores, swaps and compare-exchange
+operations synchronize access to the pointer. Dereferencing a pointer loaded from an atomic still
+requires `unsafe` and a live pointee. `fetch_ptr_add` and `fetch_ptr_sub` count elements.
+`fetch_byte_add` and `fetch_byte_sub` count bytes.

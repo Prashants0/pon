@@ -221,9 +221,16 @@ impl AsRef<[u8]> for str { fn as_ref(&self) -> &[u8] { self.as_bytes() } }
 impl AsRef<[u8]> for String { fn as_ref(&self) -> &[u8] { self.as_bytes() } }
 impl<T> AsRef<[T]> for [T] { fn as_ref(&self) -> &[T] { self } }
 impl<T> AsRef<[T]> for Vec<T> { fn as_ref(&self) -> &[T] { &self[..] } }
+impl<T> AsRef<Vec<T>> for Vec<T> { fn as_ref(&self) -> &Vec<T> { self } }
 impl<T, const N: usize> AsRef<[T]> for [T; N] { fn as_ref(&self) -> &[T] { &self[..] } }
 impl<T: AsRef<U> + ?Sized, U: ?Sized> AsRef<U> for &T { fn as_ref(&self) -> &U { (**self).as_ref() } }
 impl<T: AsRef<U> + ?Sized, U: ?Sized> AsRef<U> for &mut T { fn as_ref(&self) -> &U { (**self).as_ref() } }
+pub trait AsMut<T: ?Sized> { fn as_mut(&mut self) -> &mut T; }
+impl<T> AsMut<[T]> for [T] { fn as_mut(&mut self) -> &mut [T] { self } }
+impl<T> AsMut<[T]> for Vec<T> { fn as_mut(&mut self) -> &mut [T] { &mut self[..] } }
+impl<T> AsMut<Vec<T>> for Vec<T> { fn as_mut(&mut self) -> &mut Vec<T> { self } }
+impl<T, const N: usize> AsMut<[T]> for [T; N] { fn as_mut(&mut self) -> &mut [T] { &mut self[..] } }
+impl<T: AsMut<U> + ?Sized, U: ?Sized> AsMut<U> for &mut T { fn as_mut(&mut self) -> &mut U { (**self).as_mut() } }
 
 /// `a[i]`, where the compiler does not know what that is.
 pub trait Index<I> { type Output: ?Sized; fn index(&self, i: I) -> &Self::Output; }
@@ -781,7 +788,8 @@ pub trait Not { type Output; fn not(self) -> Self::Output; }
     pub fn ilog(self, base: INT) -> u32 { assert!(base >= 2, "base of integer logarithm must be at least 2"); self.checked_ilog(base).unwrap_or_else(|| panic!("argument of integer logarithm must be positive")) }
     pub fn min_value() -> INT { INT::MIN }
     pub fn max_value() -> INT { INT::MAX }
-    fn clamp(self, min: INT, max: INT) -> INT {
+    // `pub(crate)`: in Rust it is of the trait `Ord`.
+    pub(crate) fn clamp(self, min: INT, max: INT) -> INT {
         assert!(min <= max, "min > max. min = {min}, max = {max}");
         if self < min { min } else if self > max { max } else { self }
     }
@@ -1020,10 +1028,10 @@ pub fn min_by_key<T, K: Ord, F: FnMut(&T) -> K>(a: T, b: T, mut f: F) -> T { if 
 pub fn ptr_eq<T: ?Sized>(a: &T, b: &T) -> bool { address(a) == address(b) && extent(a) == extent(b) }
 pub fn mem_swap<T>(a: &mut T, b: &mut T) { let (p, q) = (address(a), address(b)); let x: T = read(p); let y: T = read(q); write(p, y); write(q, x) }
 pub fn mem_replace<T>(to: &mut T, x: T) -> T { let p = address(to); let old: T = read(p); write(p, x); old }
-pub fn mem_take<T: Default>(from: &mut T) -> T { let p = address(from); let old: T = read(p); write(p, T::default()); old }
+pub fn mem_take<T: Default>(from: &mut T) -> T { let new = T::default(); let p = address(from); let old: T = read(p); write(p, new); old }
 pub fn mem_forget<T>(t: T) { forget_val(t) }
 pub fn needs_drop<T: ?Sized>() -> bool { kind_of::<T>() & 512 != 0 }
-pub struct Discriminant<T> { tag: i64, marker: [fn() -> T; 0] }
+pub struct Discriminant<T> { tag: i64, marker: [fn(T) -> T; 0] }
 impl<T> Copy for Discriminant<T> {}
 impl<T> Clone for Discriminant<T> { fn clone(&self) -> Self { *self } }
 impl<T> PartialEq for Discriminant<T> { fn eq(&self, other: &Self) -> bool { self.tag == other.tag } }
@@ -1051,7 +1059,6 @@ impl<T> Debug for Discriminant<T> {
     }
 }
 pub fn discriminant<T>(v: &T) -> Discriminant<T> { Discriminant { tag: discrim_of(v), marker: [] } }
-pub fn black_box<T>(dummy: T) -> T { dummy }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IntErrorKind { Empty, InvalidDigit, PosOverflow, NegOverflow, Zero }
@@ -1281,12 +1288,13 @@ pub trait Iterator {
         self.fold((), |_, x| if f(&x) { yes.extend(Some(x)) } else { no.extend(Some(x)) });
         (yes, no)
     }
-    fn unzip<A, B, P: Default + Extend<A>, Q: Default + Extend<B>>(mut self) -> (P, Q) where Self: Iterator<Item = (A, B)> {
-        let (mut left, mut right) = (P::default(), Q::default());
-        let _ = self.size_hint();
-        if kind_of::<Self>() & 16 != 0 { self.for_each(|(a, b)| { left.extend(Some(a)); right.extend(Some(b)) }); return (left, right) }
-        while let Some((a, b)) = self.next() { left.extend(Some(a)); right.extend(Some(b)) }
-        (left, right)
+    fn unzip<A, B, P: Default + Extend<A>, Q: Default + Extend<B>>(self) -> (P, Q) where Self: Iterator<Item = (A, B)> {
+        let mut all = (P::default(), Q::default());
+        let mut from = self;
+        let _ = from.size_hint();
+        if kind_of::<Self>() & 16 != 0 { from.for_each(|(a, b)| { all.0.extend(Some(a)); all.1.extend(Some(b)) }); return all }
+        while let Some((a, b)) = from.next() { all.0.extend(Some(a)); all.1.extend(Some(b)) }
+        all
     }
     fn eq<I: IntoIterator>(mut self, other: I) -> bool where Self::Item: PartialEq<I::Item> {
         let mut other = other.into_iter();
@@ -2585,8 +2593,8 @@ impl<'a, T> DoubleEndedIterator for RChunksExactMut<'a, T> {
     }
 }
 impl<T> ExactSizeIterator for RChunksExactMut<'_, T> {}
-pub struct SliceSplit<'a, T, P> { of: &'a [T], pred: P, done: bool }
-impl<T, P: Clone> Clone for SliceSplit<'_, T, P> { fn clone(&self) -> Self { SliceSplit { of: self.of, pred: self.pred.clone(), done: self.done } } }
+pub struct SliceSplit<'a, T, P: FnMut(&T) -> bool> { of: &'a [T], pred: P, done: bool }
+impl<T, P: Clone + FnMut(&T) -> bool> Clone for SliceSplit<'_, T, P> { fn clone(&self) -> Self { SliceSplit { of: self.of, pred: self.pred.clone(), done: self.done } } }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplit<'a, T, P> {
     type Item = &'a [T];
     fn next(&mut self) -> Option<&'a [T]> {
@@ -2619,7 +2627,7 @@ impl<'a, T, P: FnMut(&T) -> bool> DoubleEndedIterator for SliceSplit<'a, T, P> {
         Some(self.of)
     }
 }
-pub struct SliceSplitMut<'a, T, P> { base: usize, len: usize, pred: P, done: bool, of: [&'a mut T; 0] }
+pub struct SliceSplitMut<'a, T, P: FnMut(&T) -> bool> { base: usize, len: usize, pred: P, done: bool, of: [&'a mut T; 0] }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitMut<'a, T, P> {
     type Item = &'a mut [T];
     fn next(&mut self) -> Option<&'a mut [T]> {
@@ -2655,8 +2663,8 @@ impl<'a, T, P: FnMut(&T) -> bool> DoubleEndedIterator for SliceSplitMut<'a, T, P
         Some(refer(self.base, self.len))
     }
 }
-pub struct SliceSplitInclusive<'a, T, P> { of: &'a [T], pred: P, done: bool }
-impl<T, P: Clone> Clone for SliceSplitInclusive<'_, T, P> { fn clone(&self) -> Self { SliceSplitInclusive { of: self.of, pred: self.pred.clone(), done: self.done } } }
+pub struct SliceSplitInclusive<'a, T, P: FnMut(&T) -> bool> { of: &'a [T], pred: P, done: bool }
+impl<T, P: Clone + FnMut(&T) -> bool> Clone for SliceSplitInclusive<'_, T, P> { fn clone(&self) -> Self { SliceSplitInclusive { of: self.of, pred: self.pred.clone(), done: self.done } } }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitInclusive<'a, T, P> {
     type Item = &'a [T];
     fn next(&mut self) -> Option<&'a [T]> {
@@ -2690,7 +2698,7 @@ impl<'a, T, P: FnMut(&T) -> bool> DoubleEndedIterator for SliceSplitInclusive<'a
         Some(self.of)
     }
 }
-pub struct SliceSplitInclusiveMut<'a, T, P> { base: usize, len: usize, pred: P, done: bool, of: [&'a mut T; 0] }
+pub struct SliceSplitInclusiveMut<'a, T, P: FnMut(&T) -> bool> { base: usize, len: usize, pred: P, done: bool, of: [&'a mut T; 0] }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitInclusiveMut<'a, T, P> {
     type Item = &'a mut [T];
     fn next(&mut self) -> Option<&'a mut [T]> {
@@ -2727,8 +2735,8 @@ impl<'a, T, P: FnMut(&T) -> bool> DoubleEndedIterator for SliceSplitInclusiveMut
         Some(refer(self.base, self.len))
     }
 }
-pub struct SliceRSplit<'a, T, P> { of: SliceSplit<'a, T, P> }
-impl<T, P: Clone> Clone for SliceRSplit<'_, T, P> { fn clone(&self) -> Self { SliceRSplit { of: self.of.clone() } } }
+pub struct SliceRSplit<'a, T, P: FnMut(&T) -> bool> { of: SliceSplit<'a, T, P> }
+impl<T, P: Clone + FnMut(&T) -> bool> Clone for SliceRSplit<'_, T, P> { fn clone(&self) -> Self { SliceRSplit { of: self.of.clone() } } }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceRSplit<'a, T, P> {
     type Item = &'a [T];
     fn next(&mut self) -> Option<&'a [T]> { self.of.next_back() }
@@ -2737,7 +2745,7 @@ impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceRSplit<'a, T, P> {
 impl<'a, T, P: FnMut(&T) -> bool> DoubleEndedIterator for SliceRSplit<'a, T, P> {
     fn next_back(&mut self) -> Option<&'a [T]> { self.of.next() }
 }
-pub struct SliceRSplitMut<'a, T, P> { of: SliceSplitMut<'a, T, P> }
+pub struct SliceRSplitMut<'a, T, P: FnMut(&T) -> bool> { of: SliceSplitMut<'a, T, P> }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceRSplitMut<'a, T, P> {
     type Item = &'a mut [T];
     fn next(&mut self) -> Option<&'a mut [T]> { self.of.next_back() }
@@ -2747,7 +2755,7 @@ impl<'a, T, P: FnMut(&T) -> bool> DoubleEndedIterator for SliceRSplitMut<'a, T, 
     fn next_back(&mut self) -> Option<&'a mut [T]> { self.of.next() }
 }
 fn at_most(n: usize, of: (usize, Option<usize>)) -> (usize, Option<usize>) { (of.0.min(n), Some(match of.1 { Some(k) => k.min(n), None => n })) }
-pub struct SliceSplitN<'a, T, P> { of: SliceSplit<'a, T, P>, n: usize }
+pub struct SliceSplitN<'a, T, P: FnMut(&T) -> bool> { of: SliceSplit<'a, T, P>, n: usize }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitN<'a, T, P> {
     type Item = &'a [T];
     fn next(&mut self) -> Option<&'a [T]> {
@@ -2757,7 +2765,7 @@ impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitN<'a, T, P> {
     }
     fn size_hint(&self) -> (usize, Option<usize>) { at_most(self.n, self.of.size_hint()) }
 }
-pub struct SliceSplitNMut<'a, T, P> { of: SliceSplitMut<'a, T, P>, n: usize }
+pub struct SliceSplitNMut<'a, T, P: FnMut(&T) -> bool> { of: SliceSplitMut<'a, T, P>, n: usize }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitNMut<'a, T, P> {
     type Item = &'a mut [T];
     fn next(&mut self) -> Option<&'a mut [T]> {
@@ -2767,7 +2775,7 @@ impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceSplitNMut<'a, T, P> {
     }
     fn size_hint(&self) -> (usize, Option<usize>) { at_most(self.n, self.of.size_hint()) }
 }
-pub struct SliceRSplitN<'a, T, P> { of: SliceSplit<'a, T, P>, n: usize }
+pub struct SliceRSplitN<'a, T, P: FnMut(&T) -> bool> { of: SliceSplit<'a, T, P>, n: usize }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceRSplitN<'a, T, P> {
     type Item = &'a [T];
     fn next(&mut self) -> Option<&'a [T]> {
@@ -2777,7 +2785,7 @@ impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceRSplitN<'a, T, P> {
     }
     fn size_hint(&self) -> (usize, Option<usize>) { at_most(self.n, self.of.size_hint()) }
 }
-pub struct SliceRSplitNMut<'a, T, P> { of: SliceSplitMut<'a, T, P>, n: usize }
+pub struct SliceRSplitNMut<'a, T, P: FnMut(&T) -> bool> { of: SliceSplitMut<'a, T, P>, n: usize }
 impl<'a, T, P: FnMut(&T) -> bool> Iterator for SliceRSplitNMut<'a, T, P> {
     type Item = &'a mut [T];
     fn next(&mut self) -> Option<&'a mut [T]> {
@@ -3177,6 +3185,7 @@ fn merge_sort<T, F: FnMut(&T, &T) -> bool>(v: &mut [T], mut less: F) {
         if i == n { return v.reverse() }
     }
     let more = lib::fresh(n * size);
+    on_panic(more);
     // To split, elements are compared with a copy of one of them: what `less` changes in it would be lost.
     split_sort::<T, F>(base, more, n, if kind_of::<T>() & 256 != 0 { 0 } else { 2 * n.ilog2() }, &mut less);
     free(more);
@@ -3188,6 +3197,7 @@ fn small_sort<T, F: FnMut(&T, &T) -> bool>(base: usize, n: usize, less: &mut F) 
         let mut at = base + i * size;
         if !less(refer(at), refer(at - size)) { continue }
         let x: T = read(at);
+        on_panic(x, at);
         loop {
             copy::<T>(at, at - size);
             at -= size;
@@ -3197,7 +3207,7 @@ fn small_sort<T, F: FnMut(&T, &T) -> bool>(base: usize, n: usize, less: &mut F) 
     }
 }
 /// Stable partition, with merge sort to bound the work and recursion on bad splits.
-/// Pon panics terminate the process, so no partially moved list can escape.
+/// If `less` panics, every element is still in the list once.
 fn split_sort<T, F: FnMut(&T, &T) -> bool>(base: usize, more: usize, n: usize, depth: u32, less: &mut F) {
     let size = step::<T>();
     if n > 16 && depth > 0 {
@@ -3212,6 +3222,8 @@ fn split_sort<T, F: FnMut(&T, &T) -> bool>(base: usize, more: usize, n: usize, d
         // The left list never overtakes the input. Both lists keep their
         // order even when comparisons disagree. Compare two at a time so
         // neither comparison has to wait for the other one's result.
+        {
+        on_panic(l, more, more, r);
         while at + size < base + n * size {
             let x = less(refer(at), refer(pivot));
             let y = less(refer(at + size), refer(pivot));
@@ -3229,6 +3241,7 @@ fn split_sort<T, F: FnMut(&T, &T) -> bool>(base: usize, more: usize, n: usize, d
             if less(refer(at), refer(pivot)) { copy::<T>(l, at); l += size }
             else { copy::<T>(r, at); r += size }
         }
+        }
         memcpy(l, more, r - more);
         let count = (l - base) / size;
         if count == 0 {
@@ -3236,10 +3249,13 @@ fn split_sort<T, F: FnMut(&T, &T) -> bool>(base: usize, more: usize, n: usize, d
             // The first pass left the list in its original order.
             copy::<T>(pivot, pick);
             (r, at) = (more, base);
+            {
+            on_panic(l, more, more, r);
             while at < base + n * size {
                 if less(refer(pivot), refer(at)) { copy::<T>(r, at); r += size }
                 else { copy::<T>(l, at); l += size }
                 at += size;
+            }
             }
             memcpy(l, more, r - more);
             if l != base {
@@ -3258,6 +3274,9 @@ fn split_sort<T, F: FnMut(&T, &T) -> bool>(base: usize, more: usize, n: usize, d
     split_sort::<T, F>(base, more, n / 2, 0, less);
     split_sort::<T, F>(mid, more, n - n / 2, 0, less);
     let (mut l, mut r, mut to) = (base, mid, more);
+    // First the rest of the left half behind what is merged, then all that back.
+    on_panic(base, more, base, r);
+    on_panic(to, l, l, mid);
     while l < mid && r < end {
         if less(refer(r), refer(l)) { copy::<T>(to, r); r += size }
         else { copy::<T>(to, l); l += size }
@@ -3280,6 +3299,7 @@ impl<T> Iterator for IntoIter<T> {
         let at = self.at;
         if at < self.end { self.at = at + 1; Some(read(address(&self.of[..]) + at * step::<T>())) } else { None }
     }
+    fn last(mut self) -> Option<T> { self.next_back() }
     fn size_hint(&self) -> (usize, Option<usize>) { let n = self.end - self.at; (n, Some(n)) }
 }
 impl<T> DoubleEndedIterator for IntoIter<T> {
@@ -3322,9 +3342,9 @@ impl<'a, T> IntoIterator for &'a mut [T] {
 pub struct ArrayIter<T, const N: usize> { of: [T; N], at: usize, end: usize }
 impl<T: Clone, const N: usize> Clone for ArrayIter<T, N> {
     fn clone(&self) -> Self {
-        let mut of = zeroed::<[T; N]>();
-        for i in self.at..self.end { write(address(&mut of) + i * step::<T>(), self.of[i].clone()) }
-        ArrayIter { of, at: self.at, end: self.end }
+        let mut new = ArrayIter { of: zeroed::<[T; N]>(), at: self.at, end: self.at };
+        for i in self.at..self.end { write(address(&mut new.of) + i * step::<T>(), self.of[i].clone()); new.end = i + 1 }
+        new
     }
 }
 impl<T, const N: usize> Iterator for ArrayIter<T, N> {
@@ -3333,6 +3353,7 @@ impl<T, const N: usize> Iterator for ArrayIter<T, N> {
         let at = self.at;
         if at < self.end { self.at = at + 1; Some(read(address(&mut self.of) + at * step::<T>())) } else { None }
     }
+    fn last(mut self) -> Option<T> { self.next_back() }
     fn size_hint(&self) -> (usize, Option<usize>) { let n = self.end - self.at; (n, Some(n)) }
 }
 impl<T, const N: usize> DoubleEndedIterator for ArrayIter<T, N> {
@@ -3362,13 +3383,23 @@ impl<'a, T, const N: usize> IntoIterator for &'a mut [T; N] {
     type IntoIter = IterMut<'a, T>;
     fn into_iter(self) -> IterMut<'a, T> { self.iter_mut() }
 }
+/// The first elements of an array that is being made. They go away if the next one panics.
+struct Made<T, const N: usize> { count: usize, of: MaybeUninit<[T; N]> }
+impl<T, const N: usize> Drop for Made<T, N> { fn drop(&mut self) { dropped::<T>(address(&self.of), self.count) } }
 pub fn from_fn_array<T, const N: usize, F: FnMut(usize) -> T>(mut f: F) -> [T; N] {
+    if loud::<T>() {
+        let mut made = Made::<T, N> { count: 0, of: MaybeUninit::uninit() };
+        for i in 0..N { let x = f(i); write(address(&made.of) + i * step::<T>(), x); made.count = i + 1 }
+        made.count = 0;
+        return read(address(&made.of));
+    }
     let mut out = blank::<[T; N]>();
     for i in 0..N { let x = f(i); write(address(&mut out) + i * step::<T>(), x) }
     out
 }
 impl<T, const N: usize> [T; N] {
     pub fn map<U, F: FnMut(T) -> U>(self, mut f: F) -> [U; N] {
+        if loud::<T>() { let mut from = self.into_iter(); return from_fn_array(|_| f(from.next().unwrap())) }
         let mut from = self;
         from_fn_array(|i| f(read(address(&mut from) + i * step::<T>())))
     }
@@ -3379,6 +3410,8 @@ impl<T> FromIterator<T> for Vec<T> {
     fn from_iter<I: IntoIterator<Item = T>>(from: I) -> Vec<T> {
         let mut from = from.into_iter();
         if kind_of::<I::IntoIter>() & 16 != 0 && (kind_of::<I::IntoIter>() & 1 != 0 && kind_of::<(I::IntoIter, T)>() & 64 == 0 || kind_of::<(I::IntoIter, T)>() & 128 != 0) { let mut all = Vec::with_capacity(from.size_hint().0); from.for_each(|x| all.push(x)); return all }
+        // Only if somebody can see it does the order matter in which all that goes away after a panic.
+        if unwinds() && (loud::<T>() || loud::<I::IntoIter>()) && !in_place::<(I::IntoIter, T)>() { return Vec::gather(from) }
         let Some(first) = from.next() else { return Vec::new() };
         let n = from.size_hint().0.saturating_add(1);
         let few = if elem_size::<T>() == 1 { 8 } else if elem_size::<T>() <= 1024 { 4 } else { 1 };
@@ -3388,12 +3421,32 @@ impl<T> FromIterator<T> for Vec<T> {
             if kind_of::<I::IntoIter>() & 1 == 0 && all.is_full() { all.reserve(from.size_hint().0.saturating_add(1)) }
             all.push(x)
         }
+        if unwinds() { drop(from) }
         all
     }
 }
 impl<T> Extend<T> for Vec<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, more: I) { self.take_in(more.into_iter()) } }
 impl<'a, T: Copy + 'a> Extend<&'a T> for Vec<T> { fn extend<I: IntoIterator<Item = &'a T>>(&mut self, more: I) { self.take_in(more.into_iter().copied()) } }
+/// Puts the elements from `at` on, which are still to be looked at, behind the ones to keep. That is also done if the
+/// program panics when it looks at one or drops it.
+struct Gap<T> { list: usize, base: usize, kept: usize, at: usize, end: usize, of: [T; 0] }
+impl<T> Gap<T> {
+    fn new(list: &mut Vec<T>, first: usize) -> Gap<T> { Gap { base: address(&list[..]), kept: first, at: first, end: list.len(), list: address(list), of: [] } }
+    fn spot(&self, i: usize) -> usize { self.base + i * step::<T>() }
+    fn keep(&mut self) { if self.kept < self.at { copy::<T>(self.spot(self.kept), self.spot(self.at)) } self.kept += 1; self.at += 1 }
+    fn leave(&mut self) { self.at += 1; let x: T = read(self.spot(self.at - 1)); drop(x) }
+}
+impl<T> Drop for Gap<T> { fn drop(&mut self) { if self.kept < self.at { while self.at < self.end { self.keep() } store_usize(self.list + 16, self.kept) } } }
 impl<T> Vec<T> {
+    /// What is left in `more` goes away before what came, also after a panic.
+    fn gather<I: Iterator<Item = T>>(mut from: I) -> Vec<T> { match from.next() { Some(x) => Vec::begin(x, from), None => Vec::new() } }
+    fn begin<I: Iterator<Item = T>>(first: T, more: I) -> Vec<T> {
+        let (n, few) = (more.size_hint().0.saturating_add(1), if elem_size::<T>() == 1 { 8 } else { 4 });
+        let mut all = Vec::with_capacity(if kind_of::<I>() & 1 != 0 || n > few { n } else { few });
+        all.push(first);
+        all.filled(more)
+    }
+    fn filled<I: Iterator<Item = T>>(mut self, more: I) -> Vec<T> { self.take_in(more); self }
     fn take_in<I: Iterator<Item = T>>(&mut self, mut more: I) {
         if kind_of::<I>() & 1 != 0 { self.reserve(more.size_hint().0) }
         if kind_of::<I>() & 17 == 17 { return more.for_each(|x| self.push(x)) }
@@ -3410,6 +3463,11 @@ impl<T> Vec<T> {
     pub fn as_mut_slice(&mut self) -> &mut [T] { &mut self[..] }
     pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) { self.retain_mut(|x| f(x)) }
     pub fn retain_mut<F: FnMut(&mut T) -> bool>(&mut self, mut f: F) {
+        if unwinds() || loud::<T>() {
+            let mut gap = Gap::new(self, 0);
+            while gap.at < gap.end { if f(refer(gap.spot(gap.at))) { gap.keep() } else { gap.leave() } }
+            return;
+        }
         let (mut kept, base, size) = (0, address(&self[..]), step::<T>());
         for i in 0..self.len() {
             if f(&mut self[i]) { if kept < i { self.swap(kept, i) } kept += 1 } else { let x: T = read(base + i * size); drop(x) }
@@ -3418,6 +3476,11 @@ impl<T> Vec<T> {
     }
     pub fn dedup_by<F: FnMut(&mut T, &mut T) -> bool>(&mut self, mut same: F) {
         if self.is_empty() { return }
+        if unwinds() || loud::<T>() {
+            let mut gap = Gap::new(self, 1);
+            while gap.at < gap.end { if same(refer(gap.spot(gap.at)), refer(gap.spot(gap.kept - 1))) { gap.leave() } else { gap.keep() } }
+            return;
+        }
         let (mut kept, base, size) = (1, address(&self[..]), step::<T>());
         for i in 1..self.len() {
             let (before, from) = self.split_at_mut(i);
@@ -3437,8 +3500,9 @@ impl<T> Vec<T> {
         }
         let mut rest = Vec::with_capacity(n - at);
         let base = address(&self[..]);
+        if loud::<T>() { store_usize(address(self) + 16, at) }
         for i in at..n { rest.push(read(base + i * step::<T>())) }
-        self.truncate(at);
+        if !loud::<T>() { self.truncate(at) }
         rest
     }
     pub fn drain<R: RangeBounds<usize>>(&mut self, range: R) -> Drain<'_, T> {
@@ -3492,14 +3556,21 @@ impl<I: Iterator> DoubleEndedIterator for Splice<'_, I> { fn next_back(&mut self
 impl<I: Iterator> ExactSizeIterator for Splice<'_, I> {}
 impl<I: Iterator> Drop for Splice<'_, I> {
     fn drop(&mut self) {
-        while let Some(_) = self.removed.next() {}
+        // They go away in the opposite order, also if one of them or the iterator panics.
+        let mut replace: I = read(address(&self.replace));
+        let _back = Back::<I::Item> { vec: self.vec, tail: mem_take(&mut self.tail) };
+        let mut removed: IntoIter<I::Item> = read(address(&self.removed));
+        while let Some(_) = removed.next() {}
         let v: &mut Vec<I::Item> = refer(self.vec);
-        while let Some(x) = self.replace.next() { v.push(x); }
-        let tail = mem_take(&mut self.tail);
-        for x in tail { v.push(x); }
-        dropped::<IntoIter<I::Item>>(address(&self.removed), 1);
-        dropped::<I>(address(&self.replace), 1);
-        dropped::<Vec<I::Item>>(address(&self.tail), 1);
+        while let Some(x) = replace.next() { v.push(x); }
+    }
+}
+/// What stood after the part that `splice` replaces. It comes back in any case.
+struct Back<T> { vec: usize, tail: Vec<T> }
+impl<T> Drop for Back<T> {
+    fn drop(&mut self) {
+        let v: &mut Vec<T> = refer(self.vec);
+        for x in mem_take(&mut self.tail) { v.push(x); }
     }
 }
 pub struct ExtractIf<'a, T, F> { vec: usize, idx: usize, end: usize, del: usize, old_len: usize, pred: F, borrow: [&'a mut T; 0] }
@@ -3544,7 +3615,7 @@ impl<T, F> Drop for ExtractIf<'_, T, F> {
 }
 
 /// What `drain` is taking out.
-pub struct Drain<'a, T> { vec: usize, from: usize, head: usize, tail: usize, end: usize, old_len: usize, borrow: [&'a mut T; 0] }
+pub struct Drain<'a, T> { vec: usize, from: usize, head: usize, tail: usize, end: usize, old_len: usize, borrow: [&'a T; 0] }
 impl<T> Iterator for Drain<'_, T> {
     type Item = T;
     fn next(&mut self) -> Option<T> {
@@ -3576,17 +3647,17 @@ impl<T> Drop for Drain<'_, T> {
         let v: &mut Vec<T> = refer(self.vec);
         let size = elem_size::<T>();
         let base = if size == 0 { 8 } else { address(&v[..]) };
-        while self.head < self.tail {
-            let i = self.head;
-            self.head += 1;
-            let x: T = read(base + i * size);
-            drop(x);
-        }
-        let tail_len = self.old_len - self.end;
-        if size > 0 && tail_len > 0 && self.from < self.end {
-            memmove(base + self.from * size, base + self.end * size, tail_len * size);
-        }
-        store_usize(self.vec + 16, self.from + tail_len);
+        let _back = Close::<T> { vec: self.vec, base, from: self.from, end: self.end, old_len: self.old_len, of: [] };
+        dropped::<T>(base + self.head * size, self.tail - self.head);
+    }
+}
+/// What stood after the part that `drain` takes out. It moves up in any case.
+struct Close<T> { vec: usize, base: usize, from: usize, end: usize, old_len: usize, of: [T; 0] }
+impl<T> Drop for Close<T> {
+    fn drop(&mut self) {
+        let (size, rest) = (elem_size::<T>(), self.old_len - self.end);
+        if size > 0 && rest > 0 && self.from < self.end { memmove(self.base + self.from * size, self.base + self.end * size, rest * size) }
+        store_usize(self.vec + 16, self.from + rest);
     }
 }
 impl<T: Deref> Option<T> {
@@ -3614,14 +3685,14 @@ impl<T> Option<T> {
     pub fn get_or_insert(&mut self, x: T) -> &mut T { self.get_or_insert_with(|| x) }
     pub fn take_if<P: FnOnce(&mut T) -> bool>(&mut self, f: P) -> Option<T> { if let Some(x) = self { if f(x) { return self.take() } } None }
     pub fn zip<U>(self, other: Option<U>) -> Option<(T, U)> { match (self, other) { (Some(a), Some(b)) => Some((a, b)), _ => None } }
-    pub fn iter(&self) -> Once<&T> { Once { of: self.as_ref() } }
-    pub fn iter_mut(&mut self) -> Once<&mut T> { Once { of: self.as_mut() } }
+    pub fn iter(&self) -> OptionIter<'_, T> { OptionIter { of: self.as_ref() } }
+    pub fn iter_mut(&mut self) -> OptionIterMut<'_, T> { OptionIterMut { of: self.as_mut() } }
 }
 impl<T, U> Option<(T, U)> { pub fn unzip(self) -> (Option<T>, Option<U>) { match self { Some((a, b)) => (Some(a), Some(b)), None => (None, None) } } }
 impl<T> Option<Option<T>> { pub fn flatten(self) -> Option<T> { match self { Some(x) => x, None => None } } }
 impl<T, E> Option<Result<T, E>> { pub fn transpose(self) -> Result<Option<T>, E> { match self { Some(Ok(x)) => Ok(Some(x)), Some(Err(e)) => Err(e), None => Ok(None) } } }
-impl<T> IntoIterator for Option<T> { type Item = T; type IntoIter = Once<T>; fn into_iter(self) -> Once<T> { Once { of: self } } }
-impl<'a, T> IntoIterator for &'a Option<T> { type Item = &'a T; type IntoIter = Once<&'a T>; fn into_iter(self) -> Once<&'a T> { self.iter() } }
+impl<T> IntoIterator for Option<T> { type Item = T; type IntoIter = OptionIntoIter<T>; fn into_iter(self) -> OptionIntoIter<T> { OptionIntoIter { of: self } } }
+impl<'a, T> IntoIterator for &'a Option<T> { type Item = &'a T; type IntoIter = OptionIter<'a, T>; fn into_iter(self) -> OptionIter<'a, T> { self.iter() } }
 impl<T, E> Result<T, E> {
     pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Result<U, E> { match self { Ok(x) => Ok(f(x)), Err(e) => Err(e) } }
     pub fn map_err<O, F: FnOnce(E) -> O>(self, f: F) -> Result<T, O> { match self { Ok(x) => Ok(x), Err(e) => Err(f(e)) } }
@@ -3636,10 +3707,66 @@ impl<T, E> Result<T, E> {
     pub fn is_err_and<F: FnOnce(E) -> bool>(self, f: F) -> bool { match self { Ok(_) => false, Err(e) => f(e) } }
     pub fn inspect<F: FnOnce(&T)>(self, f: F) -> Result<T, E> { if let Ok(x) = &self { f(x) } self }
     pub fn inspect_err<F: FnOnce(&E)>(self, f: F) -> Result<T, E> { if let Err(e) = &self { f(e) } self }
-    pub fn iter(&self) -> Once<&T> { Once { of: match self { Ok(x) => Some(x), Err(_) => None } } }
+    pub fn iter(&self) -> ResultIter<'_, T> { ResultIter { of: match self { Ok(x) => Some(x), Err(_) => None } } }
+    pub fn iter_mut(&mut self) -> ResultIterMut<'_, T> { ResultIterMut { of: match self { Ok(x) => Some(x), Err(_) => None } } }
 }
 impl<T, E> Result<Option<T>, E> { pub fn transpose(self) -> Option<Result<T, E>> { match self { Ok(Some(x)) => Some(Ok(x)), Ok(None) => None, Err(e) => Some(Err(e)) } } }
-impl<T, E> IntoIterator for Result<T, E> { type Item = T; type IntoIter = Once<T>; fn into_iter(self) -> Once<T> { Once { of: match self { Ok(x) => Some(x), Err(_) => None } } } }
+impl<'a, T> IntoIterator for &'a mut Option<T> { type Item = &'a mut T; type IntoIter = OptionIterMut<'a, T>; fn into_iter(self) -> OptionIterMut<'a, T> { self.iter_mut() } }
+impl<'a, T, E> IntoIterator for &'a Result<T, E> { type Item = &'a T; type IntoIter = ResultIter<'a, T>; fn into_iter(self) -> ResultIter<'a, T> { self.iter() } }
+impl<'a, T, E> IntoIterator for &'a mut Result<T, E> { type Item = &'a mut T; type IntoIter = ResultIterMut<'a, T>; fn into_iter(self) -> ResultIterMut<'a, T> { self.iter_mut() } }
+impl<T, E> IntoIterator for Result<T, E> { type Item = T; type IntoIter = ResultIntoIter<T>; fn into_iter(self) -> ResultIntoIter<T> { ResultIntoIter { of: match self { Ok(x) => Some(x), Err(_) => None } } } }
+pub struct OptionIter<'a, T> { of: Option<&'a T> }
+impl<T> Clone for OptionIter<'_, T> { fn clone(&self) -> Self { OptionIter { of: self.of } } }
+impl<'a, T> Iterator for OptionIter<'a, T> {
+    type Item = &'a T;
+    fn next(&mut self) -> Option<&'a T> { self.of.take() }
+    fn size_hint(&self) -> (usize, Option<usize>) { let n = if self.of.is_some() { 1 } else { 0 }; (n, Some(n)) }
+}
+impl<'a, T> DoubleEndedIterator for OptionIter<'a, T> { fn next_back(&mut self) -> Option<&'a T> { self.of.take() } }
+impl<T> ExactSizeIterator for OptionIter<'_, T> {}
+pub struct OptionIterMut<'a, T> { of: Option<&'a mut T> }
+impl<'a, T> Iterator for OptionIterMut<'a, T> {
+    type Item = &'a mut T;
+    fn next(&mut self) -> Option<&'a mut T> { self.of.take() }
+    fn size_hint(&self) -> (usize, Option<usize>) { let n = if self.of.is_some() { 1 } else { 0 }; (n, Some(n)) }
+}
+impl<'a, T> DoubleEndedIterator for OptionIterMut<'a, T> { fn next_back(&mut self) -> Option<&'a mut T> { self.of.take() } }
+impl<T> ExactSizeIterator for OptionIterMut<'_, T> {}
+#[derive(Clone)]
+pub struct OptionIntoIter<T> { of: Option<T> }
+impl<T> Iterator for OptionIntoIter<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> { self.of.take() }
+    fn size_hint(&self) -> (usize, Option<usize>) { let n = if self.of.is_some() { 1 } else { 0 }; (n, Some(n)) }
+}
+impl<T> DoubleEndedIterator for OptionIntoIter<T> { fn next_back(&mut self) -> Option<T> { self.of.take() } }
+impl<T> ExactSizeIterator for OptionIntoIter<T> {}
+pub struct ResultIter<'a, T> { of: Option<&'a T> }
+impl<T> Clone for ResultIter<'_, T> { fn clone(&self) -> Self { ResultIter { of: self.of } } }
+impl<'a, T> Iterator for ResultIter<'a, T> {
+    type Item = &'a T;
+    fn next(&mut self) -> Option<&'a T> { self.of.take() }
+    fn size_hint(&self) -> (usize, Option<usize>) { let n = if self.of.is_some() { 1 } else { 0 }; (n, Some(n)) }
+}
+impl<'a, T> DoubleEndedIterator for ResultIter<'a, T> { fn next_back(&mut self) -> Option<&'a T> { self.of.take() } }
+impl<T> ExactSizeIterator for ResultIter<'_, T> {}
+pub struct ResultIterMut<'a, T> { of: Option<&'a mut T> }
+impl<'a, T> Iterator for ResultIterMut<'a, T> {
+    type Item = &'a mut T;
+    fn next(&mut self) -> Option<&'a mut T> { self.of.take() }
+    fn size_hint(&self) -> (usize, Option<usize>) { let n = if self.of.is_some() { 1 } else { 0 }; (n, Some(n)) }
+}
+impl<'a, T> DoubleEndedIterator for ResultIterMut<'a, T> { fn next_back(&mut self) -> Option<&'a mut T> { self.of.take() } }
+impl<T> ExactSizeIterator for ResultIterMut<'_, T> {}
+#[derive(Clone)]
+pub struct ResultIntoIter<T> { of: Option<T> }
+impl<T> Iterator for ResultIntoIter<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> { self.of.take() }
+    fn size_hint(&self) -> (usize, Option<usize>) { let n = if self.of.is_some() { 1 } else { 0 }; (n, Some(n)) }
+}
+impl<T> DoubleEndedIterator for ResultIntoIter<T> { fn next_back(&mut self) -> Option<T> { self.of.take() } }
+impl<T> ExactSizeIterator for ResultIntoIter<T> {}
 
 /// The values up to the first failure, which is kept.
 struct Shunt<'a, I, E> { of: I, failed: &'a mut Option<E> }
@@ -3754,7 +3881,7 @@ impl<T> Vec<T> {
     }
 }
 impl<T> Box<[T]> {
-    pub fn into_vec(self) -> Vec<T> {
+    fn into_vec(self) -> Vec<T> {
         // A list says with its room whether it owns memory, which an empty one could not then.
         if self.is_empty() { return Vec::new() }
         let mut two = [0usize; 2];
@@ -3770,8 +3897,8 @@ impl<T> Box<[T]> {
 }
 impl String { pub fn into_boxed_str(self) -> Box<str> { let of = self.into_bytes().into_boxed_slice(); let mut two = [0usize; 2]; write(address(&mut two), of); read(address(&two)) } }
 impl Box<str> {
-    pub fn into_string(self) -> String { let mut all = [0usize; 3]; write(address(&mut all), self.into_boxed_bytes().into_vec()); read(address(&all)) }
-    pub fn into_boxed_bytes(self) -> Box<[u8]> { let mut two = [0usize; 2]; write(address(&mut two), self); read(address(&two)) }
+    fn into_string(self) -> String { let mut all = [0usize; 3]; write(address(&mut all), self.into_boxed_bytes().into_vec()); read(address(&all)) }
+    fn into_boxed_bytes(self) -> Box<[u8]> { let mut two = [0usize; 2]; write(address(&mut two), self); read(address(&two)) }
 }
 impl<T: Clone> Clone for Box<[T]> {
     fn clone(&self) -> Box<[T]> { (**self).to_vec().into_boxed_slice() }
@@ -3794,10 +3921,8 @@ impl<T> FromIterator<T> for Box<[T]> { fn from_iter<I: IntoIterator<Item = T>>(f
 impl<T> IntoIterator for Box<[T]> { type Item = T; type IntoIter = IntoIter<T>; fn into_iter(self) -> IntoIter<T> { self.into_vec().into_iter() } }
 impl<'a, T> IntoIterator for &'a Box<[T]> { type Item = &'a T; type IntoIter = Iter<'a, T>; fn into_iter(self) -> Iter<'a, T> { (**self).iter() } }
 impl<'a, T> IntoIterator for &'a mut Box<[T]> { type Item = &'a mut T; type IntoIter = IterMut<'a, T>; fn into_iter(self) -> IterMut<'a, T> { (**self).iter_mut() } }
-impl<T: ?Sized> Box<T> {
-    pub fn as_ref(&self) -> &T { &**self }
-    pub fn as_mut(&mut self) -> &mut T { &mut **self }
-}
+impl<T: ?Sized> AsRef<T> for Box<T> { fn as_ref(&self) -> &T { &**self } }
+impl<T: ?Sized> AsMut<T> for Box<T> { fn as_mut(&mut self) -> &mut T { &mut **self } }
 impl<T: Clone> Clone for Box<T> {
     fn clone(&self) -> Box<T> { Box::new((**self).clone()) }
     fn clone_from(&mut self, source: &Box<T>) { (**self).clone_from(&**source) }
@@ -3830,12 +3955,12 @@ impl<T> Deref for Vec<T> { type Target = [T]; fn deref(&self) -> &[T] { &self[..
 impl<T> DerefMut for Vec<T> { fn deref_mut(&mut self) -> &mut [T] { &mut self[..] } }
 
 impl bool {
-    fn then<T, F: FnOnce() -> T>(self, f: F) -> Option<T> { if self { Some(f()) } else { None } }
-    fn then_some<T>(self, t: T) -> Option<T> { if self { Some(t) } else { None } }
+    pub fn then<T, F: FnOnce() -> T>(self, f: F) -> Option<T> { if self { Some(f()) } else { None } }
+    pub fn then_some<T>(self, t: T) -> Option<T> { if self { Some(t) } else { None } }
 }
 
 impl char {
-    fn clamp(self, min: char, max: char) -> char {
+    pub(crate) fn clamp(self, min: char, max: char) -> char {
         assert!(min <= max, "min > max. min = {min:?}, max = {max:?}");
         if self < min { min } else if self > max { max } else { self }
     }
@@ -4088,7 +4213,7 @@ impl Pattern for &&str {
 fn beyond(s: &str, from: usize, to: usize) -> usize { if to > from { to } else if to < s.len() { to + lib::char_len(lib::decode(address(s) + to)) } else { to + 1 } }
 
 #[derive(Clone)]
-pub struct Split<'a, P> { of: &'a str, f: P, start: usize, at: usize, end: usize, done: bool, keeps: bool, drops: bool }
+pub struct Split<'a, P: Pattern> { of: &'a str, f: P, start: usize, at: usize, end: usize, done: bool, keeps: bool, drops: bool }
 impl<'a, P: Pattern> Split<'a, P> {
     fn new(of: &'a str, f: P, keeps: bool, drops: bool) -> Split<'a, P> { Split { of, f, start: 0, at: 0, end: of.len(), done: false, keeps, drops } }
     fn rest(&mut self) -> Option<&'a str> {
@@ -4142,9 +4267,17 @@ impl<'a, P: Both> DoubleEndedIterator for Split<'a, P> {
         }
     }
 }
+#[derive(Clone)]
+pub struct SplitTerminator<'a, P: Pattern> { of: Split<'a, P> }
+impl<'a, P: Pattern> Iterator for SplitTerminator<'a, P> { type Item = &'a str; fn next(&mut self) -> Option<&'a str> { self.of.next() } }
+impl<'a, P: Both> DoubleEndedIterator for SplitTerminator<'a, P> { fn next_back(&mut self) -> Option<&'a str> { self.of.next_back() } }
+#[derive(Clone)]
+pub struct SplitInclusive<'a, P: Pattern> { of: Split<'a, P> }
+impl<'a, P: Pattern> Iterator for SplitInclusive<'a, P> { type Item = &'a str; fn next(&mut self) -> Option<&'a str> { self.of.next() } }
+impl<'a, P: Both> DoubleEndedIterator for SplitInclusive<'a, P> { fn next_back(&mut self) -> Option<&'a str> { self.of.next_back() } }
 /// The pieces from the end on, for what may match differently from there.
 #[derive(Clone)]
-pub struct RSplit<'a, P> { of: &'a str, f: P, end: usize, at: usize, done: bool, drops: bool }
+pub struct RSplit<'a, P: Pattern> { of: &'a str, f: P, end: usize, at: usize, done: bool, drops: bool }
 impl<'a, P: Pattern> Iterator for RSplit<'a, P> {
     type Item = &'a str;
     fn next(&mut self) -> Option<&'a str> {
@@ -4169,7 +4302,7 @@ impl<'a, P: Pattern> Iterator for RSplit<'a, P> {
 }
 /// At most `n` pieces, of which the last is the rest.
 #[derive(Clone)]
-pub struct SplitN<'a, P> { of: Split<'a, P>, n: usize }
+pub struct SplitN<'a, P: Pattern> { of: Split<'a, P>, n: usize }
 impl<'a, P: Pattern> Iterator for SplitN<'a, P> {
     type Item = &'a str;
     fn next(&mut self) -> Option<&'a str> {
@@ -4179,7 +4312,7 @@ impl<'a, P: Pattern> Iterator for SplitN<'a, P> {
     }
 }
 #[derive(Clone)]
-pub struct RSplitN<'a, P> { of: RSplit<'a, P>, n: usize }
+pub struct RSplitN<'a, P: Pattern> { of: RSplit<'a, P>, n: usize }
 impl<'a, P: Pattern> Iterator for RSplitN<'a, P> {
     type Item = &'a str;
     fn next(&mut self) -> Option<&'a str> {
@@ -4237,7 +4370,7 @@ impl<'a> DoubleEndedIterator for Lines<'a> {
     }
 }
 #[derive(Clone)]
-pub struct MatchIndices<'a, P> { of: &'a str, f: P, at: usize }
+pub struct MatchIndices<'a, P: Pattern> { of: &'a str, f: P, at: usize }
 impl<'a, P: Pattern> Iterator for MatchIndices<'a, P> {
     type Item = (usize, &'a str);
     fn next(&mut self) -> Option<(usize, &'a str)> {
@@ -4248,20 +4381,20 @@ impl<'a, P: Pattern> Iterator for MatchIndices<'a, P> {
     fn count(mut self) -> usize { self.f.times(self.of, self.at) }
 }
 #[derive(Clone)]
-pub struct Matches<'a, P> { of: MatchIndices<'a, P> }
+pub struct Matches<'a, P: Pattern> { of: MatchIndices<'a, P> }
 impl<'a, P: Pattern> Iterator for Matches<'a, P> {
     type Item = &'a str;
     fn next(&mut self) -> Option<&'a str> { match self.of.next() { Some((_, x)) => Some(x), None => None } }
     fn count(self) -> usize { self.of.count() }
 }
 #[derive(Clone)]
-pub struct RSplitTerminator<'a, P> { of: RSplit<'a, P> }
+pub struct RSplitTerminator<'a, P: Pattern> { of: RSplit<'a, P> }
 impl<'a, P: Pattern> Iterator for RSplitTerminator<'a, P> {
     type Item = &'a str;
     fn next(&mut self) -> Option<&'a str> { self.of.next() }
 }
 #[derive(Clone)]
-pub struct RMatchIndices<'a, P> { of: &'a str, f: P, at: usize, done: bool }
+pub struct RMatchIndices<'a, P: Pattern> { of: &'a str, f: P, at: usize, done: bool }
 impl<'a, P: Pattern> Iterator for RMatchIndices<'a, P> {
     type Item = (usize, &'a str);
     fn next(&mut self) -> Option<(usize, &'a str)> {
@@ -4274,7 +4407,7 @@ impl<'a, P: Pattern> Iterator for RMatchIndices<'a, P> {
     }
 }
 #[derive(Clone)]
-pub struct RMatches<'a, P> { of: RMatchIndices<'a, P> }
+pub struct RMatches<'a, P: Pattern> { of: RMatchIndices<'a, P> }
 impl<'a, P: Pattern> Iterator for RMatches<'a, P> {
     type Item = &'a str;
     fn next(&mut self) -> Option<&'a str> { match self.of.next() { Some((_, x)) => Some(x), None => None } }
@@ -4395,8 +4528,8 @@ impl str {
     }
     pub fn trim_ascii(&self) -> &str { self.trim_ascii_start().trim_ascii_end() }
     pub fn split<P: Pattern>(&self, f: P) -> Split<'_, P> { Split::new(self, f, false, false) }
-    pub fn split_terminator<P: Pattern>(&self, f: P) -> Split<'_, P> { Split::new(self, f, false, true) }
-    pub fn split_inclusive<P: Pattern>(&self, f: P) -> Split<'_, P> { Split::new(self, f, true, true) }
+    pub fn split_terminator<P: Pattern>(&self, f: P) -> SplitTerminator<'_, P> { SplitTerminator { of: Split::new(self, f, false, true) } }
+    pub fn split_inclusive<P: Pattern>(&self, f: P) -> SplitInclusive<'_, P> { SplitInclusive { of: Split::new(self, f, true, true) } }
     pub fn rsplit<P: Pattern>(&self, f: P) -> RSplit<'_, P> { RSplit { of: self, f, end: self.len(), at: self.len(), done: false, drops: false } }
     pub fn rsplit_terminator<P: Pattern>(&self, f: P) -> RSplitTerminator<'_, P> { RSplitTerminator { of: RSplit { of: self, f, end: self.len(), at: self.len(), done: false, drops: true } } }
     pub fn splitn<P: Pattern>(&self, n: usize, f: P) -> SplitN<'_, P> { SplitN { of: self.split(f), n } }
@@ -4510,11 +4643,11 @@ impl String {
         self.push_str(&rest);
     }
     pub fn into_bytes(self) -> Vec<u8> { self.as_bytes().to_vec() }
-    pub fn make_ascii_lowercase(&mut self) {
+    fn make_ascii_lowercase(&mut self) {
         let base = address(self.as_str());
         for i in 0..self.len() { store_u8(base + i, load_u8(base + i).to_ascii_lowercase()); }
     }
-    pub fn make_ascii_uppercase(&mut self) {
+    fn make_ascii_uppercase(&mut self) {
         let base = address(self.as_str());
         for i in 0..self.len() { store_u8(base + i, load_u8(base + i).to_ascii_uppercase()); }
     }

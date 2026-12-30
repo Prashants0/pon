@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn main(){ let (t,r)=sync_channel::<i32>(0); println!("{:?}",t.try_send(1)); let h=thread::spawn(move||{ let a=r.recv(); let b=r.recv_timeout(Duration::from_millis(1)); (a,b,r.try_recv()) }); t.send(4).unwrap(); println!("{:?}",h.join().unwrap()); println!("{:?}",t.send(5)); println!("{:?}",t.try_send(6)); }

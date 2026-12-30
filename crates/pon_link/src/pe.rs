@@ -1,0 +1,388 @@
+//! Direct PE32+ executable writer for Windows x86-64 (`x86_64-pc-windows-msvc`).
+//!
+//! Produces a self-contained console PE32+ binary importing only from `kernel32.dll`
+//! and `ucrtbase.dll` (present on all Windows 10/11 and Windows Server 2019+), with
+//! `HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT`, deterministic headers (`TimeDateStamp = 0`),
+//! and base relocations (`IMAGE_REL_BASED_DIR64`) for table links.
+//!
+//! Section layout (RVAs match `Layout` from 0x1000 on 1:1):
+//! - `.text`  (`RVA 0x1000 .. l.got`): RX code, functions around those of the system, constants, unwind table
+//! - `.rdata` (`RVA l.got .. l.writable`): RO addresses of those of the system + constant tables
+//! - `.data`  (`RVA l.writable .. l.total + heap`): RW tables/statics, `WIN_STATE`, zeros of the heap
+//! - `.idata` (next page): RO names of what is imported
+//! - `.rsrc`  (next page): RO manifest
+//! - `.pdata` (next page): RO frames of functions, see `frames`
+//! - `.reloc` (next page, omitted if `l.links()` is empty): `IMAGE_REL_BASED_DIR64` base relocations
+use crate::layout::{Layout, MAX_SIZE};
+use pon_ir::{CompiledFn, Import, Platform, Program, WinFn};
+
+const IMAGE_BASE: u64 = 0x0000_0001_4000_0000;
+const SECT_ALIGN: usize = 0x1000;
+const FILE_ALIGN: usize = 0x200;
+const HEADERS_SIZE: usize = 0x400; // 1024 bytes: DOS(64) + PE(4) + COFF(20) + Opt(240) + up to 7*40 = 608 <= 1024
+
+struct Out(Vec<u8>);
+impl Out {
+    fn u16(&mut self, v: u16) { self.0.extend_from_slice(&v.to_le_bytes()); }
+    fn u32(&mut self, v: u32) { self.0.extend_from_slice(&v.to_le_bytes()); }
+    fn u64(&mut self, v: u64) { self.0.extend_from_slice(&v.to_le_bytes()); }
+    fn align(&mut self, a: usize) {
+        let rem = self.0.len() % a;
+        if rem != 0 {
+            self.0.resize(self.0.len() + (a - rem), 0);
+        }
+    }
+}
+
+struct Section {
+    name: [u8; 8],
+    rva: u32,
+    vsize: u32,
+    raw: Vec<u8>,
+    chars: u32,
+}
+
+/// Says that this program knows Windows 10, that all text in functions of the system ending in `A` and in
+/// ucrtbase.dll is UTF-8, and that paths may be longer than 260 characters.
+const MANIFEST: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1"><application><supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/></application></compatibility><application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings><activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage><longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware></windowsSettings></application></assembly>
+"#;
+
+/// The section `.rsrc` at `rva`: type 24 (manifest), number 1, language 1033, each a directory with one entry.
+fn resources(rva: usize) -> Vec<u8> {
+    let mut o = Out(vec![]);
+    for (k, id) in [24, 1, 1033].into_iter().enumerate() {
+        o.u32(0); // Characteristics
+        o.u32(0); // TimeDateStamp
+        o.u32(0); // version
+        o.u16(0); // entries with a name
+        o.u16(1); // entries with a number
+        o.u32(id);
+        o.u32(if k < 2 { 0x8000_0000 | (k as u32 + 1) * 24 } else { 72 });
+    }
+    o.u32(rva as u32 + 88);
+    o.u32(MANIFEST.len() as u32);
+    o.u32(0); // code page
+    o.u32(0);
+    debug_assert_eq!(o.0.len(), 88);
+    o.0.extend_from_slice(MANIFEST);
+    o.0
+}
+
+/// `push rbp; mov rbp, rsp`, with which every frame of ours begins.
+const FRAME: [u8; 4] = [0x55, 0x48, 0x89, 0xE5];
+
+/// The section `.pdata`, and how many bytes of it are the table of functions: with that the system finds its way from
+/// frame to frame, for debuggers and when something fails. A function that is not in the table has no frame.
+///
+/// With a frame, `rbp` tells where that ends, so all of ours are described alike, in 8 bytes. That says nothing of the
+/// other registers that a function saves: above `Start` nobody wants them back. The functions around those of the system
+/// have only pushes and a `sub`, which are described one by one.
+fn frames(rva: usize, codes: &[(usize, &CompiledFn)]) -> (Vec<u8>, usize) {
+    let mut table: Vec<[usize; 3]> = vec![];
+    // Version 1, the size of the beginning, two steps, `rbp`: [4] rbp = rsp, [1] push rbp
+    let mut kinds: Vec<Vec<u8>> = vec![vec![1, 4, 2, 5, 4, 3, 1, 0x50]];
+    for &(at, of) in codes {
+        let code = of.code.x64();
+        if !of.frames.is_empty() {
+            for (k, &(from, to)) in of.frames.iter().enumerate() {
+                let next = of.frames.get(k + 1).map_or(code.len(), |f| f.0 as usize);
+                table.push([at + from as usize, at + next.min(to as usize), 0]);
+            }
+            continue
+        }
+        if code.starts_with(&FRAME) { table.push([at, at + code.len(), 0]); continue }
+        let mut steps: Vec<u16> = vec![];
+        let mut n = 0;
+        loop {
+            let long = (code.get(n) == Some(&0x41)) as usize;
+            let Some(r) = code.get(n + long).filter(|&&b| b & 0xF8 == 0x50) else { break };
+            n += long + 1;
+            steps.push(n as u16 | ((r & 7) as u16 + 8 * long as u16) << 12);
+        }
+        let size = match code[n..] {
+            [0x48, 0x83, 0xEC, b, ..] => { n += 4; b as usize }
+            [0x48, 0x81, 0xEC, a, b, c, d, ..] => { n += 7; u32::from_le_bytes([a, b, c, d]) as usize }
+            _ => 0,
+        };
+        if size > 128 { steps.push((size / 8) as u16); steps.push(n as u16 | 1 << 8); }
+        else if size > 0 { steps.push(n as u16 | 2 << 8 | ((size / 8 - 1) as u16) << 12); }
+        // The Windows thread entry calls code with the System V convention.
+        // Its prologue also saves the ten nonvolatile Windows XMM registers.
+        // movdqu [rsp + offset], xmmN uses a one- or four-byte displacement.
+        if code.starts_with(&[0x57, 0x56, 0x48, 0x81, 0xec, 216, 0, 0, 0]) {
+            for r in 6..16 {
+                let offset = 48 + (r - 6) * 16;
+                n += 6 + usize::from(r >= 8) + 3 * usize::from(offset >= 128);
+                steps.push(offset / 16);
+                steps.push(n as u16 | 8 << 8 | r << 12);
+            }
+        }
+        if steps.is_empty() { continue }
+        let mut kind = vec![1, n as u8, steps.len() as u8, 0];
+        // From the last to the first
+        for s in steps.iter().rev() { kind.extend_from_slice(&s.to_le_bytes()) }
+        kind.resize(kind.len().next_multiple_of(4), 0);
+        let k = kinds.iter().position(|k| *k == kind).unwrap_or_else(|| { kinds.push(kind); kinds.len() - 1 });
+        table.push([at, at + code.len(), k]);
+    }
+    let size = 12 * table.len();
+    let mut at = rva + size;
+    let places: Vec<usize> = kinds.iter().map(|k| { at += k.len(); at - k.len() }).collect();
+    let mut o = Out(Vec::with_capacity(at - rva));
+    for [from, to, kind] in table { for v in [from, to, places[kind]] { o.u32(v as u32) } }
+    for k in kinds { o.0.extend_from_slice(&k) }
+    (o.0, size)
+}
+
+/// Link `p` as a Windows x86-64 console PE32+ executable. `shims`: `pon_codegen::shims_for`.
+pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, String> {
+    let l = Layout::with_shims(p, SECT_ALIGN, Platform::WinX64, shims)?;
+    let heap_aligned = l.heap.next_multiple_of(65536);
+    let too_big = || format!("program is too large: more than {MAX_SIZE} bytes");
+    if l.total + heap_aligned >= MAX_SIZE { return Err(too_big()) }
+
+    // Emit Layout image into [0..l.total] (indices == RVAs).
+    let mut mem = vec![0u8; l.total];
+    l.emit(&mut mem)?;
+
+    // Convert 64-bit table links from RVAs to preferred virtual addresses (IMAGE_BASE + RVA)
+    // and collect them for `.reloc` so ASLR relocates them cleanly.
+    let links = l.links();
+    for &at in &links {
+        let off = at as usize;
+        let rva = u64::from_le_bytes(mem[off..off + 8].try_into().unwrap());
+        mem[off..off + 8].copy_from_slice(&(IMAGE_BASE.wrapping_add(rva)).to_le_bytes());
+    }
+
+    // Build `.idata` placed after `.data` (+ BSS heap).
+    let data_vsize = (l.total - l.writable) + heap_aligned;
+    let idata_rva = (l.writable + data_vsize).next_multiple_of(SECT_ALIGN);
+
+    // Lay out `.idata`:
+    //   1. Import Directory Table: (groups.len() + 1) * 20 bytes
+    //   2. ILT arrays (OriginalFirstThunk), 8-byte aligned: (count + 1) * 8 per group
+    //   3. DLL name strings (NUL-terminated)
+    //   4. IMAGE_IMPORT_BY_NAME entries (2-byte aligned: u16 hint=0 + ASCII name + NUL)
+    let groups: Vec<(&str, &[WinFn])> = l.win.chunk_by(|a, b| a.dll == b.dll).map(|g| (g[0].dll.file(), g)).collect();
+    let idt_size = (groups.len() + 1) * 20;
+    let mut idata = Out(vec![0u8; idt_size]);
+    idata.align(8);
+    let mut tables = vec![];
+    for (_, fns) in &groups {
+        tables.push(idata.0.len());
+        idata.0.resize(idata.0.len() + (fns.len() + 1) * 8, 0);
+    }
+    for (g, (dll, fns)) in groups.iter().enumerate() {
+        let name = (idata_rva + idata.0.len()) as u32;
+        idata.0.extend_from_slice(dll.as_bytes());
+        idata.0.push(0);
+        // Write IMAGE_IMPORT_DESCRIPTOR; TimeDateStamp and ForwarderChain stay 0.
+        let first = l.win_at(fns[0]).unwrap();
+        for (at, v) in [(0, (idata_rva + tables[g]) as u32), (12, name), (16, first as u32)] {
+            idata.0[g * 20 + at..][..4].copy_from_slice(&v.to_le_bytes());
+        }
+        for (k, f) in fns.iter().enumerate() {
+            idata.align(2);
+            let hint = ((idata_rva + idata.0.len()) as u64).to_le_bytes();
+            idata.u16(0);
+            idata.0.extend_from_slice(f.name.as_bytes());
+            idata.0.push(0);
+            // The same in both tables; the loader replaces that at `got` by the address.
+            idata.0[tables[g] + k * 8..][..8].copy_from_slice(&hint);
+            mem[l.win_at(*f).unwrap()..][..8].copy_from_slice(&hint);
+        }
+    }
+
+    // Build `.reloc` (`IMAGE_REL_BASED_DIR64` = 0xA) if there are any 64-bit table links.
+    let mut reloc = Out(Vec::new());
+    let mut idx = 0usize;
+    while idx < links.len() {
+        let page = links[idx] & !0xFFF;
+        let block_start = reloc.0.len();
+        reloc.u32(page);
+        reloc.u32(0); // SizeOfBlock placeholder
+        while idx < links.len() && (links[idx] & !0xFFF) == page {
+            let entry = (0xAu16 << 12) | ((links[idx] & 0xFFF) as u16);
+            reloc.u16(entry);
+            idx += 1;
+        }
+        reloc.align(4);
+        let block_size = (reloc.0.len() - block_start) as u32;
+        reloc.0[block_start + 4..block_start + 8].copy_from_slice(&block_size.to_le_bytes());
+    }
+
+    // Assemble sections.
+    let mut sections: Vec<Section> = Vec::with_capacity(7);
+    let text_len = l.got - SECT_ALIGN;
+    sections.push(Section {
+        name: *b".text\0\0\0",
+        rva: SECT_ALIGN as u32,
+        vsize: text_len as u32,
+        raw: mem[SECT_ALIGN..l.got].to_vec(),
+        chars: 0x6000_0020, // CNT_CODE | MEM_EXECUTE | MEM_READ
+    });
+    let rdata_len = l.writable - l.got;
+    sections.push(Section {
+        name: *b".rdata\0\0",
+        rva: l.got as u32,
+        vsize: rdata_len as u32,
+        raw: mem[l.got..l.writable].to_vec(),
+        chars: 0x4000_0040, // CNT_INITIALIZED_DATA | MEM_READ
+    });
+    if data_vsize > 0 {
+        sections.push(Section {
+            name: *b".data\0\0\0",
+            rva: l.writable as u32,
+            vsize: data_vsize as u32,
+            // The loader fills up with zeros.
+            raw: { let d = &mem[l.writable..l.total]; d[..d.iter().rposition(|&b| b != 0).map_or(0, |n| n + 1)].to_vec() },
+            chars: 0xC000_0040, // CNT_INITIALIZED_DATA | MEM_READ | MEM_WRITE
+        });
+    }
+    let idata_vsize = idata.0.len();
+    sections.push(Section {
+        name: *b".idata\0\0",
+        rva: idata_rva as u32,
+        vsize: idata_vsize as u32,
+        raw: idata.0,
+        chars: 0x4000_0040, // CNT_INITIALIZED_DATA | MEM_READ
+    });
+    let rsrc_rva = (idata_rva + idata_vsize).next_multiple_of(SECT_ALIGN);
+    let rsrc = resources(rsrc_rva);
+    let rsrc_vsize = rsrc.len();
+    sections.push(Section {
+        name: *b".rsrc\0\0\0",
+        rva: rsrc_rva as u32,
+        vsize: rsrc_vsize as u32,
+        raw: rsrc,
+        chars: 0x4000_0040, // CNT_INITIALIZED_DATA | MEM_READ
+    });
+    let pdata_rva = (rsrc_rva + rsrc_vsize).next_multiple_of(SECT_ALIGN);
+    let (pdata, frames_size) = frames(pdata_rva, &l.codes());
+    let pdata_vsize = pdata.len();
+    sections.push(Section {
+        name: *b".pdata\0\0",
+        rva: pdata_rva as u32,
+        vsize: pdata_vsize as u32,
+        raw: pdata,
+        chars: 0x4000_0040, // CNT_INITIALIZED_DATA | MEM_READ
+    });
+    let reloc_rva = (pdata_rva + pdata_vsize).next_multiple_of(SECT_ALIGN);
+    let reloc_vsize = reloc.0.len();
+    if reloc_vsize > 0 {
+        sections.push(Section {
+            name: *b".reloc\0\0",
+            rva: reloc_rva as u32,
+            vsize: reloc_vsize as u32,
+            raw: reloc.0,
+            chars: 0x4200_0040, // CNT_INITIALIZED_DATA | MEM_DISCARDABLE | MEM_READ
+        });
+    }
+
+    let last = sections.last().unwrap();
+    let size_of_image = ((last.rva as usize) + (last.vsize as usize)).next_multiple_of(SECT_ALIGN);
+    if size_of_image >= MAX_SIZE { return Err(too_big()) }
+
+    // Compute file offsets for each section payload.
+    let mut file_off = HEADERS_SIZE;
+    let mut raw_offs = Vec::with_capacity(sections.len());
+    let mut raw_sizes = Vec::with_capacity(sections.len());
+    for s in &sections {
+        if s.raw.is_empty() {
+            raw_offs.push(0u32);
+            raw_sizes.push(0u32);
+        } else {
+            let sz = s.raw.len().next_multiple_of(FILE_ALIGN);
+            raw_offs.push(file_off as u32);
+            raw_sizes.push(sz as u32);
+            file_off += sz;
+        }
+    }
+
+    let mut pe = Out(Vec::with_capacity(file_off));
+
+    // DOS Header (64 bytes)
+    pe.0.extend_from_slice(b"MZ");
+    pe.0.resize(0x3C, 0);
+    pe.u32(0x40); // e_lfanew -> PE signature right after DOS header
+
+    // PE signature (4 bytes)
+    pe.0.extend_from_slice(b"PE\0\0");
+
+    // COFF File Header (20 bytes)
+    pe.u16(0x8664);                // Machine = AMD64
+    pe.u16(sections.len() as u16); // NumberOfSections
+    pe.u32(0);                     // TimeDateStamp (deterministic)
+    pe.u32(0);                     // PointerToSymbolTable
+    pe.u32(0);                     // NumberOfSymbols
+    pe.u16(240);                   // SizeOfOptionalHeader (PE32+)
+    pe.u16(0x0022);                // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+
+    // Optional Header PE32+ (240 bytes)
+    pe.u16(0x020B);                // Magic = PE32+
+    pe.0.extend_from_slice(&[0, 0]); // Linker version
+    pe.u32(text_len.next_multiple_of(FILE_ALIGN) as u32); // SizeOfCode
+    pe.u32(raw_sizes[1..].iter().sum()); // SizeOfInitializedData
+    pe.u32(0);                     // SizeOfUninitializedData
+    pe.u32(l.start as u32);        // AddressOfEntryPoint
+    pe.u32(SECT_ALIGN as u32);     // BaseOfCode
+    pe.u64(IMAGE_BASE);            // ImageBase
+    pe.u32(SECT_ALIGN as u32);     // SectionAlignment
+    pe.u32(FILE_ALIGN as u32);     // FileAlignment
+    pe.u16(6); pe.u16(0);          // Major/MinorOperatingSystemVersion
+    pe.u16(0); pe.u16(0);          // Major/MinorImageVersion
+    pe.u16(6); pe.u16(0);          // Major/MinorSubsystemVersion
+    pe.u32(0);                     // Win32VersionValue
+    pe.u32(size_of_image as u32);  // SizeOfImage
+    pe.u32(HEADERS_SIZE as u32);   // SizeOfHeaders
+    pe.u32(0);                     // CheckSum
+    pe.u16(3);                     // Subsystem = WINDOWS_CUI
+    pe.u16(0x8160);                // DllCharacteristics = HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT | TERMINAL_SERVER_AWARE
+    // Programs of rustc have 1 MiB. Pon's frames can be larger than those of rustc, and nothing is lost by
+    // the size of Linux: the memory is only taken when it is used.
+    pe.u64(0x0080_0000);           // SizeOfStackReserve (8 MiB)
+    pe.u64(0x0001_0000);           // SizeOfStackCommit (64 KiB)
+    pe.u64(0x0010_0000);           // SizeOfHeapReserve (1 MiB)
+    pe.u64(0x0000_1000);           // SizeOfHeapCommit (4 KiB)
+    pe.u32(0);                     // LoaderFlags
+    pe.u32(16);                    // NumberOfRvaAndSizes
+
+    // Data Directories (16 * 8 = 128 bytes)
+    for dir in 0..16 {
+        match dir {
+            1 => { pe.u32(idata_rva as u32); pe.u32(idt_size as u32); } // Import Table
+            2 => { pe.u32(rsrc_rva as u32); pe.u32(rsrc_vsize as u32); } // Resource Table
+            3 => { pe.u32(pdata_rva as u32); pe.u32(frames_size as u32); } // Exception Table
+            5 if reloc_vsize > 0 => { pe.u32(reloc_rva as u32); pe.u32(reloc_vsize as u32); } // Base Relocation Table
+            12 => { pe.u32(l.got as u32); pe.u32((l.win.len() * 8 + 16) as u32); } // IAT
+            _ => { pe.u32(0); pe.u32(0); }
+        }
+    }
+
+    // Section Headers (40 bytes each)
+    for (i, s) in sections.iter().enumerate() {
+        pe.0.extend_from_slice(&s.name);
+        pe.u32(s.vsize);
+        pe.u32(s.rva);
+        pe.u32(raw_sizes[i]);
+        pe.u32(raw_offs[i]);
+        pe.u32(0); // PointerToRelocations
+        pe.u32(0); // PointerToLinenumbers
+        pe.u16(0); // NumberOfRelocations
+        pe.u16(0); // NumberOfLinenumbers
+        pe.u32(s.chars);
+    }
+    assert!(pe.0.len() <= HEADERS_SIZE, "PE headers overflowed {HEADERS_SIZE} bytes");
+    pe.0.resize(HEADERS_SIZE, 0);
+
+    // Section payloads
+    for (i, s) in sections.iter().enumerate() {
+        if raw_sizes[i] > 0 {
+            debug_assert_eq!(pe.0.len(), raw_offs[i] as usize);
+            pe.0.extend_from_slice(&s.raw);
+            pe.0.resize(raw_offs[i] as usize + raw_sizes[i] as usize, 0);
+        }
+    }
+    Ok(pe.0)
+}

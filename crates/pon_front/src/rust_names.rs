@@ -21,29 +21,11 @@ fn exists(path: &str) -> bool { path.starts_with("std") && (of(path).is_some() |
 #[cold]
 fn lacking_help(path: &str) -> Option<&'static str> {
     Some(match path {
-        "std::sync::Arc" => "Pon is single-threaded, so use `std::rc::Rc` instead",
-        "std::sync::Mutex" | "std::sync::RwLock" | "std::sync::MutexGuard" | "std::sync::RwLockReadGuard" | "std::sync::RwLockWriteGuard" => {
-            "Pon is single-threaded, so use `std::cell::RefCell` (or `std::cell::Cell` for `Copy` types) instead"
-        }
-        "std::sync::OnceLock" | "std::sync::LazyLock" => {
-            "Pon is single-threaded, so use `std::cell::OnceCell` or `std::cell::LazyCell` instead"
-        }
-        p if p.starts_with("std::thread::") || p.starts_with("std::sync::mpsc") || matches!(p, "std::sync::Barrier" | "std::sync::Condvar" | "std::sync::Once") => {
-            "Pon is single-threaded (only `std::thread::sleep` is supported), so run the work sequentially instead"
-        }
         p if p == "std::future" || p.starts_with("std::future::") || p == "std::task" || p.starts_with("std::task::") => {
             "Pon has no async runtime, so write ordinary synchronous functions instead"
         }
-        "std::mem::size_of" | "std::mem::size_of_val" | "std::mem::align_of" | "std::mem::align_of_val" => {
-            "type sizes and alignments are not exposed, so there is no replacement"
-        }
-        "std::mem::ManuallyDrop" | "std::mem::MaybeUninit" | "std::mem::transmute" | "std::mem::transmute_copy" | "std::mem::zeroed" | "std::cell::UnsafeCell" => {
-            "low-level memory operations are not supported, so there is no replacement"
-        }
-        p if p.starts_with("std::ptr::") => {
-            "raw pointer operations are not supported (only `std::ptr::eq` is), so use references or `Option` instead"
-        }
-        "std::any::Any" | "std::any::TypeId" => "dynamic downcasting is not supported, so use an `enum` or a `dyn` trait instead",
+        "std::mem::transmute" | "std::mem::transmute_copy" => "use `to_bits` and `from_bits`, `as`, or a cast of a raw pointer instead",
+        "std::ptr::slice_from_raw_parts" | "std::ptr::slice_from_raw_parts_mut" => "a raw pointer to a slice is not supported, so use `std::slice::from_raw_parts` or `from_raw_parts_mut` instead",
         "std::any::type_name" | "std::any::type_name_of_val" => "runtime type names are not supported and have no replacement",
         p if p == "std::collections::LinkedList" || p.starts_with("std::collections::linked_list") => {
             "use `std::collections::VecDeque` or `Vec` instead"
@@ -56,8 +38,8 @@ fn lacking_help(path: &str) -> Option<&'static str> {
         }
         p if p == "std::pin" || p.starts_with("std::pin::") => "Pon has no `Pin`, so there is no replacement",
         "std::ffi::CStr" | "std::ffi::CString" => "Pon has no C FFI; use `&[u8]` or `String` instead",
-        "std::panic::catch_unwind" | "std::panic::set_hook" | "std::panic::take_hook" => {
-            "catching panics is not supported; return a `Result` or `Option` instead"
+        "std::panic::set_hook" | "std::panic::take_hook" => {
+            "custom panic hooks are not supported"
         }
         "std::env::set_var" | "std::env::remove_var" => {
             "mutating process environment variables is unsafe in Rust 2024; pass overrides to child processes with `Command::env` instead"
@@ -71,7 +53,7 @@ fn lacking_help(path: &str) -> Option<&'static str> {
 pub fn method_help(owner: &str, name: &str) -> Option<&'static str> {
     Some(match name {
         "capacity" | "shrink_to_fit" | "shrink_to" => "it is about how memory is managed, so leave it out",
-        "leak" => "leaking allocations for `'static` references is not supported and has no replacement",
+        "leak" if owner == "String" => "leak a `Box` or a `Vec` instead",
         "reserve_exact" => {
             if owner.starts_with("PathBuf") || owner.starts_with("OsString") {
                 "leave it out"
@@ -84,11 +66,7 @@ pub fn method_help(owner: &str, name: &str) -> Option<&'static str> {
         "as_mut_slice" if owner.starts_with("Option<") => "use `match` on the `Option` instead",
         "as_slice" if owner.starts_with("Option<") => "use `match` on the `Option` instead",
         "as_slice" if owner.starts_with('[') => "use `&x[..]` instead",
-        "as_ptr" | "as_mut_ptr" | "as_ptr_range" | "as_mut_ptr_range" | "into_raw" | "from_raw" => {
-            "raw pointers are not supported; use references or indices instead"
-        }
-        "get_unchecked" | "get_unchecked_mut" => "Pon has no unsafe code; use `.get(..)` or indexing instead",
-        "unwrap_unchecked" => "Pon has no unsafe code; use `.unwrap()` instead",
+        "as_ptr_range" | "as_mut_ptr_range" => "use `.as_ptr()` or `.as_mut_ptr()`, and `.add(..)` for the end",
         "make_ascii_uppercase" | "make_ascii_lowercase" if owner == "str" => {
             "use `.to_ascii_uppercase()` or `.to_ascii_lowercase()` on `&str` or `String` instead"
         }
@@ -112,9 +90,6 @@ pub fn lacking(name: &str) -> Option<Cow<'static, str>> {
         });
     }
     if matches!(name, "f16" | "f128") { return Some(format!("type `{name}` is not supported; use f32 or f64").into()) }
-    if matches!(name, "size_of" | "size_of_val" | "align_of" | "align_of_val") {
-        return Some(format!("Pon has no `std::mem::{name}`; type sizes and alignments are not exposed, so there is no replacement").into());
-    }
     if !name.starts_with(|c: char| c.is_ascii_uppercase()) { return None }
     if crate::names::item_of(name).is_some() { return None }
     let module = NAMES.lines().filter(|l| l.starts_with("std")).find(|l| l.split(' ').skip(1).any(|n| n == name))?.split(' ').next()?;
@@ -131,7 +106,7 @@ mod tests {
     #[test]
     fn names_of_rust_are_known() {
         assert!(method("Vec", "reserve") && method("[]", "rchunks") && method("i64", "abs") && method("u8", "is_ascii") && !method("u16", "abs") && !method("Vec", "lenght"));
-        for n in ["std::sync::Arc", "std::thread::spawn", "std::sync::Mutex", "Mutex", "f16"] { assert!(lacking(n).is_some(), "{n}") }
+        for n in ["LinkedList", "f16"] { assert!(lacking(n).is_some(), "{n}") }
         for n in ["std::thread", "std::time::Instant::now", "std::nothing::Rc", "std::rc::Rc", "std::vec::Vec", "Own", "std::collections::Foo"] { assert!(lacking(n).is_none(), "{n}") }
     }
 }
