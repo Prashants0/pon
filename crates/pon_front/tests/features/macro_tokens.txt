@@ -619,3 +619,5 @@ rust unsupported | macro_rules! m { ($a:expr) => { 1 }; ($($a:tt)*) => { 2 } } f
 ok | macro_rules! m { ($a:expr) => { 1 }; ($a:expr; $($t:tt)*) => { 2 }; ($a:ident $b:ident) => { 3 }; ($($a:tt)*) => { 4 } } fn main() { println!("{}{}{}{}{}", m!(1 + 2), m!(a; b c), m!(a b), m!(a b c), m!(1 2)); }
 macro | macro_rules! m { ($a:item) => { 1 } } fn main() { println!("{}", m!(#[x] a)); }
 macro | macro_rules! m { ($a:item) => { 1 } } fn main() { println!("{}", m!(#[x])); }
+ok | macro_rules! inner { ($y:stmt) => { 1 }; ($y:stmt, $z:tt) => { 3 }; ($($t:tt)*) => { 2 } } macro_rules! outer { ($x:expr) => { inner!($x + 1) } } macro_rules! other { ($x:block) => { inner!($x + 1) } } fn main() { println!("{}{}", outer!({ 1 }), other!({ 1 })); }
+ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 } } macro_rules! outer { ($x:tt) => { inner!($x { 1 }) } } fn main() { println!("{}{}", outer!(1), inner!(a.0 { 1 })); println!("{}", inner!(a.b { 1 })); }

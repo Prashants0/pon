@@ -2563,9 +2563,13 @@ pub(crate) fn fragment(text: &str, start: u32, kind: Option<marks::Group>, choic
     if let Some(d) = p.diags.iter().find(|d| !later(d)) { return Err(Some(d.message.clone())) }
     // To rustc, these would still belong to it, or begin with a `<` that does. Then this must not look like a rule that does not fit.
     let tok = p.lx.tok;
-    let before = &text.as_bytes()[..p.lx.prev_end as usize];
-    let value = matches!(kind, Some(Group::Expr | Group::Literal)) || kind == Some(Group::Statement) && !matches!(before.trim_ascii_end().last(), Some(b'}' | b';'));
-    let named = before.last().is_some_and(|c| lex::is_ident(*c) || *c == b'>');
+    let mut before = &text.as_bytes()[..p.lx.prev_end as usize];
+    while let Some((c, rest)) = before.split_last() && (marks::is_mark(*c) || *c == b' ') { before = rest }
+    let value = matches!(kind, Some(Group::Expr | Group::Literal)) || kind == Some(Group::Statement) && !matches!(before.last(), Some(b'}' | b';'));
+    // A `{` belongs to a name before it, but not to a number or a field.
+    let from = before.len() - before.iter().rev().take_while(|c| lex::is_ident(**c)).count();
+    let field = before[..from].trim_ascii_end();
+    let named = match before.get(from) { Some(c) => !c.is_ascii_digit() && (!field.ends_with(b".") || field.ends_with(b"..")), None => before.last() == Some(&b'>') };
     // The parser of types leaves `+` to others.
     let more = matches!(tok, T::LArrow | T::Le | T::ShlEq) || value && (matches!(tok, T::Dot | T::DotDot | T::Question | T::LParen | T::LBracket | T::As | T::Eq | T::AndAnd | T::OrOr | T::PathSep) || (T::Plus..=T::ShrEq).contains(&tok) || tok == T::LBrace && named) || kind == Some(Group::Type) && p.lx.tok == T::Plus || kind == Some(Group::Pattern) && (p.lx.tok == T::DotDot || matches!(crate::parse::text(&p.lx), b"..=" | b"..."));
     if p.fatal || p.lx.tok == T::Bad || more { return Err(None) }

@@ -256,7 +256,7 @@ fn in_parts(name: &str, text: &str) -> u32 {
     std::thread::scope(|s| {
         let parts: Vec<_> = (0..3).map(|k| {
             let part = rows.iter().skip(k).step_by(3).copied().collect::<Vec<_>>().join("\n");
-            s.spawn(move || disagreements(&format!("{name}_{k}"), &part))
+            std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, move || disagreements(&format!("{name}_{k}"), &part)).unwrap()
         }).collect();
         parts.into_iter().map(|t| t.join().unwrap()).sum()
     })
