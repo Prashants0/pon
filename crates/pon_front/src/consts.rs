@@ -217,8 +217,9 @@ pub fn wide(ty: Ty, v: u64) -> i128 {
 fn is_lost(p: &Parser, c: Typed, mut id: u32) -> bool {
     while p.nodes[id as usize].kind == K::Ref { id = p.nodes[id as usize].a }
     let n = p.nodes[id as usize];
-    // A constant is made anew wherever it stands, unlike a static, which stands behind a `K::Deref`.
-    n.kind == K::Table && n.op == 0 && c.tt.owns(c.vars, c.ty(id)) || !matches!(n.kind, K::Table | K::Nothing | K::Field | K::Index | K::Deref | K::Path) && { let t = c.ty(id); t >= STRUCT && c.tt.owns(c.vars, t) }
+    // A constant is made anew wherever it stands, unlike a static, which stands behind a `K::Deref`. For what its value has
+    // to free, rustc looks at that value and not only at its type.
+    n.kind == K::Table && n.op == 0 && c.tt.owns(c.vars, c.ty(id)) && c.tt.sigs.shows_cell(SymId(n.c)) || !matches!(n.kind, K::Table | K::Nothing | K::Field | K::Index | K::Deref | K::Path) && { let t = c.ty(id); t >= STRUCT && c.tt.owns(c.vars, t) }
 }
 #[inline(never)]
 fn eval_or_tree(p: &Parser, c: Typed, e: u32, ty: Tv) -> Result<Arc<Tree>, Bad> {
@@ -242,7 +243,7 @@ fn tree(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
         K::Index => element(p, c, n),
         K::If if n.c != NONE => chosen(p, c, n),
         K::Block if n.b == 0 && n.c != NONE => tree(p, c, n.c),
-        K::Ref if n.op & PASS_MUT == 0 && !c.tt.holds_cell(c.vars, c.ty(n.a)) => Ok(Tree::Link(tree(p, c, n.a)?).into()),
+        K::Ref if n.op & PASS_MUT == 0 && !c.tt.holds_cell(c.vars, c.ty(n.a)) => Ok(Tree::Link(if n.op & FOREVER != 0 { held(p, c, n.a)? } else { tree(p, c, n.a)? }).into()),
         K::Repeat | K::Deref => inside(p, c, id),
         _ => single(p, c, id),
     }
@@ -270,8 +271,18 @@ fn of_struct(p: &Parser, c: Typed, n: Node) -> Result<Arc<Tree>, Bad> {
     Ok(Tree::Parts(n.c, parts.into_iter().map(|p| p.1).collect()).into())
 }
 #[inline(never)]
-fn field(p: &Parser, c: Typed, n: Node) -> Result<Arc<Tree>, Bad> {
-    match &**tree(p, c, n.a)?.behind() { Tree::Parts(NONE, v) => v.get(n.b as usize).cloned().ok_or_else(|| unfit(n)), _ => Err(unfit(n)) }
+fn field(p: &Parser, c: Typed, n: Node) -> Result<Arc<Tree>, Bad> { taken(&tree(p, c, n.a)?, n) }
+fn taken(of: &Arc<Tree>, n: Node) -> Result<Arc<Tree>, Bad> {
+    match &**of.behind() { Tree::Parts(NONE, v) => v.get(n.b as usize).cloned().ok_or_else(|| unfit(n)), _ => Err(unfit(n)) }
+}
+/// What a reference that lasts leads to. What that is a part of lasts as long, so nothing of it is freed.
+fn held(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
+    let n = p.nodes[id as usize];
+    match n.kind {
+        K::Field => taken(&held(p, c, n.a)?, n),
+        K::Index => pick(held(p, c, n.a)?.behind(), eval(p, c, n.b)?, n),
+        _ => tree(p, c, id),
+    }
 }
 #[inline(never)]
 fn element(p: &Parser, c: Typed, n: Node) -> Result<Arc<Tree>, Bad> {

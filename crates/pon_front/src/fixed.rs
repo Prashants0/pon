@@ -112,6 +112,8 @@ impl Look<'_, '_, '_> {
         let passed = self.passed();
         let gone = |id: u32| match nodes[id as usize].kind {
             K::Assign => owns(self.ty(nodes[id as usize].a)),
+            // Of a constant rustc knows whether its value has something to free.
+            K::Table if nodes[id as usize].op == 0 && !passed[id as usize] && owns(self.ty(id)) => self.tt.sigs.shows_cell(SymId(nodes[id as usize].c)),
             _ => !passed[id as usize] && !self.is_place(id) && owns(self.ty(id)),
         };
         if let Some(id) = (0..nodes.len() as u32).find(|id| gone(*id)) { return Some((id, Reason::NotHere("letting go of a value that may own something".into(), Some("avoid dropping owned values such as `Vec` or `String` in constants")))) }

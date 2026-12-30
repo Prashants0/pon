@@ -404,7 +404,7 @@ impl Lower<'_, '_, '_> {
         // A panic is reported where the name of the method stands.
         let at = self.name_site(n);
         match n.op {
-            method::AS_STR | method::AS_SLICE if to == To::Nowhere => { self.view(n.a); NO_VALUE }
+            method::AS_STR | method::AS_SLICE if matches!(to, To::Nowhere) => { self.view(n.a); NO_VALUE }
             _ if self.tt.is_compound(t) && n.op != method::CLONE => return self.holder_method(id, n, to),
             _ if Self::gives_holder(n.op) => return self.search(id, n, to),
             method::CHECKED_ADD..=method::MAX => return self.int_method(id, n, to),
@@ -432,7 +432,7 @@ impl Lower<'_, '_, '_> {
                 let written = self.tt.custom(&self.c.vars, t, Known::Clone);
                 if t < STRUCT || !written && !self.is_place(n.a) && !self.tt.is_ref(self.c.ty(n.a)) { return self.expr(n.a, to) }
                 let from = self.place(n.a, false);
-                if to == To::Nowhere && !written { return NO_VALUE }
+                if matches!(to, To::Nowhere) && !written { return NO_VALUE }
                 if self.copies(t) { return self.deliver(from, t, to, false) }
                 let from = self.stable(from, CF);
                 let p = self.target(to, t);
@@ -552,7 +552,7 @@ impl Lower<'_, '_, '_> {
                 let list = self.contents(p, 0);
                 let from = self.index_place(list, i, e);
                 let (mut v, mut result) = (NO_VALUE, Place::Zero);
-                if is_single(elem) { v = self.load(from, machine(elem)) } else if to != To::Nowhere || self.tt.owns(&self.c.vars, elem) {
+                if is_single(elem) { v = self.load(from, machine(elem)) } else if !matches!(to, To::Nowhere) || self.tt.owns(&self.c.vars, elem) {
                     result = self.target(to, elem);
                     self.copy(from, result, elem);
                 }
@@ -568,7 +568,7 @@ impl Lower<'_, '_, '_> {
                 }
                 self.set_word(p, 2, last);
                 if is_single(elem) { return self.finish(v, to) }
-                if to != To::Nowhere || result != Place::Zero { self.landed(result, elem, to) }
+                if !matches!(to, To::Nowhere) || result != Place::Zero { self.landed(result, elem, to) }
                 return NO_VALUE;
             }
             method::APPEND => {

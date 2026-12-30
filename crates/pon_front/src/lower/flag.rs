@@ -14,8 +14,8 @@ pub(super) struct Flag { at: Spot, ty: Tv, local: Local, set: bool }
 /// How a function is lowered, see `Flags::parts`.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Apart { pub(super) parts: bool, pub(super) deep: u32 }
-#[derive(Default)]
-pub(super) struct Flags {
+/// Few functions have any of these.
+pub(super) struct Lists {
     all: Vec<Flag>,
     /// The blocks that end with a test of a flag, and which. If it is never set, they need none.
     tests: Vec<(u32, u32)>,
@@ -24,6 +24,14 @@ pub(super) struct Flags {
     inside: Vec<(u8, u32, u32)>,
     /// The locals with addresses of values that belong to this function.
     bases: Vec<u32>,
+    /// The instructions whose panic goes somewhere, and where to.
+    pub(super) sites: Vec<(u32, Label)>,
+    /// Plans that parts of values go away by, see `What::Plan`.
+    pub(super) plans: Vec<Rc<Plan>>,
+}
+#[derive(Default)]
+pub(super) struct Flags {
+    lists: Option<Box<Lists>>,
     /// Parts of these values are moved away, so they go away part by part. Each type with an `impl Drop`, of which no part
     /// can be moved, has a flag then, and what is made of them has none. That is found out by lowering the function as if it
     /// was not so. `deep`: so many times there is a `Box` between a value and such a part.
@@ -34,6 +42,14 @@ pub(super) struct Flags {
     pub(super) none: bool,
 }
 
+const EMPTY: &Lists = &Lists { all: Vec::new(), tests: Vec::new(), boxes: Vec::new(), inside: Vec::new(), bases: Vec::new(), sites: Vec::new(), plans: Vec::new() };
+impl std::ops::Deref for Flags {
+    type Target = Lists;
+    fn deref(&self) -> &Lists { self.lists.as_deref().unwrap_or(EMPTY) }
+}
+impl std::ops::DerefMut for Flags {
+    fn deref_mut(&mut self) -> &mut Lists { self.lists.get_or_insert_with(|| Box::new(Lists { all: vec![], tests: vec![], boxes: vec![], inside: vec![], bases: vec![], sites: vec![], plans: vec![] })) }
+}
 impl Flags {
     pub(super) fn by(how: Apart) -> Flags { Flags { how, ..Flags::default() } }
 }

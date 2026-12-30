@@ -161,7 +161,7 @@ impl Lower<'_, '_, '_> {
         match n.op {
             print::PANIC => { let pos = self.pos_of(n); self.panic_with(out, pos); return NO_VALUE }
             print::STRING => {
-                if to == To::Nowhere { self.free_buffer(out); return NO_VALUE }
+                if matches!(to, To::Nowhere) { self.free_buffer(out); return NO_VALUE }
                 return self.deliver(out, STRING, to, false);
             }
             _ => {}
@@ -545,7 +545,7 @@ impl Lower<'_, '_, '_> {
         self.jump(done);
     }
     fn ok_io_result(&mut self, t: Tv, to: To) -> Value {
-        if to == To::Nowhere || self.dead { return NO_VALUE }
+        if matches!(to, To::Nowhere) || self.dead { return NO_VALUE }
         let p = self.target(to, t);
         self.set_way(p, t, 0);
         self.landed(p, t, to);
@@ -702,23 +702,23 @@ impl Lower<'_, '_, '_> {
             FastWrite::BufWriter => {
                 let p = self.in_memory(p, t);
                 let ret_ty = self.c.ty(id);
-                let dst = if to == To::Nowhere { Place::Zero } else { let d = self.target(to, ret_ty); self.stable(d, CF) };
-                let res = if to == To::Nowhere { Place::Zero } else if matches!(dst, Place::Locals(_)) { self.new_slot(ret_ty) } else { dst };
+                let dst = if matches!(to, To::Nowhere) { Place::Zero } else { let d = self.target(to, ret_ty); self.stable(d, CF) };
+                let res = if matches!(to, To::Nowhere) { Place::Zero } else if matches!(dst, Place::Locals(_)) { self.new_slot(ret_ty) } else { dst };
                 let done = self.label();
                 if !safe_direct {
                     // Custom Display/Debug: stream directly through BufWriter::write_all
                     // and bufwriter_fmt without heap-allocating Arguments.
-                    let out_res = if to == To::Nowhere { self.new_slot(ret_ty) } else { res };
-                    let stream_end = if to == To::Nowhere { self.label() } else { done };
+                    let out_res = if matches!(to, To::Nowhere) { self.new_slot(ret_ty) } else { res };
+                    let stream_end = if matches!(to, To::Nowhere) { self.label() } else { done };
                     self.stream_to_bufwriter(what, p, t, base, out_res, ret_ty, stream_end);
                     self.held.truncate(base);
-                    if to == To::Nowhere {
+                    if matches!(to, To::Nowhere) {
                         self.place_label(stream_end);
                         self.drop_value(out_res, ret_ty);
                         self.jump(done);
                     }
                     self.place_label(done);
-                    if to != To::Nowhere {
+                    if !matches!(to, To::Nowhere) {
                         if res != dst { self.copy(res, dst, ret_ty) }
                         self.landed(dst, ret_ty, to);
                     }
@@ -738,7 +738,7 @@ impl Lower<'_, '_, '_> {
                     self.end(Term::Branch { cond: fits, then: fast, els: overflow });
                     self.place_label(fast);
                     self.write_pieces(what, pending, base, None);
-                    if to != To::Nowhere { self.set_way(res, ret_ty, 0); }
+                    if !matches!(to, To::Nowhere) { self.set_way(res, ret_ty, 0); }
                     self.jump(done);
                 } else {
                     let old_len = self.keep_as(old_len, Ty::Usize);
@@ -755,7 +755,7 @@ impl Lower<'_, '_, '_> {
                     let fits = self.emit(Inst::Cmp { op: CmpOp::Lt, ty: Ty::Usize, a: new_len, b: cap });
                     self.end(Term::Branch { cond: fits, then: ok, els: rollback });
                     self.place_label(ok);
-                    if to != To::Nowhere { self.set_way(res, ret_ty, 0); }
+                    if !matches!(to, To::Nowhere) { self.set_way(res, ret_ty, 0); }
                     self.jump(done);
                     self.place_label(rollback);
                     let old = self.take(old_len);
@@ -763,12 +763,12 @@ impl Lower<'_, '_, '_> {
                     self.jump(overflow);
                 }
                 self.place_label(overflow);
-                let out_res = if to == To::Nowhere { self.new_slot(ret_ty) } else { res };
+                let out_res = if matches!(to, To::Nowhere) { self.new_slot(ret_ty) } else { res };
                 if can_stream {
-                    let stream_end = if to == To::Nowhere { self.label() } else { done };
+                    let stream_end = if matches!(to, To::Nowhere) { self.label() } else { done };
                     self.stream_to_bufwriter(what, p, t, base, out_res, ret_ty, stream_end);
                     self.held.truncate(base);
-                    if to == To::Nowhere {
+                    if matches!(to, To::Nowhere) {
                         self.place_label(stream_end);
                         self.drop_value(out_res, ret_ty);
                         self.jump(done);
@@ -795,11 +795,11 @@ impl Lower<'_, '_, '_> {
                     }
                     self.run(callee, words, Ty::Unit);
                     self.drop_value(list, all);
-                    if to == To::Nowhere { self.drop_value(out_res, ret_ty); }
+                    if matches!(to, To::Nowhere) { self.drop_value(out_res, ret_ty); }
                     self.jump(done);
                 }
                 self.place_label(done);
-                if to != To::Nowhere {
+                if !matches!(to, To::Nowhere) {
                     if res != dst { self.copy(res, dst, ret_ty) }
                     self.landed(dst, ret_ty, to);
                 }
@@ -825,13 +825,13 @@ impl Lower<'_, '_, '_> {
                 let of = crate::instance::std_item("output_all").unwrap().0;
                 let output_all = self.sigs.make(Made::Copy { of, args: vec![] });
                 let ret_ty = self.c.ty(id);
-                let dst = if to == To::Nowhere { Place::Zero } else { self.target(to, ret_ty) };
-                let res = if to == To::Nowhere || matches!(dst, Place::Locals(_)) { self.new_slot(ret_ty) } else { dst };
+                let dst = if matches!(to, To::Nowhere) { Place::Zero } else { self.target(to, ret_ty) };
+                let res = if matches!(to, To::Nowhere) || matches!(dst, Place::Locals(_)) { self.new_slot(ret_ty) } else { dst };
                 let (addr, len) = (self.word(out, 0), self.word(out, 2));
                 let res_addr = self.address(res);
                 self.run(output_all, vec![res_addr, addr, len], Ty::Unit);
                 if !stacked { self.free_buffer(out); }
-                if to == To::Nowhere {
+                if matches!(to, To::Nowhere) {
                     self.drop_value(res, ret_ty);
                 } else {
                     if res != dst { self.copy(res, dst, ret_ty) }
@@ -843,7 +843,7 @@ impl Lower<'_, '_, '_> {
     }
     /// The `fmt::Result` for whether it failed.
     fn formatted(&mut self, failed: Value, t: Tv, to: To) -> Value {
-        if to == To::Nowhere || self.dead { return NO_VALUE }
+        if matches!(to, To::Nowhere) || self.dead { return NO_VALUE }
         let tag = self.shape(t).tag;
         let v = if tag == Ty::Bool { failed } else { self.emit(Inst::Cast { from: Ty::Bool, to: tag, a: failed }) };
         let p = self.target(to, t);

@@ -1185,7 +1185,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     fn call_method(&mut self, id: u32, n: Node, name: [u32; NAME], pick: Pick<'s>, whole: bool, exp: Exp) -> Tv {
         let at = (name[2], name[3]);
         let callee = if whole { pick.callee } else { self.fresh(pick.callee.sym, pick.callee.f, pick.callee.env, [name[0], name[1]], at) };
-        if !whole { self.careful(id, n, callee.f, at) }
+        if !whole && callee.f.danger { self.careful(id, n, callee.f, at) }
         let (params, ret) = self.signature(&callee, at);
         if !whole && self.tt.is_object(self.res(callee.env.first().copied().unwrap_or(ERR))) { self.on_object(&callee, at) }
         for _ in 0..pick.stars { self.star(n.a) }

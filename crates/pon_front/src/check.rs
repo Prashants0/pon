@@ -422,6 +422,12 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         if f >= DEF && is_var(w) { self.keep(node, f); self.stays(node, f) }
         if self.unify(f, w) { return true }
+        self.to_other_pointer(node, f, w)
+    }
+    /// What fits only as a raw pointer to it, or not at all.
+    #[cold]
+    #[inline(never)]
+    fn to_other_pointer(&mut self, node: u32, f: Tv, w: Tv) -> bool {
         if let Some((elem, mutable)) = self.tt.raw_pointer(w) {
             if self.tt.is_ref(f) && (!mutable || self.tt.kind(f) == Some(Kind::RefMut)) && self.unify(self.behind(f), elem) {
                 self.lend_raw(node, f, elem, mutable);
@@ -441,6 +447,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     }
     /// A reference of type `t` becomes a raw pointer to an `elem`: as in rustc, what a `&mut` leads to is
     /// borrowed again, by `&mut` for a `*mut`, and only until there is the pointer.
+    #[cold]
+    #[inline(never)]
     fn lend_raw(&mut self, node: u32, t: Tv, elem: Tv, mutable: bool) {
         if self.tt.kind(t) != Some(Kind::RefMut) { return }
         let lent = self.tt.def(if mutable { Kind::RefMut } else { Kind::Ref }, elem, 0);
@@ -676,7 +684,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         for id in std::mem::take(&mut self.late) { self.gives(id, self.c.tys[id as usize]) }
         // After an error, a type that is still open may only be so because of it.
         let clean = self.p.diags.is_empty() && !self.tt.blocked;
-        self.pointer_casts();
+        if !self.casts.is_empty() { self.pointer_casts() }
         for i in 0..self.casts.len() {
             let (id, mut n) = (self.casts[i], self.node(self.casts[i]));
             let from = self.res(self.c.tys[n.a as usize]);
@@ -1069,6 +1077,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     // -------------------------------------------- Expressions
 
     /// Check an expression used for its value, which may be a reference.
+    #[inline(always)]
     fn expr(&mut self, id: u32, exp: Exp) -> Tv {
         let t = self.any(id, exp);
         if t >= STRUCT && self.tt.is_unsized(t) { return self.unsized_value(id, t, exp) }
@@ -2116,6 +2125,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         BOOL
     }
 
+    #[cold]
+    #[inline(never)]
     fn pointer_op(&mut self, n: Node, op: u8) -> Node {
         if let Node { kind: K::Ref, a, .. } = self.node(n.a) { self.fix_address(a) }
         self.c.keeps = true;
@@ -2127,6 +2138,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     }
 
     /// `&raw const a` or `&raw mut a`
+    #[cold]
+    #[inline(never)]
     fn raw_borrow(&mut self, id: u32, n: Node) -> Tv {
         let of = self.node(n.a).a;
         let at = self.node(of);
@@ -2240,6 +2253,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         to
     }
 
+    #[cold]
+    #[inline(never)]
     fn to_pointer(&mut self, id: u32, n: Node, from: Tv, to: Tv) {
         let Some((elem, mutable)) = self.tt.raw_pointer(to) else { return };
         let whole;
@@ -3229,7 +3244,23 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.report(if float { "ambiguous-float" } else { "ambiguous-integer" }, at, msg, fix);
     }
 
+    /// `catch_unwind(x)`, where what `x` is says which function that calls.
+    #[cold]
+    #[inline(never)]
+    fn catches(&mut self, id: u32, arg: u32, sym: SymId, typed: [u32; 2], at: (u32, u32)) -> Tv {
+        let got = self.expr(arg, Exp::None);
+        let asserted = self.tt.as_struct(self.res(got)).is_some_and(|s|
+            crate::is_std(s.sym) && self.sigs.name(s.sym) == "AssertUnwindSafe");
+        let sym = if asserted { instance::std_item("catch_asserted").unwrap().0 } else { sym };
+        let c = self.fresh(sym, self.sigs.function(sym).unwrap(), vec![], typed, at);
+        let (params, ret) = self.signature(&c, at);
+        self.coerce(arg, got, params[0]);
+        self.c.calls.push(call::Called { node: id, key: self.key_of(id), sym, env: c.env, stars: 0, borrow: None });
+        ret
+    }
     /// Calls of an `unsafe fn` belong into an `unsafe` block.
+    #[cold]
+    #[inline(never)]
     pub(super) fn careful(&mut self, id: u32, n: Node, f: &FnSig, at: (u32, u32)) {
         if !f.danger || self.tt.frame.std { return }
         if self.exact.1 == id && id != 0 {
@@ -3239,7 +3270,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.report("unsafe-operation", at, format!("`{}` is an `unsafe fn`, so calling it requires an unsafe block", self.text(at)), None);
     }
     fn user_method(&mut self, id: u32, n: Node, t: Tv, (sym, f): (SymId, &'s FnSig)) -> Tv {
-        self.careful(id, n, f, (n.start, n.end));
+        if f.danger { self.careful(id, n, f, (n.start, n.end)) }
         let op = match f.params[0] { crate::Type::Ref(..) => BY_REF, crate::Type::RefMut(..) => BY_MUT, _ => BY_VALUE };
         if op != BY_VALUE {
             if self.tt.kept_by(f) & 1 != 0 { self.fix_address(n.a) } else { self.needs_address(n.a) }
@@ -3503,22 +3534,13 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             && let arg = self.p.extra[n.b as usize] && self.node(arg).kind != K::Closure
         {
             self.tt.wants.truncate(before);
-            let got = self.expr(arg, Exp::None);
-            let asserted = self.tt.as_struct(self.res(got)).is_some_and(|s|
-                crate::is_std(s.sym) && self.sigs.name(s.sym) == "AssertUnwindSafe");
-            let sym = if asserted { instance::std_item("catch_asserted").unwrap().0 } else { callee.sym };
-            let at = (name[2], name[3]);
-            let c = self.fresh(sym, self.sigs.function(sym).unwrap(), vec![], typed, at);
-            let (params, ret) = self.signature(&c, at);
-            self.coerce(arg, got, params[0]);
-            self.c.calls.push(call::Called { node: id, key: self.key_of(id), sym, env: c.env, stars: 0, borrow: None });
-            return ret;
+            return self.catches(id, arg, callee.sym, typed, (name[2], name[3]))
         }
         if callee.f.is_constant() {
             self.report("not-a-function", (n.start, name[3]), format!("`{}` is a constant, not a function", self.text((n.start, name[3]))), None);
             return ERR;
         }
-        self.careful(id, n, callee.f, (name[2], name[3]));
+        if callee.f.danger { self.careful(id, n, callee.f, (name[2], name[3])) }
         if callee.f.body.is_some() || crate::is_std(callee.sym) { return self.pass(id, n, &callee, 0, name, exp) }
         let (sym, f) = (callee.sym, callee.f);
         if self.c.callees.add(sym) {
@@ -3963,7 +3985,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let (mut ty, mut functions) = (NEVER, false);
         // Whether every branch so far diverges, and whether that settles the whole.
         let (mut all, mut diverges) = (true, false);
-        let (mut cur, mut rest, mut counted) = (id, None, vec![]);
+        let (mut cur, mut rest, mut counted) = (id, None, None::<Box<Vec<_>>>);
         loop {
             let n = self.node(cur);
             let base = self.scope.len();
@@ -3983,10 +4005,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             }
             diverges |= all && self.diverges;
             self.diverges = false;
-            let before = self.counts();
+            let before = (self.is_template && self.tt.frame.std).then(|| self.counts());
             let t = self.expr(n.b, branch_exp);
             all &= self.diverges;
-            if self.is_template && self.tt.frame.std { counted.push((cur, before, self.counts())) }
+            if let Some(before) = before { counted.get_or_insert_default().push((cur, before, self.counts())) }
             // What the condition binds is only there in the block.
             self.scope.truncate(base);
             if n.c == NONE {
@@ -4013,9 +4035,15 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             break;
         }
         self.diverges = diverges || all;
-        let end = self.counts();
-        for (cur, a, b) in counted { if end != a { self.c.ifs.push((cur, [b.0 - a.0, b.1 - a.1, end.0 - b.0, end.1 - b.1])) } }
+        if let Some(counted) = counted { self.count(*counted) }
         if ty == NEVER { self.assumed(exp) } else { ty }
+    }
+    /// What is in the branches of an `if`, and after them.
+    #[cold]
+    #[inline(never)]
+    fn count(&mut self, parts: Vec<(u32, (u32, u32), (u32, u32))>) {
+        let end = self.counts();
+        for (cur, a, b) in parts { if end != a { self.c.ifs.push((cur, [b.0 - a.0, b.1 - a.1, end.0 - b.0, end.1 - b.1])) } }
     }
     /// How many variables and closures there are so far.
     fn counts(&self) -> (u32, u32) { (self.c.decls.len() as u32, self.c.inner.len() as u32 + self.c.passed) }

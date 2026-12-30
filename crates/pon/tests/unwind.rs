@@ -252,3 +252,33 @@ fn panics_while_partly_moved() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// A destructor of a thread's own values ends the program, or waits for a thread that does. The answers are those of rustc
+/// on a Mac; on Linux its library waits for ever in some of these cases.
+#[cfg(unix)]
+#[test]
+fn exits_from_destructors() {
+    use std::{process::Stdio, time::{Duration, Instant}};
+    let dir = std::env::temp_dir().join(format!("pon-ends-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("main.rs"), include_str!("collections/exits_from_destructors.rs")).unwrap();
+    for release in [false, true] {
+        let mut build = Command::new(env!("CARGO_BIN_EXE_pon"));
+        build.current_dir(&dir).args(["build", "--no-daemon", "main.rs", "-o", "exe"]);
+        if release { build.arg("--release"); }
+        let build = build.output().unwrap();
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        for (i, (code, says)) in [(33, "main d3"), (7, "main d2 d1"), (7, "worker d2 d1"), (7, "worker d1"), (5, "main d2 d4 inner d0")].into_iter().enumerate() {
+            let mut run = Command::new(dir.join("exe")).arg(i.to_string()).stdout(Stdio::piped()).spawn().unwrap();
+            let began = Instant::now();
+            while run.try_wait().unwrap().is_none() {
+                if began.elapsed() > Duration::from_secs(60) { run.kill().unwrap(); panic!("{release} {i} has no end"); }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let run = run.wait_with_output().unwrap();
+            assert_eq!(run.status.code(), Some(code), "{release} {i}");
+            assert_eq!(String::from_utf8_lossy(&run.stdout).split_whitespace().collect::<Vec<_>>().join(" "), says, "{release} {i}");
+        }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

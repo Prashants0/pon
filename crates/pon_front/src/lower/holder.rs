@@ -292,7 +292,7 @@ impl Lower<'_, '_, '_> {
         let arg = if n.c > 0 { self.p.extra[n.b as usize] } else { NONE };
         let flags = if arg == NONE { 0 } else { self.flags(arg) };
         // A result of one scalar is no value either.
-        let to = if to == To::Value { To::Nowhere } else { to };
+        let to = if matches!(to, To::Value) { To::Nowhere } else { to };
         match n.op {
             method::POP => {
                 let p = self.place(n.a, false);
@@ -654,12 +654,12 @@ impl Lower<'_, '_, '_> {
         let v = match n.op {
             method::CHECKED_ADD..=method::CHECKED_MUL | method::CHECKED_NEG => {
                 let (v, ok) = if n.op == method::CHECKED_NEG { let zero = self.constant(ty, 0); self.exact(BinOp::Sub, ty, zero, a) } else { self.exact(ops[(n.op - method::CHECKED_ADD) as usize], ty, a, b) };
-                return self.perhaps(result, ok, if to == To::Value { To::Nowhere } else { to }, |l, home| l.store(home, ty, v));
+                return self.perhaps(result, ok, if matches!(to, To::Value) { To::Nowhere } else { to }, |l, home| l.store(home, ty, v));
             }
             method::OVERFLOWING_ADD..=method::OVERFLOWING_MUL => {
                 let (v, ok) = self.exact(ops[(n.op - method::OVERFLOWING_ADD) as usize], ty, a, b);
                 let over = self.emit(Inst::Not { ty: Ty::Bool, a: ok });
-                let to = if to == To::Value { To::Nowhere } else { to };
+                let to = if matches!(to, To::Value) { To::Nowhere } else { to };
                 let out = self.target(to, result);
                 let ((x, _), (y, _)) = (self.field(out, result, 0), self.field(out, result, 1));
                 self.store(x, ty, v);
@@ -689,7 +689,7 @@ impl Lower<'_, '_, '_> {
                     cond = self.plain(BinOp::And, Ty::Bool, cond, fits);
                 }
                 let (a, b) = (self.keep_as(a, ty), self.keep_as(b, ty));
-                let to = if to == To::Value { To::Nowhere } else { to };
+                let to = if matches!(to, To::Value) { To::Nowhere } else { to };
                 return self.if_so(result, cond, to, |l| {
                     let (a, b) = (l.take(a), l.take(b));
                     let v = l.plain(if n.op == method::CHECKED_DIV { BinOp::Div } else { BinOp::Rem }, ty, a, b);
@@ -716,7 +716,7 @@ impl Lower<'_, '_, '_> {
                 let v = self.power(ty, (a, known[0]), (b, known[1]));
                 if n.op == method::WRAPPING_POW { return self.finish(v, to) }
                 let ok = self.power_fits(t, (a, known[0]), (b, known[1]));
-                if n.op == method::CHECKED_POW { return self.perhaps(result, ok, if to == To::Value { To::Nowhere } else { to }, |l, home| l.store(home, ty, v)) }
+                if n.op == method::CHECKED_POW { return self.perhaps(result, ok, if matches!(to, To::Value) { To::Nowhere } else { to }, |l, home| l.store(home, ty, v)) }
                 let mut end = self.constant(ty, most);
                 if signed {
                     // It is negative for an odd power of a negative number.

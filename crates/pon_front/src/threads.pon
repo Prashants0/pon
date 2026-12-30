@@ -232,7 +232,8 @@ impl<T: Debug> Debug for Mutex<T> {
 }
 
 // What a thread keeps in its block (see `Runtime::Block`), counted in bytes: at 16 the last panic that nobody has caught,
-// at 24 the text of its name, at 32 its `Thread`, at 40 the values that are its own.
+// at 24 the text of its name, at 32 its `Thread`, at 40 the values that are its own,
+// at 88 whether these are being freed.
 // In that of the main thread there are besides, at 112, how many threads have got a number, and at 120 the key and 1.
 
 /// What was said by the panic that ended just now.
@@ -1083,6 +1084,9 @@ impl Display for AccessError { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult
 impl Error for AccessError {}
 fn local_drop<T>(at: usize) { dropped::<T>(at, 1); }
 fn drop_locals() {
+    // One of them may end the program. Rust frees none of the others then.
+    if load_usize(c_block() + 88) != 0 { return }
+    store_usize(c_block() + 88, 1);
     let head = c_block() + 40;
     loop {
         let mut node = load_usize(head);

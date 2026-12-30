@@ -144,28 +144,23 @@ fn start(linux: bool) -> CompiledFn {
 }
 
 /// See `Runtime::End`. In the block of the main thread, word 7 is what lets go of the values of the thread that ends the program,
-/// and word 9 the block of that thread. Others who want to end it wait for the end.
+/// which may wait for others that end it, and word 9 is 1 as soon as one of them only has to write what is left: the others wait then.
 fn end() -> CompiledFn {
     let mut a = Asm::default();
     a.put(&[stp_pre(FP, LR, SP, -16), add_imm(true, FP, SP, 0), mov(19, 0)]);
-    a.call(Target::Runtime(Runtime::Block));
-    a.put(&[mov(21, 0), mov(2, 0)]);
     a.address(20, Target::Panicking);
-    a.put(&[add_imm(true, 0, 20, 72), movz(true, 1, 0, 0)]);
+    a.put(&[ldr_x(8, 20, 7)]);
+    let none = a.skip(cbz(true, 8));
+    a.put(&[BLR | 8 << 5]);
+    a.land(none);
+    a.put(&[add_imm(true, 0, 20, 72), movz(true, 1, 0, 0), movz(true, 2, 1, 0)]);
     crate::atomic::emit(a.0.code.arm64_mut(), false, AtomicOp::CompareExchange, Ty::Usize, 4, 4);
     let first = a.skip(cbz(true, 0));
-    a.put(&[shifted(SUBS, true, ZR, 0, 21, LSL, 0)]);
-    let again = a.skip(b_cond(EQ));
     let wait = a.here();
     a.put(&[movz(true, 0, 0, 0), movz(false, 1, 0, 0), movn(false, 2, 0, 0)]);
     a.import(Import::C(CFn::Poll));
     a.back(B, wait);
     a.land(first);
-    a.land(again);
-    a.put(&[ldr_x(8, 20, 7)]);
-    let none = a.skip(cbz(true, 8));
-    a.put(&[str_x(ZR, 20, 7), BLR | 8 << 5]);
-    a.land(none);
     a.import(Import::C(CFn::Stdout));
     a.put(&[ldr_x(20, 0, 0), mov(0, 20)]);
     a.import(Import::C(CFn::TryLock));

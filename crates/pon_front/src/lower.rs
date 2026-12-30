@@ -195,6 +195,8 @@ struct Lower<'l, 'a, 's> {
     /// Per label: UNUSED, UNPLACED (something jumps to it), or its block.
     labels: List<u32>,
     dead: bool,
+    /// `dead`, or `cleanup`: `emit` has more to do than to add an instruction.
+    careful: bool,
     start: u32,
     /// Loops around the current block.
     depth: u32,
@@ -210,11 +212,11 @@ struct Lower<'l, 'a, 's> {
     raw_access: bool,
     /// Does a panic free what is alive? The same for the whole function.
     cleanup: bool,
-    /// An expression at whose end its temporary values go away, which is the next to be looked at, and whether the
-    /// one that is looked at is like that.
-    ends: u32, top: bool,
+    /// Do the temporary values of the expression that is looked at go away at its end?
+    top: bool,
+    /// Is there anything to be done beside evaluating the next one: is it below such a one, or must some last for ever?
+    odd: bool,
     cleaning: bool,
-    sites: Vec<(u32, Label)>,
     /// What must be freed when the scope is left that it belongs to, oldest first.
     drops: Vec<Owned>,
     /// The values that go away in pieces, if there was one.
@@ -222,8 +224,6 @@ struct Lower<'l, 'a, 's> {
     flags: flag::Flags,
     /// How the function must be lowered once more, see `Flags::how`.
     again: &'l mut flag::Apart,
-    /// Plans that parts of those go away by, see `What::Plan`.
-    plans: Vec<Rc<Plan>>,
     /// Where the innermost scope of temporary values begins in `drops`.
     floor: usize,
     /// Where the function returns after freeing something, and the local with the result.
@@ -339,20 +339,40 @@ pub fn lower(p: &mut Parser, c: &mut Checked, tt: &mut Types, params: &[Tv], ret
         l.finished(sym, count, promises)
     })
 }
+/// End blocks where a panic goes elsewhere, and forget calls that never happen.
+#[cold]
+#[inline(never)]
+fn split_up(low: &mut Lowered, sites: &[(u32, Label)], labels: &[u32], skipped: bool) {
+    if !sites.is_empty() { unwind::split(&mut low.ir, sites, labels) }
+    if !skipped { return }
+    let mut called: Vec<SymId> = low.ir.insts.iter().filter_map(|i| match i { Inst::Call { callee, .. } | Inst::FnAddr(callee) => Some(*callee), _ => None }).collect();
+    called.extend(low.ir.tables.iter().flat_map(|t| t.funcs.iter().map(|f| f.1)));
+    low.callees.retain(|c| called.contains(c));
+}
 /// Lower a function, and again if parts of values that cannot say it themselves are moved away.
 fn again<'a, 's>(p: &mut Parser<'a>, c: &mut Checked, tt: &mut Types<'s>, ground: &mut Ground, mut make: impl FnMut(&mut Parser<'a>, &mut Checked, &mut Types<'s>, &mut Ground) -> Option<Lowered>) -> Option<Lowered> {
     ground.apart = flag::Apart::default();
-    if !tt.has_droppers() {
-        let low = make(p, c, tt, ground)?;
-        if ground.apart.parts { tt.sigs.lose("a type with a `Drop` was met too late".into()); return None }
-        return Some(low);
-    }
-    let (strs, callees, homes) = (p.strs.clone(), c.callees.clone(), ground.homes.clone());
+    let before = if tt.has_droppers() { Some(Before::of(p, c, ground)) } else { None };
     loop {
-        let low = make(p, c, tt, ground)?;
-        if !ground.apart.parts { return Some(low) }
-        (p.strs, c.callees) = (strs.clone(), callees.clone());
-        ground.homes.copy_from_slice(&homes);
+        let low = make(p, c, tt, ground);
+        if !ground.apart.parts { return low }
+        low?;
+        let Some(before) = &before else { tt.sigs.lose("a type with a `Drop` was met too late".into()); return None };
+        before.restore(p, c, ground);
+    }
+}
+/// What lowering a function changes.
+struct Before { strs: Vec<String>, callees: Vec<SymId>, homes: Vec<Place> }
+impl Before {
+    #[cold]
+    #[inline(never)]
+    fn of(p: &Parser, c: &Checked, ground: &Ground) -> Box<Before> { Box::new(Before { strs: p.strs.clone(), callees: c.callees.all.clone(), homes: ground.homes.to_vec() }) }
+    #[cold]
+    #[inline(never)]
+    fn restore(&self, p: &mut Parser, c: &mut Checked, ground: &mut Ground) {
+        (p.strs, c.callees) = (self.strs.clone(), Default::default());
+        c.callees.add_all(&self.callees);
+        ground.homes.copy_from_slice(&self.homes);
     }
 }
 /// What a function has in common with its closures. No two of them use the same variables of `homes`.
@@ -587,6 +607,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 else { None }
             })
         };
+        let cleanup = pon_ir::cleanup();
         Lower {
             ascii: fixed_pos.is_none() && ground.ascii, assume: if c.passes_mut { ASG } else { 0 } | if c.vars.3.get() { CF } else { 0 },
             fixed_pos, clone_pos: None,
@@ -596,8 +617,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             locals: Vec::with_capacity(8),
             labels: List::with_room(n / 6 + 4),
             slots: Vec::new(),
-            dead: false, start: 0, depth: 0, block_depth: 0,
-            loops: List::with_room(4), rest: Vec::new(), resume: None, beyond: None, raw_access: false, cleanup: pon_ir::cleanup(), cleaning: false, ends: NONE, top: false, sites: vec![], drops: Vec::new(), cuts: None, flags: flag::Flags::by(ground.apart), again: &mut ground.apart, plans: Vec::new(), floor: 0, held: Vec::new(), fail: None, spec_flags: 0, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), firsts: Default::default(), tables: Vec::new(), params: 0,
+            dead: false, careful: cleanup, start: 0, depth: 0, block_depth: 0,
+            loops: List::with_room(4), rest: Vec::new(), resume: None, beyond: None, raw_access: false, cleanup, cleaning: false, top: false, odd: !c.lasting.is_empty(), drops: Vec::new(), cuts: None, flags: flag::Flags::by(ground.apart), again: &mut ground.apart, floor: 0, held: Vec::new(), fail: None, spec_flags: 0, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), firsts: Default::default(), tables: Vec::new(), params: 0,
             fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, end_label: None, early: false, ret: Ty::Unit, too_many: false, skipped: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
@@ -644,19 +665,15 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             return None;
         }
         if self.c.vars.2.get() || self.tt.is_over() { if !self.tt.is_over() { self.sigs.lose("a type in it is not known".into()) } return None }
-        let mut ir = IrFn {
+        let callees = std::mem::take(&mut self.c.callees).all;
+        let ir = IrFn {
             raw_access: self.raw_access,
             sym, locals: self.locals, param_count, ret: self.ret, insts: self.insts.exact(), blocks: self.blocks.exact(), slots: self.slots, promises,
             strs: std::mem::take(&mut self.p.strs), tables: self.tables.into_iter().map(|t| t.2).collect(),
         };
-        if !self.sites.is_empty() { unwind::split(&mut ir, &self.sites, &self.labels) }
-        let mut callees = std::mem::take(&mut self.c.callees).all;
-        if self.skipped {
-            let mut called: Vec<SymId> = ir.insts.iter().filter_map(|i| match i { Inst::Call { callee, .. } | Inst::FnAddr(callee) => Some(*callee), _ => None }).collect();
-            called.extend(ir.tables.iter().flat_map(|t| t.funcs.iter().map(|f| f.1)));
-            callees.retain(|c| called.contains(c));
-        }
-        Some(Lowered { ir, callees, uses: self.tt.all_uses() })
+        let mut low = Some(Lowered { ir, callees, uses: self.tt.all_uses() });
+        if self.skipped || !self.flags.sites.is_empty() { split_up(low.as_mut()?, &self.flags.sites, &self.labels, self.skipped) }
+        low
     }
     /// Report the outcome of a main function or test after dropping its locals.
     fn tell_outcome(&mut self, t: Tv) {
@@ -750,17 +767,24 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     // -------------------------------------------- Emitting
 
+    #[inline(always)]
     fn emit(&mut self, i: Inst) -> Value {
-        if self.dead { return NO_VALUE }
-        if self.cleanup { self.may_land(&i) }
+        if self.careful { return self.emit_carefully(i) }
         self.insts.push(i);
         Value(self.insts.len() as u32 - 1)
     }
-    /// Remember where a panic of this instruction, which comes next, goes.
     #[inline(never)]
-    fn may_land(&mut self, i: &Inst) {
-        if !self.cleaning && (self.beyond.is_some() || !self.drops.is_empty()) && i.can_panic() && let Some(pad) = self.pad() {
-            self.sites.push((self.insts.len() as u32, pad));
+    fn emit_carefully(&mut self, i: Inst) -> Value {
+        if self.dead { return NO_VALUE }
+        self.insts.push(i);
+        let v = Value(self.insts.len() as u32 - 1);
+        if self.cleanup { self.may_land(v) }
+        v
+    }
+    /// Remember where a panic of this instruction, which is the last one, goes.
+    fn may_land(&mut self, v: Value) {
+        if !self.cleaning && (self.beyond.is_some() || !self.drops.is_empty()) && self.insts[v.0 as usize].can_panic() && let Some(pad) = self.pad() {
+            self.flags.sites.push((v.0, pad));
         }
     }
 
@@ -790,14 +814,10 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// End the current block.
     fn end(&mut self, term: Term) {
         if self.dead { return }
-        if self.cleanup && let Term::Panic { msg, pos } = term && self.lands(msg, pos) { return }
-        let mut jump = |t: &Label| {
-            let l = &mut self.labels[t.0 as usize];
-            if *l == UNUSED { *l = UNPLACED }
-        };
         match &term {
-            Term::Jump(t) => jump(t),
-            Term::Branch { then, els, .. } => { jump(then); jump(els) }
+            Term::Jump(t) => self.expect(*t),
+            Term::Branch { then, els, .. } => { self.expect(*then); self.expect(*els) }
+            Term::Panic { msg, pos } if self.cleanup && self.lands(*msg, *pos) => return,
             _ => {}
         }
         if self.cuts.is_some() {
@@ -808,7 +828,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             }
         }
         self.blocks.push(Block { start: self.start, end: self.insts.len() as u32, term, loop_depth: self.block_depth });
-        self.dead = true;
+        (self.dead, self.careful) = (true, true);
     }
 
     /// End the block with a panic that frees something first, or whose text whoever catches it gets in another way.
@@ -837,7 +857,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         self.labels[label.0 as usize] = self.blocks.len() as u32;
         self.start = self.insts.len() as u32;
         self.block_depth = self.depth;
-        self.dead = false;
+        (self.dead, self.careful) = (false, self.cleanup);
         if self.cuts.is_some() { self.arrive(label) }
     }
 
@@ -897,7 +917,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// For an expression that ends in several places: where each of them puts
     /// the value, given where the whole should. `To::Value` needs a local.
     fn spread(&mut self, id: u32, to: To) -> To {
-        if to != To::Value { return to }
+        if !matches!(to, To::Value) { return to }
         match self.scalar(id) { Ty::Unit => To::Nowhere, ty => To::Local(self.new_local(ty)) }
     }
     /// The other half of `spread`, once the places have joined again.
@@ -910,6 +930,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn flags(&self, id: u32) -> u8 { self.p.nodes[id as usize].flags | self.assume }
 
     /// Evaluate an operand before others whose combined flags are `later`.
+    #[inline(always)]
     fn hold(&mut self, id: u32, later: u8) -> Held {
         let n = self.p.nodes[id as usize];
         if later & CF != 0 {
@@ -924,8 +945,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     }
 
     /// Keep a value of `id`'s type while the rest is evaluated.
-    fn keep(&mut self, v: Value, id: u32, later: u8) -> Held {
-        if later & CF == 0 { return Held::Now(v) }
+    #[inline(always)]
+    fn keep(&mut self, v: Value, id: u32, later: u8) -> Held { if later & CF == 0 { Held::Now(v) } else { self.keep_in(v, id) } }
+    fn keep_in(&mut self, v: Value, id: u32) -> Held {
         let ty = self.scalar(id);
         if ty == Ty::Unit { return Held::Now(NO_VALUE) }
         self.keep_as(v, ty)
@@ -936,7 +958,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         Held::Local(l)
     }
 
-    fn take(&mut self, h: Held) -> Value {
+    #[inline(always)]
+    fn take(&mut self, h: Held) -> Value { if let Held::Now(v) = h { v } else { self.take_in(h) } }
+    fn take_in(&mut self, h: Held) -> Value {
         match h {
             Held::Now(v) => v,
             Held::Local(l) => self.emit(Inst::Get(l)),
@@ -948,28 +972,39 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     // -------------------------------------------- Expressions
 
     /// Evaluate an expression at whose end its temporary values go away.
+    #[inline(always)]
     fn whole(&mut self, id: u32, to: To) -> Value {
-        self.ends = id;
-        self.expr(id, to)
+        // These have no temporary values of their own.
+        if matches!(self.p.nodes[id as usize].kind, K::Bin | K::Path | K::Lit | K::Bool) { self.expr(id, to) } else { self.whole_in(id, to) }
     }
-    fn expr(&mut self, id: u32, to: To) -> Value {
-        let ends = std::mem::replace(&mut self.ends, NONE) == id;
-        let outer = std::mem::replace(&mut self.top, ends);
+    #[inline(never)]
+    fn whole_in(&mut self, id: u32, to: To) -> Value {
+        if self.odd && self.must_last(id) { self.not_kept(id) }
+        let outer = (self.top, self.odd);
+        (self.top, self.odd) = (true, true);
         let v = self.expr_in(id, to);
-        self.top = outer;
+        (self.top, self.odd) = outer;
         v
     }
-    // A frame of its own for each expression would cost more than all of the above.
-    #[cfg_attr(not(debug_assertions), inline(always))]
+    #[inline(always)]
+    fn expr(&mut self, id: u32, to: To) -> Value { if self.odd { self.odd_expr(id, to) } else { self.expr_in(id, to) } }
+    #[inline(never)]
+    fn odd_expr(&mut self, id: u32, to: To) -> Value {
+        if self.must_last(id) { self.not_kept(id) }
+        let outer = (self.top, self.odd);
+        (self.top, self.odd) = (false, !self.c.lasting.is_empty());
+        let v = self.expr_in(id, to);
+        (self.top, self.odd) = outer;
+        v
+    }
     fn expr_in(&mut self, id: u32, to: To) -> Value {
         let n = self.p.nodes[id as usize];
-        if self.must_last(id) { self.not_kept(id) }
         if (self.refs || matches!(to, To::Ref(..))) && self.is_reference(self.c.ty(id)) && let Some(v) = self.reference(id, n, to) { return v }
         // A value that nobody wants goes away after all that is in the block.
-        if to == To::Nowhere && matches!(n.kind, K::Block | K::If | K::Loop | K::Match) && self.tt.owns(&self.c.vars, self.c.ty(id)) { self.place(id, false); return NO_VALUE }
+        if matches!(to, To::Nowhere) && matches!(n.kind, K::Block | K::If | K::Loop | K::Match) && self.tt.owns(&self.c.vars, self.c.ty(id)) { self.place(id, false); return NO_VALUE }
         let v = match n.kind {
             K::Lit => {
-                if to == To::Nowhere { return NO_VALUE }
+                if matches!(to, To::Nowhere) { return NO_VALUE }
                 if is_128_ty(self.ty(id)) { return self.lit128(id, n, to) }
                 let ty = self.scalar(id);
                 self.constant(ty, n.a as u64 | (n.b as u64) << 32)
@@ -982,11 +1017,11 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 let ty = self.scalar(id);
                 self.emit(Inst::Const { ty, bits: n.a as u64 | (n.b as u64) << 32 })
             }
-            K::Deref if to == To::Nowhere => { self.discarded_deref(id, n); NO_VALUE }
+            K::Deref if matches!(to, To::Nowhere) => { self.discarded_deref(id, n); NO_VALUE }
             K::Path | K::Field | K::Index | K::Deref => {
                 let from = self.place(id, false);
                 let t = self.ty(id);
-                if to == To::Nowhere { return NO_VALUE }
+                if matches!(to, To::Nowhere) { return NO_VALUE }
                 if !is_single(t) {
                     if self.cuts.is_some() { self.cut_moved(id) }
                     return self.deliver(from, t, to, true);
@@ -994,7 +1029,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 self.load(from, machine(t))
             }
             K::Unit | K::Err | K::Done | K::Let | K::Long | K::Range => NO_VALUE,
-            K::Ref if to == To::Nowhere && n.op & LASTS != 0 => { self.discarded_ref(id, n); NO_VALUE }
+            K::Ref if matches!(to, To::Nowhere) && n.op & LASTS != 0 => { self.discarded_ref(id, n); NO_VALUE }
             // Where a value is wanted, what it refers to is copied, as for `&n` in arithmetic.
             K::Ref if self.c.ty(id) != REF_STR && !self.is_list(n.a) => return self.expr(n.a, to),
             // Only a statement, since `reference` has seen to all others.
@@ -1174,11 +1209,11 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let [at, len] = self.both(v);
             self.set_word(words, 0, at);
             self.set_word(words, 1, len);
-            if to == To::Return { self.ret(NO_VALUE) }
+            if matches!(to, To::Return) { self.ret(NO_VALUE) }
         } else {
             let p = self.place(id, true);
             let at = self.address(p);
-            if to == To::Return { self.ret(at) } else { self.set_word(words, 0, at) }
+            if matches!(to, To::Return) { self.ret(at) } else { self.set_word(words, 0, at) }
         }
         Some(NO_VALUE)
     }
@@ -1270,10 +1305,10 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let [at, len] = self.both(v);
             self.set_word(words, 0, at);
             self.set_word(words, 1, len);
-            if to == To::Return { self.ret(NO_VALUE) }
+            if matches!(to, To::Return) { self.ret(NO_VALUE) }
         } else {
             let at = self.word(from, 0);
-            if to == To::Return { self.ret(at) } else { self.set_word(words, 0, at) }
+            if matches!(to, To::Return) { self.ret(at) } else { self.set_word(words, 0, at) }
         }
         NO_VALUE
     }
@@ -1675,8 +1710,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     }
     /// The struct or array at `p`, the `target` for `to`, is complete.
     fn landed(&mut self, p: Place, t: Tv, to: To) {
-        if to == To::Nowhere { self.own_temporary(p, t, false) }
-        if to != To::Return { return }
+        if matches!(to, To::Nowhere) { self.own_temporary(p, t, false) }
+        if !matches!(to, To::Return) { return }
         let v = if self.outcome.is_none() && self.layout(t).scalars == 1 { let ty = self.one_scalar(t); self.load(p, ty) } else { NO_VALUE };
         self.ret(v);
     }
@@ -1721,12 +1756,12 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// A struct literal, tuple or variant, `[a, b]` or `[a; n]`, or the same of `vec!`.
     fn build(&mut self, id: u32, n: Node, to: To) {
         let t = self.c.ty(id);
-        if to == To::Nowhere && self.tt.owns(&self.c.vars, t) { self.place(id, false); return }
+        if matches!(to, To::Nowhere) && self.tt.owns(&self.c.vars, t) { self.place(id, false); return }
         // If a later part leaves the function or loop, the earlier ones are freed. A value
         // that it takes along may go where this one should.
         let (jumps, mut parts) = (self.cleanup || self.flags(id) & JUMP != 0, vec![]);
         let aside = jumps && self.tt.owns(&self.c.vars, t);
-        let p = if to == To::Nowhere { Place::Zero } else if aside { self.new_place(t, false) } else { self.target(to, t) };
+        let p = if matches!(to, To::Nowhere) { Place::Zero } else if aside { self.new_place(t, false) } else { self.target(to, t) };
         let p = self.stable(p, n.flags | self.assume | if jumps { CF } else { 0 });
         match n.kind {
             K::Struct | K::Tuple | K::Variant | K::Nothing | K::Closure => {
@@ -2143,49 +2178,24 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             list.push(if table { self.emit(Inst::Load { ty: Ty::Usize, addr: at, off: 8 }) } else { at });
         }
         let caller = if !self.sigs.check_only && callee.is_some_and(|s| self.tracks_call(s)) { self.pos(at) } else { Pos::default() };
-        if self.cleanup {
-            for &a in args {
-                if let Arg::Scalars(g) | Arg::Whole(g) = a { self.taken(g) }
-            }
-        }
-        // On a panic, a temporary used as a mutable reference contains
-        // the current owner. Write it back before destroying the original.
-        let base = self.drops.len();
-        if self.cleanup && !self.cleaning {
-            for &a in args {
-                if let Arg::Lent(slot, home, t) = a { self.own_what(What::CopyBack(slot, home, t)) }
-            }
-            if boxed && let Some(at) = data {
-                let l = self.new_local(Ty::Usize);
-                self.emit(Inst::Set(l, at));
-                self.own_what(What::Allocation(l));
-            }
-        }
+        let before = if self.cleanup { Some(self.before_call(args, data.filter(|_| boxed))) } else { None };
         let v = self.emit(match callee { Some(callee) => Inst::Call { callee, args: list.into(), ret: ty, caller }, None => Inst::CallAt { args: list.into(), ret: ty } });
-        self.drops.truncate(base);
+        if let Some(base) = before { self.drops.truncate(base) }
         // What it held was used up.
         if boxed && let Some(at) = data { self.emit(Inst::CallC { f: CFn::Free, args: vec![at] }); }
         for &a in args {
             match a {
-                Arg::Scalars(g) | Arg::Whole(g) if !self.cleanup => self.taken(g),
+                Arg::Scalars(g) | Arg::Whole(g) if before.is_none() => self.taken(g),
                 Arg::Lent(slot, home, t) => self.copy(slot, home, t),
                 _ => {}
             }
         }
-        // These library functions have the unit ABI but no normal return.
-        // Do not try to store a unit result into a value-producing arm.
-        if ret == UNIT && pon_ir::threads() && let Some(sym) = callee {
-            let of = match self.sigs.made_from(sym).as_deref() {
-                Some(Made::Copy { of, .. }) => *of,
-                _ => sym,
-            };
-            if is_std(of) && matches!(self.sigs.name(of), "panic_any" | "resume_unwind") {
-                self.end(Term::Unreachable);
-                return NO_VALUE;
-            }
+        if before.is_some() && ret == UNIT && callee.is_some_and(|c| self.is_last(c)) {
+            self.end(Term::Unreachable);
+            return NO_VALUE;
         }
         if is_single(ret) { return self.finish(if ty == Ty::Unit { NO_VALUE } else { v }, to) }
-        if to == To::Nowhere {
+        if matches!(to, To::Nowhere) {
             if self.tt.owns(&self.c.vars, ret) {
                 let p = if several || ty == Ty::Unit { result } else { let p = self.new_place(ret, false); self.store(p, ty, v); p };
                 self.own_temporary(p, ret, false);
@@ -2196,6 +2206,40 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if several { self.copy(result, p, ret) } else { self.store(p, ty, v) }
         self.landed(p, ret, to);
         NO_VALUE
+    }
+
+    /// What a panic in a call has to do. Gives how much there was in `drops` before.
+    #[cold]
+    #[inline(never)]
+    fn before_call(&mut self, args: &[Arg], boxed: Option<Value>) -> usize {
+        for &a in args {
+            if let Arg::Scalars(g) | Arg::Whole(g) = a { self.taken(g) }
+        }
+        // On a panic, a temporary used as a mutable reference contains
+        // the current owner. Write it back before destroying the original.
+        let base = self.drops.len();
+        if self.cleaning { return base }
+        for &a in args {
+            if let Arg::Lent(slot, home, t) = a { self.own_what(What::CopyBack(slot, home, t)) }
+        }
+        if let Some(at) = boxed {
+            let l = self.new_local(Ty::Usize);
+            self.emit(Inst::Set(l, at));
+            self.own_what(What::Allocation(l));
+        }
+        base
+    }
+    /// These library functions have the unit ABI but no normal return.
+    /// Do not try to store a unit result into a value-producing arm.
+    #[cold]
+    #[inline(never)]
+    fn is_last(&self, callee: SymId) -> bool {
+        if !pon_ir::threads() { return false }
+        let of = match self.sigs.made_from(callee).as_deref() {
+            Some(Made::Copy { of, .. }) => *of,
+            _ => callee,
+        };
+        is_std(of) && matches!(self.sigs.name(of), "panic_any" | "resume_unwind")
     }
 
     pub(super) fn tracks_call(&self, callee: SymId) -> bool {
@@ -2313,7 +2357,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// End a scope, and keep the value `v` of `id` if `to` says that it is wanted here.
     fn close(&mut self, base: usize, v: Value, id: u32, to: To) -> Value {
         if self.drops.len() == base { return v }
-        let kept = if to == To::Value && v != NO_VALUE { self.keep(v, id, CF) } else { Held::Now(v) };
+        let kept = if matches!(to, To::Value) && v != NO_VALUE { self.keep(v, id, CF) } else { Held::Now(v) };
         self.unwind(base);
         self.take(kept)
     }
@@ -2354,7 +2398,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         self.floor = floor;
         self.jump(join);
         self.place_label(short);
-        if used != To::Nowhere {
+        if !matches!(used, To::Nowhere) {
             let v = self.constant(Ty::Bool, !and as u64);
             self.finish(v, used);
         }
@@ -2394,7 +2438,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             K::Match => self.choose_between(n, Goal::Fork(yes, no, base)),
             _ => {
                 let (temps, floor) = self.scope();
-                let cond = self.whole(id, To::Value);
+                let cond = if matches!(n.kind, K::Bin | K::Path | K::Bool) { self.expr(id, To::Value) } else { self.whole_in(id, To::Value) };
                 let cond = self.close(temps, cond, id, To::Value);
                 self.floor = floor;
                 let no = self.way_out(base, no);
@@ -2608,7 +2652,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 fn known_index(n: Node) -> Option<u64> { matches!(n.kind, K::Lit | K::Const | K::Number).then_some(n.a as u64 | (n.b as u64) << 32) }
 
 /// Where to put `()`: like `to`, but it is never stored.
-fn unit(to: To) -> To { if to == To::Return { To::Return } else { To::Nowhere } }
+fn unit(to: To) -> To { if matches!(to, To::Return) { To::Return } else { To::Nowhere } }
 
 fn tracks_sym(sigs: &Sigs, callee: SymId) -> bool {
     let sym = match sigs.made_from(callee).as_deref() {

@@ -60,8 +60,14 @@ pub(crate) fn skip_scalar(s: &[u8], mut pos: usize, (mut depth, mut lines): (u32
 pub(crate) fn begins_item(s: &[u8]) -> bool {
     // Two letters tell nearly every other statement apart.
     let words: &[&[u8]] = match s { [b'f', b'n', ..] => &[b"fn"], [b's', b't', ..] => &[b"struct", b"static"], [b'c', b'o', ..] => &[b"const"], [b'e', b'n', ..] => &[b"enum"],
-        [b'i', b'm', ..] => &[b"impl"], [b't', b'r' | b'y', ..] => &[b"trait", b"type"], [b'u', b's', ..] => &[b"use"], [b'u', b'n', b's', ..] => return s.strip_prefix(b"unsafe").is_some_and(|r| { let r = r.trim_ascii_start(); r.starts_with(b"fn ") || r.starts_with(b"impl") }), [b'p', b'u', ..] => &[b"pub"], [b'm', b'o', ..] => &[b"mod"], [b'#', b'[', ..] => return true, _ => return false };
+        [b'i', b'm', ..] => &[b"impl"], [b't', b'r' | b'y', ..] => &[b"trait", b"type"], [b'u', b's', ..] => &[b"use"], [b'u', b'n', b's', ..] => return begins_unsafe(s), [b'p', b'u', ..] => &[b"pub"], [b'm', b'o', ..] => &[b"mod"], [b'#', b'[', ..] => return true, _ => return false };
     words.iter().any(|w| s.starts_with(w) && s.get(w.len()).is_some_and(|&c| c <= b' ' || c == b'<' || c == b'('))
+}
+
+#[cold]
+#[inline(never)]
+fn begins_unsafe(s: &[u8]) -> bool {
+    s.strip_prefix(b"unsafe").is_some_and(|r| { let r = r.trim_ascii_start(); r.starts_with(b"fn ") || r.starts_with(b"impl") })
 }
 
 /// Skip a comment, string or character literal at `p`: the end and the newlines
@@ -382,6 +388,10 @@ fn read<'a>(src: &'a str, (library, made): (bool, bool), mods: Option<&'a Module
     s.draft.modules.push((String::new(), 0, PUBLIC, String::new()));
     s.items(None, false);
     if s.passed && s.has_table() { return read(src, (library, made), mods, true, clashes, apart) }
+    // See `macros::expand_file`.
+    if !library && !made && let Some(i) = s.items.iter().find(|i| i.name.len() > 17 && i.name.contains("__pon_tls_")) {
+        s.diags.push(diag("unsupported", i.start, i.start + 1, "reserved thread-local implementation name".into()));
+    }
     // Each function has its own copy of the tables that it uses, so an address tells which function it is.
     if let Some(i) = s.items.iter().find(|i| matches!(&i.sig, Sig::Const(c) if c.place)) && src.contains("ptr::eq") {
         s.diags.push(diag("unsupported", i.start, i.start + 6, "a `static` is not supported in a program that compares addresses with `ptr::eq`; use a local variable or compare values instead".into()));

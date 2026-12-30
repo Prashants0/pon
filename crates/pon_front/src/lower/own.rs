@@ -276,7 +276,7 @@ impl Lower<'_, '_, '_> {
     }
     /// Where to jump from here, now, to get to `to` in that way. All jumps there share that code.
     pub(super) fn way_out(&mut self, base: usize, to: Label) -> Label {
-        if self.dead { return to }
+        if self.dead || self.drops.len() <= base && self.resume.is_none() { return to }
         // What is freed on the way may panic too.
         if self.cleanup && !self.cleaning && self.drops.len() > base { self.pad(); }
         self.way(base, to)
@@ -425,7 +425,7 @@ impl Lower<'_, '_, '_> {
     pub(super) fn free(&mut self, what: What) {
         match what {
             What::Value(p, t) => if self.cuts.is_none() || !self.drop_cut(p, t) { self.drop_value(p, t) },
-            What::Plan(i) => { let plan = Rc::clone(&self.plans[i as usize]); self.free_plan(&plan) }
+            What::Plan(i) => { let plan = Rc::clone(&self.flags.plans[i as usize]); self.free_plan(&plan) }
             What::Fields(p, t) => self.drop_fields(p, t),
             What::Buffer(p) => self.free_buffer(p),
             What::CopyBack(slot, home, t) => { self.copy(slot, home, t); self.all_there(home, t) }
@@ -566,8 +566,8 @@ impl Lower<'_, '_, '_> {
         let base = self.drops.len();
         for p in all.iter().rev() {
             if let Plan::Value(p, t) = p { self.own_still(*p, *t); continue }
-            self.plans.push(Rc::new(p.clone()));
-            self.own_what(What::Plan(self.plans.len() as u32 - 1));
+            self.flags.plans.push(Rc::new(p.clone()));
+            self.own_what(What::Plan(self.flags.plans.len() as u32 - 1));
         }
         self.unwind(base);
     }

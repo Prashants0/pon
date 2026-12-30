@@ -36,7 +36,7 @@ impl Lower<'_, '_, '_> {
     }
     /// Deliver `(lo, hi)` to `to` as a 128-bit value of type `t`.
     pub(super) fn deliver128(&mut self, lo: Value, hi: Value, t: Tv, to: To) -> Value {
-        if to == To::Nowhere || self.dead { return NO_VALUE }
+        if matches!(to, To::Nowhere) || self.dead { return NO_VALUE }
         let p = self.target(to, t);
         self.store128(p, lo, hi);
         self.landed(p, t, to);
@@ -734,7 +734,7 @@ impl Lower<'_, '_, '_> {
         let pos = self.pos(self.name_site(n));
         let ap = self.eval128(n.a);
         let ops = [BinOp::Add, BinOp::Sub, BinOp::Mul];
-        let to_out = if to == To::Value { To::Nowhere } else { to };
+        let to_out = if matches!(to, To::Value) { To::Nowhere } else { to };
         match n.op {
             ..method::WRAPPING => {
                 let bp = self.eval128(arg);

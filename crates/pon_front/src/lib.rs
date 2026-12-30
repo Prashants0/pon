@@ -1395,6 +1395,30 @@ fn distance(a: &[u8], b: &[u8], limit: usize) -> usize {
 #[cfg(test)]
 mod tests;
 
+/// Does it say `std`? This looks for `td`, which hardly any other word has, in many bytes at a time.
+fn has_std(src: &str) -> bool {
+    let s = src.as_bytes();
+    let mut from = 0;
+    while let Some(b) = s[from..].first_chunk::<129>() {
+        let mut any = false;
+        for i in 0..128 { any |= (b[i] == b't') & (b[i + 1] == b'd'); }
+        if any && s[from.saturating_sub(1)..from + 129].windows(3).any(|w| w == b"std") { return true }
+        from += 128;
+    }
+    s[from.saturating_sub(1)..].windows(3).any(|w| w == b"std")
+}
+#[test]
+fn std_is_found() {
+    for n in 0..300 {
+        for m in [0, 1, 2, 125, 200] {
+            let (a, b) = ("s td st d ".repeat(30), "tds".repeat(70));
+            let s = format!("{}std{}", &a[..n], &b[..m]);
+            assert!(has_std(&s), "{n} {m}");
+            assert!(!has_std(&s.replace("std", "sdt")) || s.replace("std", "sdt").contains("std"), "{n} {m}");
+        }
+    }
+}
+
 /// Inspect expanded declarations, including imports under aliases. Avoid a
 /// second lexical pass on programs without any candidate library names.
 pub fn panic_policy(src: &str, items: &[Item], release: bool) -> pon_ir::Cleanup {
@@ -1403,7 +1427,7 @@ pub fn panic_policy(src: &str, items: &[Item], release: bool) -> pon_ir::Cleanup
         if s.methods.iter().any(|name| &**name == "drop")));
     let names = ["BufWriter", "LineWriter", "File", "OpenOptions", "ReadDir", "read_dir", "Child", "Command", "thread", "catch_unwind", "resume_unwind", "panic_any"];
     // None of them can be reached without naming `std`.
-    if src.contains("std") && names.iter().any(|name| src.contains(name)) {
+    if has_std(src) && names.iter().any(|name| src.contains(name)) {
         let mut thread = false;
         let mut start = false;
         let mut process = false;

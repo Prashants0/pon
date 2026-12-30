@@ -42,7 +42,7 @@ unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"
 ok | #[derive(Clone, Copy)] struct D(i32); const X: usize = [D(1)].len(); fn main() { println!("{:?}", X); }
 unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: i32 = (&D(1)).0; fn main() { println!("{:?}", X); }
 ok | #[derive(Clone, Copy)] struct D(i32); const X: i32 = (&D(1)).0; fn main() { println!("{:?}", X); }
-rust unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: &i32 = &D(1).0; fn main() { println!("{:?}", X); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const X: &i32 = &D(1).0; fn main() { println!("{:?}", X); }
 ok | #[derive(Clone, Copy)] struct D(i32); const X: &i32 = &D(1).0; fn main() { println!("{:?}", X); }
 unsupported | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d"); } } const Y: D = D(2); const X: i32 = Y.0; fn main() { println!("{:?}", X); }
 ok | #[derive(Clone, Copy)] struct D(i32); const Y: D = D(2); const X: i32 = Y.0; fn main() { println!("{:?}", X); }
@@ -185,3 +185,10 @@ borrowed-too-short | fn main() { let r: &'static Option<&mut i32> = &Some(&mut 3
 ok | fn main() { let r: &'static i32 = &(1 % 2); println!("{:?}", r); }
 borrowed-too-short | #[derive(Debug)] struct D(i32); impl Drop for D { fn drop(&mut self) {} }  fn main() { let r: &'static D = &D(1); println!("{:?}", r); }
 borrowed-too-short | fn main() { let r: &'static i32 = &Box::new(5); println!("{:?}", r); }
+// A reference that lasts keeps all that its target is a part of, so nothing is freed.
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) {} } const Y: D = D(3); const X: &i32 = &Y.0; fn main() { println!("{}", X); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) {} } const A: [D; 2] = [D(3), D(4)]; const X: &i32 = &A[1].0; static Z: &i32 = &A[0].0; fn main() { println!("{} {}", X, Z); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) {} } const T: (D, i32) = (D(1), 5); const X: &i32 = &T.1; const W: &D = &T.0; fn main() { println!("{} {}", X, W.0); }
+// Whether a constant has something to free is asked of its value, not of its type.
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) {} } const Y: (i32, Option<D>) = (4, None); const fn f() -> i32 { Y.0 } const X: i32 = f(); fn main() { println!("{}", X); }
+ok | struct D(i32); impl Drop for D { fn drop(&mut self) {} } const N: Option<D> = None; const X: bool = N.is_none(); fn main() { println!("{}", X); }
