@@ -22,6 +22,7 @@ mod sys;
 use client::Options;
 use exec::{Cmd, Request};
 use pon_ir::Platform;
+use std::ffi::OsString;
 use std::time::{Duration, Instant};
 
 const HELP: &str = r#"pon - a small Rust-like language that compiles in milliseconds
@@ -120,7 +121,9 @@ fn pon() {
     }
     install_pre();
     let began = Instant::now();
-    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let raw_args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    // Good for finding our own words, but not for names of files.
+    let args: Vec<String> = raw_args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let flags = args.split(|a| a == "--").next().unwrap();
     // If our caller ignores it, exit codes of programs would be lost.
     #[cfg(unix)]
@@ -132,10 +135,6 @@ fn pon() {
         pon_link::clean();
         std::process::exit(2);
     }));
-    // Only what goes to the program may be anything: another file could have the name that is left of such a one.
-    if let Some(a) = std::env::args_os().skip(1).take_while(|a| a != "--").find(|a| a.to_str().is_none()) {
-        std::process::exit(client::fail(json, "usage", &format!("`{}` is not valid Unicode; rename the file", a.to_string_lossy()), None));
-    }
     let code = match args.first().map(|s| s.as_str()) {
         None => { eprint!("{HELP}"); 2 }
         Some("help" | "--help" | "-h") => { print_help(); 0 }
@@ -144,7 +143,7 @@ fn pon() {
         Some("__daemon") if args.len() == 3 => daemon::main(&args[1], &args[2]),
         Some("stop") if args.len() == 1 => background::stop(),
         Some(_) if flags.iter().any(|a| a == "--help" || a == "-h") => { print_help(); 0 }
-        Some(_) => match parse(&args) {
+        Some(_) => match parse(&raw_args) {
             Ok(o) => client::run(o, began),
             Err(e) => client::fail(json, "usage", &format!("{e}; see `pon help`"), None),
         },
@@ -159,8 +158,14 @@ fn print_help() {
     let _ = std::io::stdout().write_all(HELP.as_bytes());
 }
 
-fn parse(args: &[String]) -> Result<Options, String> {
-    let cmd = match args[0].as_str() {
+/// What we must understand. Another file could have the name that is left if the rest is dropped.
+fn text(a: &OsString) -> Result<&str, String> {
+    a.to_str().ok_or_else(|| format!("`{}` is not valid Unicode", a.to_string_lossy()))
+}
+
+fn parse(args: &[OsString]) -> Result<Options, String> {
+    let name = text(&args[0])?;
+    let cmd = match name {
         "check" => Cmd::Check,
         "build" => Cmd::Build,
         "run" => Cmd::Run,
@@ -174,7 +179,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     let mut rest = args[1..].iter();
     let mut process = vec![];
     while let Some(a) = rest.next() {
-        match a.as_str() {
+        match text(a)? {
             "--" if cmd == Cmd::Run && file.is_some() => break,
             "--json" => json = true,
             "--time" => time = true,
@@ -185,12 +190,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "-o" => out = Some(rest.next().filter(|p| !p.is_empty()).ok_or("-o needs a file name")?.into()),
             "--target" if cmd != Cmd::Build => return Err("--target works only with `pon build`".into()),
             "--target" => {
-                let v = rest.next().filter(|p| !p.is_empty()).ok_or("--target needs a target triple")?;
+                let v = text(rest.next().filter(|p| !p.is_empty()).ok_or("--target needs a target triple")?)?;
                 target = Platform::parse(v)?;
             }
             "--timeout" if cmd != Cmd::Test => return Err("--timeout works only with `pon test`".into()),
             "--timeout" => {
-                let v = rest.next().ok_or("--timeout needs a number of seconds")?;
+                let v = text(rest.next().ok_or("--timeout needs a number of seconds")?)?;
                 limit = v.parse().ok().filter(|s| *s >= 0.001 && *s <= 86400.0).map(Duration::from_secs_f64)
                     .ok_or(format!("--timeout needs a number of seconds from 0.001 to 86400, not `{v}`"))?;
             }
@@ -199,26 +204,26 @@ fn parse(args: &[String]) -> Result<Options, String> {
             a => return Err(format!("one file at a time: unexpected `{a}`")),
         }
     }
-    let file = file.ok_or(format!("name a file: pon {} FILE.pon", args[0]))?;
+    let file = file.ok_or(format!("name a file: pon {name} FILE.pon"))?;
     #[cfg(windows)]
     if cmd == Cmd::Run {
         use std::os::windows::ffi::OsStrExt;
         // The command line of the program, whose first word is the file.
         let mut line: Vec<u16> = vec![];
         quote(&mut line, file.encode_utf16(), true);
-        for a in std::env::args_os().skip(1 + args.len() - rest.len()) {
+        for a in rest {
             line.push(b' ' as u16);
             quote(&mut line, a.encode_wide(), a.is_empty() || a.encode_wide().any(|c| c == b' ' as u16 || c == b'\t' as u16));
         }
         process.extend(line.iter().flat_map(|c| c.to_le_bytes()));
     }
     #[cfg(unix)]
-    if cmd == Cmd::Run {
+    if matches!(cmd, Cmd::Run | Cmd::Test) {
         use std::os::unix::ffi::OsStrExt;
         // NUL-terminated arguments, then NAME=value entries. Keep arbitrary Unix bytes.
         process.extend(file.as_bytes());
         process.push(0);
-        for a in std::env::args_os().skip(1 + args.len() - rest.len()) {
+        for a in rest {
             process.extend(a.as_bytes());
             process.push(0);
         }
@@ -260,7 +265,7 @@ fn quote(line: &mut Vec<u16>, arg: impl Iterator<Item = u16>, quotes: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn p(s: &str) -> Result<Options, String> { parse(&s.split(' ').map(String::from).collect::<Vec<_>>()) }
+    fn p(s: &str) -> Result<Options, String> { parse(&s.split(' ').map(OsString::from).collect::<Vec<_>>()) }
 
     #[test]
     fn quotes() {

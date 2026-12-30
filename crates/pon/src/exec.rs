@@ -27,6 +27,7 @@ pub struct Request {
     pub limit: Duration,
     /// The file as the user wrote it; used in messages.
     pub file: String,
+    /// What the program or the tests find: arguments, environment and the like, as `pon_link` wants them.
     pub process: Vec<u8>,
 }
 
@@ -388,6 +389,9 @@ pub struct TestRun {
     /// Did `Engine::for_tests` make it?
     pub another: bool,
     file: String,
+    /// What of the caller's surroundings the tests see.
+    #[cfg(unix)]
+    process: Vec<u8>,
     json: bool,
     limit: Duration,
     times: Times,
@@ -409,6 +413,8 @@ impl TestRun {
         TestRun {
             snapshot: engine.snapshot(false), generation: engine.generation(), another,
             file: req.file.clone(), json: req.json, limit: req.limit, times,
+            #[cfg(unix)]
+            process: req.process.clone(),
             outcomes: tests.iter().map(|_| None).collect(), skipped: all - tests.len(),
             tests, next: 0, running: vec![], began: Instant::now(), null: None,
         }
@@ -444,7 +450,10 @@ impl TestRun {
         let (err_r, err_w) = sys::new_pipe().map_err(text)?;
         let (report_r, report_w) = sys::new_pipe().map_err(text)?;
         let runtime = test_runtime(report_w.as_raw_fd());
-        let image = load(&self.snapshot.program(self.tests[test].sym, &self.file, &runtime))?;
+        #[allow(unused_mut)]
+        let mut image = load(&self.snapshot.program(self.tests[test].sym, &self.file, &runtime))?;
+        #[cfg(unix)]
+        image.set_process(&self.process);
         for p in [&out_r, &err_r, &report_r] {
             sys::set_nonblocking(p);
             queue.watch_read(p.as_raw_fd()).map_err(text)?;
