@@ -4,6 +4,7 @@ use crate::engine::{Engine, Real};
 use crate::exec::{self, Done, ProgramRun, Step, TestRun};
 use crate::place::{self, Place};
 use crate::proto;
+use crate::remembered::Remembered;
 use crate::sys::{self, Event, Queue};
 use std::fs::File;
 use std::io;
@@ -13,7 +14,6 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const MAX_FILES: usize = 32;
 const MAX_CONNECTIONS: usize = 256;
 /// A single compilation that takes longer than this is a compiler bug. The
 /// process is ended so that it cannot block everyone; callers then work alone.
@@ -39,8 +39,7 @@ struct Daemon {
     socket_id: (u64, u64),
     queue: Queue,
     conns: Vec<Conn>,
-    /// Most recently used last.
-    files: Vec<(PathBuf, Engine<Real>)>,
+    files: Remembered,
     /// Killed processes that still have to be waited for.
     dying: Vec<i32>,
     pool: Option<pon_link::StandbyPool>,
@@ -93,7 +92,7 @@ pub fn main(dir: &str, key: &str) -> i32 {
     ready();
     let tmp = sys::user_temp_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
     let pool = std::env::current_exe().ok().and_then(|exe| pon_link::StandbyPool::new(&exe, &tmp).ok());
-    let mut d = Daemon { place, socket_id, queue, conns: vec![], files: vec![], dying: vec![], pool, standby: None, want_standby: false, _lock: lock };
+    let mut d = Daemon { place, socket_id, queue, conns: vec![], files: Remembered::default(), dying: vec![], pool, standby: None, want_standby: false, _lock: lock };
     d.serve(listener);
     d.close();
     0
@@ -150,7 +149,7 @@ impl Daemon {
     /// True when we were asked to stop.
     fn readable(&mut self, fd: i32) -> bool {
         let Some(i) = self.conns.iter().position(|c| c.sock.as_raw_fd() == fd) else {
-            for c in &mut self.conns { if let Job::Tests { run, .. } = &mut c.job { if run.on_readable(fd) { break; } } }
+            for c in &mut self.conns { if let Job::Tests { run, .. } = &mut c.job { if run.on_readable(fd, &self.queue) { break; } } }
             return false;
         };
         let c = &mut self.conns[i];
@@ -187,7 +186,7 @@ impl Daemon {
         if io::Read::read_to_end(&mut File::from(file), &mut source).is_err() { c.gone = true; sys::alarm(0); return; }
         let mut spare = None;
         let engine = match &path {
-            Some(p) => engine_for(&mut self.files, p),
+            Some(p) => self.files.engine(p),
             None => spare.insert(Engine::new(Real::HOST)),
         };
         let io = [stdin.as_raw_fd(), stdout.as_raw_fd(), stderr.as_raw_fd()];
@@ -236,7 +235,7 @@ impl Daemon {
                     self.want_standby = true;
                     return;
                 }
-                Job::Tests { run, .. } => { if run.on_exit(pid) { return; } }
+                Job::Tests { run, .. } => { if run.on_exit(pid, &self.queue) { return; } }
                 _ => {}
             }
         }
@@ -250,11 +249,7 @@ impl Daemon {
             run.start_more(&self.queue, Some(cwd.as_raw_fd()));
             if !run.is_done() { continue; }
             let Job::Tests { run, path, .. } = std::mem::replace(&mut c.job, Job::Answered) else { unreachable!() };
-            if let Some((_, engine)) = self.files.iter_mut().find(|(p, _)| Some(p) == path.as_ref()) {
-                // Each has numbers of its own. If the other one is a newer one, its generations are too.
-                let engine = if run.another { engine.for_tests.as_deref_mut() } else { Some(engine) };
-                if let Some(engine) = engine { for sym in run.passed() { engine.record_pass(sym, run.generation); } }
-            }
+            self.files.tested(path.as_deref(), &run);
             c.answer(run.finish(), &self.queue);
         }
     }
@@ -276,7 +271,7 @@ impl Daemon {
     fn abandon(&mut self, job: Job) {
         match job {
             Job::Program { pid, .. } => { sys::kill(pid); self.dying.push(pid); }
-            Job::Tests { run, .. } => self.dying.extend(run.cancel()),
+            Job::Tests { run, .. } => self.dying.extend(run.cancel(&self.queue)),
             _ => {}
         }
     }
@@ -294,26 +289,10 @@ impl Daemon {
     }
 }
 
-/// The engine for `path`, dropping the least recently used one if there are too many.
-fn engine_for<'a>(files: &'a mut Vec<(PathBuf, Engine<Real>)>, path: &Path) -> &'a mut Engine<Real> {
-    match files.iter().position(|(p, _)| p == path) {
-        Some(i) => { let f = files.remove(i); files.push(f); }
-        None => {
-            if files.len() >= MAX_FILES { files.remove(0); }
-            files.push((path.to_path_buf(), Engine::new(Real::HOST)));
-        }
-    }
-    &mut files.last_mut().unwrap().1
-}
-
 impl Conn {
     fn answer(&mut self, d: Done, queue: &Queue) {
         self.job = Job::Answered;
-        for (tag, text) in [(proto::OUT, d.out.as_bytes()), (proto::ERR, d.err.as_bytes())] {
-            if !text.is_empty() { proto::frame(&mut self.out, tag, text); }
-        }
-        if let Some(b) = &d.binary { proto::frame(&mut self.out, proto::BINARY, b); }
-        proto::frame(&mut self.out, proto::EXIT, &d.code.to_le_bytes());
+        proto::answer(&mut self.out, &d);
         self.flush(queue);
     }
     /// Send what the socket will take now; the rest goes when it has room.

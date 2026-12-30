@@ -390,7 +390,6 @@ pub struct TestRun {
     pub another: bool,
     file: String,
     /// What of the caller's surroundings the tests see.
-    #[cfg(unix)]
     process: Vec<u8>,
     json: bool,
     limit: Duration,
@@ -413,7 +412,6 @@ impl TestRun {
         TestRun {
             snapshot: engine.snapshot(false), generation: engine.generation(), another,
             file: req.file.clone(), json: req.json, limit: req.limit, times,
-            #[cfg(unix)]
             process: req.process.clone(),
             outcomes: tests.iter().map(|_| None).collect(), skipped: all - tests.len(),
             tests, next: 0, running: vec![], began: Instant::now(), null: None,
@@ -450,10 +448,11 @@ impl TestRun {
         let (err_r, err_w) = sys::new_pipe().map_err(text)?;
         let (report_r, report_w) = sys::new_pipe().map_err(text)?;
         let runtime = test_runtime(report_w.as_raw_fd());
-        #[allow(unused_mut)]
         let mut image = load(&self.snapshot.program(self.tests[test].sym, &self.file, &runtime))?;
         #[cfg(unix)]
         image.set_process(&self.process);
+        #[cfg(windows)]
+        image.set_home(&self.process);
         for p in [&out_r, &err_r, &report_r] {
             sys::set_nonblocking(p);
             queue.watch_read(p.as_raw_fd()).map_err(text)?;
@@ -464,23 +463,23 @@ impl TestRun {
         let io = stdio([self.null.as_ref().unwrap().as_raw_fd(), out_w.as_raw_fd(), err_w.as_raw_fd()]);
         let pid = image.spawn_reporting(io, report_w.as_raw_fd(), cwd, backstop);
         sys::limit_children(0);
-        let pid = pid?;
+        let pid = pid.inspect_err(|_| for p in [&out_r, &err_r, &report_r] { queue.forget(p.as_raw_fd()) })?;
         sys::add_kid(pid);
         // All of the message is looked at.
         let text = [0, 0, 1 << 24].map(|keep| Capture { keep, ..Capture::default() });
         self.running.push(Running {
             test, pid, pipes: [Some(out_r), Some(err_r), Some(report_r)], text, started: Instant::now(), killed: false,
         });
-        if !queue.watch_exit(pid) { self.on_exit(pid); }
+        if !queue.watch_exit(pid) { self.on_exit(pid, queue); }
         Ok(())
     }
 
     /// Read whatever a test printed. False when `fd` is not ours.
-    pub fn on_readable(&mut self, fd: RawFd) -> bool {
+    pub fn on_readable(&mut self, fd: RawFd, queue: &Queue) -> bool {
         for r in &mut self.running {
             for i in 0..3 {
                 if r.pipes[i].as_ref().is_some_and(|p| p.as_raw_fd() == fd) {
-                    r.drain(i);
+                    r.drain(i, queue);
                     return true;
                 }
             }
@@ -489,13 +488,14 @@ impl TestRun {
     }
 
     /// Note that a process ended. False when `pid` is not ours.
-    pub fn on_exit(&mut self, pid: i32) -> bool {
+    pub fn on_exit(&mut self, pid: i32, queue: &Queue) -> bool {
         let Some(i) = self.running.iter().position(|r| r.pid == pid) else { return false };
         let mut r = self.running.swap_remove(i);
         let exit = pon_link::wait(pid);
         sys::remove_kid(pid);
         // Whatever it printed is in the pipes by now.
-        for i in 0..3 { r.drain(i) }
+        for i in 0..3 { r.drain(i, queue) }
+        r.forget(queue);
         let [stdout, stderr, report] = r.text;
         // One that ended just before it was to be killed has a verdict of its own.
         let verdict = if r.killed && exit != Ok(Exit::Code(0)) { Verdict::TimedOut } else { verdict(self.tests[r.test].expects.panic.as_deref(), exit, report) };
@@ -518,8 +518,8 @@ impl TestRun {
         }
     }
     /// Give up. Returns processes that must still be waited for.
-    pub fn cancel(self) -> Vec<i32> {
-        self.running.iter().map(|r| { sys::kill(r.pid); sys::remove_kid(r.pid); r.pid }).collect()
+    pub fn cancel(self, queue: &Queue) -> Vec<i32> {
+        self.running.iter().map(|r| { r.forget(queue); sys::kill(r.pid); sys::remove_kid(r.pid); r.pid }).collect()
     }
 
     /// Tests that passed, for `Engine::record_pass`.
@@ -569,13 +569,15 @@ impl TestRun {
 }
 
 impl Running {
-    fn drain(&mut self, i: usize) {
+    /// Before its pipes are closed.
+    fn forget(&self, queue: &Queue) { for p in self.pipes.iter().flatten() { queue.forget(p.as_raw_fd()) } }
+    fn drain(&mut self, i: usize, queue: &Queue) {
         let mut buf = [0u8; 16 * 1024];
         // Bounded, so that a test printing without end cannot hold us here.
         for _ in 0..64 {
             let Some(p) = &self.pipes[i] else { return };
             match sys::read_fd(p.as_raw_fd(), &mut buf) {
-                Ok(0) => self.pipes[i] = None,
+                Ok(0) => { queue.forget(p.as_raw_fd()); self.pipes[i] = None }
                 Ok(n) => self.text[i].push(&buf[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => return,
@@ -613,8 +615,8 @@ pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
                 let limit = run.deadline().map(|d| d.saturating_duration_since(Instant::now()));
                 for ev in queue.wait(limit) {
                     match ev {
-                        sys::Event::Readable(fd) => { run.on_readable(fd); }
-                        sys::Event::Exited(pid) => { run.on_exit(pid); }
+                        sys::Event::Readable(fd) => { run.on_readable(fd, &queue); }
+                        sys::Event::Exited(pid) => { run.on_exit(pid, &queue); }
                         // Writing and signals matter to the background process only.
                         #[cfg(unix)]
                         _ => {}
