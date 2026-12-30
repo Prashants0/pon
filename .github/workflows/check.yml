@@ -4,6 +4,14 @@ permissions: { contents: read }
 concurrency: { group: "check-${{ github.ref }}", cancel-in-progress: true }
 env: { RUST: 1.100.1, CARGO_TERM_COLOR: never, CARGO_INCREMENTAL: 0 }
 jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: cargo test --release -p pon_ir -p pon_emit -p pon_opt 2>&1 | grep -v '\.\.\. ok$' | tail -90; exit ${PIPESTATUS[0]}
+        shell: bash
   speed:
     runs-on: ${{ matrix.os }}
     strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm], n: [1, 2, 3] } }
@@ -15,4 +23,4 @@ jobs:
           cargo build --release -p pon && cp target/release/pon new.exe
           for v in tools/v_*.sh; do git checkout -q -- crates; sh $v; git diff --stat -- crates; cargo build --release -p pon && cp target/release/pon $(basename $v .sh).exe; done
           git checkout -q -- crates; git apply -R tools/since.patch && cargo build --release -p pon && cp target/release/pon base.exe
-      - run: lscpu | grep 'Model name'; for v in new v_*.exe; do v=${v%.exe}; echo "== $v"; BASE=base.exe python3 tools/ratio.py $v.exe o_$v r_vm r_lang r_bank machine | grep now/base; done
+      - run: lscpu | grep 'Model name'; for v in new v_*.exe; do v=${v%.exe}; echo "== $v"; BASE=base.exe python3 tools/ratio.py $v.exe o_$v r_vm r_lang r_bank vm | grep now/base; done

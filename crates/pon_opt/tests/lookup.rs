@@ -45,7 +45,14 @@ fn constants_from_tables() {
     assert_eq!(made("fn f(x: u32) -> u32 { match x % 7 { 0 => 7, 1 => 3, 2 => 99, 3 => 5, 4 => 6, 5 => 1, _ => 0 } }", &small), [1, 1, 0]);
     // All others do something else, with holes that do not and that do.
     assert_eq!(made("fn f(x: u32) -> u32 { let y = match x { 0 => 7, 1 => 3, 2 => 99, 3 => 5, 4 => 6, _ => return x * x }; y + x }", &small)[..2], [1, 1]);
-    assert_eq!(made("fn f(x: u32) -> u32 { let y = match x { 0 => 7, 1 => 3, 2 => 99, 4 => 5, 5 => 6, _ => return x * x }; y + x }", &small)[..2], [0, 0]);
+    assert_eq!(made("fn f(x: u32) -> u32 { let y = match x { 0 => 7, 1 => 3, 2 => 99, 4 => 5, 5 => 6, _ => return x * x }; y + x }", &small), [1, 1, 2]);
+    assert_eq!(made("fn f(x: u8) -> u32 { let (a, b) = match x { 0 => (1.5, 0u8), 3 => (2.5, 1), 4 => (0.5, 2), 9 => (5.0, 4), 12 => (6.0, 5), _ => return x as u32 * 3 }; a as u32 + b as u32 }", &bytes), [1, 2, 2]);
+    assert_eq!(made("fn f(x: u32) -> u32 { let y = match x % 13 { 0 => 7, 1 => 3, 2 => 99, 4 => 5, 5 => 6, _ => return x * x }; y + x }", &small), [1, 1, 1]);
+    assert_eq!(made("fn f(x: u8) -> i8 { let y: i8 = match x { 0 => 0, 1 => 1, 2 => 2, 4 => -5, 5 => 6, _ => return -(x as i8) }; y ^ 5 }", &bytes)[..2], [1, 1]);
+    // Two other places
+    assert_eq!(made("fn f(x: u32) -> u32 { let y = match x { 0 => 7, 1 => 3, 2 => 99, 4 => 5, 5 => 6, 3 => return x + 9, _ => return x * x }; y + x }", &small)[..2], [0, 0]);
+    // Few constants between the holes
+    assert_eq!(made("fn f(x: u32) -> u32 { let y = match x { 0 => 7, 2 => 3, 4 => 99, _ => return x * x }; y + x }", &small)[..2], [0, 0]);
     // Two values, and one that is the same everywhere
     assert_eq!(made("fn f(x: u8) -> u64 { let (a, b, c) = match x { 1 => (7u64, 1u8, 5u64), 2 => (3, 2, 5), 3 => (99, 9, 5), 4 => (5, 0, 5), 5 => (6, 4, 5), _ => (0, 3, 5) }; a * b as u64 + c }", &bytes), [1, 2, 1]);
     // Too few, too far from each other, or tests that are few without a table

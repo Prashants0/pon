@@ -185,7 +185,7 @@ index f80826be4..dc7af14f0 100644
              for t in &tests[1..] { self.gone[t.0 as usize] = true }
              self.list.push(Table { block: b as u32, get, ty, plan });
 diff --git a/crates/pon_emit/src/out.rs b/crates/pon_emit/src/out.rs
-index 75b26c2f9..5c9141cb8 100644
+index 6b4c4f215..5fe710f1e 100644
 --- a/crates/pon_emit/src/out.rs
 +++ b/crates/pon_emit/src/out.rs
 @@ -58,8 +58,10 @@ pub struct Out {
@@ -201,7 +201,7 @@ index 75b26c2f9..5c9141cb8 100644
      /// 0: every conditional branch reaches its target. 1: tbz may not. 2: none may.
      far: u32,
      /// Some branch does not reach.
-@@ -88,6 +90,7 @@ pub struct Out {
+@@ -93,6 +95,7 @@ pub struct Out {
  impl Out {
      pub fn run(&mut self, f: &Func, cfg: &Cfg, is: &Isel, ra: &Ra, frame: Option<u32>) -> CompiledFn {
          let words = is.code.len() + ra.moves.len() + ra.edge_moves.len();
@@ -209,7 +209,7 @@ index 75b26c2f9..5c9141cb8 100644
          // Four words per instruction and trap is more than any function needs on average.
          self.far = if (words + is.traps.len()) * 4 < 8000 { 0 } else { 1 };
          loop {
-@@ -157,7 +160,7 @@ impl Out {
+@@ -165,7 +168,7 @@ impl Out {
  
          self.forward(cfg, is, ra, home);
          let edges = &self.edge_at;
@@ -218,7 +218,7 @@ index 75b26c2f9..5c9141cb8 100644
          if home == Some(0) { self.prologue(); }
          if let Some(t) = &mut self.trace { t.block(0); for &(p, r) in &is.params { if p != NONE { t.push(Ev::Def(p, r)); } } }
          for &(p, src) in &is.params {
-@@ -443,7 +446,7 @@ impl Out {
+@@ -451,7 +454,7 @@ impl Out {
          for Side { at, b, k } in std::mem::take(&mut self.sides) {
              // Side blocks are few and near, but a tbz may still not reach.
              let here = self.label();
@@ -227,7 +227,7 @@ index 75b26c2f9..5c9141cb8 100644
              if at != NONE { self.bad |= !patch(&mut self.code, at, here); }
              if let Some(t) = &mut self.trace { t.enter_side(b, k as u32); }
              self.in_loop = cfg.blocks[b as usize].lp != NONE;
-@@ -469,7 +472,9 @@ impl Out {
+@@ -477,7 +480,9 @@ impl Out {
          from != to && cfg.preds(cfg.blocks[b as usize].succ[k]).len() > 1
      }
      fn table_side(&mut self, e: Edge) {
@@ -238,7 +238,7 @@ index 75b26c2f9..5c9141cb8 100644
          self.sides.push(Side { at: NONE, b: e.0, k: e.1 });
      }
  
-@@ -487,9 +492,14 @@ impl Out {
+@@ -495,9 +500,14 @@ impl Out {
              else { mov_imm(&mut self.code, X16, from); self.push(sh(SUB, x, LSL, 0) | X16 << 16 | r << 5 | X16); }
              r = X16;
          }
@@ -255,7 +255,7 @@ index 75b26c2f9..5c9141cb8 100644
          else { self.fixes.push(Fix { at, to: cfg.blocks[other.0 as usize].succ[other.1] }); }
          for j in 0..width as usize {
              let e = self.tables.list[n].plan.to[j];
-@@ -498,7 +508,7 @@ impl Out {
+@@ -506,7 +516,7 @@ impl Out {
          self.table_at.push(self.here());
          self.table_at.push(n as u32);
          self.push(ADR | X17);
@@ -264,7 +264,7 @@ index 75b26c2f9..5c9141cb8 100644
          self.push(sh(ADD, true, LSL, 2) | X16 << 16 | X17 << 5 | X17);
          self.push(BR | X17 << 5);
          for k in 0..2 { self.table_edge(cfg, (b, k)); }
-@@ -513,11 +523,12 @@ impl Out {
+@@ -521,11 +531,12 @@ impl Out {
              self.code[at[0] as usize] |= (far & 0x3FFFF) << 5;
              let mut half = None;
              for &(b, k) in &t.plan.to {
@@ -355,7 +355,7 @@ index 071a19e58..89338378b 100644
          let Some((t, of, _, from)) = test(is, s) else { return false };
          if from != s.start || (of, t.bits) != (v, bits) { return false; }
 diff --git a/crates/pon_emit/src/x64/out.rs b/crates/pon_emit/src/x64/out.rs
-index e316d41bc..a184d86e4 100644
+index 90c98180c..15f3a1809 100644
 --- a/crates/pon_emit/src/x64/out.rs
 +++ b/crates/pon_emit/src/x64/out.rs
 @@ -102,8 +102,8 @@ pub struct X64Out {
@@ -369,7 +369,7 @@ index e316d41bc..a184d86e4 100644
      panics: Vec<Tail>,
  
      // Frame layout (all offsets negative from rbp)
-@@ -171,7 +171,7 @@ impl X64Out {
+@@ -174,7 +174,7 @@ impl X64Out {
          self.plan_frame(f, is, ra);
          self.forward(cfg, is, ra);
          let edges = &self.edge_at;
@@ -378,7 +378,7 @@ index e316d41bc..a184d86e4 100644
  
          if self.framed {
              self.prologue();
-@@ -365,9 +365,9 @@ impl X64Out {
+@@ -368,9 +368,9 @@ impl X64Out {
  
          for (at, n) in std::mem::take(&mut self.table_at) {
              let (sides, labels, fwd) = (&self.table_sides, &self.labels, &self.fwd);
@@ -391,7 +391,7 @@ index e316d41bc..a184d86e4 100644
              });
              table_words(&mut self.code, at, to);
          }
-@@ -850,9 +850,9 @@ impl X64Out {
+@@ -860,9 +860,9 @@ impl X64Out {
          from != to && cfg.preds(cfg.blocks[b as usize].succ[k]).len() > 1
      }
      fn table_side(&mut self, e: Edge) {
@@ -404,7 +404,7 @@ index e316d41bc..a184d86e4 100644
          self.sides.push(Side { at: usize::MAX, at2: usize::MAX, b: e.0, k: e.1 });
      }
  
-@@ -863,7 +863,9 @@ impl X64Out {
+@@ -873,7 +873,9 @@ impl X64Out {
          let (v, bits, from, last, other) = (t.v, t.bits, t.plan.from, t.plan.to.len() as i32 - 1, t.plan.other);
          let r = self.read_gpr(is, ra, v, i, SCRATCH_G0);
          let (at, table) = table_jump(&mut self.code, bits, r, from, last, SCRATCH_G0, SCRATCH_G1);
@@ -414,7 +414,7 @@ index e316d41bc..a184d86e4 100644
              self.sides.push(Side { at, at2: usize::MAX, b: other.0, k: other.1 });
          } else {
              self.fixes.push(Fix { at, to: cfg.blocks[other.0 as usize].succ[other.1] });
-@@ -884,7 +886,7 @@ impl X64Out {
+@@ -894,7 +896,7 @@ impl X64Out {
      fn side_blocks(&mut self, cfg: &Cfg, ra: &Ra) {
          for Side { at, at2, b, k } in std::mem::take(&mut self.sides) {
              let here = self.here();
@@ -494,7 +494,7 @@ index 2e82ebe34..97259b518 100644
              assert!(looks < 20 * n, "{looks}");
          }
 diff --git a/crates/pon_opt/src/lib.rs b/crates/pon_opt/src/lib.rs
-index 2defd63fa..513029e05 100644
+index 195c4f9ed..1ec45358d 100644
 --- a/crates/pon_opt/src/lib.rs
 +++ b/crates/pon_opt/src/lib.rs
 @@ -22,6 +22,7 @@ mod hoist;
@@ -504,24 +504,24 @@ index 2defd63fa..513029e05 100644
 +mod lookup;
  mod lower;
  mod mem;
- mod peel;
-@@ -81,11 +82,14 @@ pub mod pass {
-     pub const AMONG: u32 = 1048576;
-     /// Read memory only behind the branch that asks for what is there.
+ mod pairs;
+@@ -84,11 +85,14 @@ pub mod pass {
      pub const LATE: u32 = 2097152;
--    pub const ALL: [(u32, &str); 22] = [
+     /// The same operation on several floating-point numbers at once.
+     pub const PAIRS: u32 = 4194304;
+-    pub const ALL: [(u32, &str); 23] = [
 +    /// Constants that a number decides between, from a table.
-+    pub const LOOKUP: u32 = 4194304;
-+    pub const ALL: [(u32, &str); 23] = [
++    pub const LOOKUP: u32 = 8388608;
++    pub const ALL: [(u32, &str); 24] = [
          (INLINE, "inline"), (ROTATE, "rotate"), (SIMPLIFY, "simplify"), (RANGES, "ranges"), (CLEAN, "clean"),
          (SELECT, "select"), (HOIST, "hoist"), (DIVISION, "division"), (STRENGTH, "strength"), (TAIL, "tail"),
          (PROMOTE, "promote"), (MEMORY, "memory"), (CARRY, "carry"), (PEEL, "peel"),
-         (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"), (SOON, "soon"), (AMONG, "among"), (LATE, "late"),
+         (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"), (SOON, "soon"), (AMONG, "among"), (LATE, "late"), (PAIRS, "pairs"),
 +        (LOOKUP, "lookup"),
      ];
  }
  
-@@ -217,6 +221,7 @@ fn run<'a>(
+@@ -220,6 +224,7 @@ fn run<'a>(
      }
      clean::unmark(&mut func);
      if on(pass::LATE) && clean::late(&mut func) { trace("late", &func) }
@@ -531,14 +531,15 @@ index 2defd63fa..513029e05 100644
      let x64 = !matches!(platform, Platform::MacArm64 | Platform::LinuxArm64);
 diff --git a/crates/pon_opt/src/lookup.rs b/crates/pon_opt/src/lookup.rs
 new file mode 100644
-index 000000000..a5fae937c
+index 000000000..8af14f7c7
 --- /dev/null
 +++ b/crates/pon_opt/src/lookup.rs
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,254 @@
 +//! `match` that only chooses between constants reads them from a table: `match x { 0 => 7, 1 => 3, 2 => 99, .. }`.
 +//!
 +//! What is one tree of comparisons of a number here has only constants at its ends, which all lead to the same place. The
-+//! number gets the last place of the table if it is outside of it, so nothing is left that a processor could guess wrong.
++//! number gets the last place of the table if it is outside of it, so nothing is left that a processor could guess wrong. If all other numbers lead elsewhere, those between
++//! the cases have a value in the table that no case has: `match byte { 0 => Halt, 1 => Load, 16 => Add, .., _ => return None }`.
 +use crate::cfg::*;
 +use crate::hoist::limits;
 +use crate::walk::{Range, plain};
@@ -626,7 +627,7 @@ index 000000000..a5fae937c
 +        let some = tests.iter().flat_map(|t| f.blocks[t.0].term.edges()).filter(|e| gives(e)).take(FEW - 1).count();
 +        let new = if some < FEW - 1 { None } else { choose(f, &place, &tests, &mut borders, of, range) };
 +        for t in &tests[1..] { place[t.0] = NONE }
-+        let Some(Choice { from, rows, check, to, args, other }) = new else {
++        let Some(choice) = new else {
 +            for i in tree.as_bad(is_sparse(FEW, first.bits, &borders)) { as_bad[tests[i].0] = true }
 +            continue;
 +        };
@@ -635,7 +636,7 @@ index 000000000..a5fae937c
 +            let mut nodes = std::mem::take(&mut f.blocks[t.0].nodes);
 +            f.blocks[b].nodes.append(&mut nodes);
 +        }
-+        build(f, b, of, first.bits, Choice { from, rows, check, to, args, other });
++        build(f, b, of, first.bits, choice);
 +        for t in &tests[1..] { (f.blocks[t.0].term, count[t.0]) = (Term::Unreachable, 0) }
 +    }
 +    if changed {
@@ -658,6 +659,8 @@ index 000000000..a5fae937c
 +    /// The arguments. None for those from the table, in the order of `rows`.
 +    args: Vec<(Option<Value>, Ty)>,
 +    other: Option<Edge>,
++    /// The argument from the table that has this value for a number that goes elsewhere, and where to.
++    hole: Option<(usize, u64, Edge)>,
 +}
 +
 +fn choose(f: &Func, place: &[u32], tests: &[(usize, Test)], borders: &mut Vec<u64>, of: Value, range: &[Range]) -> Option<Choice> {
@@ -683,18 +686,35 @@ index 000000000..a5fae937c
 +        ends = (lo..=hi).map(|n| go(tests[0].1.cut(n as u64))).collect();
 +        check = false;
 +    }
-+    let (to, args) = at(ends[0]);
++    let (to, args) = at(*ends.iter().find(|e| !same(**e, other))?);
 +    if args.is_empty() { return None }
 +    let all = |e: (usize, bool)| { let e = at(e); e.0 == to && e.1.iter().zip(args).all(|(a, b)| a == b || bit(*a).is_some() && bit(*b).is_some()) };
 +    let last = !check || all(other);
-+    if !ends.iter().all(|e| all(*e)) { return None }
++    // All that are no constants have to go to the same place.
++    let out = if last { ends.iter().copied().find(|e| !all(*e)) } else { Some(other) };
++    let holes = ends.iter().any(|e| !all(*e));
++    if holes && !ends.iter().all(|e| all(*e) || out.is_some_and(|o| same(*e, o))) { return None }
++    if holes && (0..ends.len()).filter(|&i| all(ends[i]) && (i == 0 || !same(ends[i], ends[i - 1]))).count() + 1 < FEW { return None }
 +    if check && last { ends.push(other) }
-+    let differs: Vec<bool> = (0..args.len()).map(|i| ends.iter().any(|e| { let v = at(*e).1[i]; v != args[i] && bit(v) != bit(args[i]) })).collect();
++    let differs: Vec<bool> = (0..args.len()).map(|i| ends.iter().filter(|e| all(**e)).any(|e| { let v = at(*e).1[i]; v != args[i] && bit(v) != bit(args[i]) })).collect();
 +    let columns = || differs.iter().zip(args).filter(|d| *d.0).map(|d| f.ty(*d.1));
 +    // `matches!` is done with fewer tests.
 +    if columns().all(|t| t == Ty::Bool) || columns().count() > MAX_COLUMNS { return None }
-+    let rows = ends.iter().map(|e| at(*e).1.iter().zip(&differs).filter(|d| *d.1).map(|d| bit(*d.0).unwrap_or(0)).collect()).collect();
-+    Some(Choice { from, rows, check, to, args: args.iter().zip(&differs).map(|(v, d)| ((!d).then_some(*v), f.ty(*v))).collect(), other: (!last).then(|| edge(other).clone()) })
++    let mut rows: Vec<Vec<u64>> = ends.iter().map(|e| if !all(*e) { vec![] } else { at(*e).1.iter().zip(&differs).filter(|d| *d.1).map(|d| bit(*d.0).unwrap_or(0)).collect() }).collect();
++    let mut hole = None;
++    if holes {
++        // The smallest value that is free.
++        let (i, k) = columns().enumerate().filter(|c| c.1.is_int()).find_map(|(i, ty)| {
++            let mut used: Vec<u64> = rows.iter().filter(|r| !r.is_empty()).map(|r| mask(ty, r[i])).collect();
++            used.sort_unstable();
++            used.dedup();
++            let k = used.iter().zip(0..).take_while(|(u, k)| *u == k).count() as u64;
++            (k < 1 << (ty.bits() - 1)).then_some((i, k))
++        })?;
++        for r in &mut rows { if r.is_empty() { *r = vec![0; columns().count()]; r[i] = k } }
++        hole = Some((i, k, edge(out?).clone()));
++    }
++    Some(Choice { from, rows, check, to, args: args.iter().zip(&differs).map(|(v, d)| ((!d).then_some(*v), f.ty(*v))).collect(), other: (!last).then(|| edge(other).clone()), hole })
 +}
 +
 +/// The new end of block `b`.
@@ -744,7 +764,7 @@ index 000000000..a5fae937c
 +    f.tables.push(Arc::new(Table { bytes, ..Table::default() }));
 +    let table = add(f, here, Op::TableAddr(f.tables.len() as u32 - 1), Ty::Usize);
 +    let mut addrs: Vec<(u32, Value)> = vec![];
-+    let mut i = 0;
++    let (mut i, mut mark) = (0, None);
 +    let args = c.args.into_iter().map(|(known, ty)| known.unwrap_or_else(|| {
 +        let size = ty.size();
 +        let addr = addrs.iter().find(|a| a.0 == size).map(|a| a.1).unwrap_or_else(|| {
@@ -755,16 +775,26 @@ index 000000000..a5fae937c
 +            v
 +        });
 +        i += 1;
-+        add(f, here, Op::Load { addr, off: starts[i - 1] }, ty)
++        let v = add(f, here, Op::Load { addr, off: starts[i - 1] }, ty);
++        if c.hole.as_ref().is_some_and(|h| h.0 == i - 1) { mark = Some(v) }
++        v
 +    })).collect::<Vec<_>>();
++    if let (Some((_, k, then)), Some(v)) = (c.hole, mark) {
++        let k = int(f, k, f.ty(v));
++        let cond = add(f, here, Op::Cmp { op: CmpOp::Eq, a: v, b: k }, Ty::Bool);
++        let (next, loop_depth) = (f.blocks.len(), f.blocks[here].loop_depth);
++        f.blocks.push(Block { params: vec![], nodes: vec![], term: Term::Unreachable, loop_depth });
++        f.blocks[here].term = Term::Branch { cond, then, els: Edge { to: BlockId(next as u32), args: vec![] } };
++        here = next;
++    }
 +    f.blocks[here].term = if c.to == NONE { Term::Return(args.first().copied()) } else { Term::Jump(Edge { to: BlockId(c.to), args }) };
 +}
 diff --git a/crates/pon_opt/tests/lookup.rs b/crates/pon_opt/tests/lookup.rs
 new file mode 100644
-index 000000000..e3bad1b01
+index 000000000..7f134719d
 --- /dev/null
 +++ b/crates/pon_opt/tests/lookup.rs
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,62 @@
 +//! Constants that a number decides between come from a table.
 +mod common;
 +use common::{compare, run_ir, run_ssa};
@@ -812,7 +842,14 @@ index 000000000..e3bad1b01
 +    assert_eq!(made("fn f(x: u32) -> u32 { match x % 7 { 0 => 7, 1 => 3, 2 => 99, 3 => 5, 4 => 6, 5 => 1, _ => 0 } }", &small), [1, 1, 0]);
 +    // All others do something else, with holes that do not and that do.
 +    assert_eq!(made("fn f(x: u32) -> u32 { let y = match x { 0 => 7, 1 => 3, 2 => 99, 3 => 5, 4 => 6, _ => return x * x }; y + x }", &small)[..2], [1, 1]);
-+    assert_eq!(made("fn f(x: u32) -> u32 { let y = match x { 0 => 7, 1 => 3, 2 => 99, 4 => 5, 5 => 6, _ => return x * x }; y + x }", &small)[..2], [0, 0]);
++    assert_eq!(made("fn f(x: u32) -> u32 { let y = match x { 0 => 7, 1 => 3, 2 => 99, 4 => 5, 5 => 6, _ => return x * x }; y + x }", &small), [1, 1, 2]);
++    assert_eq!(made("fn f(x: u8) -> u32 { let (a, b) = match x { 0 => (1.5, 0u8), 3 => (2.5, 1), 4 => (0.5, 2), 9 => (5.0, 4), 12 => (6.0, 5), _ => return x as u32 * 3 }; a as u32 + b as u32 }", &bytes), [1, 2, 2]);
++    assert_eq!(made("fn f(x: u32) -> u32 { let y = match x % 13 { 0 => 7, 1 => 3, 2 => 99, 4 => 5, 5 => 6, _ => return x * x }; y + x }", &small), [1, 1, 1]);
++    assert_eq!(made("fn f(x: u8) -> i8 { let y: i8 = match x { 0 => 0, 1 => 1, 2 => 2, 4 => -5, 5 => 6, _ => return -(x as i8) }; y ^ 5 }", &bytes)[..2], [1, 1]);
++    // Two other places
++    assert_eq!(made("fn f(x: u32) -> u32 { let y = match x { 0 => 7, 1 => 3, 2 => 99, 4 => 5, 5 => 6, 3 => return x + 9, _ => return x * x }; y + x }", &small)[..2], [0, 0]);
++    // Few constants between the holes
++    assert_eq!(made("fn f(x: u32) -> u32 { let y = match x { 0 => 7, 2 => 3, 4 => 99, _ => return x * x }; y + x }", &small)[..2], [0, 0]);
 +    // Two values, and one that is the same everywhere
 +    assert_eq!(made("fn f(x: u8) -> u64 { let (a, b, c) = match x { 1 => (7u64, 1u8, 5u64), 2 => (3, 2, 5), 3 => (99, 9, 5), 4 => (5, 0, 5), 5 => (6, 4, 5), _ => (0, 3, 5) }; a * b as u64 + c }", &bytes), [1, 2, 1]);
 +    // Too few, too far from each other, or tests that are few without a table
