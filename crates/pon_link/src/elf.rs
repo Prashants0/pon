@@ -62,6 +62,7 @@ fn linux_symbol_version(arch: Arch, sym: &str) -> &'static str {
             "fdopendir" | "openat" | "unlinkat" | "linkat" => "GLIBC_2.4",
             // The older one refuses to make the room for the result itself.
             "realpath" => "GLIBC_2.3",
+            "__xpg_strerror_r" => "GLIBC_2.3.4",
             _ => "GLIBC_2.2.5",
         },
     }
