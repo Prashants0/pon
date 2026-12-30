@@ -25,21 +25,19 @@ fn lacking_help(path: &str) -> Option<&'static str> {
         "std::sync::Mutex" | "std::sync::RwLock" | "std::sync::MutexGuard" | "std::sync::RwLockReadGuard" | "std::sync::RwLockWriteGuard" => {
             "Pon is single-threaded, so use `std::cell::RefCell` (or `std::cell::Cell` for `Copy` types) instead"
         }
-        "std::sync::OnceLock" | "std::sync::LazyLock" | "std::cell::OnceCell" | "std::cell::LazyCell" => {
-            "compute the value in a function, or store an `Option` inside `std::cell::RefCell` instead"
+        "std::sync::OnceLock" | "std::sync::LazyLock" => {
+            "Pon is single-threaded, so use `std::cell::OnceCell` or `std::cell::LazyCell` instead"
         }
         p if p.starts_with("std::thread::") || p.starts_with("std::sync::mpsc") || matches!(p, "std::sync::Barrier" | "std::sync::Condvar" | "std::sync::Once") => {
             "Pon is single-threaded (only `std::thread::sleep` is supported), so run the work sequentially instead"
         }
-        "std::borrow::Cow" => "use an owned `String` or `Vec<T>`, or `&str` / `&[T]` instead",
-        p if p == "std::net" || p.starts_with("std::net::") => "networking is not supported and has no replacement",
         p if p == "std::future" || p.starts_with("std::future::") || p == "std::task" || p.starts_with("std::task::") => {
             "Pon has no async runtime, so write ordinary synchronous functions instead"
         }
         "std::mem::size_of" | "std::mem::size_of_val" | "std::mem::align_of" | "std::mem::align_of_val" => {
             "type sizes and alignments are not exposed, so there is no replacement"
         }
-        "std::mem::forget" | "std::mem::ManuallyDrop" | "std::mem::MaybeUninit" | "std::mem::transmute" | "std::mem::transmute_copy" | "std::mem::zeroed" | "std::cell::UnsafeCell" => {
+        "std::mem::ManuallyDrop" | "std::mem::MaybeUninit" | "std::mem::transmute" | "std::mem::transmute_copy" | "std::mem::zeroed" | "std::cell::UnsafeCell" => {
             "low-level memory operations are not supported, so there is no replacement"
         }
         p if p.starts_with("std::ptr::") => {
@@ -47,19 +45,14 @@ fn lacking_help(path: &str) -> Option<&'static str> {
         }
         "std::any::Any" | "std::any::TypeId" => "dynamic downcasting is not supported, so use an `enum` or a `dyn` trait instead",
         "std::any::type_name" | "std::any::type_name_of_val" => "runtime type names are not supported and have no replacement",
-        p if p == "std::collections::LinkedList" || p.starts_with("std::collections::linked_list") => {
-            "use `std::collections::VecDeque` or `Vec` instead"
-        }
-        "std::char::from_u32" => "call `char::from_u32(..)` instead",
-        "std::char::from_digit" => "call `char::from_digit(..)` instead",
-        "std::slice::from_ref" => "borrowing a single value as a slice is not supported and has no direct replacement",
-        "std::fmt::LowerHex" | "std::fmt::UpperHex" | "std::fmt::LowerExp" | "std::fmt::UpperExp" | "std::fmt::Octal" | "std::fmt::Binary" | "std::fmt::Pointer" => {
-            "use a concrete type instead (Pon formats numbers and pointers with `{:x}`/`{:e}`/`{:p}` directly)"
-        }
+        "std::fmt::Pointer" => "addresses are not shown, so there is no replacement",
         p if p == "std::pin" || p.starts_with("std::pin::") => "Pon has no `Pin`, so there is no replacement",
         "std::ffi::CStr" | "std::ffi::CString" => "Pon has no C FFI; use `&[u8]` or `String` instead",
         "std::panic::catch_unwind" | "std::panic::set_hook" | "std::panic::take_hook" => {
             "catching panics is not supported; return a `Result` or `Option` instead"
+        }
+        "std::env::set_var" | "std::env::remove_var" => {
+            "mutating process environment variables is unsafe in Rust 2024; pass overrides to child processes with `Command::env` instead"
         }
         _ => return None,
     })
@@ -70,7 +63,6 @@ fn lacking_help(path: &str) -> Option<&'static str> {
 pub fn method_help(owner: &str, name: &str) -> Option<&'static str> {
     Some(match name {
         "capacity" | "shrink_to_fit" | "shrink_to" => "it is about how memory is managed, so leave it out",
-        "leak" => "leaking allocations for `'static` references is not supported and has no replacement",
         "reserve_exact" => {
             if owner.starts_with("PathBuf") || owner.starts_with("OsString") {
                 "leave it out"
@@ -78,26 +70,20 @@ pub fn method_help(owner: &str, name: &str) -> Option<&'static str> {
                 "use `.reserve(..)` instead, or leave it out"
             }
         }
-        "try_reserve" | "try_reserve_exact" => "fallible reservation is not supported (`.reserve(..)` panics instead of returning `Result`)",
-        "as_mut_slice" if owner.starts_with('[') || owner.starts_with("Vec<") => "use `&mut x[..]` instead",
-        "as_mut_slice" if owner.starts_with("Option<") => "use `match` on the `Option` instead",
-        "as_slice" if owner.starts_with("Option<") => "use `match` on the `Option` instead",
-        "as_slice" if owner.starts_with('[') => "use `&x[..]` instead",
         "as_ptr" | "as_mut_ptr" | "as_ptr_range" | "as_mut_ptr_range" | "into_raw" | "from_raw" => {
             "raw pointers are not supported; use references or indices instead"
         }
         "get_unchecked" | "get_unchecked_mut" => "Pon has no unsafe code; use `.get(..)` or indexing instead",
         "unwrap_unchecked" => "Pon has no unsafe code; use `.unwrap()` instead",
-        "make_ascii_uppercase" | "make_ascii_lowercase" if owner == "str" => {
-            "use `.to_ascii_uppercase()` or `.to_ascii_lowercase()` on `&str` or `String` instead"
-        }
-        "splice" if owner.starts_with("Vec<") => "build a new `Vec` or use `.drain(..)` and `.insert(..)` instead",
         _ => return None,
     })
 }
 
 /// What to say of a name that Pon does not know, if Rust knows it: a path, or a name without its module.
 pub fn lacking(name: &str) -> Option<Cow<'static, str>> {
+    if let Some(n) = name.strip_prefix("std::option::Option::").or_else(|| name.strip_prefix("std::result::Result::")).filter(|n| matches!(*n, "Some" | "None" | "Ok" | "Err")) {
+        return Some(format!("`{n}` cannot be brought in by a `use`; it is known everywhere without").into())
+    }
     if name.starts_with("std::") {
         // The name may be of something in it.
         let mut path = name;
@@ -128,7 +114,7 @@ mod tests {
     #[test]
     fn names_of_rust_are_known() {
         assert!(method("Vec", "reserve") && method("[]", "rchunks") && method("i64", "abs") && method("u8", "is_ascii") && !method("u16", "abs") && !method("Vec", "lenght"));
-        for n in ["std::sync::Arc", "std::thread::spawn", "std::net::TcpStream", "Mutex", "f16"] { assert!(lacking(n).is_some(), "{n}") }
+        for n in ["std::sync::Arc", "std::thread::spawn", "std::sync::Mutex", "Mutex", "f16"] { assert!(lacking(n).is_some(), "{n}") }
         for n in ["std::thread", "std::time::Instant::now", "std::nothing::Rc", "std::rc::Rc", "std::vec::Vec", "Own", "std::collections::Foo"] { assert!(lacking(n).is_none(), "{n}") }
     }
 }

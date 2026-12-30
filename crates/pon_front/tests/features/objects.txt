@@ -26,7 +26,7 @@ unsupported | trait T: Clone { fn a(&self) -> i32; } fn f(x: &dyn T) {} fn main(
 missing-type | trait T { type O; fn a(&self) -> i32; } fn f(x: &dyn T) {} fn main() {}
 ok | trait T { type O; fn a(&self) -> i32; } fn f(x: &dyn T<O = i32>) {} fn main() {}
 ok | trait T { fn a(&self) -> i32; } fn f(x: &mut dyn T) { g(x); g(x) } fn g(x: &mut dyn T) {} fn main() {}
-rust unsupported | trait T { fn a(&self) -> i32; } trait U: T {} fn f(x: &dyn U) { x.a(); g(x) } fn g(x: &dyn T) {} fn main() {}
+ok | trait T { fn a(&self) -> i32; } trait U: T {} fn f(x: &dyn U) { x.a(); g(x) } fn g(x: &dyn T) {} fn main() {}
 unsupported | trait T { const N: i32; fn a(&self) -> i32; } fn f(x: &dyn T) {} fn main() {}
 ok | fn f(x: &dyn Fn(i32) -> i32) -> i32 { x(1) } fn main() { let g = |x| x + 1; f(&g); f(&|x| x * 2); let b: Box<dyn Fn(i32) -> i32> = Box::new(g); f(&b); f(&*b); b(3); }
 ok | fn f(x: impl Fn(i32) -> i32) -> i32 { x(1) } fn main() { let b: Box<dyn Fn(i32) -> i32> = Box::new(|x| x); f(&b); f(&*b); f(b); }
@@ -58,7 +58,7 @@ ambiguous-method | trait A { fn a(&self) {} } trait B: A { fn a(&self) {} } fn f
 ok | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } fn main() {}
 rust syntax | trait T { fn a(&self) -> i32; } impl dyn T { fn b(&self) -> i32 { self.a() } } fn main() {}
 bad-derive | trait T { fn a(&self) -> i32; } #[derive(Debug)] struct S { x: Box<dyn T> } fn main() {}
-rust unsupported | trait T { fn a(&self) -> i32; } trait U: T { } fn f(x: Box<dyn U>) -> Box<dyn T> { x } fn main() {}
+ok | trait T { fn a(&self) -> i32; } trait U: T { } fn f(x: Box<dyn U>) -> Box<dyn T> { x } fn main() {}
 missing-trait | trait T { fn a(&self) -> i32; } fn f(x: &impl T) { g(x) } fn g(x: &dyn T) {} fn h<X: T + ?Sized>(x: &X) { g(x) } fn main() {}
 wrong-lifetime | trait T { fn a(&self) -> i32; } fn f(x: &impl T) { g(x) } fn g(x: &dyn T) {} fn h<X: T>(x: X) -> Box<dyn T> { Box::new(x) } fn main() {}
 ok | trait T { fn a(&self) -> i32; } fn h<X: T + 'static>(x: X) -> Box<dyn T> { Box::new(x) } fn k<'a, X: T + 'a>(x: X) -> Box<dyn T + 'a> { Box::new(x) } fn main() {}

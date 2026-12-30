@@ -14,15 +14,15 @@ reserved-name | fn g<'a>(x: &'a i32) where 'a: '_ {} fn main() {}
 missing-lifetime | fn g<'a>(x: &'a i32) where '_: 'a {} fn main() {}
 missing-lifetime | fn g<T: '_>(x: &T) {} fn main() {}
 reserved-name | struct S<'a, 'b: '_>(&'a i32, &'b i32); fn main() {}
-missing-trait | fn f<'a>() where &'a str: Display {} fn main() {}
-missing-trait | fn f() where i32: Hash {} fn main() {}
+unknown-trait | fn f<'a>() where &'a str: Display {} fn main() {}
+unknown-trait | fn f() where i32: Hash {} fn main() {}
 ok | fn f() where i32: std::hash::Hash {} fn main() {}
-missing-trait | fn f() where i32: Debug {} fn main() {}
+unknown-trait | fn f() where i32: Debug {} fn main() {}
 unknown-trait | fn f<T>() where Vec<T>: Debug {} fn main() {}
 unknown-trait | fn f<T: Debug>() {} fn main() {}
 unknown-trait | struct S<T>(T) where i32: Debug; fn main() {}
 unknown-trait | trait T where i32: Debug { } fn main() {}
-missing-trait | struct S; impl S where i32: Debug { } fn main() {}
+unknown-trait | struct S; impl S where i32: Debug { } fn main() {}
 unknown-function | trait A { fn abs(x: i32) -> i32; } impl A for i32 { fn abs(x: i32) -> i32 { 77 } } fn main() { println!("{}", usize::abs(1)); }
 unknown-function | trait A { fn ab(x: i32) -> i32; } impl A for i32 { fn ab(x: i32) -> i32 { 77 } } fn main() { println!("{}", usize::ab(1)); }
 ok | trait A { fn abs(x: i32) -> i32; } impl A for i32 { fn abs(x: i32) -> i32 { 77 } } fn main() { println!("{} {}", i32::abs(-1), <i32 as A>::abs(2)); }
@@ -38,7 +38,7 @@ ok | trait U { fn b(self) -> i32 where Self: Sized { 1 } } impl U for [i32] { } 
 missing-trait | fn f() where i32: Iterator {} fn main() {}
 missing-trait | use std::fmt::Debug; struct S; fn f() where S: Debug {} fn main() {}
 ok | use std::fmt::Debug; struct S; fn f() where i32: Debug { println!("x") } fn main() { f() }
-rust missing-trait | use std::fmt::Debug; fn f<'a>(x: &'a str) where &'a str: Debug { println!("{:?}", x) } fn main() { f("a") }
+rust unsupported | use std::fmt::Debug; fn f<'a>(x: &'a str) where &'a str: Debug { println!("{:?}", x) } fn main() { f("a") }
 ok | use std::fmt::Debug; struct S; impl S { fn f(&self) where i32: Debug { println!("x") } } fn main() { S.f() }
 missing-trait | use std::fmt::Debug; struct S; impl S { fn f(&self) where S: Debug { println!("x") } } fn main() { S.f() }
 missing-trait | use std::fmt::Debug; struct S; impl S where S: Debug { fn f(&self) { println!("x") } } fn main() { S.f() }
@@ -46,7 +46,7 @@ ok | use std::fmt::Debug; struct S; impl S where i32: Debug { fn f(&self) { prin
 ok | use std::fmt::Debug; struct S(i32) where i32: Debug; fn main() { let s = S(1); println!("{}", s.0); }
 missing-trait | use std::fmt::Debug; struct S; struct Q(i32) where S: Debug; fn main() { }
 unknown-trait | struct Q(i32) where i32: Nope; fn main() { }
-missing-trait | enum Q { A } impl Q where i32: Nope { } fn main() { }
+unknown-trait | enum Q { A } impl Q where i32: Nope { } fn main() { }
 unknown-trait | trait Q where i32: Nope { } fn main() { }
 unknown-trait | trait T { fn f() where i32: Nope; } fn main() { }
 ok | fn main() { let a: &&i32 = &&1; let b: &&i32 = &&1; println!("{:?}", a.partial_cmp(&b)); }
@@ -169,30 +169,30 @@ type-mismatch | fn main() { let a = &String::from("a"); let b = &&"a"; println!(
 type-mismatch | fn main() { let a = &String::from("a"); let b = String::from("a"); println!("{:?}", a.eq(b)); }
 type-mismatch | fn main() { let a = &String::from("a"); let b = String::from("a"); println!("{:?}", a.cmp(b)); }
 ok | fn main() { let a = &String::from("a"); let b = &String::from("a"); println!("{:?}", a.partial_cmp(b)); }
-missing-trait | fn main() { let a = vec![1]; let b = vec![1]; println!("{:?}", a.eq(b)); }
+type-mismatch | fn main() { let a = vec![1]; let b = vec![1]; println!("{:?}", a.eq(b)); }
 type-mismatch | fn main() { let a = vec![1]; let b = vec![1]; println!("{:?}", a.cmp(b)); }
 ok | fn main() { let a = vec![1]; let b = &vec![1]; println!("{:?}", a.partial_cmp(b)); }
 rust missing-trait | fn main() { let a = vec![1]; let b = &[1][..]; println!("{:?}", a.eq(b)); }
 type-mismatch | fn main() { let a = vec![1]; let b = &[1][..]; println!("{:?}", a.cmp(b)); }
 type-mismatch | fn main() { let a = &vec![1]; let b = vec![1]; println!("{:?}", a.partial_cmp(b)); }
-rust missing-trait | fn main() { let a = &vec![1]; let b = &vec![1]; println!("{:?}", a.eq(b)); }
+ok | fn main() { let a = &vec![1]; let b = &vec![1]; println!("{:?}", a.eq(b)); }
 ok | fn main() { let a = &vec![1]; let b = &vec![1]; println!("{:?}", a.cmp(b)); }
 type-mismatch | fn main() { let a = &vec![1]; let b = &[1][..]; println!("{:?}", a.partial_cmp(b)); }
 missing-trait | fn main() { let a = &[1][..]; let b = vec![1]; println!("{:?}", a.eq(b)); }
 type-mismatch | fn main() { let a = &[1][..]; let b = vec![1]; println!("{:?}", a.cmp(b)); }
 ok | fn main() { let a = &[1][..]; let b = &vec![1]; println!("{:?}", a.partial_cmp(b)); }
-rust missing-trait | fn main() { let a = &[1][..]; let b = &[1][..]; println!("{:?}", a.eq(b)); }
+ok | fn main() { let a = &[1][..]; let b = &[1][..]; println!("{:?}", a.eq(b)); }
 ok | fn main() { let a = &[1][..]; let b = &[1][..]; println!("{:?}", a.cmp(b)); }
 type-mismatch | fn main() { let a = Some(1); let b = Some(1); println!("{:?}", a.partial_cmp(b)); }
-rust missing-trait | fn main() { let a = Some(1); let b = &Some(1); println!("{:?}", a.eq(b)); }
+ok | fn main() { let a = Some(1); let b = &Some(1); println!("{:?}", a.eq(b)); }
 ok | fn main() { let a = Some(1); let b = &Some(1); println!("{:?}", a.cmp(b)); }
 type-mismatch | fn main() { let a = &Some(1); let b = Some(1); println!("{:?}", a.partial_cmp(b)); }
-rust missing-trait | fn main() { let a = &Some(1); let b = &Some(1); println!("{:?}", a.eq(b)); }
+ok | fn main() { let a = &Some(1); let b = &Some(1); println!("{:?}", a.eq(b)); }
 ok | fn main() { let a = &Some(1); let b = &Some(1); println!("{:?}", a.cmp(b)); }
 type-mismatch | fn main() { let a = (1, 2); let b = (1, 2); println!("{:?}", a.partial_cmp(b)); }
 rust missing-trait | fn main() { let a = (1, 2); let b = &&(1, 2); println!("{:?}", a.eq(b)); }
 ok | fn main() { let a = (1, 2); let b = &&(1, 2); println!("{:?}", a.cmp(b)); }
 type-mismatch | fn main() { let a = &&(1, 2); let b = (1, 2); println!("{:?}", a.partial_cmp(b)); }
-rust missing-trait | fn main() { let a = &&(1, 2); let b = &&(1, 2); println!("{:?}", a.eq(b)); }
+ok | fn main() { let a = &&(1, 2); let b = &&(1, 2); println!("{:?}", a.eq(b)); }
 ok | fn main() { let a = &&(1, 2); let b = &&(1, 2); println!("{:?}", a.cmp(b)); }
 type-mismatch | fn main() { let a = &&1; let b = &&1; println!("{:?}", a.partial_cmp(&b)); }

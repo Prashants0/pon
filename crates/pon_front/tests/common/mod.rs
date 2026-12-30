@@ -34,17 +34,23 @@ fn shrink(mut v: [i32; 10]) -> i32 { v[9] = 0; v[0] += 1; let mut t = 0; for i i
 pub struct Program { pub src: String, pub items: Vec<Item>, pub fns: Vec<IrFn>, pub sigs: Sigs }
 
 /// Diagnostics come back with byte offsets into the whole file.
-pub fn compile(src: &str) -> Result<Program, Vec<Diag>> {
+pub fn compile(src: &str) -> Result<Program, Vec<Diag>> { compile_as(src, false) }
+/// As for `pon test`: all code sees the traits and `impl` blocks that are there only for tests, as in `rustc --test`.
+pub fn compile_for_tests(src: &str) -> Result<Program, Vec<Diag>> { compile_as(src, true) }
+
+fn compile_as(src: &str, tests: bool) -> Result<Program, Vec<Diag>> {
     if let Some((text, map)) = pon_front::macros::expand(src)? {
-        return compile_expanded(&text, Some(&map)).map_err(|mut ds| { map.report(&mut ds); ds });
+        return compile_expanded(&text, Some(&map), tests).map_err(|mut ds| { map.report(&mut ds); ds });
     }
-    compile_expanded(src, None)
+    compile_expanded(src, None, tests)
 }
 
-fn compile_expanded(src: &str, map: Option<&pon_front::macros::Map>) -> Result<Program, Vec<Diag>> {
-    let items = scan(src)?;
+fn compile_expanded(src: &str, map: Option<&pon_front::macros::Map>, tests: bool) -> Result<Program, Vec<Diag>> {
+    let made = map.is_some();
+    let items = if made { pon_front::scan_made(src)? } else { scan(src)? };
     let mut sigs = Sigs::new();
-    sigs.set_origins(map, &items);
+    sigs.marked = made;
+    if tests { sigs.see_tests() }
     for i in &items {
         let s = sigs.intern(&i.name);
         sigs.set(s, Some(i.sig.clone()));
@@ -54,7 +60,8 @@ fn compile_expanded(src: &str, map: Option<&pon_front::macros::Map>) -> Result<P
     for i in &items {
         let lowered = std::panic::catch_unwind(|| lower_fn(&src[i.start as usize..i.end as usize], i, &sigs));
         match lowered.unwrap_or_else(|_| panic!("the front end crashed on `{}` of\n{src}", i.name)) {
-            Ok(l) => {
+            Ok(mut l) => {
+                if let Some(map) = map { map.positions(src, i, &mut l.ir) }
                 let text = &src[i.start as usize..i.end as usize];
                 let used = l.callees.iter().chain(&l.uses).filter_map(|&s| items.iter().find(|i| (i.within.is_some() || i.testing) && sigs.lookup(&i.name).is_some_and(|f| f.0 == s)));
                 diags.extend(used.filter_map(|u| u.unknown_to(i, text).or_else(|| u.tests_only(i, text))).next());
@@ -249,7 +256,7 @@ pub fn run_all(p: &Program, main: &str, fuel: u64) -> (String, String, End) {
     let mut m = Interp::new(&p.fns, true, fuel);
     let end = match m.call(p.sigs.lookup(main).expect("no main").0, &[]) {
         Ok(_) => {
-            assert_eq!(m.state.mem.leaks(), 0, "memory was not freed in\n{}", p.src);
+            if !p.src.contains(".leak()") { assert_eq!(m.state.mem.leaks(), 0, "memory was not freed in\n{}", p.src) }
             End::Done
         }
         Err(Stop::Panic(m, at)) => match p.items.get(p.fns.iter().position(|f| f.sym == at.func).unwrap()) {
@@ -347,6 +354,9 @@ fn in_module(src: &str, module: &str) -> String {
 pub fn rustc_rejects(srcs: &[String], dir: &std::path::Path) -> Vec<Option<String>> {
     batch_errors(srcs, dir, false)
 }
+
+/// The same for `rustc --test`.
+pub fn rustc_test_rejects(srcs: &[String], dir: &std::path::Path) -> Vec<Option<String>> { batch_errors(srcs, dir, true) }
 
 fn batch_errors(srcs: &[String], dir: &std::path::Path, tests: bool) -> Vec<Option<String>> {
     let mut errors: Vec<Option<String>> = vec![None; srcs.len()];

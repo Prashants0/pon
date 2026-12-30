@@ -150,7 +150,7 @@ pub fn pure(f: CFn, a: &[u64]) -> Option<u64> {
         return Some(match f {
             CFn::PowF => x.powf(y), CFn::Atan2F => x.atan2(y), CFn::SinF => x.sin(), CFn::CosF => x.cos(), CFn::TanF => x.tan(),
             CFn::ExpF => x.exp(), CFn::LnF => x.ln(), CFn::Log2F => x.log2(), CFn::Log10F => x.log10(),
-            CFn::AsinF => x.asin(), CFn::AcosF => x.acos(), CFn::AtanF => x.atan(), CFn::SinhF => x.sinh(), CFn::CoshF => x.cosh(), CFn::TanhF => x.tanh(),
+            CFn::AsinF => x.asin(), CFn::AcosF => x.acos(), CFn::AtanF => x.atan(), CFn::SinhF => x.sinh(), CFn::CoshF => x.cosh(), CFn::TanhF => x.tanh(), CFn::AsinhF => x.asinh(), CFn::AcoshF => x.acosh(),
             CFn::Exp2F => x.exp2(), CFn::ExpM1F => x.exp_m1(), CFn::Ln1pF => x.ln_1p(), CFn::CbrtF => x.cbrt(), CFn::HypotF => x.hypot(y),
             _ => return None,
         }.to_bits() as u64);
@@ -160,7 +160,7 @@ pub fn pure(f: CFn, a: &[u64]) -> Option<u64> {
     Some(match f {
         CFn::Pow => x.powf(y), CFn::Atan2 => x.atan2(y), CFn::Sin => x.sin(), CFn::Cos => x.cos(), CFn::Tan => x.tan(),
         CFn::Exp => x.exp(), CFn::Ln => x.ln(), CFn::Log2 => x.log2(), CFn::Log10 => x.log10(),
-        CFn::Asin => x.asin(), CFn::Acos => x.acos(), CFn::Atan => x.atan(), CFn::Sinh => x.sinh(), CFn::Cosh => x.cosh(), CFn::Tanh => x.tanh(),
+        CFn::Asin => x.asin(), CFn::Acos => x.acos(), CFn::Atan => x.atan(), CFn::Sinh => x.sinh(), CFn::Cosh => x.cosh(), CFn::Tanh => x.tanh(), CFn::Asinh => x.asinh(), CFn::Acosh => x.acosh(),
         CFn::Exp2 => x.exp2(), CFn::ExpM1 => x.exp_m1(), CFn::Ln1p => x.ln_1p(), CFn::Cbrt => x.cbrt(), CFn::Hypot => x.hypot(y),
         CFn::Fma => x.mul_add(y, f64::from_bits(*a.get(2)?)),
         _ => return None,
@@ -318,12 +318,15 @@ impl State {
             CFn::Signal | CFn::Strerror => return Ok(0),
             CFn::Stdout => {
                 // The interpreter prints immediately. Equal current and base
-                // pointers in the Darwin FILE indicate no pending bytes.
-                let file = self.mem.constant(&[0; 32]).ok_or(Stop::Limit)?;
+                // pointers in the FILE struct (Darwin + Linux glibc) indicate no pending bytes.
+                let file = self.mem.constant(&[0; 64]).ok_or(Stop::Limit)?;
                 return self.mem.constant(&file.to_le_bytes()).ok_or(Stop::Limit);
             }
+            CFn::PosixGetline => return Ok(u64::MAX), // Its -1: the end.
             CFn::Errno | CFn::Stdin => return self.mem.constant(&[0; 8]).ok_or(Stop::Limit),
-            CFn::Getenv | CFn::GetLine | CFn::Flush | CFn::Ferror => return Ok(0),
+            CFn::Getenv | CFn::GetLine | CFn::Fsync | CFn::Readlink | CFn::Syscall
+            | CFn::PosixSpawn | CFn::Fork | CFn::Dup2 | CFn::Execve | CFn::RawExit
+            | CFn::ActionsCwdPtr | CFn::Pipe2 | CFn::Flush | CFn::Ferror | CFn::Isatty => return Ok(0),
             CFn::Malloc => return self.mem.malloc(a[0]).ok_or(Stop::Limit),
             CFn::Calloc => {
                 let n = a[0].checked_mul(a[1]).ok_or(Stop::Limit)?;

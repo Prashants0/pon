@@ -6,6 +6,75 @@ use common::*;
 
 // Not a counted array, so that two branches can add tables without a conflict.
 const FILES: &[(&str, &str)] = &[
+    ("put_off", include_str!("features/put_off.txt")),
+    ("defaults", include_str!("features/defaults.txt")),
+    ("self_types", include_str!("features/self_types.txt")),
+    ("defaults2", include_str!("features/defaults2.txt")),
+    ("byte_patterns", include_str!("features/byte_patterns.txt")),
+    ("special_bounds", include_str!("features/special_bounds.txt")),
+    ("own_deref", include_str!("features/own_deref.txt")),
+    ("common_pointers", include_str!("features/common_pointers.txt")),
+    ("constant_patterns", include_str!("features/constant_patterns.txt")),
+    ("names_in_functions", include_str!("features/names_in_functions.txt")),
+    ("result_alias", include_str!("features/result_alias.txt")),
+    ("checked_twice", include_str!("features/checked_twice.txt")),
+    ("open_errors", include_str!("features/open_errors.txt")),
+    ("array_length", include_str!("features/array_length.txt")),
+    ("adapters", include_str!("features/adapters.txt")),
+    ("generic_constants", include_str!("features/generic_constants.txt")),
+    ("same_methods", include_str!("features/same_methods.txt")),
+    ("private_generic", include_str!("features/private_generic.txt")),
+    ("function_values_std", include_str!("features/function_values_std.txt")),
+    ("dense_programs", include_str!("features/dense_programs.txt")),
+    ("constants_within", include_str!("features/constants_within.txt")),
+    ("upcasting", include_str!("features/upcasting.txt")),
+    ("max_of_references", include_str!("features/max_of_references.txt")),
+    ("phantom_data", include_str!("features/phantom_data.txt")),
+    ("result_alias_import", include_str!("features/result_alias_import.txt")),
+    ("deref_bounds", include_str!("features/deref_bounds.txt")),
+    ("impl_in_traits", include_str!("features/impl_in_traits.txt")),
+    ("late_types", include_str!("features/late_types.txt")),
+    ("late_errors", include_str!("features/late_errors.txt")),
+    ("closure_objects", include_str!("features/closure_objects.txt")),
+    ("called_through", include_str!("features/called_through.txt")),
+    ("objects_in_cells", include_str!("features/objects_in_cells.txt")),
+    ("bounds_in_aliases", include_str!("features/bounds_in_aliases.txt")),
+    ("inner_hidden", include_str!("features/inner_hidden.txt")),
+    ("names_as_functions", include_str!("features/names_as_functions.txt")),
+    ("hidden_twice", include_str!("features/hidden_twice.txt")),
+    ("written_parse", include_str!("features/written_parse.txt")),
+    ("unsized_in_objects", include_str!("features/unsized_in_objects.txt")),
+    ("functions_in_constants", include_str!("features/functions_in_constants.txt")),
+    ("kept_references", include_str!("features/kept_references.txt")),
+    ("never", include_str!("features/never.txt")),
+    ("traits_in_functions", include_str!("features/traits_in_functions.txt")),
+    ("lasting_closures", include_str!("features/lasting_closures.txt")),
+    ("closures_in_cells", include_str!("features/closures_in_cells.txt")),
+    ("guards", include_str!("features/guards.txt")),
+    ("never_values", include_str!("features/never_values.txt")),
+    ("self_in_headers", include_str!("features/self_in_headers.txt")),
+    ("constant_ranges", include_str!("features/constant_ranges.txt")),
+    ("never_pointers", include_str!("features/never_pointers.txt")),
+    ("uses_through", include_str!("features/uses_through.txt")),
+    ("cell_parts", include_str!("features/cell_parts.txt")),
+    ("own_first", include_str!("features/own_first.txt")),
+    ("lent_constants", include_str!("features/lent_constants.txt")),
+    // Not in the folder: `changed.rs` makes its programs from what is there, and with these it comes to an old fault of macros,
+    // which the work on macros repairs.
+    ("watched", include_str!("watched.txt")),
+    ("projections", include_str!("features/projections.txt")),
+    ("goes_away", include_str!("features/goes_away.txt")),
+    ("as_values", include_str!("features/as_values.txt")),
+    ("unnamed", include_str!("features/unnamed.txt")),
+    ("indexed", include_str!("features/indexed.txt")),
+    ("let_go", include_str!("features/let_go.txt")),
+    ("ways", include_str!("features/ways.txt")),
+    ("asked_calls", include_str!("features/asked_calls.txt")),
+    ("used_up", include_str!("features/used_up.txt")),
+    ("seen", include_str!("features/seen.txt")),
+    ("other_names", include_str!("features/other_names.txt")),
+    ("said_twice", include_str!("features/said_twice.txt")),
+    ("own_in_lists", include_str!("features/own_in_lists.txt")),
     ("well_formed", include_str!("features/well_formed.txt")),
     ("asks_more", include_str!("features/asks_more.txt")),
     ("discarded", include_str!("features/discarded.txt")),
@@ -48,6 +117,7 @@ const FILES: &[(&str, &str)] = &[
     ("box", include_str!("features/box.txt")),
     ("lists", include_str!("features/lists.txt")),
     ("pointers", include_str!("features/pointers.txt")),
+    ("pointer_traits", include_str!("features/pointer_traits.txt")),
     ("question", include_str!("features/question.txt")),
     ("panics", include_str!("features/panics.txt")),
     ("returned", include_str!("features/returned.txt")),
@@ -82,6 +152,7 @@ const FILES: &[(&str, &str)] = &[
     ("labels", include_str!("features/labels.txt")),
     ("drops", include_str!("features/drops.txt")),
     ("drops_library", include_str!("features/drops_library.txt")),
+    ("casts_named", include_str!("features/casts_named.txt")),
     ("casts_open", include_str!("features/casts_open.txt")),
     ("constants_trait", include_str!("features/constants_trait.txt")),
     ("const_fn", include_str!("features/const_fn.txt")),
@@ -134,6 +205,7 @@ const FILES: &[(&str, &str)] = &[
     ("changed_programs", include_str!("features/changed_programs.txt")),
     ("sizes_in_headers", include_str!("features/sizes_in_headers.txt")),
     ("kept_for_ever", include_str!("features/kept_for_ever.txt")),
+    ("functions_in_arms", include_str!("features/functions_in_arms.txt")),
 ];
 
 #[test]
@@ -149,15 +221,21 @@ fn quick_math() {
     assert_eq!(disagreements("math", include_str!("features/math.txt")), 0);
 }
 
+/// As much as the compiler gives its threads.
+const STACK: usize = 8 << 20;
 #[test]
 fn features_agree_with_rustc() {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let some = || {
         let mut wrong = 0;
-        while let Some((name, text)) = FILES.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) { wrong += disagreements(name, text) }
+        while let Some((name, text)) = FILES.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            // ONLY=modules looks at one table.
+            if std::env::var("ONLY").is_ok_and(|o| o != *name) { continue }
+            wrong += disagreements(name, text)
+        }
         wrong
     };
-    let wrong: u32 = std::thread::scope(|s| [s.spawn(some), s.spawn(some), s.spawn(some)].map(|t| t.join().unwrap()).iter().sum());
+    let wrong: u32 = std::thread::scope(|s| [(); 3].map(|_| std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, some).unwrap()).map(|t| t.join().unwrap()).iter().sum());
     assert_eq!(wrong, 0);
 }
 fn disagreements(name: &str, text: &str) -> u32 {
@@ -194,11 +272,59 @@ fn disagreements(name: &str, text: &str) -> u32 {
     wrong
 }
 
+/// Rows as in the other tables, but of what `pon test` and `rustc --test` say. And all others that have something only for tests
+/// and are fine without it must be fine with it too, unless rustc refuses that.
+#[test]
+fn with_tests() {
+    assert!(have_rustc());
+    let rows = include_str!("features/with_tests.txt").lines().filter(|l| !l.is_empty() && !l.starts_with("//")).map(|l| l.split_once(" | ").expect(l));
+    let (mut wants, mut srcs): (Vec<_>, Vec<_>) = rows.map(|(want, src)| (Some(want), src.replace("\\N", "\n"))).unzip();
+    let more = [include_str!("features/macro_tokens.txt"), include_str!("features/macros.txt"), include_str!("features/macro_items.txt")];
+    for l in FILES.iter().map(|f| f.1).chain(more).flat_map(str::lines) {
+        if let Some(src) = l.strip_prefix("ok | ") && src.contains("cfg(test)") && src.contains("fn main") { srcs.push(src.replace("\\N", "\n")); wants.push(None) }
+    }
+    let mut wrong = 0;
+    for ((src, want), theirs) in srcs.iter().zip(&wants).zip(rustc_test_rejects(&srcs, &temp_dir("features_with_tests"))) {
+        let ours = compile_for_tests(src);
+        let got = match &ours { Ok(_) => "ok", Err(d) => d[0].code };
+        let fine = match want {
+            Some(want) => got == want.trim_start_matches("rust ") && theirs.is_none() == (*want == "ok" || want.starts_with("rust ")),
+            None => ours.is_ok() == theirs.is_none(),
+        };
+        if !fine { eprintln!("expected {want:?}, got {got}, rustc says {theirs:?}: {src:?}\n{:?}", ours.err()); wrong += 1 }
+    }
+    assert_eq!(wrong, 0);
+}
+
 // Not in FILES: two tests of one table would write to the same folder.
 #[test]
 fn macros() {
     assert!(have_rustc());
     assert_eq!(disagreements("macros", include_str!("features/macros.txt")), 0);
+}
+
+#[test]
+fn macro_tokens() {
+    assert!(have_rustc());
+    assert_eq!(in_parts("macro_tokens", include_str!("features/macro_tokens.txt")), 0);
+}
+
+#[test]
+fn macro_pairs() {
+    assert!(have_rustc());
+    assert_eq!(in_parts("macro_pairs", include_str!("features/macro_pairs.txt")), 0);
+}
+
+/// A long table, three parts of it at a time.
+fn in_parts(name: &str, text: &str) -> u32 {
+    let rows: Vec<_> = text.lines().collect();
+    std::thread::scope(|s| {
+        let parts: Vec<_> = (0..3).map(|k| {
+            let part = rows.iter().skip(k).step_by(3).copied().collect::<Vec<_>>().join("\n");
+            std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, move || disagreements(&format!("{name}_{k}"), &part)).unwrap()
+        }).collect();
+        parts.into_iter().map(|t| t.join().unwrap()).sum()
+    })
 }
 
 #[test]
@@ -220,6 +346,12 @@ fn paths() {
 }
 
 #[test]
+fn net() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("net", include_str!("features/net.txt")), 0);
+}
+
+#[test]
 fn durations() {
     assert!(have_rustc());
     assert_eq!(disagreements("durations", include_str!("features/durations.txt")), 0);
@@ -229,6 +361,18 @@ fn durations() {
 fn commands() {
     assert!(have_rustc());
     assert_eq!(disagreements("commands", include_str!("features/commands.txt")), 0);
+}
+
+#[test]
+fn borrow() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("borrow", include_str!("features/borrow.txt")), 0);
+}
+
+#[test]
+fn str_slice_vec() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("str_slice_vec", include_str!("features/str_slice_vec.txt")), 0);
 }
 
 #[test]

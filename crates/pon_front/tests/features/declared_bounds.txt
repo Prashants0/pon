@@ -121,7 +121,7 @@ ok | struct A<K: std::hash::Hash + Eq, V> { m: std::collections::HashMap<K, V> }
 ok | use std::fmt::Debug; struct Node<T: Debug + PartialOrd> { v: T, l: Option<Box<Node<T>>>, r: Option<Box<Node<T>>> } impl<T: Debug + PartialOrd> Node<T> { fn new(v: T) -> Self { Node { v, l: None, r: None } } fn add(&mut self, v: T) { let s = if v < self.v { &mut self.l } else { &mut self.r }; match s { Some(n) => n.add(v), None => *s = Some(Box::new(Node::new(v))) } } fn show(&self) { if let Some(l) = &self.l { l.show() } println!("{:?}", self.v); if let Some(r) = &self.r { r.show() } } } fn main() { let mut n = Node::new(5); for x in [3, 8, 1] { n.add(x) } n.show(); }
 too-deep | use std::fmt::Debug; struct Node<T: Debug> { v: T, l: Option<Box<Node<Vec<T>>>> } fn main() { let n: Node<i32> = Node { v: 1, l: None }; println!("{:?}", n.v); }
 ok | struct A<'a, T: 'a + Copy> { v: &'a [T] } fn sum<'a, T: Copy + Into<i64>>(a: &A<'a, T>) -> i64 { let mut s = 0; for x in a.v { s += (*x).into(); } s } fn main() { println!("{}", sum(&A { v: &[1i32, 2] })); }
-rust unsupported | struct P<T: Copy = i32> { v: T } fn main() { let p: P = P { v: 1 }; println!("{}", p.v); }
+ok | struct P<T: Copy = i32> { v: T } fn main() { let p: P = P { v: 1 }; println!("{}", p.v); }
 ok | trait S { fn a(&self) -> i32; } struct W<T: S> { t: T } impl<T: S> S for W<T> { fn a(&self) -> i32 { self.t.a() + 1 } } struct Z; impl S for Z { fn a(&self) -> i32 { 1 } } fn main() { println!("{}", W { t: W { t: Z } }.a()); }
 missing-trait | trait S { fn a(&self) -> i32; } struct W<T: S> { t: T } struct Z; impl S for Z { fn a(&self) -> i32 { 1 } } fn main() { println!("{}", W { t: &Z }.t.a()); }
 ok | trait S { fn a(&self) -> i32; } struct W<T: S> { t: T } impl<T: S> S for &T { fn a(&self) -> i32 { 7 } } struct Z; impl S for Z { fn a(&self) -> i32 { 1 } } fn main() { println!("{}", W { t: &Z }.t.a()); }
@@ -132,3 +132,32 @@ missing-trait | struct A<T: Copy>(T); fn f(a: [A<String>; 2]) {} fn main() { }
 missing-trait | struct A<T: Copy>(T); fn f(a: std::collections::BTreeMap<i32, A<String>>) {} fn main() { }
 ok | struct A<T: Copy>(T); impl<T: Copy> A<T> { const N: i32 = 1; } fn main() { println!("{}", A::<i32>::N); }
 missing-trait | struct A<T: Copy>(T); impl<T> A<T> { const N: i32 = 1; } fn main() { }
+// What `where` says only of the size or the lifetime of a type.
+syntax | struct S; fn f<T: Iterator + 'static>(x: T) where Bogus: ?Sized { } fn main() { f(vec![1].into_iter()); println!("m"); }
+syntax | struct S; struct Q<T: Iterator + 'static>(T) where Vec<Bogus>: ?Sized; fn main() { let _ = Q(vec![1].into_iter()); println!("m"); }
+syntax | struct S; struct Q<T>(T); impl<T: Iterator + 'static> Q<T> where T::Bogus: ?Sized { fn g(&self) -> i32 { 3 } } fn main() { println!("{}", Q(vec![1].into_iter()).g()); }
+syntax | struct S; trait Q<T: Iterator + 'static> where S: ?Sized { fn g(&self) -> i32 { 3 } } impl<T: Iterator + 'static> Q<T> for i32 where S: ?Sized {} fn main() { println!("{}", Q::<std::vec::IntoIter<i32>>::g(&1)); }
+syntax | struct S; fn f<T: Iterator + 'static>(x: T) where Vec<T>: ?Sized { } fn main() { f(vec![1].into_iter()); println!("m"); }
+unknown-type | struct S; fn f<T: Iterator + 'static>(x: T) where Bogus: 'static { } fn main() { f(vec![1].into_iter()); println!("m"); }
+unknown-type | struct S; struct Q<T: Iterator + 'static>(T) where Vec<Bogus>: 'static; fn main() { let _ = Q(vec![1].into_iter()); println!("m"); }
+unknown-type | struct S; struct Q<T>(T); impl<T: Iterator + 'static> Q<T> where Bogus<T>: 'static { fn g(&self) -> i32 { 3 } } fn main() { println!("{}", Q(vec![1].into_iter()).g()); }
+unknown-type | struct S; trait Q<T: Iterator + 'static> where m::Bogus: 'static { fn g(&self) -> i32 { 3 } } impl<T: Iterator + 'static> Q<T> for i32 where m::Bogus: 'static {} fn main() { println!("{}", Q::<std::vec::IntoIter<i32>>::g(&1)); }
+syntax | struct S<T: ?Sized>(Box<T>); impl<T> S<T> { fn f(&self) where T: ?Sized { } } fn main() { S(Box::new(1)).f(); }
+syntax | trait Q where Self: ?Sized { fn f(&self) -> i32 { 1 } } impl Q for i32 {} fn main() { println!("{}", 1i32.f()); }
+syntax | trait Q { fn f(&self) -> i32 where Self: ?Sized { 1 } } impl Q for i32 {} fn main() { println!("{}", 1i32.f()); }
+syntax | fn f<T>(x: &T) -> i32 where T: ?Sized + ?Sized { 3 } fn main() { println!("{}", f("a")); }
+syntax | fn f<T: ?Sized>(x: &T) -> i32 where T: ?Sized { 3 } fn main() { println!("{}", f("a")); }
+syntax | trait Q { type X: ?Sized + ?Sized; } fn main() { }
+ok | struct S<T>(Box<T>) where T: ?Sized; impl<T> S<T> where T: ?Sized { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", S(Box::new(1)).f()); }
+ok | fn f<T>(x: &T) -> i32 where T: ?Sized { 3 } fn main() { println!("{}", f("a")); }
+ok | trait Q { fn f(&self) -> i32 where Self: 'static { 1 } } impl Q for i32 {} fn main() { println!("{}", 1i32.f()); }
+ok | #[derive(Clone)] struct S<T>(T); fn f<T: Clone>(x: T) -> T where S<T>: Clone + 'static { x } fn main() { println!("{}", f(3)); }
+ok | fn f<'a, T: Clone>(x: &'a T) -> &'a T where &'a T: 'a, Vec<T>: 'a, Option<&'a T>: 'a { x } fn main() { println!("{}", f(&3)); }
+ok | trait Q where Self: 'static { fn f(&self) -> i32 { 1 } } impl Q for i32 {} fn main() { println!("{}", 1i32.f()); }
+ok | trait Q { type X: ?Sized; type Y: ?Sized; fn f(&self) -> i32 { 1 } } impl Q for i32 { type X = str; type Y = str; } fn main() { println!("{}", 1i32.f()); }
+ok | fn f(x: &(impl ?Sized + ToString), y: &(impl ?Sized + ToString)) -> String { x.to_string() + &y.to_string() } fn main() { println!("{}", f("a", &3)); }
+ok | struct S<T: ?Sized>(Box<T>); impl<T: ?Sized> S<T> { fn g<U: ?Sized>(&self, u: &U) -> i32 { 2 } fn h<U>(&self, u: &U) -> i32 where U: ?Sized { 3 } } fn main() { let s = S(Box::new(1)); println!("{} {}", s.g("a"), s.h("b")); }
+ok | trait Q<T: ?Sized> { fn g<U: ?Sized>(&self, u: &U) -> i32 { 2 } fn h<U>(&self, u: &U) -> i32 where U: ?Sized { 3 } } impl<T: ?Sized> Q<T> for i32 {} fn main() { println!("{}", Q::<str>::h(&1, "b")); }
+ok | trait Q<T> where T: ?Sized { fn g(&self, u: &T) -> i32 { 2 } } impl<T> Q<T> for i32 where T: ?Sized {} fn main() { println!("{}", 1i32.g("b")); }
+ok | struct S<T>(T); impl<T> S<T> { fn h<U>(&self, u: &U) -> i32 where U: ?Sized, T: Clone + 'static { 3 } } fn main() { println!("{}", S(1).h("b")); }
+ok | struct S; fn f<T>(x: T) -> T where T: 'static + Clone, S: 'static { x } fn main() { println!("{}", f(3)); }

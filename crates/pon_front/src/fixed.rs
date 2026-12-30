@@ -8,12 +8,12 @@ use crate::{diag, is_std};
 use pon_ir::{Diag, SymId};
 
 /// The first thing that cannot be there. All types are known.
-pub fn wrong(p: &Parser, c: &Checked, tt: &Types, constant: bool) -> Option<Diag> {
-    let f = Look { p, c, tt };
+/// `root`: the node that gives the value. `apart`: it has no name, so its closures would have none either.
+pub fn wrong(p: &Parser, c: &Checked, tt: &Types, constant: bool, root: u32, apart: bool) -> Option<Diag> {
+    let f = Look { p, c, tt, root };
     let what = if constant { "a constant" } else { "a `const fn`" };
-    // What a closure does is no business of the function that makes it.
-    let closure = p.nodes.iter().position(|n| n.kind == K::Closure).map(|i| (i as u32, Reason::NotHere("a closure or a function as a value".into(), Some("call the function directly or build it in a regular `fn`"))));
-    let found = closure.or_else(|| (0..p.nodes.len() as u32).find_map(|id| f.node(id, constant).map(|r| (id, r)))).or_else(|| f.kept());
+    let closure = p.nodes.iter().position(|n| n.kind == K::Closure && apart).map(|i| (i as u32, Reason::NotHere("a closure or a function as a value".into(), Some("call the function directly or build it in a regular `fn`"))));
+    let found = closure.or_else(|| (0..p.nodes.len() as u32).filter(|id| !f.is_inner(*id)).find_map(|id| f.node(id, constant).map(|r| (id, r)))).or_else(|| f.kept());
     found.map(|(id, r)| {
         let n = p.nodes[id as usize];
         match r {
@@ -30,10 +30,15 @@ const OF_REF: &str = "this calculates with a reference, by a function of a trait
 /// Rust does not allow it either, or only Pon does not.
 enum Reason { Never(String), NotHere(String, Option<&'static str>), /** This function is not a `const fn`. */ Call(String) }
 
-struct Look<'l, 'a, 's> { p: &'l Parser<'a>, c: &'l Checked, tt: &'l Types<'s> }
+struct Look<'l, 'a, 's> { p: &'l Parser<'a>, c: &'l Checked, tt: &'l Types<'s>, root: u32 }
 
 impl Look<'_, '_, '_> {
     fn ty(&self, id: u32) -> Tv { self.c.vars.settle(self.c.tys[id as usize]) }
+    /// What a closure does is no business of the function that makes it.
+    fn is_inner(&self, id: u32) -> bool {
+        let n = self.p.nodes[id as usize];
+        self.c.inner.iter().any(|i| { let c = self.p.nodes[i.node as usize]; i.node != id && c.start <= n.start && n.end <= c.end })
+    }
     /// The type without references.
     fn behind(&self, id: u32) -> Tv {
         let mut t = self.ty(id);
@@ -94,9 +99,8 @@ impl Look<'_, '_, '_> {
         let name = self.tt.sigs.name(sym);
         let number = |t: &str| matches!(t, "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128" | "isize");
         // Of the functions of the integers, `clamp` belongs to a trait (`Ord`).
-        if is_std(sym) && (STD.contains(&name) || name.split_once("::").is_some_and(|(t, f)| number(t) && f != "clamp")) { return None }
+        if is_std(sym) && (STD.contains(&name) || name.split_once("::").is_some_and(|(t, f)| number(t) && !matches!(f, "clamp" | "escape_ascii"))) { return None }
         if self.tt.sigs.function(sym).is_some_and(|f| f.fixed.is_some()) { return None }
-        if name == "range" { return Some(Reason::NotHere("a range".into(), Some("use a `while` loop with an index instead"))) }
         Some(Reason::Call(name.into()))
     }
 
@@ -111,7 +115,7 @@ impl Look<'_, '_, '_> {
             K::Assign => owns(self.ty(nodes[id as usize].a)),
             _ => !passed[id as usize] && !self.is_place(id) && owns(self.ty(id)),
         };
-        if let Some(id) = (0..nodes.len() as u32).find(|id| gone(*id)) { return Some((id, Reason::NotHere("letting go of a value that may own something".into(), Some("avoid dropping owned values such as `Vec` or `String` in constants")))) }
+        if let Some(id) = (0..nodes.len() as u32).find(|id| !self.is_inner(*id) && gone(*id)) { return Some((id, Reason::NotHere("letting go of a value that may own something".into(), Some("avoid dropping owned values such as `Vec` or `String` in constants")))) }
         // rustc takes it that something can still go away in a variable once there was a reference to it.
         let lent: Vec<u32> = nodes.iter().filter_map(|n| match n.kind {
             K::Ref | K::Match | K::Same => Some(n.a),
@@ -120,7 +124,7 @@ impl Look<'_, '_, '_> {
             _ => None,
         }).filter_map(|id| self.variable(id)).collect();
         let leaves = nodes.iter().any(|n| n.kind == K::Return);
-        for (d, v) in self.c.decls.iter().enumerate().filter(|(_, v)| owns(v.ty)) {
+        for (d, v) in self.c.decls.iter().enumerate().filter(|(d, v)| owns(v.ty) && !self.c.inner.iter().any(|i| (i.decls.0..i.decls.1).contains(&(*d as u32)))) {
             let is_sure = |at: u32| !leaves && !nodes.iter().any(|n| {
                 matches!(n.kind, K::If | K::Match | K::Loop | K::While | K::And | K::Or) && (n.start..n.end).contains(&at) && !(n.start..n.end).contains(&v.start)
             });
@@ -135,7 +139,7 @@ impl Look<'_, '_, '_> {
     fn passed(&self) -> Vec<bool> {
         let (nodes, extra) = (&self.p.nodes, &self.p.extra);
         let mut passed = vec![false; nodes.len()];
-        *passed.last_mut().unwrap() = true;
+        passed[self.root as usize] = true;
         for n in nodes.iter() {
             let mut on = |ids: &[u32]| for id in ids { if *id != NONE { passed[*id as usize] = true } };
             match n.kind {
@@ -168,7 +172,9 @@ impl Look<'_, '_, '_> {
 }
 
 /// Functions of the library that are `const`, besides those of the integers.
-const STD: [&str; 85] = [
+const STD: &[&str] = &[
+    "ZeroablePrimitive::is_zero",
+    "range", "range_inclusive", "range_from", "range_to", "range_to_inclusive", "range_full",
     "f64::clamp", "f64::copysign", "f64::fract", "f64::from_be_bytes", "f64::from_bits", "f64::from_le_bytes", "f64::from_ne_bytes",
     "f64::is_finite", "f64::is_infinite", "f64::is_nan", "f64::is_normal", "f64::is_subnormal",
     "f64::is_sign_negative", "f64::is_sign_positive", "f64::midpoint", "f64::mul_add", "f64::recip", "f64::round_ties_even", "f64::signum",
@@ -182,4 +188,20 @@ const STD: [&str; 85] = [
     "[]::split_last_mut", "str::eq_ignore_ascii_case", "str::is_char_boundary", "str::split_at", "Ordering::reverse", "Ordering::then", "Ordering::is_eq",
     "Ordering::is_ne", "Ordering::is_lt", "Ordering::is_le", "Ordering::is_gt", "Ordering::is_ge", "Cell::new", "Cell::get", "RefCell::new", "identity", "from_utf8", "mem_replace", "mem_swap",
     "Cell::replace", "Cell::into_inner", "Option::flatten", "Option::transpose",
+    "Cell::get_mut", "Duration::abs_diff", "Duration::as_micros", "Duration::as_millis", "Duration::as_nanos", "Duration::as_secs",
+    "Duration::as_secs_f32", "Duration::as_secs_f64", "Duration::checked_add", "Duration::checked_div", "Duration::checked_mul",
+    "Duration::checked_sub", "Duration::is_zero", "Duration::saturating_add", "Duration::saturating_mul", "Duration::saturating_sub",
+    "Duration::subsec_micros", "Duration::subsec_millis", "Duration::subsec_nanos", "NonZero::abs", "NonZero::checked_abs", "NonZero::checked_add",
+    "NonZero::checked_mul", "NonZero::checked_neg", "NonZero::checked_next_power_of_two", "NonZero::checked_pow", "NonZero::count_ones",
+    "NonZero::ilog10", "NonZero::ilog2", "NonZero::is_negative", "NonZero::is_positive", "NonZero::is_power_of_two", "NonZero::isqrt",
+    "NonZero::leading_zeros", "NonZero::midpoint", "NonZero::saturating_abs", "NonZero::saturating_add", "NonZero::saturating_mul",
+    "NonZero::saturating_neg", "NonZero::saturating_pow", "NonZero::trailing_zeros", "NonZero::unsigned_abs", "NonZero::wrapping_abs",
+    "NonZero::wrapping_neg", "Option::as_mut_slice", "Option::as_slice", "RefCell::into_inner", "Result::copied", "[;]::as_mut_slice",
+    "[;]::each_mut", "[;]::each_ref", "[]::as_array", "[]::as_chunks", "[]::as_chunks_mut", "[]::as_flattened", "[]::as_flattened_mut",
+    "[]::as_rchunks", "[]::as_rchunks_mut", "[]::eq_ignore_ascii_case", "[]::first_chunk", "[]::first_chunk_mut", "[]::is_ascii", "[]::last_chunk",
+    "[]::last_chunk_mut", "[]::split_at_checked", "[]::split_at_mut_checked", "[]::split_first_chunk", "[]::split_first_chunk_mut",
+    "[]::split_last_chunk", "[]::split_last_chunk_mut", "[]::trim_ascii", "[]::trim_ascii_end", "[]::trim_ascii_start", "array_from_mut",
+    "array_from_ref", "Result::flatten", "[]::as_mut_array", "char::encode_utf16", "char::make_ascii_lowercase", "char::make_ascii_uppercase", "char::is_control", "char::len_utf16", "char_from_digit", "char_from_u32", "cold_path", "discriminant", "empty",
+    "f32::classify", "f32::next_down", "f32::next_up", "f64::classify", "f64::next_down", "f64::next_up", "mem_forget", "slice_from_mut",
+    "slice_from_ref", "str::is_ascii", "str::split_at_checked", "str::trim_ascii", "str::trim_ascii_end", "str::trim_ascii_start",
 ];

@@ -5,7 +5,8 @@
 //! Every function starts from nothing here and looks only at declarations, so
 //! the recorded list is complete, and what one function learns cannot differ
 //! from what another does.
-use crate::written::{Bound, Generics, ANON, FIRST, LINK, Lt, Of, each_life};
+use crate::written::{Bound, Generics, ANON, FIRST, LINK, Lt, Of, STATIC, each_life};
+use crate::parse::{K, Parser};
 use crate::check::{Hold, Plan};
 use crate::instance::{self, Calls, Made, is_box};
 use crate::consts::Tree;
@@ -16,6 +17,7 @@ use crate::{AliasSig, ConstSig, ConstValue, FieldSig, FnSig, Form, Known, Len, P
 use crate::item::{ConstAt, FieldAt, prim_name};
 use pon_ir::{Diag, Fix, SymId, Ty};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -110,6 +112,20 @@ pub fn limit128(t: Tv) -> (u128, bool) {
 /// The low bits of `v` that a value of this type has.
 pub fn mask(t: Tv, v: u64) -> u64 { match machine(t).bits() { 64 => v, n => v & ((1 << n) - 1) } }
 
+/// What was met in a list, to find what is there twice.
+enum Met<T> {
+    /// The library has nothing twice; only a compiler with its own checks looks.
+    Sure,
+    Few,
+    /// A table is only worth it for a long list.
+    Many(std::collections::HashSet<T>),
+}
+impl<T: Eq + std::hash::Hash + Copy> Met<T> {
+    fn new(of: SymId, count: usize) -> Self { if is_std(of) && !cfg!(debug_assertions) { Met::Sure } else if count > 256 { Met::Many(Default::default()) } else { Met::Few } }
+    /// Is number `k` of the list one of those before it?
+    fn again(&mut self, k: usize, t: T, of: impl Fn(usize) -> T) -> bool { match self { Met::Sure => false, Met::Few => (0..k).any(|j| of(j) == t), Met::Many(met) => !met.insert(t) } }
+}
+
 /// A value of at most this many scalars is passed as those.
 pub const BY_SCALARS: u64 = 4;
 /// Larger values are refused, so that every offset fits in an i32.
@@ -128,17 +144,42 @@ pub const SPAN: u32 = 3 << 28;
 pub const MOST_ELEMENTS: u32 = 1 << 14;
 /// The two numbers in one of these steps.
 pub fn ends(step: u32) -> (u32, u32) { (step >> 14 & (MOST_ELEMENTS - 1), step & (MOST_ELEMENTS - 1)) }
+/// How many of a list are in a table that finds them by a number made of what they are, and the table. The list may
+/// get shorter and others may follow, so what is found must be looked at.
+#[derive(Default)]
+pub struct Index(usize, HashMap<u64, Vec<u32>, std::hash::BuildHasherDefault<Same>>);
+impl Index {
+    /// The list has this length now, and `number` gives that of each.
+    pub fn grow(&mut self, len: usize, number: impl Fn(usize) -> u64) { for i in self.0..len { self.add(i, number(i)) } self.0 = len }
+    pub fn add(&mut self, i: usize, number: u64) { let all = self.1.entry(number).or_default(); if !all.contains(&(i as u32)) { all.push(i as u32) } }
+    pub fn cut(&mut self, len: usize) { self.0 = self.0.min(len) }
+    pub fn of(&self, number: u64) -> impl Iterator<Item = usize> + '_ { self.1.get(&number).into_iter().flatten().map(|i| *i as usize) }
+}
+/// Numbers from `number_of` need no other hash.
+#[derive(Default)]
+struct Same(u64);
+impl std::hash::Hasher for Same {
+    fn finish(&self) -> u64 { self.0 ^ self.0 >> 32 }
+    fn write(&mut self, _: &[u8]) {}
+    fn write_u64(&mut self, n: u64) { self.0 = n }
+}
+/// For `Types::index`.
+pub fn number_of(sym: SymId, args: &[Tv]) -> u64 { args.iter().fold(sym.0 as u64, |all, a| (all.rotate_left(5) ^ *a as u64).wrapping_mul(0x517C_C1B7_2722_0A95)) }
+fn number_for(s: &Struct) -> u64 { number_of(s.sym, &s.args) }
 /// How deeply declarations may be built from others.
-const MAX_CHAIN: u32 = 64;
+use crate::MAX_LEVELS;
+const MAX_CHAIN: u32 = MAX_LEVELS;
+/// How often a type may be met only in a vector or the like of one that was itself met so. A type that has another
+/// one of itself in it each time, as in `struct S<T> { v: Vec<S<Vec<T>>> }`, would never end.
+const MAX_HOPS: u32 = 256;
 /// Of how many types one may be made, and how many of them may stand in each other. All that looks through a type
 /// goes that deep, and comes by as often.
 const MAX_PARTS: u32 = 1 << 13;
-const MAX_LEVELS: u32 = 128;
 /// How many parts of types may be looked at for one item. Where a variable stood when a type was made there may be
 /// a large one later, and so on, so that its size shows only then.
 const MAX_STEPS: u32 = 1 << 24;
 /// How many declared types, with arguments, one function may have to do with.
-const MAX_TYPES: usize = 2000;
+const MAX_TYPES: usize = 50_000;
 
 /// The type variables of a function, as a union-find forest, and the implementations found for types
 /// with variables in them. The first flag: a type that is not known was looked at, which lowering must
@@ -223,17 +264,20 @@ pub enum Over {
     Type,
     /// Declarations in declarations.
     Chain,
+    /// Too many different types.
+    Many,
     /// To know whether a type has a trait, or what an associated type is, needs that of another one, and so on.
     Trait,
     /// A value that has no room, by the types that a declaration or function is for.
     Room,
 }
 impl Over {
-    pub fn code(self) -> &'static str { if self == Over::Room { "unsupported" } else { "too-deep" } }
+    pub fn code(self) -> &'static str { match self { Over::Room => "unsupported", Over::Many => "too-large", _ => "too-deep" } }
     pub fn message(self) -> &'static str {
         match self {
             Over::Type => "a type here is made of too many others, which stand in each other without an end or nearly so; put what grows in an enum or a `Vec` instead of a type of its own",
             Over::Chain => TOO_DEEP,
+            Over::Many => TOO_MANY,
             Over::Room => TOO_BIG,
             Over::Trait => "whether a type here has a trait, or what an associated type stands for, depends on ever more others without an end or nearly so; change the bounds or the associated types that need each other",
         }
@@ -320,7 +364,12 @@ pub struct Lambda {
     pub binds: Vec<u32>,
     /// It is written where this pointer to a function is wanted, which says what is new for each call.
     pub points: Option<Tv>,
+    /// It is this function by its name, with these types: all of those are of one type.
+    pub names: Option<(Names, Vec<Tv>)>,
 }
+/// What a name as a value stands for: a function, a built-in method, or a constructor as it is written.
+#[derive(PartialEq)]
+pub enum Names { Function(SymId), Method(u8), Path(Box<[u8]>) }
 
 /// A declared struct or enum, with these arguments.
 pub struct Struct {
@@ -334,6 +383,9 @@ pub struct Struct {
     pub markers: u8,
     /// Auto traits proved for this concrete type after all its fields were known.
     pub proven: Cell<u8>,
+    /// For a closure whose types are all known, what `slots` gives and 1 more. Each one that gives what it keeps has twice as
+    /// many as that.
+    slots: Cell<usize>,
     /// How many lifetimes it has as parameters.
     pub lives: u32,
     state: State,
@@ -349,7 +401,7 @@ pub struct Struct {
     /// Those for which there is an `impl`, instead of a derived one.
     pub custom: u16,
     /// Those of which only the `impl` itself says for which arguments it is.
-    special: u16,
+    pub(crate) special: u16,
     /// Something in it must be freed, and not every value of it has all the scalars. For one without
     /// arguments.
     owns: bool,
@@ -448,6 +500,11 @@ pub struct Types<'s> {
     pub clash: Option<(Box<str>, Tv, Tv)>,
     /// The implementations found for types without variables.
     pub found: Vec<(Trait, Reason)>,
+    /// As `index`, for `found`.
+    pub found_index: RefCell<Index>,
+    /// Types that the traits in `found` name: where that is, the name, and the type.
+    pub named: Vec<(usize, Box<str>, Tv)>,
+    pub named_index: RefCell<Index>,
     /// What is still to be shown, and what needs it.
     pub wants: Vec<Want>,
     pub at: (u32, u32),
@@ -456,6 +513,8 @@ pub struct Types<'s> {
     pub copied: Vec<(Tv, SymId, (u32, u32))>,
     /// This is about a copy, where lifetimes are of no interest any more.
     pub in_copy: bool,
+    /// The text is what the declarations keep of a constant or `const fn`, whose places are not those of the item.
+    pub from_text: bool,
     /// The type being resolved does not say its lifetimes.
     no_lives: bool,
     /// Closures that turn into pointers, and pointers that are called.
@@ -466,6 +525,9 @@ pub struct Types<'s> {
     pub hides: bool,
     /// Some type used here has a known trait by an `impl`.
     customs: bool,
+    /// First struct that makes each query true. A trial can discard a suffix of structs.
+    first_custom_object: Option<usize>,
+    first_special: Option<usize>,
     /// The module of the text that is read.
     pub home: u16,
     /// It is a copy, so all that is hidden can be known, and what the closures in it are.
@@ -486,6 +548,10 @@ pub struct Types<'s> {
     parts: Vec<Tv>,
     pub structs: Vec<Struct>,
     pub plain: Cell<usize>,
+    /// Once there are many: how many of `structs` are in the table, and those with the same number made of name and arguments.
+    index: RefCell<Index>,
+    /// Which of `structs` got fields, in this order.
+    filled: Vec<u32>,
     has_cells: bool,
     pub fields: Vec<Field<'s>>,
     variants: Vec<Variant<'s>>,
@@ -494,9 +560,9 @@ pub struct Types<'s> {
     pub texts: Vec<String>,
     pub trees: Vec<Arc<consts::Tree>>,
     /// Structs in the state `Later`, which the declaration around them completes.
-    pub later: Vec<(usize, u8)>,
+    pub later: Vec<(usize, u32)>,
     /// Behind how many vectors and the like the type stands that is declared now.
-    behind: u8,
+    behind: u32,
     /// Variables for the parts that the type to resolve next leaves open.
     pub open: Vec<Tv>,
     /// Inside how many vectors the type being resolved is.
@@ -531,16 +597,14 @@ pub struct Types<'s> {
     pub tried: Cell<u32>,
     /// The copy of a generic type for some arguments was too big, which nothing says at its declaration.
     huge: bool,
-    /// A `&mut str` or `&mut ?T` was constructed and must be checked after inference.
-    pub mut_str_maybe: bool,
 }
 
 impl<'s> Types<'s> {
     pub fn new(sigs: &'s Sigs) -> Self {
         Types {
-            sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), plain: Cell::new(0), has_cells: false, fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Vec::new(), tests: true, indirect_uses: RefCell::default(),
+            sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), found_index: RefCell::default(), named: Vec::new(), named_index: RefCell::default(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, from_text: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, first_custom_object: None, first_special: None, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), plain: Cell::new(0), index: RefCell::default(), filled: Vec::new(), has_cells: false, fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Vec::new(), tests: true, indirect_uses: RefCell::default(),
             later: Vec::new(), behind: 0, open: Vec::new(), in_vec: 0,
-            blocked: false, cycle: None, chain: 0, too_deep: false, highest: 0, apart: 0, nest: 0, over: Cell::new(None), loose: Cell::new(0), steps: Cell::new(0), tried: Cell::new(0), huge: false, mut_str_maybe: false,
+            blocked: false, cycle: None, chain: 0, too_deep: false, highest: 0, apart: 0, nest: 0, over: Cell::new(None), loose: Cell::new(0), steps: Cell::new(0), tried: Cell::new(0), huge: false,
         }
     }
 
@@ -550,10 +614,22 @@ impl<'s> Types<'s> {
         for (i, d) in self.defs.iter().enumerate().rev().take(4) {
             if d.kind == kind && d.elem == elem && d.len == len { return DEF + i as u32 }
         }
-        if kind == Kind::RefMut { self.mut_str_maybe = true }
         let Some(bulk) = Sum::ONE.with(self.bulk(elem)).fits() else { return self.too_large() };
         self.defs.push(Def { kind, bulk, elem, len });
         DEF + self.defs.len() as u32 - 1
+    }
+    /// The first type of this name with these arguments, and with `markers` with those.
+    pub fn declared_as(&self, sym: SymId, args: &[Tv], markers: Option<u8>) -> Option<usize> {
+        let is = |s: &Struct| s.sym == sym && s.args == args && markers.is_none_or(|m| m == s.markers);
+        if self.structs.len() < 64 { return self.structs.iter().position(is) }
+        let mut index = self.index.borrow_mut();
+        index.grow(self.structs.len(), |i| number_for(&self.structs[i]));
+        index.of(number_of(sym, args)).filter(|i| self.structs.get(*i).is_some_and(is)).min()
+    }
+    /// The name or the arguments of one are others now.
+    pub fn renamed(&mut self, i: usize) {
+        let index = self.index.get_mut();
+        if i < index.0 { index.add(i, number_for(&self.structs[i])) }
     }
     /// How large a type is.
     #[inline]
@@ -568,6 +644,10 @@ impl<'s> Types<'s> {
     }
     /// How large one with these parts is, if it may be.
     pub fn bulk_of(&self, parts: &[Tv]) -> Option<Bulk> { parts.iter().fold(Sum::ONE, |b, p| b.with(self.bulk(*p))).fits() }
+    /// The same for a closure that keeps these. One that keeps only a reference to another, as those in chains of iterators
+    /// do, is one level more, not two.
+    fn bulk_of_kept(&self, keeps: &[Tv]) -> Option<Bulk> { keeps.iter().fold(Sum::ONE, |b, p| b.with(self.bulk(self.kept_itself(*p)))).fits() }
+    fn kept_itself(&self, t: Tv) -> Tv { match self.get(t) { Some(d) if matches!(d.kind, Kind::Ref | Kind::RefMut) => self.vars.find(d.elem), _ => t } }
     /// Is it at least half of what may be? What an endless function asks for in the end is.
     pub fn is_large(&self, t: Tv) -> bool { let b = self.bulk(t); b.levels > MAX_LEVELS / 2 || b.parts > MAX_PARTS / 2 }
     #[cold]
@@ -604,7 +684,7 @@ impl<'s> Types<'s> {
         let mut add = |b: Sum, p: Tv| b.with(self.weight(p, left - 1, known));
         let b = if t < PARAM {
             let s = &self.structs[(t - STRUCT) as usize];
-            if s.closure.is_some() && s.args.is_empty() { self.fields_of(s).iter().fold(Sum::ONE, |b, f| add(b, f.ty)) } else { s.args.iter().fold(Sum::ONE, |b, p| add(b, *p)) }
+            if s.closure.is_some() && s.args.is_empty() { self.fields_of(s).iter().fold(Sum::ONE, |b, f| add(b, self.kept_itself(f.ty))) } else { s.args.iter().fold(Sum::ONE, |b, p| add(b, *p)) }
         } else {
             let d = self.defs[at];
             if d.kind.is_compound() { self.parts_of(d).iter().fold(Sum::ONE, |b, p| add(b, *p)) } else { add(Sum::ONE, d.elem) }
@@ -637,20 +717,24 @@ impl<'s> Types<'s> {
     pub fn over(&self) -> Option<(Over, (u32, u32))> { self.over.get() }
     /// How many types there are, to forget those that are made from here on. None while something is
     /// declared.
-    pub fn made(&self) -> Option<[usize; 7]> {
-        (self.chain == 0).then_some([self.defs.len(), self.parts.len(), self.structs.len(), self.fields.len(), self.variants.len(), self.consts.len(), self.closures.len()])
+    pub fn made(&self) -> Option<[usize; 8]> {
+        (self.chain == 0).then_some([self.defs.len(), self.parts.len(), self.structs.len(), self.fields.len(), self.variants.len(), self.consts.len(), self.closures.len(), self.filled.len()])
     }
     /// Was `t` there already when that was all?
-    pub fn is_older(&self, t: Tv, made: Option<[usize; 7]>, params: usize) -> bool {
+    pub fn is_older(&self, t: Tv, made: Option<[usize; 8]>, params: usize) -> bool {
         match t { DEF..STR => made.is_none_or(|m| ((t - DEF) as usize) < m[0]), PARAM..DEF => ((t - PARAM) as usize) < params, STRUCT..PARAM => made.is_none_or(|m| ((t - STRUCT) as usize) < m[2]), _ => true }
     }
-    pub fn unmake(&mut self, made: Option<[usize; 7]>) {
-        let Some([defs, parts, structs, fields, variants, consts, closures]) = made else { return };
+    pub fn unmake(&mut self, made: Option<[usize; 8]>) {
+        let Some([defs, parts, structs, fields, variants, consts, closures, filled]) = made else { return };
         // Constants and closures that were met for the first time need theirs.
-        if self.consts.len() != consts || self.closures.len() != closures || self.structs[..structs].iter().any(|s| (s.first + s.count) as usize > fields) { return }
+        if self.consts.len() != consts || self.closures.len() != closures || self.filled[filled..].iter().any(|i| (*i as usize) < structs) { return }
+        self.filled.truncate(filled);
+        self.index.get_mut().cut(structs);
         self.defs.truncate(defs);
         self.parts.truncate(parts);
         self.structs.truncate(structs);
+        self.first_custom_object = self.first_custom_object.filter(|&i| i < structs);
+        self.first_special = self.first_special.filter(|&i| i < structs);
         self.plain.set(self.plain.get().min(structs));
         self.fields.truncate(fields);
         self.variants.truncate(variants);
@@ -692,24 +776,27 @@ impl<'s> Types<'s> {
     pub fn slots(&self, vars: &Vars, t: Tv) -> usize {
         let (mut t, mut n) = (vars.settle(t), 0);
         if t < STRUCT { return 0 }
-        let all = |parts: &[Tv]| if self.is_many(parts) { 0 } else { parts.iter().map(|p| self.slots(vars, *p)).sum::<usize>() };
+        let all = |parts: &[Tv]| if self.is_many(parts) { 0 } else { parts.iter().fold(0usize, |n, p| n.saturating_add(self.slots(vars, *p))) };
         while let Some(d) = self.get(t) {
             match d.kind {
                 Kind::RefStr => return n + 1,
                 Kind::Str | Kind::String | Kind::Fault => return n,
-                k if k.is_compound() => return n + all(self.parts_of(d)),
+                k if k.is_compound() => return n.saturating_add(all(self.parts_of(d))),
                 k => n += (k == Kind::Ref || k == Kind::RefMut) as usize,
             }
             t = vars.settle(d.elem);
         }
         // What a closure keeps comes first, then what it takes and gives.
         let whole = |s: &Struct, i: u32| {
+            if s.slots.get() > 0 { return s.slots.get() - 1 }
             let c = &self.closures[i as usize];
             if self.is_enough(1) { return 0 }
-            self.fields_of(s).iter().map(|f| f.ty).chain([c.params, c.ret]).map(|t| self.slots(vars, t)).sum::<usize>()
+            let n = self.fields_of(s).iter().map(|f| f.ty).chain([c.params, c.ret]).fold(0usize, |n, t| n.saturating_add(self.slots(vars, t)));
+            if instance::is_made(s.sym) && s.sym.0 <= u32::MAX - FEW { s.slots.set(n.saturating_add(1)) }
+            n
         };
         if is_param(t) { return n + self.param_slots(vars, t) }
-        n + self.as_struct(t).map_or(0, |s| s.lives as usize + s.closure.map_or(0, |i| whole(s, i)) + if s.closure.is_some() { 0 } else { all(&s.args) })
+        n.saturating_add(self.as_struct(t).map_or(0, |s| (s.lives as usize).saturating_add(match s.closure { Some(i) => whole(s, i), None => all(&s.args) })))
     }
     /// What a function hides may have in it all that this is called with: each lifetime that its parameters leave
     /// out, those that it declares, and those in its types. What follows from other types may have those of all of them.
@@ -773,7 +860,11 @@ impl<'s> Types<'s> {
     /// A reference to anything but text.
     pub fn is_ref(&self, t: Tv) -> bool { matches!(self.kind(t), Some(Kind::Ref | Kind::RefMut)) }
     /// Without a size, so only something behind a reference.
-    pub fn is_unsized(&self, t: Tv) -> bool { if is_param(t) { self.param(t).loose } else { matches!(self.kind(t), Some(Kind::Slice | Kind::Str)) || self.as_struct(t).is_some_and(|s| s.object || is_std(s.sym) && matches!(self.sigs.name(s.sym), "Path" | "OsStr")) } }
+    pub fn is_unsized(&self, t: Tv) -> bool { if is_param(t) { self.param(t).loose } else { matches!(self.kind(t), Some(Kind::Slice | Kind::Str)) || self.as_struct(t).is_some_and(|s| s.object || is_std(s.sym) && match self.sigs.name(s.sym) { "Path" | "OsStr" => true, "RefCell" => self.is_unsized(self.vars.find(s.args[0])), _ => false }) } }
+    /// What is in a `RefCell`.
+    pub fn in_cell(&self, t: Tv) -> Option<Tv> { self.as_struct(t).filter(|s| s.args.len() == 1 && is_std(s.sym) && self.sigs.name(s.sym) == "RefCell").map(|s| self.vars.find(s.args[0])) }
+    /// The `dyn` that decides what a table says for this type: this one, or that in a `RefCell`.
+    pub fn object_in(&self, t: Tv) -> Option<Tv> { let to = self.in_cell(t).unwrap_or(t); self.is_object(to).then_some(to) }
     /// What a `Box` holds. That is the field `BOXED` of it, which is not in the `Box` itself, but at the
     /// address there. Everything else treats it as any other field.
     pub fn boxed(&self, t: Tv) -> Option<Tv> { self.as_struct(t).filter(|s| is_box(s.sym)).map(|s| self.vars.find(s.args[0])) }
@@ -803,11 +894,29 @@ impl<'s> Types<'s> {
     /// which programs can see. 1: `size_hint` is right, so there is room for all from the start. 2: `zip` takes the
     /// items by number, so it knows of the end of one before it takes from the other. 4: the program makes the items.
     /// Of any type, 8: it has no bytes in Rust. 16: `next` lets go of one inner iterator before it makes the next one,
-    /// while `try_fold` and all that is made of it do so afterwards, and that can be seen. 32: it can change behind a `&`,
-    /// so nobody may be given the address of a copy.
+    /// while `try_fold` and all that is made of it do so afterwards, and that can be seen; or how often they ask an
+    /// iterator of the program for something. 32: the same for `try_rfold`. 64, for an iterator and its items: a `Vec`
+    /// of these has the memory of the one that they come from in Rust, and then `next` is asked until there is no more,
+    /// or, 128, as often as `size_hint` says. 128, for a `Zip`: `fold` does the latter.
+    /// 256: it can change behind a `&`, so nobody may be given the address of a copy. 512: something happens when it goes
+    /// away. The four bits after that: the number type that says which variant of an enum it is. 16384: the program can see
+    /// when it goes away. 32768: the program says how its order is. 65536: Rust's library copies it instead of calling `clone`.
     pub fn kind_of(&self, vars: &Vars, t: Tv) -> u64 {
         let t = vars.settle(t);
-        self.iterator_kind(t) | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.flattens(vars, t) { 16 } else { 0 } | if self.holds_cell(vars, t) { 32 } else { 0 }
+        // The bits from 1024 up encode the integer used by Discriminant::hash.
+        // The low bit distinguishes unsigned representations for Debug.
+        let repr = match self.as_struct(t).filter(|s| s.variants.is_some()).and_then(|s| self.sigs.signature(s.sym)) {
+            Some(Sig::Struct(d)) => match d.numbers {
+                Prim::Usize => 1, Prim::I8 => 2, Prim::U8 => 3, Prim::I16 => 4, Prim::U16 => 5,
+                Prim::I32 => 6, Prim::U32 => 7, Prim::I64 => 8, Prim::U64 => 9, _ => 0,
+            },
+            _ => 0,
+        };
+        let place = if let [of, item] = self.parts(t, Kind::Tuple) { self.in_place(vars, *of, *item) } else { 0 };
+        place | self.iterator_kind(t) | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.is_counted(vars, t) { 128 } else { 0 } | if self.tells(vars, t, false) { 16 } else { 0 } | if self.tells(vars, t, true) { 32 } else { 0 } | if self.holds_cell(vars, t) { 256 } else { 0 }
+            | if self.needs_drop(vars, t) { 512 } else { 0 } | repr << 10
+            | if self.is_loud(vars, t) { 16384 } else { 0 } | if self.custom(vars, t, Known::Ord) { 32768 } else { 0 }
+            | if self.is_trivial(vars, t) { 65536 } else { 0 }
     }
     /// Only what says that a value with a `drop` is still there takes room in it.
     fn is_weightless(&self, vars: &Vars, t: Tv) -> bool {
@@ -816,11 +925,87 @@ impl<'s> Types<'s> {
         if let Some(s) = self.as_struct(t) { return !s.object && s.variants.is_none_or(|(from, to)| to - from < 2) && self.fields_of(s).iter().all(|f| self.is_weightless(vars, vars.settle(f.ty))) }
         self.get(t).is_some_and(|d| match d.kind { Kind::Array => self.is_weightless(vars, vars.settle(d.elem)), Kind::Tuple => self.parts_of(d).iter().all(|p| self.is_weightless(vars, vars.settle(*p))), _ => false })
     }
-    /// Is there a `flat_map` or `flatten` in it, with something that can be seen going away?
-    fn flattens(&self, vars: &Vars, t: Tv) -> bool {
+    /// Can the program see how the items are taken, from the front or from the `back`?
+    fn tells(&self, vars: &Vars, t: Tv, back: bool) -> bool {
         let t = vars.settle(t);
-        if let Some(d) = self.get(t).filter(|d| d.kind == Kind::RefMut) { return self.flattens(vars, d.elem) }
-        self.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && (matches!(self.sigs.name(s.sym), "FlatMap" | "Flatten") && self.is_loud(vars, t) || s.args.iter().any(|a| self.flattens(vars, *a))))
+        if let Some(d) = self.get(t).filter(|d| d.kind == Kind::RefMut) { return self.tells(vars, d.elem, back) }
+        let Some(s) = self.as_struct(t).filter(|s| crate::is_std(s.sym)) else { return false };
+        match self.sigs.name(s.sym) {
+            "FlatMap" | "Flatten" if self.is_loud(vars, t) => true,
+            "Rev" => self.tells(vars, s.args[0], !back),
+            // `fold` knows how many there are and does not ask the first one for an item that the second one has none for.
+            "Zip" if !back && self.makes(vars, s.args[0]) && self.iterator_kind(t) & 2 == 0 && self.is_counted(vars, t) => true,
+            // Forwards `take` counts what it got or how often it asked, which is not the same if one goes on after its end.
+            "Take" if !back && self.resumes(vars, s.args[0]) => true,
+            // Backwards they ask for the length, and `take` lets go of the rest.
+            "Take" if back && self.is_loud(vars, s.args[0]) => true,
+            "Enumerate" | "Take" | "Skip" | "StepBy" | "Peekable" if back && self.asks_program(vars, s.args[0]) => true,
+            _ => s.args.iter().any(|a| self.tells(vars, *a, back)),
+        }
+    }
+    /// Does code of the program run for the items of this iterator of the library?
+    fn makes(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        if let Some(d) = self.get(t).filter(|d| d.kind == Kind::RefMut) { return self.makes(vars, d.elem) }
+        self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| matches!(self.sigs.name(s.sym), "Map" | "Cloned" | "RepeatWith" | "OnceWith" | "RepeatN" | "Repeat" | "FlatMap" | "Flatten") || s.args.iter().any(|a| self.makes(vars, *a)))
+    }
+    fn in_place(&self, vars: &Vars, t: Tv, item: Tv) -> u64 {
+        let (mut from, mut counted) = (vars.settle(t), true);
+        loop {
+            let Some(s) = self.as_struct(from).filter(|s| crate::is_std(s.sym)) else { return 0 };
+            let name = self.sigs.name(s.sym);
+            match name {
+                "IntoIter" | "HeapIntoIter" => {
+                    counted &= name == "IntoIter";
+                    let [has, gives] = [s.args[0], item].map(|t| self.layout(vars, t));
+                    let fits = has.align == gives.align && has.size >= gives.size && gives.size > 0;
+                    return if !fits { 0 } else if counted && self.has(vars, s.args[0], Known::Copy) { 128 } else { 64 };
+                }
+                "Zip" => counted &= self.by_number(vars, s.args[1]),
+                "Map" | "Enumerate" | "Copied" | "Cloned" | "Skip" => {}
+                "Filter" | "FilterMap" | "Inspect" | "Take" | "TakeWhile" | "SkipWhile" | "MapWhile" | "Scan" => counted = false,
+                _ => return 0,
+            }
+            from = vars.settle(s.args[0]);
+        }
+    }
+    fn is_counted(&self, vars: &Vars, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.sigs.name(s.sym) == "Zip") && (self.iterator_kind(t) & 1 != 0 || self.by_number(vars, t)) }
+    /// Can one iterate in place with it by number? That is more than bit 2 of `kind_of`: lists of what can be copied, too.
+    fn by_number(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        if self.iterator_kind(t) & 2 != 0 { return true }
+        self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| match self.sigs.name(s.sym) {
+            "IntoIter" | "ArrayIter" => self.has(vars, s.args[0], Known::Copy),
+            "Zip" => s.args.iter().all(|a| self.by_number(vars, *a)),
+            "Map" | "Enumerate" | "Copied" | "Cloned" | "Skip" | "Fuse" => self.by_number(vars, s.args[0]),
+            _ => false,
+        })
+    }
+    /// Does this iterator get its items from one of the program?
+    fn asks_program(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        if let Some(d) = self.get(t).filter(|d| d.kind == Kind::RefMut) { return self.asks_program(vars, d.elem) }
+        let Some(s) = self.as_struct(t) else { return false };
+        if s.object || !crate::is_std(s.sym) { return true }
+        match self.sigs.name(s.sym) {
+            "Zip" | "Chain" => s.args.iter().any(|a| self.asks_program(vars, *a)),
+            "Map" | "Filter" | "FilterMap" | "Inspect" | "Enumerate" | "Rev" | "Take" | "Skip" | "StepBy" | "TakeWhile" | "SkipWhile" | "FlatMap" | "Flatten"
+            | "Peekable" | "Fuse" | "Copied" | "Cloned" | "Cycle" | "Box" => self.asks_program(vars, s.args[0]),
+            _ => false,
+        }
+    }
+    /// Can there be more after `next` has given None once? Most iterators of the library stay at their end.
+    fn resumes(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        if let Some(d) = self.get(t).filter(|d| d.kind == Kind::RefMut) { return self.resumes(vars, d.elem) }
+        let Some(s) = self.as_struct(t) else { return false };
+        if s.object || !crate::is_std(s.sym) { return true }
+        match self.sigs.name(s.sym) {
+            "FromFn" | "MapWhile" | "Scan" => true,
+            "Zip" | "Chain" => s.args.iter().any(|a| self.resumes(vars, *a)),
+            "Map" | "Filter" | "FilterMap" | "Inspect" | "Enumerate" | "Rev" | "Take" | "TakeWhile" | "Skip" | "StepBy" | "SkipWhile" | "Peekable" | "Copied" | "Cloned" | "Cycle" | "Box" => self.resumes(vars, s.args[0]),
+            _ => false,
+        }
     }
     fn iterator_kind(&self, t: Tv) -> u64 {
         let Some(s) = self.as_struct(t).filter(|s| crate::is_std(s.sym)) else {
@@ -829,14 +1014,17 @@ impl<'s> Types<'s> {
         let of = |i: usize| self.iterator_kind(s.args[i]);
         match self.sigs.name(s.sym) {
             "Iter" | "IterMut" | "Windows" | "Chunks" | "ChunksMut" | "RChunks" | "Bytes" | "DequeIter" | "DequeIterMut" => 3,
-            "Range" => if s.args[0] == CHAR { 1 } else { 3 },
+            "Range" => if matches!(s.args[0], CHAR | I128 | U128) { 1 } else { 3 },
             "Map" | "Cloned" => of(0) | 4,
-            "Copied" | "Enumerate" | "Skip" | "Fuse" => of(0),
+            "Copied" | "Enumerate" | "Fuse" => of(0),
+            "Skip" => if of(0) & 2 != 0 { of(0) } else { 0 },
+            "StepBy" => (of(0) & 2) >> 1,
             "Zip" => of(0) & of(1) & 3 | (of(0) | of(1)) & 4,
             "Chain" => of(0) & of(1) & 1,
-            "Rev" | "Take" | "StepBy" | "Peekable" => of(0) & 1,
+            "Rev" | "Take" | "Peekable" => of(0) & 1,
             "FlatMap" if self.width_of(s.args[1]) < u64::MAX - 1 => of(0) & 1,
-            "RangeInclusive" | "RangeFrom" | "Once" | "OnceWith" | "RepeatN" | "Repeat" | "RepeatWith" | "Empty" | "IntoIter" | "ArrayIter" | "Drain"
+            "RangeInclusive" | "RangeFrom" | "Once" | "OptionIter" | "OptionIterMut" | "OptionIntoIter" | "ResultIter" | "ResultIterMut" | "ResultIntoIter" | "OnceWith" | "RepeatN" | "Repeat" | "RepeatWith" | "Empty" | "IntoIter" | "ArrayIter" | "Drain"
+            | "HeapIter" | "HeapIntoIter" | "HeapDrain"
             | "DequeIntoIter" | "BTreeIter" | "BTreeIterMut" | "BTreeIntoIter" | "BTreeKeys" | "BTreeValues" | "BTreeValuesMut" | "BTreeSetIter"
             | "BTreeSetIntoIter" => 1,
             _ => 0,
@@ -848,6 +1036,7 @@ impl<'s> Types<'s> {
     pub fn has(&self, vars: &Vars, t: Tv, k: Known) -> bool {
         let (owners, behind) = (k != Known::Copy, !matches!(k, Known::Copy | Known::Clone));
         let mut t = vars.find(t);
+        if k == Known::Default && self.get(t).is_some() { return self.is_default(vars, t) }
         if k == Known::Display {
             while self.is_ref(t) {
                 if self.sigs.has_ref_impl(k, self.tests) && self.written(vars, t, k) { return true }
@@ -874,6 +1063,7 @@ impl<'s> Types<'s> {
         if let Some(s) = self.as_struct(t) {
             if s.closure.is_some() && !s.object {
                 if self.is_enough(1) { return false }
+                if s.known & k.bit() != 0 { return true }
                 return matches!(k, Known::Clone | Known::Copy) && self.fields_of(s).iter().all(|f| self.has(vars, f.ty, k));
             }
             if s.special & k.bit() != 0 { return self.written(vars, t, k) }
@@ -889,7 +1079,6 @@ impl<'s> Types<'s> {
     pub fn is_eq(&self, vars: &Vars, t: Tv) -> bool { self.has(vars, t, Known::PartialEq) }
     pub fn is_debug(&self, vars: &Vars, t: Tv) -> bool { self.has(vars, t, Known::Debug) }
     /// Can `{}` write it?
-    pub fn is_display(&self, vars: &Vars, t: Tv) -> bool { self.has(vars, t, Known::Display) }
     /// Is there a value of it that `default()` gives?
     pub fn is_default(&self, vars: &Vars, t: Tv) -> bool {
         let t = vars.find(t);
@@ -898,6 +1087,7 @@ impl<'s> Types<'s> {
             Kind::Vec | Kind::String | Kind::RefStr | Kind::Option => true,
             Kind::Array => d.len <= 32 && self.is_default(vars, d.elem),
             Kind::Tuple => !self.is_enough(1) && self.parts_of(d).iter().all(|p| self.is_default(vars, *p)),
+            Kind::Ref | Kind::RefMut => matches!(self.kind(vars.find(d.elem)), Some(Kind::Slice | Kind::Str)),
             _ => false,
         }
     }
@@ -913,6 +1103,18 @@ impl<'s> Types<'s> {
         }
         self.as_struct(t).map_or(is_param(t), |s| s.owns || s.custom & Known::Drop.bit() != 0 || (s.closure.is_some() || !s.args.is_empty()) && { let all = self.fields_of(s); all.len() > 1 && self.is_enough(1) || all.iter().any(|f| self.owns(vars, f.ty)) })
     }
+    /// Matches `std::mem::needs_drop::<T>()`, including unsized slices and trait objects.
+    pub fn needs_drop(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        if let Some(d) = self.get(t) {
+            return match d.kind {
+                Kind::Slice => self.needs_drop(vars, d.elem),
+                _ => self.owns(vars, t),
+            };
+        }
+        if let Some(s) = self.as_struct(t) && (s.object || is_std(s.sym) && matches!(self.sigs.name(s.sym), "ArrayIter" | "Args" | "ArgsOs")) { return true }
+        self.owns(vars, t)
+    }
 
     /// Can it be seen when a value of this type goes away? There is a `drop` of the program in it, or there may be, or
     /// something of the library that others count or wait for.
@@ -926,12 +1128,20 @@ impl<'s> Types<'s> {
         if d.kind.is_compound() { self.parts_of(d).iter().any(|p| self.loud_in(vars, *p, seen)) } else { self.loud_in(vars, d.elem, seen) }
     }
 
+    /// Does what derives this trait, or implements it, need it of the argument `i`?
+    pub fn needs_of(&self, s: &Struct, i: usize, k: Known) -> bool { s.needs[k as usize] >> i.min(31) & 1 != 0 }
     /// Does an `impl` say how a value of this type, or something in it, does this?
     pub fn custom(&self, vars: &Vars, t: Tv, k: Known) -> bool { t >= STRUCT && (self.customs || self.sigs.has_ref_impl(k, self.tests)) && self.custom_in(vars, t, k, &mut vec![]) }
     /// Does an `impl` of the program say for a `dyn`, or something in a `Box`, how it does something?
-    pub fn custom_object(&self) -> bool { self.customs && self.structs.iter().any(|s| self.by_program(s, !Known::Drop.bit())) }
+    pub fn custom_object(&self) -> bool { self.customs && self.first_custom_object.is_some() }
     /// Or may one be only for some lifetimes?
-    pub fn custom_for_some(&self) -> bool { self.customs && self.structs.iter().any(|s| self.by_program(s, !Known::Drop.bit()) || s.special & !Known::Drop.bit() != 0 && !is_std(s.sym)) }
+    pub fn custom_for_some(&self) -> bool { self.customs && (self.first_custom_object.is_some() || self.first_special.is_some()) }
+    fn note_custom(&mut self, i: usize) {
+        let s = &self.structs[i];
+        let mask = !Known::Drop.bit();
+        if self.first_custom_object.is_none() && self.by_program(s, mask) { self.first_custom_object = Some(i) }
+        if s.special & mask != 0 && !is_std(s.sym) { self.first_special.get_or_insert(i); }
+    }
     /// The same for this one, and one of these traits.
     fn by_program(&self, s: &Struct, these: u16) -> bool {
         s.custom & these != 0 && (s.object || is_box(s.sym)) && self.sigs.written_by_program(s.sym, self.tests) & these != 0
@@ -941,6 +1151,7 @@ impl<'s> Types<'s> {
         if self.is_ref(t) && self.sigs.has_ref_impl(k, self.tests) && self.written(vars, t, k) { return true }
         if let Some(s) = self.as_struct(t) {
             if s.custom & k.bit() != 0 { return true }
+            if k == Known::Clone && self.clone_copies(s) { return false }
             if seen.contains(&t) { return false }
             seen.push(t);
             return self.fields_of(s).iter().any(|f| self.custom_in(vars, f.ty, k, seen));
@@ -949,6 +1160,25 @@ impl<'s> Types<'s> {
             Some(d) if d.kind.is_compound() => { let parts = self.parts_of(d); self.is_many(parts) || parts.iter().any(|p| self.custom_in(vars, *p, k, seen)) }
             Some(d) if d.elem >= PRIMS => !(k == Known::Clone && d.kind == Kind::Ref) && self.custom_in(vars, d.elem, k, seen),
             _ => false,
+        }
+    }
+
+    fn clone_copies(&self, s: &Struct) -> bool { !is_std(s.sym) && matches!(self.sigs.signature(s.sym), Some(Sig::Struct(d)) if d.derives & crate::CLONE_COPIES != 0) }
+    /// Is it surely enough to copy its bytes, where Rust's library may do so instead of calling `clone`?
+    fn is_trivial(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        if t < PRIMS { return true }
+        if !self.is_copy(vars, t) { return false }
+        if let Some(s) = self.as_struct(t) {
+            if s.closure.is_some() { return self.fields_of(s).iter().all(|f| self.is_trivial(vars, f.ty)) }
+            if !is_std(s.sym) { return self.clone_copies(s) }
+            return s.args.is_empty() || !matches!(self.sigs.name(s.sym), "Wrapping" | "Saturating" | "Reverse" | "Discriminant" | "Poll");
+        }
+        match self.get(t) {
+            Some(d) if d.kind == Kind::Result => false,
+            Some(d) if d.kind.is_compound() => { let parts = self.parts_of(d); !self.is_many(parts) && parts.iter().all(|p| self.is_trivial(vars, *p)) }
+            Some(d) if d.kind == Kind::Array => self.is_trivial(vars, d.elem),
+            _ => true,
         }
     }
 
@@ -1216,12 +1446,8 @@ impl<'s> Types<'s> {
 
     /// The modules, and the one that the text stands in.
     pub fn modules(&self) -> Option<(&'s crate::modules::Modules, u16)> { if self.frame.std { None } else { self.sigs.modules().map(|m| (m, self.home)) } }
-    /// The same for a name in the text.
-    pub fn here<'n>(&self, name: &'n str) -> std::borrow::Cow<'n, str> {
-        match self.modules() { Some((m, home)) => m.real(home, name), None => self.real(name) }
-    }
     /// Can this item be named here by its own name alone?
-    pub fn is_near(&self, name: &str) -> bool { self.modules().is_none_or(|(m, home)| m.real(home, name) == name) }
+    pub fn is_near(&self, name: &str) -> bool { self.modules().is_none_or(|(m, home)| crate::modules::SPACES.into_iter().any(|s| m.real(home, name, s) == name)) }
     /// Is this a function or constant of an `impl` that only another module can see?
     pub fn is_hidden(&self, sym: SymId) -> bool { self.modules().is_some_and(|(m, home)| m.hides(home, self.sigs.name(sym))) }
     /// Can the fields of this struct that are not `pub` be seen here?
@@ -1230,9 +1456,8 @@ impl<'s> Types<'s> {
         self.sigs.modules().is_none_or(|m| m.sees(self.home, m.home_of(self.sigs.name(sym))))
     }
 
-    /// Does a `use` of the file bring in something of which `is` holds for the path?
+    /// Does a `use` of a file without modules bring in something of which `is` holds for the path?
     pub fn uses_of(&self, is: impl Fn(&str) -> bool) -> bool {
-        if let Some((m, home)) = self.modules() { return m.brings(home, is) }
         let found = self.sigs.uses().find(|u| is(u.1));
         found.inspect(|u| self.used_indirectly(u.0)).is_some()
     }
@@ -1261,15 +1486,13 @@ impl<'s> Types<'s> {
             }
             Type::Array(a) => { let elem = self.resolve(&a.0, owner, at)?; self.array_of(elem, a, owner) }
             Type::Tuple(_) | Type::Option(_) | Type::Result(_) => self.resolve_parts(t, owner, at),
-            Type::Ref(_, inner) | Type::RefMut(_, inner) if **inner != Type::Str => {
+            Type::Ref(_, inner) | Type::RefMut(_, inner) => {
                 // How a reference lies in memory does not depend on what it leads to.
                 self.in_vec += 1;
                 let to = self.any_size(inner, owner, at);
                 self.in_vec -= 1;
                 let to = to?;
                 if let Type::Ref(..) = t { return Ok(self.def(Kind::Ref, to, 0)) }
-                let is_str = to == STR || is_var(to) && ((to - VAR) as usize) < self.vars.0.len() && self.vars.find(to) == STR;
-                if is_str { return self.resolve_other(t, owner, at) }
                 Ok(self.def(Kind::RefMut, to, 0))
             }
             _ => self.resolve_other(t, owner, at),
@@ -1324,7 +1547,6 @@ impl<'s> Types<'s> {
             Type::Open => Ok(self.open.pop().unwrap_or(ERR)),
             Type::Str => unsupported("`str` is only supported behind a reference, as in `&str`, or as `String`"),
             Type::Slice(_) => unsupported("a slice is only supported behind a reference, as in `&[i32]`"),
-            Type::RefMut(..) => unsupported("`&mut str` is not supported; use `&mut String`"),
             // The others are looked at in `resolve`.
             _ => Err(Trouble::Blocked),
         }
@@ -1374,7 +1596,7 @@ impl<'s> Types<'s> {
     #[cold]
     fn loose_in(&self, sym: SymId, t: Tv) -> Trouble {
         let name = self.sigs.name(sym);
-        if instance::is_std(sym) && matches!(name, "Cell" | "RefCell" | "Ref" | "RefMut") { return Report("unsupported", format!("`{name}` with something in it that has no fixed size is not supported; put that in a `Box`"), None) }
+        if instance::is_std(sym) && matches!(name, "Cell" | "RefCell" | "Ref" | "RefMut" | "OnceCell" | "LazyCell") { return Report("unsupported", format!("`{name}` with something in it that has no fixed size is not supported; put that in a `Box`"), None) }
         self.no_size(t)
     }
     /// A declared type with the arguments that are written after its name.
@@ -1382,14 +1604,23 @@ impl<'s> Types<'s> {
         let (sym, sig) = self.type_named(name)?;
         let (lives, types) = match sig { Sig::Struct(StructSig { generics, .. }) | Sig::Alias(AliasSig { generics, .. }) => generics.as_ref().map_or((0, 0), |g| (g.lives.len(), g.types.len())), _ => (0, 0) };
         let (given, count) = of.map_or((0, 0), |o| (o.lives.len(), o.args.len()));
-        if count != types || given != lives && !(given == 0 && at == At::Fn) { return Err(Self::miscounted(name, [types, count, lives, given])) }
-        let mut args = Vec::with_capacity(count);
+        let std_name = if instance::is_std(sym) { self.sigs.name(sym) } else { "" };
+        let default_unit = count == 1 && types == 2 && std_name == "ControlFlow";
+        let default_fn = count == 1 && types == 2 && std_name == "LazyCell";
+        if (count != types && !default_unit && !default_fn) || given != lives && !(given == 0 && at == At::Fn) {
+            return Err(Self::miscounted(name, [types, count, lives, given]));
+        }
+        let mut args = Vec::with_capacity(types);
         // Where it is a parameter, it may stand behind a reference or in a list.
         self.in_vec += 1;
         let numbers = match sig { Sig::Struct(StructSig { generics: Some(g), .. }) | Sig::Alias(AliasSig { generics: Some(g), .. }) => &g.numbers[..], _ => &[] };
         for (i, a) in of.iter().flat_map(|o| &o.args).enumerate() { match self.loose_argument(a, numbers.iter().find(|n| n.0 as usize == i).map(|n| n.1), "", at) { Ok(t) => args.push(t), Err(e) => { self.in_vec -= 1; return Err(e) } } }
+        if default_unit { args.push(UNIT) }
+        if default_fn { let f = self.pointer(vec![UNIT, args[0], self.number(0)]); args.push(f); }
         self.in_vec -= 1;
         if let Some(t) = self.generics_of(sym).and_then(|g| self.too_loose(g, &args)) { return Err(self.loose_in(sym, t)) }
+        // Only what has a table.
+        if let [t] = args[..] && is_std(sym) && self.is_unsized(t) && !is_param(t) && !self.is_object(t) && self.sigs.name(sym) == "RefCell" { return Err(self.loose_in(sym, t)) }
         self.with(sym, args)
     }
     /// The type that is declared as `sym`, with these arguments.
@@ -1401,7 +1632,7 @@ impl<'s> Types<'s> {
         if self.is_over() { return Err(Trouble::Blocked) }
         self.chain += 1;
         if self.deep(self.chain) { self.chain -= 1; return Err(if self.is_itself(sym) { Trouble::Cycle(sym) } else { self.goes_on(Over::Chain); Trouble::Blocked }) }
-        let t = self.inside(sym, args, |tt| if matches!(a.ty, Type::Dyn(_)) { tt.resolve_unsized(&a.ty) } else { tt.resolve(&a.ty, "", At::Fn) });
+        let t = self.inside(sym, args, |tt| tt.resolve_unsized(&a.ty));
         self.chain -= 1;
         match self.complete() { None => t, Some(why) => t.and(Err(why)) }
     }
@@ -1462,6 +1693,12 @@ impl<'s> Types<'s> {
                 if of.lives.is_empty() { out.extend((0..self.lives_of(&of.name)).map(|_| ANON)) } else { out.extend(&of.lives) }
                 for a in &of.args { self.lifetimes(a, out) }
             }
+            Type::Assoc(a) => {
+                self.lifetimes(&a.0, out);
+                let Some(of) = &a.1 else { return };
+                if of.lives.is_empty() && let Some((_, Sig::Trait(t))) = self.look(&of.name) { out.extend(t.around.gen_.lives.iter().map(|_| ANON)) } else { out.extend(&of.lives) }
+                for a in &of.args { self.lifetimes(a, out) }
+            }
             _ => {}
         }
     }
@@ -1501,18 +1738,11 @@ impl<'s> Types<'s> {
     pub fn result_leaves(&self, f: &FnSig) -> Option<Trouble> {
         let hidden = || f.generics.iter().flat_map(|g| g.opaque.iter().flatten()).filter(|of| !of.is_call());
         let out = hidden().find_map(|of| self.unsaid(of, true)).or_else(|| hidden().flat_map(|of| of.parts()).chain([&f.ret]).find_map(|t| self.leaves_in(t, false, true)))?;
-        let count = match self.elided(f) { Ok(_) if f.has_self => return None, Ok(_) => 1, Err(n) => n };
-        (count + self.in_assoc(&f.params) != 1).then_some(out)
+        self.elided(f).is_err().then_some(out)
     }
     fn unsaid(&self, of: &crate::TraitRef, anon: bool) -> Option<Trouble> {
         let n = if anon { of.lives.iter().filter(|l| **l == ANON).count() } else { 0 };
         Some(crate::traits::unwritten(of, if n > 0 { n } else { self.leaves_out(of)? }))
-    }
-    /// How many lifetimes the traits in `<S as Tr<'_>>::A` give to choose from, which `lifetimes` does not look at.
-    pub fn in_assoc(&self, params: &[Type]) -> usize {
-        let mut all = vec![];
-        for p in params { p.walk(&mut |t| if let Type::Assoc(a) = t && let Some(of) = &a.1 { all.extend(of.lives.iter().copied().chain((0..self.leaves_out(of).unwrap_or(0)).map(|_| ANON))) }) }
-        crate::written::sources(&all)
     }
     /// Where the lifetimes come from that the result of a function leaves out: a parameter, and
     /// the lifetime there. Or else how many there are to choose from.
@@ -1522,6 +1752,7 @@ impl<'s> Types<'s> {
         for (i, p) in f.params.iter().enumerate() {
             let mut all = vec![];
             self.lifetimes(p, &mut all);
+            if i == 0 && f.typed { continue }
             // Only what is written counts, and nobody sees those in `Self`.
             if !all.is_empty() && f.generics.as_ref().and_then(|g| g.around.as_ref()).is_some_and(|a| a.this == *p) {
                 if i == 0 && f.has_self { continue }
@@ -1592,6 +1823,11 @@ impl<'s> Types<'s> {
 
     /// What a name in a written type stands for.
     pub fn look(&self, name: &str) -> Option<(SymId, &'s Sig)> { self.sigs.look(&self.real(name), self.frame.std) }
+    /// What an alias is another name of in the end. None if there is no end.
+    pub fn behind(&self, mut of: (SymId, &'s Sig)) -> Option<(SymId, &'s Sig)> {
+        for _ in 0..=MAX_CHAIN { let Sig::Alias(a) = of.1 else { return Some(of) }; of = self.look(crate::modules::name_in(&a.ty)?)? }
+        None
+    }
     /// The declaration of a type.
     fn type_named(&self, name: &str) -> Result<(SymId, &'s Sig), Trouble> {
         match self.look(name) {
@@ -1641,9 +1877,17 @@ impl<'s> Types<'s> {
     pub fn filled<'t>(&self, of: &'t crate::TraitRef) -> Result<Cow<'t, crate::TraitRef>, Trouble> {
         let mut all = vec![];
         for p in &of.args { self.lifetimes(p, &mut all) }
-        if let Some(t) = of.assoc.iter().find_map(|a| self.leaves_in(&a.1, false, true)) && crate::written::sources(&all) + self.in_assoc(&of.args) != 1 { return Err(t) }
+        if crate::written::sources(&all) != 1 && let Some(t) = of.assoc.iter().find_map(|a| self.leaves_in(&a.1, false, true)) { return Err(t) }
         for a in &of.assoc { self.lifetimes(&a.1, &mut all) }
-        if !all.contains(&ANON) { return Ok(Cow::Borrowed(of)) }
+        // One that is new for each call must be certain by what is given: not only in what an associated type follows from.
+        let certain = |of: &crate::TraitRef| {
+            let (mut given, mut types, mut own) = (vec![], vec![], vec![]);
+            for a in &of.assoc { self.lifetimes(&a.1, &mut own) }
+            own.retain(|l| *l >= crate::written::BOUND);
+            if !own.is_empty() { for p in &of.args { crate::instance::components(self.sigs, self.frame.std, p, &mut given, &mut types) } }
+            if own.iter().all(|l| given.contains(l)) { Ok(()) } else { Err(Report("unknown-lifetime", "a lifetime in the result that is new for each call must be in one of the parameters, and not only in what an associated type follows from; if this lasts for ever, write `'static`".into(), None)) }
+        };
+        if !all.contains(&ANON) { certain(of)?; return Ok(Cow::Borrowed(of)) }
         let mut of = of.clone();
         let (mut next, mut met) = (Lt::MAX, vec![]);
         let count = |name: &str| self.lives_of(name);
@@ -1651,6 +1895,7 @@ impl<'s> Types<'s> {
         let mut missing = false;
         for a in &mut of.assoc { each_life(&mut a.1, &count, &mut |l| if *l == ANON { if let [one] = met[..] { *l = one } else { missing = true } }) }
         if missing { return Err(Report("missing-lifetime", format!("the result of `{0}(..)` has a lifetime, and nothing says which one; name it, as in `for<'a> {0}(&'a str, &str) -> &'a str`", of.name), None)) }
+        certain(&of)?;
         Ok(Cow::Owned(of))
     }
     /// The lifetimes that are new ones for each call of `fn(A) -> B`, as a number: for each slot of the
@@ -1664,6 +1909,10 @@ impl<'s> Types<'s> {
         let types: Vec<Vec<Lt>> = self.frame.env.iter().map(|t| vec![crate::written::STATIC; self.slots(&self.vars, *t)]).collect();
         let mut clear = of.args.iter().fold(true, |c, p| self.lives_in(p, &types, &mut all) && c);
         clear &= of.assoc.iter().fold(true, |c, a| self.lives_in(&a.1, &types, &mut all) && c);
+        Self::bound_lives(&all, clear)
+    }
+    /// The same for the lifetime of each slot. `clear`: all of them could be told.
+    fn bound_lives(all: &[Lt], clear: bool) -> Result<u64, Trouble> {
         let mut met: Vec<Lt> = vec![];
         let mut bits = 0;
         for (i, l) in all.iter().enumerate().filter(|l| *l.1 >= crate::written::BOUND) {
@@ -1673,13 +1922,107 @@ impl<'s> Types<'s> {
         }
         Ok(bits)
     }
+    /// The same for a function or closure whose type nothing says, of which it is a value: what its declaration binds.
+    /// `made`: what the body of a function's name calls, if that depends on types.
+    pub fn own_lives(&mut self, p: &Parser, i: &crate::check::Inner, made: Option<(SymId, Vec<Tv>)>) -> Result<u64, Trouble> {
+        if self.in_copy { return Ok(0) }
+        let count = |tt: &Self, t: Tv| tt.slots(&tt.vars, t);
+        let Some((params, ret)) = self.called_as(i.ty) else { return Ok(0) };
+        let params = self.parts(self.vars.settle(params), Kind::Tuple).to_vec();
+        let mut next = Lt::MAX;
+        let mut fresh = || { next -= 1; next + 1 };
+        let n = p.nodes[i.body as usize];
+        if !i.named || n.kind == K::Method && n.op < crate::builtin::BY_VALUE {
+            let types: Vec<Vec<Lt>> = self.frame.env.iter().map(|t| vec![STATIC; count(self, *t)]).collect();
+            let (mut all, mut clear) = (vec![], true);
+            for (q, t) in params.iter().enumerate() {
+                let (at, from, here) = (i.params as usize + q * crate::parse::CLOSED_PARAM, all.len(), count(self, *t));
+                if i.named {
+                    // What a built-in method borrows can be any reference to its type.
+                    let m = &crate::builtin::METHODS[n.op as usize];
+                    use crate::builtin::{Arg, Takes};
+                    let by_ref = if q == 0 { m.takes != Takes::Value } else { m.args.get(q - 1).is_some_and(|a| matches!(a, Arg::ElemRef | Arg::Text | Arg::Slice | Arg::Vec)) };
+                    if by_ref && here > 0 { all.push(fresh()) }
+                } else if p.extra[at + 3] == crate::parse::BIG_TY as u32 {
+                    let mut t = p.types[p.extra[at + 4] as usize].0.clone();
+                    each_life(&mut t, &|name| self.lives_of(name), &mut |l| *l = if *l == ANON { fresh() } else { STATIC });
+                    clear &= self.lives_in(&t, &types, &mut all) && all.len() == from + here;
+                }
+                all.resize(from + here, STATIC);
+            }
+            if i.named {
+                // It gives a value, or a part of what is borrowed.
+                use crate::builtin::{Gives as G, Takes};
+                let m = &crate::builtin::METHODS[n.op as usize];
+                let part = matches!(m.gives, G::Text | G::Slice | G::Bytes | G::ElemMut | G::SomePart | G::SomePartMut | G::SomeText);
+                if part && m.takes != Takes::Value && !all.is_empty() { let from = all.len(); all.push(all[0]); all.resize(from + count(self, ret), STATIC) } else { clear &= count(self, ret) == 0 }
+            }
+            return Self::bound_lives(&all, clear);
+        }
+        // Those of a variant or a tuple struct are of its type.
+        if n.kind != K::Call { return Ok(0) }
+        let (sym, env) = self.of_trait(made.unwrap_or((SymId(n.a), vec![])));
+        let Some(f) = self.sigs.function(sym) else { return Ok(0) };
+        // What an associated type is does not depend on the call.
+        let mut whole = f.params.clone();
+        whole.push(f.ret.clone());
+        let env = self.inside(sym, env, |tt| { for t in &mut whole { tt.without_assoc(t) } std::mem::take(&mut tt.frame.env) });
+        let gives = whole.pop().unwrap_or_default();
+        let mut written = vec![];
+        for p in &f.params { self.lifetimes(p, &mut written) }
+        let late = |l: Lt| if !(FIRST..crate::written::BOUND).contains(&l) { l } else if f.generics.as_ref().is_some_and(|g| g.is_early((l - FIRST) as usize)) || !written.contains(&l) { STATIC } else { crate::written::BOUND + (l - FIRST) };
+        let this = f.generics.as_ref().and_then(|g| g.around.as_ref()).map(|a| &a.this);
+        let (mut all, mut first) = (whole, vec![STATIC; f.params.len()]);
+        for (p, first) in all.iter_mut().zip(&mut first) {
+            let mut name = |l: &mut Lt| if *l == ANON { *l = fresh(); if *first == STATIC { *first = *l } } else { *l = late(*l) };
+            // Nobody sees those that are left out in `Self`.
+            let own = if let Type::Ref(l, t) | Type::RefMut(l, t) = &mut *p && Some(&**t) == this { name(l); Some(&mut **t) } else if Some(&*p) == this { Some(&mut *p) } else { None };
+            match own {
+                Some(t) => each_life(t, &|name| self.lives_of(name), &mut |l| *l = if *l == ANON { STATIC } else { late(*l) }),
+                None => each_life(p, &|name| self.lives_of(name), &mut name),
+            }
+        }
+        let link = match self.elided(f) { Ok((i, ANON)) => first[i], Ok((_, l)) => late(l), Err(_) => STATIC };
+        let mut gives = gives;
+        each_life(&mut gives, &|name| self.lives_of(name), &mut |l| *l = if *l == ANON { link } else { late(*l) });
+        let of = crate::TraitRef { name: "Fn".into(), lives: vec![], args: vec![Type::Tuple(all.into())], assoc: vec![("Output".into(), gives)] };
+        self.inside(sym, env, |tt| tt.new_lives(&of))
+    }
+    /// Associated types without a lifetime become further parameters.
+    fn without_assoc(&mut self, t: &mut Type) {
+        match t {
+            Type::Ref(_, t) | Type::RefMut(_, t) | Type::Slice(t) | Type::Vec(t) | Type::Option(t) => self.without_assoc(t),
+            Type::Array(a) => self.without_assoc(&mut a.0),
+            Type::Tuple(parts) => for p in parts { self.without_assoc(p) },
+            Type::Result(both) => { self.without_assoc(&mut both.0); self.without_assoc(&mut both.1) }
+            Type::Of(of) => for p in &mut of.args { self.without_assoc(p) },
+            Type::Assoc(_) if t.lifetimes().is_empty() && self.frame.env.len() < 255 => if let Ok(is) = self.resolve_unsized(t) {
+                self.frame.env.push(is);
+                *t = Type::Param(self.frame.env.len() as u8 - 1);
+            },
+            _ => {}
+        }
+    }
+    /// If a function stands in the `impl` of a trait: that of the trait itself, with its types, because
+    /// that is what its name means.
+    pub fn of_trait(&mut self, (sym, env): (SymId, Vec<Tv>)) -> (SymId, Vec<Tv>) {
+        let (sigs, std) = (self.sigs, is_std(sym));
+        let name = sigs.name(sym);
+        let Some(i) = name.rfind("::").filter(|_| name.starts_with('<')) else { return (sym, env) };
+        let Some((by, sig)) = sigs.look(&name[..i], std).and_then(|f| Some((f.0, self.impl_sig(f.0)?))) else { return (sym, env) };
+        let own = env[sig.around.gen_.types.len().min(env.len())..].to_vec();
+        let is = self.inside(by, env.clone(), |tt| { let this = tt.resolve_unsized(&sig.around.this).unwrap_or(ERR); tt.trait_ref(this, &sig.of) });
+        let Ok((is, _)) = is else { return (sym, env) };
+        let Some((f, _)) = sigs.look(&format!("{}{}", sigs.name(is.of), &name[i..]), is_std(is.of)) else { return (sym, env) };
+        (f, is.args.into_iter().chain(own).collect())
+    }
     /// The lifetimes in a written type for each of its slots, if `types` has those of its parameters. False
     /// if it has some that cannot be told.
     fn lives_in(&self, t: &Type, types: &[Vec<Lt>], out: &mut Vec<Lt>) -> bool {
         let of = |name: &str, given: &[Lt], args: &[Type], out: &mut Vec<Lt>| {
             let (mut fine, mut all) = (true, vec![]);
             for a in args { let mut l = vec![]; fine &= self.lives_in(a, types, &mut l); all.push(l) }
-            let Some((_, Sig::Alias(a))) = self.look(name) else {
+            let Some((_, Sig::Alias(a))) = self.look(name).filter(|(s, _)| !self.is_itself(*s)) else {
                 if given.is_empty() { out.extend((0..self.lives_of(name)).map(|_| ANON)) } else { out.extend(given) }
                 out.extend(all.concat());
                 return fine;
@@ -1740,52 +2083,58 @@ impl<'s> Types<'s> {
     }
     /// The type `fn(A) -> B`: the parameters as a tuple, the result, and what `new_lives` gives. It is a
     /// closure that everyone can make, and its only field is the address of its function.
-    fn pointer(&mut self, mut args: Vec<Tv>) -> Tv {
+    pub fn pointer(&mut self, mut args: Vec<Tv>) -> Tv {
         if self.in_copy { args[2] = self.number(0) }
         let sym = instance::pointer_sym();
         let Some(bulk) = self.bulk_of(&args) else { return self.too_large() };
-        if let Some(i) = self.structs.iter().position(|s| s.sym == sym && s.args == args) { return STRUCT + i as u32 }
+        if let Some(i) = self.declared_as(sym, &args, None) { return STRUCT + i as u32 }
         self.used(sym);
         self.lambda(&args, Calls::Shared);
         let t = self.closure(sym, &[USIZE]);
+        let (mut known, mut needs) = (0, [0; Known::NAMES.len()]);
+        let custom = self.written_traits(sym, &mut known, &mut needs).0;
+        self.customs |= custom != 0;
         let s = &mut self.structs[(t - STRUCT) as usize];
-        (s.args, s.bulk) = (args, bulk);
+        (s.args, s.bulk, s.known, s.custom) = (args, bulk, known, custom);
+        self.renamed((t - STRUCT) as usize);
         t
     }
+    /// The same for types without references.
     pub fn is_pointer(&self, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| s.closure.is_some() && !s.args.is_empty() && !s.object) }
     /// The next of `closures`, which has these arguments of a pointer to a function.
     fn lambda(&mut self, args: &[Tv], kind: Calls) {
         let mut bits = self.number_of(self.vars.find(args[2])).unwrap_or(0);
         let mut binds = vec![];
         while bits != 0 { binds.push(bits as u32 & 15); bits >>= 4 }
-        self.closures.push(Lambda { params: args[0], ret: args[1], kind: Some(kind), needed: kind, wanted: None, fixed: kind == Calls::Shared, binds, points: None });
+        self.closures.push(Lambda { params: args[0], ret: args[1], kind: Some(kind), needed: kind, wanted: None, fixed: kind == Calls::Shared, binds, points: None, names: None });
     }
     /// The type of a `dyn` of the trait `sym`, which was not met before. `calls`: it is `Fn` or the like.
     pub fn new_object(&mut self, sym: SymId, mut args: Vec<Tv>, calls: Option<Calls>, known: u16, special: u16, markers: u8) -> Tv {
         if calls.is_some() && self.in_copy {
             args[2] = self.number(0);
-            if let Some(i) = self.structs.iter().position(|s| s.sym == sym && s.markers == markers && s.args == args) { return STRUCT + i as u32 }
+            if let Some(i) = self.declared_as(sym, &args, Some(markers)) { return STRUCT + i as u32 }
         }
         let Some(bulk) = self.bulk_of(&args) else { return self.too_large() };
         if let Some(kind) = calls { self.lambda(&args, kind) }
         self.customs |= known != 0;
         self.structs.push(Struct {
-            sym, args, closure: calls.map(|_| self.closures.len() as u32 - 1), object: true, markers, proven: Cell::new(0), lives: 1, state: State::Done, first: 0, count: 0, variants: None,
+            sym, args, closure: calls.map(|_| self.closures.len() as u32 - 1), object: true, markers, proven: Cell::new(0), slots: Cell::new(0), lives: 1, state: State::Done, first: 0, count: 0, variants: None,
             shape: OnceCell::new(), known, needs: [0; Known::NAMES.len()], custom: known, special, owns: false, varies: false, bulk,
         });
+        self.note_custom(self.structs.len() - 1);
         STRUCT + self.structs.len() as u32 - 1
     }
     /// The type of a closure that another function made.
     fn closure_type(&mut self, number: u32) -> Tv {
         let sym = SymId(number);
         if number > u32::MAX - FEW { return self.own_closure(u32::MAX - number) }
-        if let Some(i) = self.structs.iter().position(|s| s.sym == sym) { return STRUCT + i as u32 }
+        if let Some(i) = self.declared_as(sym, &[], None) { return STRUCT + i as u32 }
         let Some(made) = self.sigs.made_from(sym) else { return ERR };
         let Made::Closure(c) = &*made else { return ERR };
         let params: Vec<Tv> = c.params.iter().map(|t| self.known(t)).collect();
         let fields: Vec<Tv> = c.fields.iter().map(|t| self.known(t)).collect();
         let (params, ret) = (self.compound(Kind::Tuple, &params), self.known(&c.ret));
-        self.closures.push(Lambda { params, ret, kind: Some(c.kind), needed: c.kind, wanted: None, fixed: c.fixed, binds: vec![], points: None });
+        self.closures.push(Lambda { params, ret, kind: Some(c.kind), needed: c.kind, wanted: None, fixed: c.fixed, binds: vec![], points: None, names: None });
         self.closure(sym, &fields)
     }
     /// The type of a closure of the function that is copied, as the plan says it.
@@ -1803,7 +2152,7 @@ impl<'s> Types<'s> {
         let sym = self.sigs.make(Made::Closure(made));
         (self.vars, self.wants) = (vars, wants);
         let params = self.compound(Kind::Tuple, &params);
-        self.closures.push(Lambda { params, ret, kind: Some(c.kind), needed: c.kind, wanted: None, fixed: c.fixed, binds: vec![], points: None });
+        self.closures.push(Lambda { params, ret, kind: Some(c.kind), needed: c.kind, wanted: None, fixed: c.fixed, binds: vec![], points: None, names: None });
         let t = self.closure(sym, &fields);
         if let Some(c) = &mut self.copying { c.made.resize(plan.closures.len(), ERR); c.made[i as usize] = t }
         t
@@ -1838,6 +2187,11 @@ impl<'s> Types<'s> {
         }
         self.used(of);
         if self.copying.is_some() {
+            // What an `impl` gives stands for what the trait hides.
+            if let Some((f, around)) = self.direct(of, &env) {
+                let Some(Sig::Fn(sig)) = self.sigs.signature(f) else { return Err(Trouble::Blocked) };
+                return self.inside(f, around, |tt| tt.resolve(&sig.ret, "", At::Fn));
+            }
             let args: Vec<Type> = env.iter().map(|t| self.write(*t)).collect();
             let Some(r) = self.sigs.revealed(of, args.clone()) else {
                 if crate::instance::was_cycle() { return Err(Report("unknown-type", crate::instance::endless(self.sigs.name(of)), None)) }
@@ -1869,8 +2223,12 @@ impl<'s> Types<'s> {
     }
     /// The bound that something is because of.
     pub fn bound_at(&self, by: &Origin) -> Option<&'s crate::TraitRef> {
+        if let Some(t) = self.trait_sig(by.0) { return t.supers.get(by.1) }
         let g = self.generics_of(by.0)?;
         if by.1 >= BY_RESULT { g.opaque.get((by.1 - BY_RESULT) >> 8)?.get(by.1 & 255) } else { g.bounds.get(by.1).map(|b| &b.of) }
+    }
+    fn has_variant(&self, t: Tv, name: &str) -> bool {
+        self.as_struct(t).is_some_and(|s| matches!(self.sigs.signature(s.sym), Some(Sig::Struct(StructSig { variants: Some(v), .. })) if v.iter().any(|v| *v.name == *name)))
     }
     /// The same, or a slice or `str`, which something can be declared for.
     pub fn resolve_unsized(&mut self, t: &Type) -> Result<Tv, Trouble> { self.any_size(t, "", At::Fn) }
@@ -1885,6 +2243,9 @@ impl<'s> Types<'s> {
             Type::Assoc(a) => {
                 let base = self.any_size(&a.0, owner, at)?;
                 if at == At::Field && !self.frame.std && let Some(of) = &a.1 { self.gives_lives(of, true)? }
+                if let (Some(of), Type::Named(_) | Type::Of(_)) = (&a.1, &a.0) && of.assoc.last().is_some_and(|a| a.0.is_empty()) && self.has_variant(base, &a.2) {
+                    return Err(Report("ambiguous-type", format!("`Self::{0}` could be the variant `{0}` or the type that the trait calls so; write `<Self as Trait>::{0}` with the name of the trait, or the type itself", a.2), None));
+                }
                 let t = self.associated(base, &a.0, a.1.as_ref(), &a.2)?;
                 self.embedded(t)
             }
@@ -1926,11 +2287,11 @@ impl<'s> Types<'s> {
     }
     /// The type of the last of `closures`, which keeps these.
     pub fn closure(&mut self, sym: SymId, keeps: &[Tv]) -> Tv {
-        let bulk = self.bulk_of(keeps).unwrap_or_else(|| { self.too_large(); Bulk::ONE });
+        let bulk = self.bulk_of_kept(keeps).unwrap_or_else(|| { self.too_large(); Bulk::ONE });
         let first = self.fields.len() as u32;
         self.fields.extend(keeps.iter().map(|ty| Field { name: "", ty: *ty, private: false }));
         self.structs.push(Struct {
-            sym, args: vec![], closure: Some(self.closures.len() as u32 - 1), object: false, markers: 0, proven: Cell::new(0), lives: 0, state: State::Done, first, count: keeps.len() as u32, variants: None,
+            sym, args: vec![], closure: Some(self.closures.len() as u32 - 1), object: false, markers: 0, proven: Cell::new(0), slots: Cell::new(0), lives: 0, state: State::Done, first, count: keeps.len() as u32, variants: None,
             shape: OnceCell::new(), known: 0, needs: [0; Known::NAMES.len()], custom: 0, special: 0, owns: false, varies: false, bulk,
         });
         STRUCT + self.structs.len() as u32 - 1
@@ -1938,11 +2299,13 @@ impl<'s> Types<'s> {
 
     /// The closure `t` keeps values of these types.
     pub fn keeps(&mut self, t: Tv, fields: &[Tv]) {
+        if fields.is_empty() && self.structs[(t - STRUCT) as usize].count == 0 { return }
         let first = self.fields.len() as u32;
         self.fields.extend(fields.iter().map(|ty| Field { name: "", ty: *ty, private: false }));
-        let bulk = self.bulk_of(fields).unwrap_or_else(|| { self.too_large(); Bulk::ONE });
+        let bulk = self.bulk_of_kept(fields).unwrap_or_else(|| { self.too_large(); Bulk::ONE });
         let s = &mut self.structs[(t - STRUCT) as usize];
         (s.first, s.count, s.bulk) = (first, fields.len() as u32, bulk);
+        self.filled.push(t - STRUCT);
         // Whatever has it in it looks different now.
         for s in &mut self.structs { if s.closure.is_some() || !s.args.is_empty() { s.shape = OnceCell::new() } }
     }
@@ -1963,7 +2326,7 @@ impl<'s> Types<'s> {
     }
 
     fn structure(&mut self, sym: SymId, args: Vec<Tv>) -> Result<Tv, Trouble> {
-        let i = if let Some(i) = self.structs.iter().position(|s| s.sym == sym && s.args == args) {
+        let i = if let Some(i) = self.declared_as(sym, &args, None) {
             match self.structs[i].state {
                 State::Broken => return Err(self.why_broken(i)),
                 State::Done => return Ok(STRUCT + i as u32),
@@ -2003,7 +2366,9 @@ impl<'s> Types<'s> {
         if let Some(s) = self.as_struct(t) {
             if matches!(s.state, State::Later | State::Busy) { let (sym, args) = (s.sym, s.args.clone()); return self.structure(sym, args) }
         } else if let Some(d) = self.get(t) {
-            if d.kind.is_compound() { for p in self.parts_of(d).to_vec() { self.embedded(p)?; } } else if d.kind == Kind::Array { self.embedded(d.elem)?; }
+            if d.kind.is_compound() {
+                for i in 0..self.parts_of(d).len() { self.embedded(self.parts_of(d)[i])?; }
+            } else if d.kind == Kind::Array { self.embedded(d.elem)?; }
         }
         Ok(t)
     }
@@ -2014,13 +2379,15 @@ impl<'s> Types<'s> {
         let bulk = self.bulk_of(&args).unwrap_or_else(|| { self.too_large(); Bulk::ONE });
         let (mut known, mut needs, mut custom, mut special, mut lives) = (0, [u32::MAX; Known::NAMES.len()], 0, 0, 0);
         if let Some(Sig::Struct(s)) = self.sigs.signature(sym) {
-            (known, lives) = (s.derives, s.generics.as_ref().map_or(0, |g| g.lives.len() as u32));
+            (known, lives) = (s.derives & !(crate::NOTHING_DERIVED | crate::CLONE_COPIES), s.generics.as_ref().map_or(0, |g| g.lives.len() as u32));
             if self.sigs.has_impls() || is_std(sym) { (custom, special) = self.written_traits(sym, &mut known, &mut needs) }
             self.customs |= custom != 0;
         }
         self.has_cells |= instance::is_cell(sym, self.sigs);
-        self.structs.push(Struct { sym, args, closure: None, object: false, markers: 0, proven: Cell::new(0), lives, state: State::Later, first: 0, count: 0, variants: None, shape: OnceCell::new(), known, needs, custom, special, owns: false, varies: false, bulk });
-        self.structs.len() - 1
+        self.structs.push(Struct { sym, args, closure: None, object: false, markers: 0, proven: Cell::new(0), slots: Cell::new(0), lives, state: State::Later, first: 0, count: 0, variants: None, shape: OnceCell::new(), known, needs, custom, special, owns: false, varies: false, bulk });
+        let i = self.structs.len() - 1;
+        if custom != 0 || special != 0 { self.note_custom(i) }
+        i
     }
 
     /// The type of a field, which stays when the variables are gone that were used to find it.
@@ -2044,7 +2411,7 @@ impl<'s> Types<'s> {
 
     /// Look at a struct's declaration, for the first time.
     pub fn declare(&mut self, sym: SymId, args: Vec<Tv>) -> Result<Tv, Fault> {
-        let i = self.structs.iter().position(|s| s.sym == sym && s.args == args).unwrap_or_else(|| self.entry(sym, args));
+        let i = self.declared_as(sym, &args, None).unwrap_or_else(|| self.entry(sym, args));
         self.declare_at(i)
     }
     fn declare_at(&mut self, i: usize) -> Result<Tv, Fault> {
@@ -2052,7 +2419,8 @@ impl<'s> Types<'s> {
         self.structs[i].state = State::Busy;
         self.chain += 1;
         let in_vec = std::mem::replace(&mut self.in_vec, 0);
-        let mut r = if self.deep(self.chain) || i > MAX_TYPES + self.closures.len() { self.too_deep = true; self.goes_on(Over::Chain); Err(Fault::Field(0, Trouble::Blocked)) } else {
+        let many = i > MAX_TYPES;
+        let mut r = if self.deep(self.chain) || many { self.too_deep = true; self.goes_on(if many { Over::Many } else { Over::Chain }); Err(Fault::Field(0, Trouble::Blocked)) } else {
             let args = self.structs[i].args.clone();
             self.inside(sym, args, |tt| tt.fill(i, sym))
         };
@@ -2085,7 +2453,7 @@ impl<'s> Types<'s> {
         while let Some(&(j, behind)) = self.later.get(next) {
             next += 1;
             if self.structs[j].state != State::Later { continue }
-            if behind as u32 > MAX_LEVELS { self.too_deep = true; self.goes_on(Over::Chain); wrong = Some(Trouble::Blocked); break }
+            if behind > MAX_HOPS { self.too_deep = true; self.goes_on(Over::Chain); wrong = Some(Trouble::Blocked); break }
             // What that one adds to `later` is also left to this loop.
             self.behind = behind;
             self.chain += 1;
@@ -2115,6 +2483,8 @@ impl<'s> Types<'s> {
     /// Is it too deep to use something here that goes down so many levels? Whether its value is known already must not matter.
     pub fn is_too_deep_with(&mut self, levels: u32) -> bool { self.deep(self.chain + levels) }
 
+    pub fn deep_code(&self) -> &'static str { if self.structs.len() > MAX_TYPES { "too-large" } else { "too-deep" } }
+    pub fn why_deep(&self) -> &'static str { if self.structs.len() > MAX_TYPES { TOO_MANY } else { TOO_DEEP } }
     /// Did a chain get too long that starts here?
     pub fn starts_too_deep(&self) -> bool { self.too_deep && self.chain == 0 }
 
@@ -2145,7 +2515,7 @@ impl<'s> Types<'s> {
             Trouble::Cycle(_) => {
                 diags.push(diag("recursive-type", ty.0, ty.1, "a type cannot contain itself, because it would have no finite size; put it in a `Vec`, which may be empty".into()));
             }
-            Trouble::Blocked if self.too_deep => diags.push(diag("too-deep", ty.0, ty.1, TOO_DEEP.into())),
+            Trouble::Blocked if self.too_deep => diags.push(diag(self.deep_code(), ty.0, ty.1, self.why_deep().into())),
             _ => self.report(t, ty, src, &mut diags),
         }
         diags.pop()
@@ -2154,15 +2524,21 @@ impl<'s> Types<'s> {
     fn fill(&mut self, i: usize, sym: SymId) -> Result<(), Fault> {
         let Some(Sig::Struct(s)) = self.sigs.signature(sym) else { return Err(Fault::Itself("unknown-type", "this is not a type".into())) };
         let mut fields = Vec::with_capacity(s.fields.len());
-        let mut variants = vec![];
+        let mut variants: Vec<Variant> = vec![];
         // The number of what is looked at, as in the list of places that `item` makes.
         let mut n = 0;
         // What a `Box` holds may contain the same type again.
         self.in_vec += is_box(sym) as u32;
         self.fill_list(i, s, &s.fields, &mut n, &mut fields)?;
         let mut number = 0i128;
-        for v in s.variants.iter().flatten() {
-            number = self.variant_number(sym, s, &variants, v, number, n)?;
+        let all = s.variants.as_deref().unwrap_or_default();
+        let (mut names, mut numbers) = (Met::new(sym, all.len()), Met::new(sym, all.len()));
+        for (k, v) in all.iter().enumerate() {
+            let again = names.again(k, v.name.as_bytes(), |j| all[j].name.as_bytes());
+            number = self.variant_number(sym, s, variants.is_empty(), v, number, n, again)?;
+            if numbers.again(k, number as u64, |j| variants[j].number) && let Some(o) = variants.iter().find(|o| o.number == number as u64) {
+                return Err(Fault::Field(n, Report("duplicate-name", format!("this variant has the same number as `{}`, which is {number}", o.name), None)));
+            }
             n += 1;
             variants.push(Variant { name: &v.name, form: v.form, first: fields.len() as u32, count: v.fields.len() as u32, number: number as u64 });
             self.fill_list(i, s, &v.fields, &mut n, &mut fields)?;
@@ -2174,8 +2550,9 @@ impl<'s> Types<'s> {
     fn fill_list(&mut self, i: usize, s: &'s StructSig, list: &'s [FieldSig], n: &mut usize, fields: &mut Vec<Field<'s>>) -> Result<(), Fault> {
         let sym = self.structs[i].sym;
         let open = !is_std(sym) && self.sees_all(sym);
+        let mut met = Met::new(sym, list.len());
         for (k, f) in list.iter().enumerate() {
-            let resolved = if is_box(sym) { self.resolve_unsized(&f.ty) } else { self.resolve(&f.ty, self.sigs.name(sym), At::Field) };
+            let resolved = if is_box(sym) || is_std(sym) && self.sigs.name(sym) == "RefCell" { self.resolve_unsized(&f.ty) } else { self.resolve(&f.ty, self.sigs.name(sym), At::Field) };
             let ty = match resolved {
                 Ok(t) => t,
                 // Report at the declaration. Keep the other fields available
@@ -2188,20 +2565,20 @@ impl<'s> Types<'s> {
                 Err(t) => return Err(Fault::Field(*n, t)),
             };
             let ty = self.lasting(ty);
-            if let Err((code, m)) = self.field_fits(i, s, list, k, ty) { return Err(Fault::Field(*n, Report(code, m, None))) }
+            if let Err((code, m)) = self.field_fits(i, s, f, met.again(k, f.name.as_bytes(), |j| list[j].name.as_bytes()), ty) { return Err(Fault::Field(*n, Report(code, m, None))) }
             fields.push(Field { name: &f.name, ty, private: s.variants.is_none() && !f.public && !open });
             *n += 1;
         }
         Ok(())
     }
-    /// Can this one of the fields be of this type, with what is derived?
+    /// Can this one of the fields be of this type, with what is derived? `again`: one before it has its name.
     #[cfg_attr(debug_assertions, inline(never))]
-    fn field_fits(&mut self, i: usize, s: &StructSig, list: &[FieldSig], k: usize, ty: Tv) -> Result<(), (&'static str, String)> {
-        let (f, tt) = (&list[k], self);
+    fn field_fits(&mut self, i: usize, s: &StructSig, f: &FieldSig, again: bool, ty: Tv) -> Result<(), (&'static str, String)> {
+        let tt = self;
         let own = tt.is_own(i);
         let vars = Vars::default();
         let fault = |code, m: String| Err((code, m));
-        if list[..k].iter().any(|g| g.name == f.name) {
+        if again {
             return fault("duplicate-name", format!("field `{}` is declared twice", f.name));
         }
         for (k, trait_) in Known::NAMES.into_iter().enumerate().filter(|(k, _)| own && s.derives >> k & 1 != 0) {
@@ -2214,7 +2591,7 @@ impl<'s> Types<'s> {
             if tt.custom_object() && tt.any(&vars, ty, &|t| tt.as_struct(t).is_some_and(|s| tt.by_program(s, known.bit()) && (s.object || s.args.iter().any(|a| tt.is_object(*a))))) && f.ty.lifetimes().iter().any(|l| *l != crate::written::STATIC) && tt.sigs.only_for_ever(known, tt.tests) {
                 return fault("bad-derive", format!("`{trait_}` cannot be derived for a `dyn` with this lifetime; write an `impl` for the type instead"));
             }
-            if known == Known::Default && tt.is_default(&vars, ty) || known != Known::Default && (tt.has(&vars, ty, known) || tt.finds(ty, known)) { continue }
+            if known == Known::Default && (tt.is_default(&vars, ty) || tt.finds(ty, Known::Default)) || known != Known::Default && (tt.has(&vars, ty, known) || tt.finds(ty, known)) { continue }
             let why = if matches!(known, Known::Eq | Known::Ord | Known::Hash) && tt.any(&vars, ty, &is_float_ty) { "a float can be NaN, which is not equal to itself".into() } else {
                 format!("`{}` does not have it", tt.show(&vars, ty))
             };
@@ -2222,6 +2599,13 @@ impl<'s> Types<'s> {
             let not_yet = |s: &Struct| is_std(s.sym) && !s.object && s.known & known.bit() == 0 && !match crate::instance::std_name(s.sym) {
                 "HashMap" | "HashSet" => matches!(known, Known::PartialOrd | Known::Ord | Known::Hash),
                 "Cell" | "RefCell" => known == Known::Hash,
+                "OnceCell" => matches!(known, Known::Copy | Known::PartialOrd | Known::Ord | Known::Hash),
+                "LazyCell" => matches!(known, Known::Clone | Known::Copy | Known::PartialEq | Known::Eq | Known::PartialOrd | Known::Ord | Known::Hash),
+                "Permissions" => matches!(known, Known::Copy | Known::Default | Known::PartialOrd | Known::Ord | Known::Hash),
+                "DirBuilder" | "JoinPathsError" | "TcpStream" | "TcpListener" | "UdpSocket" | "Incoming" => matches!(known, Known::Clone | Known::Copy | Known::Default | Known::PartialEq | Known::Eq | Known::PartialOrd | Known::Ord | Known::Hash),
+                "Shutdown" => matches!(known, Known::Default | Known::PartialOrd | Known::Ord | Known::Hash),
+                "AddrParseError" => matches!(known, Known::Copy | Known::Default | Known::PartialOrd | Known::Ord | Known::Hash),
+                "IpAddr" | "Ipv4Addr" | "Ipv6Addr" | "SocketAddr" | "SocketAddrV4" | "SocketAddrV6" => known == Known::Default,
                 "BinaryHeap" => matches!(known, Known::PartialEq | Known::Eq | Known::PartialOrd | Known::Ord | Known::Hash),
                 _ => false,
             };
@@ -2233,24 +2617,21 @@ impl<'s> Types<'s> {
     }
     /// With other arguments than parameters, only what is in it has to be known.
     fn is_own(&self, i: usize) -> bool { self.structs[i].args.is_empty() || self.declaring == Some(self.structs[i].sym) }
-    /// The number of a variant after these, of which the last has the number `before`.
+    /// The number of a variant, where the one before has the number `before`. `again`: another has its name.
     #[cfg_attr(debug_assertions, inline(never))]
-    fn variant_number(&mut self, sym: SymId, s: &StructSig, variants: &[Variant], v: &crate::VariantSig, before: i128, n: usize) -> Result<i128, Fault> {
+    fn variant_number(&mut self, sym: SymId, s: &StructSig, first: bool, v: &crate::VariantSig, before: i128, n: usize, again: bool) -> Result<i128, Fault> {
         let mut number = before;
         let fault = |code, m: String| Err(Fault::Field(n, Report(code, m, None)));
-        if variants.iter().any(|o| *o.name == *v.name) { return fault("duplicate-name", format!("variant `{}` is declared twice", v.name)) }
+        if again { return fault("duplicate-name", format!("variant `{}` is declared twice", v.name)) }
         if let Some(text) = &v.number {
             let bits = match text {
                 ConstValue::Bits(b) => *b,
                 ConstValue::Text(t) => consts::value(self, t, s.numbers as Tv, (self.sigs.name(sym), instance::NOBODY)).map_err(|e| Fault::Number(n, e))?,
             };
             number = consts::wide(machine(s.numbers as Tv), bits);
-        } else if !variants.is_empty() {
+        } else if !first {
             if number == limit(s.numbers as Tv).0 as i128 { return fault("literal-out-of-range", "the number of this variant would be too large".into()) }
             number += 1;
-        }
-        if let Some(o) = variants.iter().find(|o| o.number == number as u64) {
-            return fault("duplicate-name", format!("this variant has the same number as `{}`, which is {number}", o.name));
         }
         Ok(number)
     }
@@ -2265,7 +2646,7 @@ impl<'s> Types<'s> {
         }
         // What rustc derives is an `impl` that names this type, where a type parameter hides it. A number hides only the function
         // that makes a value, which `Default` calls, and `Clone` unless it copies all at once.
-        if s.derives != 0 && let Some(g) = &s.generics && let Some(at) = g.types.iter().position(|t| **t == *crate::modules::short(sigs.name(sym))) {
+        if s.derives & !crate::NOTHING_DERIVED != 0 && let Some(g) = &s.generics && let Some(at) = g.types.iter().position(|t| **t == *crate::modules::short(sigs.name(sym))) {
             let copies = s.derives & Known::Copy.bit() != 0 && g.numbers.len() == g.types.len();
             let makes = s.derives & Known::Default.bit() != 0 || s.derives & Known::Clone.bit() != 0 && !copies;
             if !g.numbers.iter().any(|n| n.0 as usize == at) || s.variants.is_none() && s.form != crate::Form::Named && makes {
@@ -2295,6 +2676,7 @@ impl<'s> Types<'s> {
         self.fields.extend(fields);
         self.variants.extend(variants);
         let to = self.variants.len() as u32;
+        self.filled.push(i as u32);
         let st = &mut self.structs[i];
         (st.first, st.count, st.shape, st.owns, st.varies) = (first, count, shape, owns, varies);
         st.variants = s.variants.is_some().then_some((from, to));
@@ -2309,14 +2691,16 @@ impl<'s> Types<'s> {
     }
     /// Is it used in the declaration of the type `name`? If only as the argument of a type where it
     /// is not used, that does not count.
-    fn shows(&self, name: &str, p: Parameter, seen: &mut Vec<(String, Parameter)>) -> bool {
+    fn shows(&self, name: &str, p: Parameter, seen: &mut Vec<(String, Parameter, bool)>) -> bool {
         let Some((sym, Sig::Struct(s))) = self.look(name) else { return true };
         if crate::is_std(sym) && self.sigs.name(sym) == "PhantomData" { return true }
-        if seen.iter().any(|x| x.0 == name && x.1 == p) { return false }
-        seen.push((name.into(), p));
-        s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)).any(|f| self.mentions(&f.ty, p, seen))
+        if let Some(x) = seen.iter().find(|x| x.0 == name && x.1 == p) { return x.2 }
+        let at = seen.len();
+        seen.push((name.into(), p, false));
+        seen[at].2 = s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)).any(|f| self.mentions(&f.ty, p, seen));
+        seen[at].2
     }
-    fn mentions(&self, t: &Type, p: Parameter, seen: &mut Vec<(String, Parameter)>) -> bool {
+    fn mentions(&self, t: &Type, p: Parameter, seen: &mut Vec<(String, Parameter, bool)>) -> bool {
         match t {
             Type::Param(i) => p == Parameter::Type(*i),
             Type::Number(n) => matches!(**n, Len::Param(i) if p == Parameter::Type(i)),
@@ -2387,6 +2771,8 @@ impl<'s> Types<'s> {
     pub fn value_of(&mut self, of: SymId, env: &[Tv]) -> Result<(Tv, u64), Trouble> {
         self.used(of);
         let Some((f, env)) = self.choice(of, env) else { return Err(Trouble::Blocked) };
+        // Those of its `impl` are links to what they stand for, and who finds the value does not know the links.
+        let env: Vec<Tv> = env.into_iter().map(|t| self.vars.find(t)).collect();
         let Some(Sig::Fn(sig)) = self.sigs.signature(f) else { return Err(Trouble::Blocked) };
         // Its `impl` lacks it.
         if !sig.fixed.as_ref().is_some_and(|f| f.text.contains('=')) { return Err(Trouble::Blocked) }
@@ -2459,7 +2845,7 @@ impl<'s> Types<'s> {
             let whole = |code, m: &str| diag(code, at.expr.0, at.expr.1, m.into());
             match why {
                 Trouble::Cycle(_) => diags.push(whole("recursive-constant", "the value of this constant depends on itself")),
-                Trouble::Blocked if diags.is_empty() && self.too_deep => diags.push(whole("too-deep", TOO_DEEP)),
+                Trouble::Blocked if diags.is_empty() && self.too_deep => diags.push(whole(self.deep_code(), self.why_deep())),
                 Trouble::Blocked if diags.is_empty() && self.huge => diags.push(whole("unsupported", TOO_BIG)),
                 _ => {}
             }
@@ -2478,6 +2864,7 @@ fn constant_type(t: &Type) -> Option<Tv> {
     }
 }
 
+const TOO_MANY: &str = "this function has to do with too many different types; make several functions of it";
 pub const TOO_DEEP: &str = "this is built from too many levels of other declarations";
 pub const TOO_BIG: &str = "values of more than 1 GB are not supported; allocate large buffers on the heap with `Vec` instead";
 
@@ -2490,7 +2877,7 @@ pub fn marker_names(bits: u8) -> &'static str {
 impl Types<'_> {
     pub fn marker_bits(&self, names: &[Box<str>], std: bool) -> Option<u8> {
         let mut bits = 0;
-        for name in names {
+        for name in names.iter().filter(|n| ***n != *crate::written::NEW_LIFE) {
             let bit = self.auto_trait(self.look_trait(&self.real(name), std)?);
             if bit == 0 { return None }
             bits |= bit;
@@ -2536,6 +2923,8 @@ impl Types<'_> {
             if is_param(t) && let Some((of, env, i)) = &self.param(t).hidden {
                 if self.checked.as_ref().is_some_and(|(this, _)| this == of) { return Wait }
                 if env.iter().any(|&a| self.any(&self.vars, a, &|v| is_var(v) || is_param(v)) || self.has_new_closure(a)) { return No }
+                // Of what a trait hides everybody knows only what that says.
+                if self.trait_of(*of, env).is_some() { return No }
                 self.used_indirectly(*of);
                 let args = env.iter().map(|&a| self.write(a)).collect();
                 let Some(h) = self.sigs.revealed(*of, args) else { return No };
@@ -2563,13 +2952,17 @@ impl Types<'_> {
                     // Args and Vars deliberately remain non-Send and non-Sync.
                     "OffsetError" | "ErrorKind" | "BufReader" | "Cursor" | "IntoInnerError" | "IoBytes" |
                     "IoChain" | "IoEmpty" | "IoRepeat" | "IoSplit" | "IoTake" | "Sink" | "Stderr" |
-                    "DirEntry" | "File" | "FileType" | "Metadata" | "OpenOptions" | "OsStr" |
-                    "Path" | "PathBuf" | "PathDisplay" | "ReadDir" | "Duration" | "SystemTime" |
+                    "DirBuilder" | "DirEntry" | "File" | "FileType" | "JoinPathsError" | "Metadata" | "OpenOptions" | "OsStr" |
+                    "Path" | "PathBuf" | "PathDisplay" | "Permissions" | "ReadDir" | "SplitPaths" | "Duration" | "SystemTime" |
                     "SystemTimeError" | "Instant" | "TryFromFloatSecsError" | "FloatSecsKind" |
                     "Command" | "Child" | "ChildStdin" | "ChildStdout" | "ChildStderr" |
-                    "ExitCode" | "ExitStatus" | "Stdio" | "Output" => {}
-                    "Cell" | "RefCell" if need == SEND => {}
+                    "ExitCode" | "ExitStatus" | "Stdio" | "Output" |
+                    "AddrKind" | "AddrParseError" | "Incoming" | "OneSocketAddr" | "IpAddr" | "Ipv4Addr" | "Ipv6Addr" |
+                    "Shutdown" | "SocketAddr" | "SocketAddrV4" | "SocketAddrV6" |
+                    "TcpListener" | "TcpStream" | "UdpSocket" => {}
+                    "Cell" | "RefCell" | "OnceCell" | "LazyCell" if need == SEND => {}
                     "PhantomData" | "Box" => { pending.push((s.args[0], need)); continue }
+                    "Discriminant" => continue,
                     // Library storage often uses integers in place of Rust's
                     // pointers. Only audited types may inherit from their fields.
                     "Alignment" | "ArrayIter" | "AtomicBool" | "AtomicI16" | "AtomicI32" | "AtomicI64" | "AtomicI8" |
@@ -2578,20 +2971,22 @@ impl Types<'_> {
                     "BTreeIter" | "BTreeIterMut" | "BTreeMap" | "BTreeOccupied" | "BTreeRange" | "BTreeRangeMut" |
                     "BTreeSet" | "BTreeSetRange" | "BTreeSymmetricDifference" | "BTreeUnion" | "BTreeVacant" | "Beside"
                     | "BinaryHeap" | "BorrowError" | "BorrowMutError" | "Bound" | "BufWriter" | "Bytes" | "Chain" |
-                    "CharIndices" | "CharTryFromError" | "Chars" | "ChunkBy" | "Chunks" | "ChunksMut" | "Cloned" |
+                    "CharEscapeDebug" | "CharEscapeDefault" | "CharEscapeUnicode" |
+                    "CharIndices" | "CharTryFromError" | "Chars" | "ArrayWindows" | "ChunkBy" | "ChunkByMut" | "TryReserveError" | "TryReserveErrorKind" | "Chunks" | "ChunksExact" | "ChunksExactMut" | "ChunksMut" | "Cloned" | "ControlFlow" |
                     "Copied" | "Cow" | "Cycle" | "DefaultHasher" | "DequeDrain" | "DequeIntoIter" | "DequeIter" |
-                    "DequeIterMut" | "Drain" | "DrainText" | "Enumerate" | "Filter" | "FilterMap" | "FlatMap" |
-                    "Flatten" | "FmtError" | "FromFn" | "FromUtf8Error" | "Fuse" | "HashDifference" | "HashDrain" |
+                    "DequeIterMut" | "Drain" | "DrainText" | "Enumerate" | "EscapeAscii" | "ExtractIf" | "Filter" | "FilterMap" | "FlatMap" |
+                    "Flatten" | "FmtError" | "FpCategory" | "FromFn" | "FromUtf8Error" | "FromUtf16Error" | "FromUtf16ErrorKind" | "DecodeUtf16" | "DecodeUtf16Error" | "EncodeUtf16" | "EscapeByte" | "Fuse" | "HashDifference" | "HashDrain" |
                     "HashEntry" | "HashIndex" | "HashIntersection" | "HashMap" | "HashOccupied" | "HashSet" |
-                    "HashSetDrain" | "HashSymmetricDifference" | "HashUnion" | "HashVacant" | "Infallible" | "Inspect" |
-                    "IntoIter" | "IoError" | "IoLines" | "Iter" | "IterMut" | "Lines" | "Map" | "MapWhile" |
-                    "MatchIndices" | "Matches" | "Once" | "OnceWith" | "Ordering" | "OsString" | "Overflow" | "PeekMut"
-                    | "Peekable" | "RChunks" | "RSplit" | "RSplitN" | "Range" | "RangeFrom" | "RangeFull" |
+                    "HashSetDrain" | "HashSymmetricDifference" | "HashUnion" | "HashVacant" | "HeapIntoIter" | "HeapIter" | "HeapDrain" | "Infallible" | "Inspect" | "IntErrorKind" |
+                    "IntoIter" | "LinkedList" | "LinkedIter" | "LinkedIterMut" | "LinkedIntoIter" | "IoError" | "IoLines" | "Iter" | "IterMut" | "LazyState" | "LineWriter" | "Lines" | "Map" | "MapWhile" |
+                    "MatchIndices" | "Matches" | "NonZero" |
+                    "Once" | "OptionIter" | "OptionIterMut" | "OptionIntoIter" | "ResultIter" | "ResultIterMut" | "ResultIntoIter" | "OnceWith" | "Ordering" | "OsString" | "Overflow" | "PeekMut"
+                    | "Peekable" | "RChunks" | "RChunksExact" | "RChunksExactMut" | "RChunksMut" | "RMatchIndices" | "RMatches" | "RSplit" | "RSplitN" | "RSplitTerminator" | "Range" | "RangeFrom" | "RangeFull" |
                     "RangeInclusive" | "RangeTo" | "RangeToInclusive" | "Repeat" | "RepeatN" | "RepeatWith" | "Rev" |
-                    "Reverse" | "Scan" | "Skip" | "SkipWhile" | "Split" | "SplitN" | "SplitWhitespace" | "Stdin" |
-                    "Stdout" | "StepBy" | "Successors" | "Take" | "TakeWhile" | "TextError" | "ToLowercase" |
+                    "Reverse" | "Saturating" | "Scan" | "Skip" | "SkipWhile" | "SliceRSplit" | "SliceRSplitMut" | "SliceRSplitN" | "SliceRSplitNMut" | "SliceSplit" | "SliceSplitInclusive" | "SliceSplitInclusiveMut" | "SliceSplitMut" | "SliceSplitN" | "SliceSplitNMut" | "Splice" | "Split" | "SplitTerminator" | "SplitInclusive" | "SplitAsciiWhitespace" | "SplitN" | "SplitWhitespace" | "Stdin" |
+                    "Stdout" | "StepBy" | "StrEscapeDebug" | "StrEscapeDefault" | "StrEscapeUnicode" | "Successors" | "Take" | "TakeWhile" | "TextError" | "ToLowercase" |
                     "ToUppercase" | "TryFromCharError" | "TryFromIntError" | "TryFromSliceError" | "Utf8Error" |
-                    "VarError" | "VecDeque" | "Walk" | "Windows" | "Zip" => {}
+                    "VarError" | "VecDeque" | "Walk" | "Windows" | "Wrapping" | "Zip" => {}
                     _ => return No,
                 }
             }

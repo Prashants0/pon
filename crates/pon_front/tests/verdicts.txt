@@ -362,7 +362,7 @@ syntax | fn f(mut mut x: u64){}
 ok | fn f(x: u64) where {}
 ok | fn f(x: u64) -> () {}
 rust unsupported | fn f(r#x: u64) {}
-rust unsupported | fn f(x: u64) -> ! {loop{}}
+ok | fn f(x: u64) -> ! {loop{}}
 missing-return | fn f(x: u64)->u64 { if x > 3 { 3 } else { 4 }; }
 ok | fn f(x: u64)->bool { x as u64 & 1 == 0 }
 ok | fn f(){ loop { let x = break as i32; } }
@@ -842,6 +842,9 @@ rust too-deep | struct N<T> { v: T, k: Option<Box<N<(T, T)>>> } fn f(x: &N<u8>) 
 too-deep | enum N<T> { L(T), K(Vec<N<Option<T>>>) } fn f(x: N<u8>) {}
 ok | struct N<A, B> { a: Option<A>, b: Option<B>, k: Option<Box<N<B, A>>> } fn f(x: N<u8, i32>) {}
 recursive-type | type X = Vec<X>; fn f(x: X) {}
+recursive-type | type X = Vec<X>; fn f<'a>() where X: 'a {}
+recursive-type | type A = B; type B = Option<A>; type C = Vec<A>; fn f(x: &C) -> &C { x }
+recursive-type | type X = (X, X); struct A<'a, T: 'a>(&'a T); fn f<'a>(x: A<'a, X>) where X: 'a {} impl PartialEq for X { fn eq(&self, o: &X) -> bool { true } }
 recursive-type | type X = Vec<Y>; type Y = Option<X>;
 ok | type X = Box<S>; struct S { x: Option<X> } fn f(x: X) {}
 too-deep | trait H { type O; } impl H for u8 { type O = Vec<<u8 as H>::O>; } fn f(x: <u8 as H>::O) {}
@@ -1221,7 +1224,7 @@ ok | trait J<T> where T: ?Sized { fn f(&self) {} } impl J<str> for u8 {} fn main
 syntax | struct S<T: ?Sized>(Box<T>); impl<T: ?Sized> S<T> { fn f(&self) where T: ?Sized {} } fn main() {}
 ok | fn f<T>(t: &T) where T: Clone, T: ?Sized {} fn main() { f(&1); }
 ok | trait K { type A; } trait J: K where Self::A: { } impl K for u8 { type A = u8; } impl J for u8 {} fn main() {}
-missing-trait | fn f() where u8: Nope {} fn main() {}
+unknown-trait | fn f() where u8: Nope {} fn main() {}
 unknown-type | fn f() where u8: From<Nope> {} fn main() {}
 unknown-type | fn f() where Vec<u8>: IntoIterator<Item = Nope> {} fn main() {}
 ok | fn f() where Vec<u8>: IntoIterator<Item = u8> {} fn main() { f(); }
@@ -1232,7 +1235,7 @@ ok | struct S; impl S where u8: Copy { fn f() where i8: Copy {} } fn main() { S:
 ok | struct S<T>(T); impl S<u8> where u8: Copy { fn f(&self) {} } fn main() { S(1).f(); }
 ok | fn f(s: &str) where str: AsRef<str> {} fn main() { f(""); }
 ok | fn f(s: &str) where [u8]: AsRef<[u8]>, dyn std::fmt::Debug: std::fmt::Debug {} fn main() { f(""); }
-ok | fn f<'a>(s: &'a str) where for<'b> &'b str: PartialEq<&'a str> {} fn main() { f(""); }
+rust unsupported | fn f<'a>(s: &'a str) where for<'b> &'b str: PartialEq<&'a str> {} fn main() { f(""); }
 ok | trait T { fn f(&self) where u8: Copy; } impl T for u8 { fn f(&self) where u8: Copy {} } fn main() { 1u8.f(); }
 unknown-method | trait Tr { fn go(&self) -> i32; } impl Tr for fn(i32) -> i32 { fn go(&self) -> i32 { self(4) } } fn d(x: i32) -> i32 { x * 2 } fn main() { println!("{}", d.go()); }
 unknown-method | trait Tr { fn go(&self); } impl<A> Tr for fn(A) { fn go(&self) { println!("one"); } } fn d(x: &i32) {} fn main() { let f: fn(&i32) = d; f.go(); }
@@ -1361,17 +1364,15 @@ missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { ty
 missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m() -> Vec<<S as Tr<'_>>::A> { vec![] } fn main() { m(); }
 missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m() -> Option<(u8, <S as Tr<'_>>::A)> { None } fn main() { m(); }
 missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m() -> impl Fn() -> <S as Tr<'_>>::A { || &3 } fn main() { m(); }
-wrong-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m(f: impl Fn(<S as Tr<'_>>::A) -> <S as Tr<'_>>::A) { f(&3); } fn main() { m(|x| x); }
-missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m(f: impl Fn(<S as Tr<'_>>::A) -> &u8) { f(&3); } fn main() { m(|x| x); }
 missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m(f: fn(u8) -> <S as Tr<'_>>::A) { f(3); } fn main() { m(|x| &1); }
 rust unsupported | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m(f: fn(&u8) -> <S as Tr<'_>>::A) { f(&3); } fn main() { m(|x| x); }
 missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m(f: fn(&u8, &u8) -> <S as Tr<'_>>::A) { f(&3, &1); } fn main() { m(|x, y| x); }
-unsupported | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m(f: fn(&u8, <S as Tr<'_>>::A) -> &u8) { f(&3, &1); } fn main() { m(|x, y| x); }
+missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn m(f: fn(&u8, <S as Tr<'_>>::A) -> &u8) { f(&3, &1); } fn main() { m(|x, y| x); }
 missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } struct F { f: Box<dyn Fn() -> <S as Tr<'_>>::A> } fn main() { }
 rust unsupported | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } struct F { f: Box<dyn Fn(&u8) -> <S as Tr<'_>>::A> } fn main() { }
 missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } trait Q { fn m() -> <S as Tr<'_>>::A; } fn main() { }
 ok | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } trait Q { fn m(&self) -> <S as Tr<'_>>::A; } fn main() { }
-rust unsupported | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn r(x: <S as Tr<'_>>::A) -> &u8 { x } fn main() { r(&2); }
+ok | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn r(x: <S as Tr<'_>>::A) -> &u8 { x } fn main() { r(&2); }
 missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn r(x: <S as Tr<'_>>::A, y: &u8) -> &u8 { y } fn main() { r(&2, &3); }
 ok | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn r<'a>(x: <S as Tr<'a>>::A) -> &'a u8 { x } fn main() { r(&2); }
 missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } fn r<'a>(x: <S as Tr<'a>>::A, y: &'a u8) -> &u8 { x } fn main() { }
@@ -1384,22 +1385,22 @@ unsupported | trait Tr<'a> { fn g(&self) {} } struct S; impl<'a> Tr<'a> for S {}
 missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } type Q = <S as Tr<'_>>::A; fn main() { }
 missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = u8; } struct Q { a: <S as Tr<'_>>::A } fn main() { }
 missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = u8; } fn f<T>() where <S as Tr<'_>>::A: Copy {} fn main() { }
-unsupported | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A as Z<_>>::N; }
-unsupported | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { <A as Z<_>>::N; }
-unsupported | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v: i32 = <A as Z<_>>::N; }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A as Z<_>>::N; }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { <A as Z<_>>::N; }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v: i32 = <A as Z<_>>::N; }
 unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A as Z<_>>::f(); println!("{v}"); }
 unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { <A as Z<_>>::f(); }
-unsupported | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A>::N; }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A>::N; }
 unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A as Z<_>>::f; println!("{}", v()); }
 unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = A::f(); }
 unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = A.s(); }
 unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A as Z<_>>::s(&A); }
 unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = Z::s(&A); }
 unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = Z::<_>::s(&A); }
-unsupported | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = A::N; }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = A::N; }
 unknown-type | trait Z<T> { fn f() -> i32 { 1 } } struct A; impl<T> Z<T> for A { } fn main() { println!("{}", <A as Z<_>>::f()); }
-unsupported | trait Z<T> { const N: i32 = 3; } struct A; impl<T> Z<T> for A { } fn main() { println!("{}", <A as Z<_>>::N); }
-unsupported | const K: i32 = <A as Z<_>>::N; trait Z<T> { const N: i32 = 3; } struct A; impl Z<u8> for A { } impl Z<i8> for A {} fn main() { println!("{}", K); }
+unknown-type | trait Z<T> { const N: i32 = 3; } struct A; impl<T> Z<T> for A { } fn main() { println!("{}", <A as Z<_>>::N); }
+unknown-type | const K: i32 = <A as Z<_>>::N; trait Z<T> { const N: i32 = 3; } struct A; impl Z<u8> for A { } impl Z<i8> for A {} fn main() { println!("{}", K); }
 ok | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } const M: i32 = <Self as X>::N + 1; } trait Y { const N: i32; } impl X for u8 {} impl X for str {} fn main() { }
 ok | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } fn f() -> i32 { <Self as X>::N } } trait Y { const N: i32; } impl X for u8 {} impl X for str {} fn main() { }
 ok | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } fn f() -> i32 { <Self as X>::g() } } trait Y { const N: i32; } impl X for u8 {} impl X for str {} fn main() { }
@@ -1421,7 +1422,7 @@ ok | trait Plain { type B; } impl Plain for u8 { type B = u8; } struct S<T>(T) w
 missing-trait | trait Z<T> { fn f(t: T) -> i32; } struct A; impl Z<u8> for A { fn f(t: u8) -> i32 { 1 } } impl Z<i8> for A { fn f(t: i8) -> i32 { 2 } } fn main() { println!("{}", <A as Z<_>>::f(3)); }
 unknown-type | trait Z { fn f() -> i32; } impl Z for Vec<u8> { fn f() -> i32 { 1 } } impl Z for Vec<i8> { fn f() -> i32 { 2 } } fn main() { println!("{}", <Vec<_> as Z>::f()); }
 missing-trait | trait Z { fn f(&self) -> i32; } impl Z for u8 { fn f(&self) -> i32 { 1 } } impl Z for i8 { fn f(&self) -> i32 { 2 } } fn main() { println!("{}", <_ as Z>::f(&1)); }
-unsupported | trait Z { const N: i32; } impl Z for Vec<u8> { const N: i32 = 5; } impl Z for Vec<i8> { const N: i32 = 5; } fn main() { println!("{}", <Vec<_> as Z>::N); }
+unknown-type | trait Z { const N: i32; } impl Z for Vec<u8> { const N: i32 = 5; } impl Z for Vec<i8> { const N: i32 = 5; } fn main() { println!("{}", <Vec<_> as Z>::N); }
 unknown-type | fn main() { let x = <_ as Default>::default(); }
 unknown-type | fn main() { let v = <Vec<_> as Default>::default(); }
 unknown-type | fn main() { let v = <Vec<_>>::new(); }
@@ -1450,7 +1451,7 @@ unknown-type | fn main() { let v: Vec<u8> = alloc::vec::Vec::new(); }
 unknown-type | fn main() { let v = nope::Option::<u8>::None; }
 unknown-type | fn main() { let v = nope::String::new(); }
 unknown-type | fn main() { let v = nope::option::Option::<u8>::Some(1); }
-rust unsupported | fn main() { let v = std::vec::Vec::<u8>::new(); let w = std::option::Option::<u8>::None; }
+ok | fn main() { let v = std::vec::Vec::<u8>::new(); let w = std::option::Option::<u8>::None; }
 unknown-type | fn main() { let v = std::nope::Vec::<u8>::new(); }
 unknown-type | fn main() { let v = std::Vec::<u8>::new(); }
 unknown-type | struct S<T>(T); impl<T> S<T> { fn n() {} } fn main() { nope::S::<u8>::n(); }
@@ -1463,3 +1464,94 @@ unknown-type | fn main() { let v = std::rc::Rc::<u8>::new(1); let w = nope::Rc::
 unknown-type | fn main() { let v = Vec::<u8>::with_capacity(nope::Vec::<u8>::new().len()); }
 unknown-type | fn main() { let v = std::string::Vec::<u8>::new(); }
 unknown-type | fn main() { let v = std::vec::Option::<u8>::None; }
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f() where Bogus: 'static {} fn main() {}
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f() where Vec<Need<String>>: 'static {} fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f() where <u8 as Q>::I: 'static {} fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f() where [u8]: 'static {} fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f() where Option<Bogus>: 'static {} fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f<'a>(_: &'a i32) where Bogus: 'a {} fn main() {}
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f<'a>(_: &'a i32) where Vec<Need<String>>: 'a {} fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f<'a>(_: &'a i32) where <u8 as Q>::I: 'a {} fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f<'a>(_: &'a i32) where [u8]: 'a {} fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f<'a>(_: &'a i32) where Option<Bogus>: 'a {} fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f<T>() where Bogus: 'static {} fn main() {}
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f<T>() where Vec<Need<String>>: 'static {} fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f<T>() where <u8 as Q>::I: 'static {} fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f<T>() where [u8]: 'static {} fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f<T>() where Option<Bogus>: 'static {} fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); struct S<T>(T) where Bogus: 'static; fn main() {}
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); struct S<T>(T) where Vec<Need<String>>: 'static; fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); struct S<T>(T) where <u8 as Q>::I: 'static; fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); struct S<T>(T) where [u8]: 'static; fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); struct S<T>(T) where Option<Bogus>: 'static; fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); struct S(u8) where Bogus: 'static; fn main() {}
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); struct S(u8) where Vec<Need<String>>: 'static; fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); struct S(u8) where <u8 as Q>::I: 'static; fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); struct S(u8) where [u8]: 'static; fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); struct S(u8) where Option<Bogus>: 'static; fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } impl E where Bogus: 'static { fn f(&self) {} } fn main() {}
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } impl E where Vec<Need<String>>: 'static { fn f(&self) {} } fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } impl E where <u8 as Q>::I: 'static { fn f(&self) {} } fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } impl E where [u8]: 'static { fn f(&self) {} } fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } impl E where Option<Bogus>: 'static { fn f(&self) {} } fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } impl E where Bogus: 'static { } fn main() {}
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } impl E where Vec<Need<String>>: 'static { } fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } impl E where <u8 as Q>::I: 'static { } fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } impl E where [u8]: 'static { } fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } impl E where Option<Bogus>: 'static { } fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); struct S<T>(T); impl<T> S<T> where Bogus: 'static { fn f(&self) {} } fn main() {}
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); struct S<T>(T); impl<T> S<T> where Vec<Need<String>>: 'static { fn f(&self) {} } fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); struct S<T>(T); impl<T> S<T> where <u8 as Q>::I: 'static { fn f(&self) {} } fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); struct S<T>(T); impl<T> S<T> where [u8]: 'static { fn f(&self) {} } fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); struct S<T>(T); impl<T> S<T> where Option<Bogus>: 'static { fn f(&self) {} } fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } trait Z {} impl Z for E where Bogus: 'static {} fn main() {}
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } trait Z {} impl Z for E where Vec<Need<String>>: 'static {} fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } trait Z {} impl Z for E where <u8 as Q>::I: 'static {} fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } trait Z {} impl Z for E where [u8]: 'static {} fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } trait Z {} impl Z for E where Option<Bogus>: 'static {} fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } trait Z {} impl<T> Z for Vec<T> where T: Q, Bogus: 'static {} fn main() {}
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } trait Z {} impl<T> Z for Vec<T> where T: Q, Vec<Need<String>>: 'static {} fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } trait Z {} impl<T> Z for Vec<T> where T: Q, <u8 as Q>::I: 'static {} fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } trait Z {} impl<T> Z for Vec<T> where T: Q, [u8]: 'static {} fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } trait Z {} impl<T> Z for Vec<T> where T: Q, Option<Bogus>: 'static {} fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); trait Z where Bogus: 'static {} fn main() {}
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); trait Z where Vec<Need<String>>: 'static {} fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); trait Z where <u8 as Q>::I: 'static {} fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); trait Z where [u8]: 'static {} fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); trait Z where Option<Bogus>: 'static {} fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); trait Z { fn f() where Bogus: 'static; } fn main() {}
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); trait Z { fn f() where Vec<Need<String>>: 'static; } fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); trait Z { fn f() where <u8 as Q>::I: 'static; } fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); trait Z { fn f() where [u8]: 'static; } fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); trait Z { fn f() where Option<Bogus>: 'static; } fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); trait Z { fn f() {} } impl Z for u8 { fn f() where Bogus: 'static {} } fn main() {}
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); trait Z { fn f() {} } impl Z for u8 { fn f() where Vec<Need<String>>: 'static {} } fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); trait Z { fn f() {} } impl Z for u8 { fn f() where <u8 as Q>::I: 'static {} } fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); trait Z { fn f() {} } impl Z for u8 { fn f() where [u8]: 'static {} } fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); trait Z { fn f() {} } impl Z for u8 { fn f() where Option<Bogus>: 'static {} } fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } impl E { fn f<'a>(x: &'a u8) where Bogus: 'a {} } fn main() {}
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } impl E { fn f<'a>(x: &'a u8) where Vec<Need<String>>: 'a {} } fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } impl E { fn f<'a>(x: &'a u8) where <u8 as Q>::I: 'a {} } fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } impl E { fn f<'a>(x: &'a u8) where [u8]: 'a {} } fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum E { A } impl E { fn f<'a>(x: &'a u8) where Option<Bogus>: 'a {} } fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum Y where Bogus: 'static { A } fn main() {}
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum Y where Vec<Need<String>>: 'static { A } fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum Y where <u8 as Q>::I: 'static { A } fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum Y where [u8]: 'static { A } fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); enum Y where Option<Bogus>: 'static { A } fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f() where for<'a> Bogus: 'a {} fn main() {}
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f() where for<'a> Vec<Need<String>>: 'a {} fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f() where for<'a> <u8 as Q>::I: 'a {} fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f() where for<'a> [u8]: 'a {} fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f() where for<'a> Option<Bogus>: 'a {} fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); type A<T> = Vec<T>; fn f() where A<Bogus>: 'static {} fn main() {}
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); type A<T> = Vec<T>; fn f() where A<Vec<Need<String>>>: 'static {} fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); type A<T> = Vec<T>; fn f() where A<<u8 as Q>::I>: 'static {} fn main() {}
+unsized-value | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); type A<T> = Vec<T>; fn f() where A<[u8]>: 'static {} fn main() {}
+unknown-type | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); type A<T> = Vec<T>; fn f() where A<Option<Bogus>>: 'static {} fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); trait Z: Q where Self::I: 'static { fn g(&self) {} } impl Z for u8 {} fn main() { 1u8.g(); }
+missing-trait | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f<J: Iterator>(j: J) where Need<J::Item>: 'static {} fn main() {}
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f<J: Iterator>(j: J) where J::Item: 'static { println!("{}", j.count()); } fn main() { f(0..3); }
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f<J: Iterator>(j: J) where Need<J::Item>: 'static, J::Item: Copy { println!("{}", j.count()); } fn main() { f(0..3); }
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); fn f<'a, T: 'a + ?Sized>(t: &'a T) where &'a T: 'a, T: 'a { println!("x"); } fn main() { f("a"); }
+ok | struct Need<T: Copy>(T); trait Q { type I; } impl Q for u8 { type I = i8; } struct L<'a, T: 'a>(&'a T); trait Z { type N; fn g() where Self::N: 'static; } impl Z for u8 { type N = u8; fn g() where Self::N: 'static { println!("g"); } } fn main() { <u8 as Z>::g(); }

@@ -1,0 +1,19 @@
+// A trait in a function gives methods only there.
+unknown-method | fn g(){trait T{fn f(&self){}} impl T for i32{}} fn main(){g();1i32.f()}
+unknown-method | fn g(){trait T{fn f(&self){println!("g")}} impl T for i32{} 1i32.f()} fn main(){g();1i32.f()}
+unknown-function | fn g(){trait T{fn f(&self){}} impl T for i32{}} fn main(){g();i32::f(&1)}
+unknown-method | fn main(){ {trait T{fn f(&self){}} impl T for i32{}} 1i32.f()}
+unknown-method | trait T{fn f(&self){println!("o")}} impl T for u8{} fn g(){trait T{fn f(&self){}} impl T for i32{}} fn main(){g();1i32.f()}
+unknown-method | fn g(){trait T{fn f(&self){}} impl<X> T for Vec<X>{}} fn main(){g();vec![1].f()}
+ok | trait U{fn f(&self){println!("u")}} impl U for i32{} fn g(){trait T{fn f(&self){println!("t")}} impl T for i32{} } fn main(){g();1i32.f()}
+ok | trait U{fn f(&self){println!("u")}} impl U for i32{} fn g(){trait T{fn f(&self){println!("t")}} impl T for u8{} 1u8.f(); 1i32.f()} fn main(){g();1i32.f()}
+ok | fn main(){ {trait T{fn f(&self){println!("t")}} impl T for i32{} 1i32.f()} }
+ok | fn main(){ 1i32.f(); trait T{fn f(&self){println!("t")}} impl T for i32{} 1i32.f(); let g = || 2i32.f(); g() }
+ok | fn main(){ trait T{fn f(&self){println!("t")}} impl T for i32{} fn h(){ 3i32.f() } h() }
+ok | fn main(){ trait T{fn f(&self){println!("t")}} struct S<A>(A); impl<A> T for S<A>{} impl<A: Copy> S<A> { fn k(&self) -> A { self.f(); self.0 } } println!("{}", S(3).k()) }
+ok | fn show() -> impl std::fmt::Display { trait N{fn n(&self)->i32;} struct S; impl N for S{fn n(&self)->i32{7}} impl std::fmt::Display for S{fn fmt(&self,f:&mut std::fmt::Formatter)->std::fmt::Result{write!(f,"{}",self.n())}} S } fn main(){ println!("{}", show()) }
+ok | fn show() -> impl std::fmt::Display { trait N{fn n(&self)->i32;} struct S<A>(A); impl N for u8{fn n(&self)->i32{7}} impl<A: N> std::fmt::Display for S<A>{fn fmt(&self,f:&mut std::fmt::Formatter)->std::fmt::Result{write!(f,"{}",self.0.n())}} S(1u8) } fn main(){ println!("{}", show()) }
+ok | trait T{fn f(&self)->i32;} fn g(){impl T for i32{fn f(&self)->i32{*self+1}}} fn main(){g();println!("{}",1i32.f())}
+ok | use std::fmt::Debug; fn main() { #[derive(Debug, Clone, PartialEq)] enum A { B(i32), C } trait P: Debug { fn p(&self) { println!("{self:?}") } } impl P for A {} let v: Vec<Box<dyn P>> = vec![Box::new(A::B(1)), Box::new(A::C)]; for x in &v { x.p() } assert_eq!(A::C.clone(), A::C); }
+ok | #[test] fn t() { trait T{fn f(&self)->i32{4}} impl T for i32{} assert_eq!(1.f(), 4) } fn main() {}
+ok | fn a() { trait T{fn f(&self){println!("a")}} impl T for i32{} 1.f() } fn b() { trait T{fn f(&self){println!("b")}} impl T for i32{} 1.f() } fn main() { a(); b() }

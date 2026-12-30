@@ -20,13 +20,13 @@ unknown-method | struct N; fn main() { let mut v = vec![N]; let _ = v.drain(..).
 unknown-method | struct N; fn main() { let mut v = vec![N]; let _ = v.iter_mut().clone(); }
 unknown-method | struct N; fn main() { let mut v = vec![N]; let _ = v.chunks_mut(1).clone(); }
 ok | struct N; fn main() { let v = vec![N]; let _ = v.chunks_exact(1).clone(); println!("e"); }
-rust unsupported | struct N; fn main() { let v = vec![N]; let _ = v.rchunks_exact(1).clone(); println!("e"); }
-rust unsupported | struct N; fn main() { let v = vec![N]; let _ = v.split(|_| true).clone(); println!("e"); }
-unsupported | struct N; fn main() { let v = vec![N]; let n = N; let f = move |_: &N| { let _ = &n; true }; let _ = v.split(f).clone(); println!("e"); }
+ok | struct N; fn main() { let v = vec![N]; let _ = v.rchunks_exact(1).clone(); println!("e"); }
+ok | struct N; fn main() { let v = vec![N]; let _ = v.split(|_| true).clone(); println!("e"); }
+missing-trait | struct N; fn main() { let v = vec![N]; let n = N; let f = move |_: &N| { let _ = &n; true }; let _ = v.split(f).clone(); println!("e"); }
 ok | struct N; fn main() { let v = vec![N]; let _ = v.chunk_by(|_, _| true).clone(); println!("e"); }
-rust unsupported | struct N; fn main() { let v = vec![N]; let _ = v.rsplit(|_| true).clone(); println!("e"); }
-unsupported | struct N; fn main() { let v = vec![N]; let _ = v.splitn(1, |_| true).clone(); println!("e"); }
-rust unsupported | struct N; fn main() { let v = vec![N]; let _ = v.split_inclusive(|_| true).clone(); println!("e"); }
+ok | struct N; fn main() { let v = vec![N]; let _ = v.rsplit(|_| true).clone(); println!("e"); }
+unknown-method | struct N; fn main() { let v = vec![N]; let _ = v.splitn(1, |_| true).clone(); println!("e"); }
+ok | struct N; fn main() { let v = vec![N]; let _ = v.split_inclusive(|_| true).clone(); println!("e"); }
 missing-trait | struct N; fn main() { let n = N; let f = move |x: i32| { let _ = &n; x }; let _ = (0..1).map(f).clone(); }
 missing-trait | struct N; fn main() { let n = N; let f = move |x: &i32| { let _ = &n; true }; let _ = (0..1).filter(f).clone(); }
 ok | struct N; fn main() { let n = N; let f = |x: &i32| { let _ = &n; true }; let _ = (0..1).filter(f).clone(); println!("e"); }
@@ -63,8 +63,8 @@ unknown-method | use std::collections::*; fn main() { let m: BTreeMap<i32, i32> 
 ok | use std::cell::*; fn main() { let c = RefCell::new(1); let _ = c.borrow().clone(); println!("{}", c.borrow().clone()); }
 unknown-method | use std::cell::*; struct N; fn main() { let c = RefCell::new(N); let _ = c.borrow().clone(); }
 unknown-method | use std::cell::*; fn main() { let c = Cell::new(String::new()); let _ = c.clone(); }
-rust unsupported | use std::cell::*; fn main() { let c = OnceCell::<i32>::new(); let _ = c.clone(); println!("{:?}", c.get()); }
-unsupported | use std::cell::*; struct N; fn main() { let c = OnceCell::<N>::new(); let _ = c.clone(); }
+ok | use std::cell::*; fn main() { let c = OnceCell::<i32>::new(); let _ = c.clone(); println!("{:?}", c.get()); }
+unknown-method | use std::cell::*; struct N; fn main() { let c = OnceCell::<N>::new(); let _ = c.clone(); }
 unknown-method | use std::sync::atomic::*; fn main() { let c = AtomicU8::new(1); let _ = c.clone(); }
 unknown-method | struct N; fn main() { let _ = (N..N).clone(); }
 unknown-method | struct N; fn main() { let _ = (..=N).clone(); }
@@ -73,7 +73,7 @@ ok | struct N; fn main() { let a: Option<N> = None; let _ = a.iter().clone(); pr
 unknown-method | struct N; fn main() { let a: Option<N> = None; let _ = a.into_iter().clone(); }
 ok | struct N; fn main() { let a: Result<N, i32> = Err(1); let _ = a.iter().clone(); println!("e"); }
 unknown-method | fn main() { let mut s = String::from("a"); let _ = s.drain(..).clone(); }
-rust unsupported | fn main() { let _ = "ab".to_uppercase().clone(); let _ = 'a'.to_uppercase().clone(); let _ = "a".escape_debug().clone(); println!("e"); }
+ok | fn main() { let _ = "ab".to_uppercase().clone(); let _ = 'a'.to_uppercase().clone(); let _ = "a".escape_debug().clone(); println!("e"); }
 unknown-method | fn main() { let _ = [1, 2].iter().array_chunks::<2>().clone(); }
 ok | fn main() { let s = [(); 1 << 62].len(); println!("{s}"); }
 ok | fn main() { let s = [(); (1 << 63) - 2].len(); println!("{s}"); }

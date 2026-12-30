@@ -12,7 +12,7 @@ impl Checker<'_, '_, '_> {
     }
     /// The answer to whether `args[0]` has the trait of an operator, and what `function` of it gives. What
     /// that says of the types is taken over.
-    fn operates(&mut self, name: &str, function: &str, args: &[Tv]) -> Option<(SymId, Tv)> {
+    pub(super) fn operates(&mut self, name: &str, function: &str, args: &[Tv]) -> Option<(SymId, Tv)> {
         let (of, _) = self.sigs.look(&format!("::{name}"), true)?;
         let is = Trait { of, args: args.to_vec() };
         if !matches!(self.tt.attempt(|tt| tt.ask(&is, 0)), Answer::Yes(_)) { return None }
@@ -23,6 +23,13 @@ impl Checker<'_, '_, '_> {
         let ret = if gives { self.tt.project(is, "Output").unwrap_or(ERR) } else { UNIT };
         self.select();
         Some((sym, ret))
+    }
+    /// What stands on the right of an operator with `l`, if nothing is known of it: when only one `impl` is there for `l`, it is what that takes.
+    pub(super) fn only_operand(&mut self, op: u8, assigns: bool, l: Tv, r: Tv) -> Tv {
+        let Some((name, _)) = instance::OPERATORS.get(op as usize) else { return r };
+        if let Some((of, _)) = self.sigs.look(&if assigns { format!("::{name}Assign") } else { format!("::{name}") }, true) { self.tt.ask(&Trait { of, args: vec![l, r] }, 0); }
+        self.select();
+        self.res(r)
     }
     /// Make a node a call of a function with these arguments, whose types are right.
     pub(super) fn becomes_call(&mut self, id: u32, sym: SymId, env: Vec<Tv>, args: &[u32]) {
@@ -38,7 +45,7 @@ impl Checker<'_, '_, '_> {
     /// Borrow a value for as long as a call takes.
     pub(super) fn borrow(&mut self, id: u32, kind: Kind) {
         let t = self.res(self.c.tys[id as usize]);
-        let t = if t == STR { REF_STR } else { self.tt.def(kind, t, 0) };
+        let t = self.tt.def(kind, t, 0);
         self.wrap(id, K::Ref, t);
         let inner = self.node(id).a;
         if kind == Kind::RefMut { self.will_change(inner) }
@@ -51,12 +58,40 @@ impl Checker<'_, '_, '_> {
         let s = self.tt.as_struct(t)?;
         if !instance::is_std(s.sym) { return None }
         match self.sigs.name(s.sym) {
-            "Cow" => Some(STR),
-            "Rc" | "Ref" | "RefMut" => s.args.first().map(|t| self.res(*t)),
+            "Cow" | "Rc" | "Ref" | "RefMut" | "LazyCell" | "PeekMut" => s.args.first().map(|t| self.res(*t)),
             _ => None,
         }
     }
+    /// Does a type of the program behind these references lead to another one?
+    pub(super) fn leads_on(&mut self, mut t: Tv) -> bool {
+        while let Some((_, to)) = self.pointee(t) { t = to }
+        self.sigs.has_impls() && self.tt.as_struct(t).is_some_and(|s| !instance::is_std(s.sym)) && self.leads_to(t).is_some()
+    }
+    /// The same, and what a type of the program leads to by its own `Deref`.
+    pub(super) fn leads_to(&mut self, t: Tv) -> Option<Tv> {
+        // A bound may say it of a parameter.
+        let given = is_param(t) && !self.tt.givens.is_empty() && instance::std_item("Deref").is_some_and(|d| self.tt.givens.iter().any(|g| g.of == d.0 && self.tt.same(g.args[0], t)));
+        let std = !given && instance::is_std(self.tt.as_struct(t)?.sym);
+        // The library knows its own fields by their names.
+        if std && (self.tt.frame.std || !matches!(self.sigs.name(self.tt.as_struct(t)?.sym), "PeekMut")) { return self.shared_target(t) }
+        if !std && !given && !self.sigs.has_impls() { return None }
+        let (of, _) = instance::std_item("Deref")?;
+        let is = Trait { of, args: vec![t] };
+        if !self.tt.attempt(|tt| matches!(tt.ask(&is, 0), Answer::Yes(_))) { return None }
+        self.tt.used(of);
+        let to = self.tt.project(is, "Target").ok()?;
+        self.select();
+        Some(self.res(to))
+    }
     pub(super) fn shared_deref(&mut self, id: u32, base: u32, t: Tv, target: Tv) {
+        if self.tt.as_struct(t).is_some_and(|s| instance::is_std(s.sym) && self.sigs.name(s.sym) == "LazyCell")
+            && self.operates("Deref", "deref", &[t]).is_none()
+        {
+            let at = self.span(id);
+            let m = format!("`{}` does not implement `Deref`", self.show(t));
+            self.report("missing-trait", at, m, None);
+            return;
+        }
         let sym = instance::std_item("Deref::deref").unwrap().0;
         self.borrow(base, Kind::Ref);
         let call = self.add(self.node(id));

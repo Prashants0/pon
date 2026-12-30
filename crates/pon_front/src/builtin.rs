@@ -87,8 +87,6 @@ pub enum Gives { Unit, Usize, Bool, String, Elem, Same, Vec,
 pub enum Needs { Nothing, Clone, Copy, Equal, Order, Text, Default,
     /// `{:?}` for the error, or for the value.
     ShowError, Show,
-    /// It must not be a reference itself.
-    NoRef,
 }
 
 pub struct Method { pub name: &'static str, pub on: u16, pub takes: Takes, pub args: &'static [Arg], pub gives: Gives, pub needs: Needs }
@@ -257,8 +255,8 @@ methods! {
     TAKE "take" OPTION, Change [] Same Nothing
     REPLACE_VALUE "replace" OPTION, Change [Elem] Same Nothing
     INSERT_VALUE "insert" OPTION, Change [Elem] ElemMut Nothing
-    AS_REF "as_ref" HOLDER, Look [] Refs NoRef
-    AS_MUT "as_mut" HOLDER, Change [] Refs NoRef
+    AS_REF "as_ref" HOLDER, Look [] Refs Nothing
+    AS_MUT "as_mut" HOLDER, Change [] Refs Nothing
     AS_DEREF "as_deref" OPTION, Look [] Derefs Nothing
     COPIED "copied" OPTION, Value [] Owned Copy
     CLONED "cloned" OPTION, Value [] Owned Clone

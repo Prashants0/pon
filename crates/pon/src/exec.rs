@@ -1,12 +1,12 @@
 //! Carries out one command. The background process and direct mode both come
 //! through here, which is what makes their results identical.
-use crate::engine::{Engine, Real, Snapshot, Stats, TestInfo};
+use crate::engine::{Engine, Given, Real, Snapshot, Stats, TestInfo};
 use crate::report;
 use crate::sys::{self, Queue};
-use pon_ir::{CompiledFn, Diag, Platform, Runtime};
+use pon_ir::{CompiledFn, Diag, Platform, Program, Runtime};
+use pon_link::fd::{AsRawFd, OwnedFd, RawFd};
 use pon_link::{Exit, Image, Standby, StandbyPool, Stdio};
 use std::fmt::Write;
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -27,6 +27,7 @@ pub struct Request {
     pub limit: Duration,
     /// The file as the user wrote it; used in messages.
     pub file: String,
+    /// What the program or the tests find: arguments, environment and the like, as `pon_link` wants them.
     pub process: Vec<u8>,
 }
 
@@ -80,15 +81,34 @@ fn runtime(platform: Platform) -> &'static [(Runtime, CompiledFn)] {
         Box::leak(pon_codegen::runtime_for(platform).into_boxed_slice())
     }
 }
-fn test_runtime() -> &'static [(Runtime, CompiledFn)] {
+/// A panic writes its message to `report` once more.
+#[cfg(windows)]
+fn test_runtime(report: RawFd) -> Vec<(Runtime, CompiledFn)> { pon_codegen::runtime_reporting(report as u32) }
+/// The same number in every test.
+#[cfg(unix)]
+fn test_runtime(_: RawFd) -> &'static [(Runtime, CompiledFn)] {
     static R: OnceLock<Vec<(Runtime, CompiledFn)>> = OnceLock::new();
     R.get_or_init(|| pon_codegen::runtime_reporting(pon_link::REPORT_FD as u32))
 }
+
+#[cfg(unix)]
+fn load(p: &Program) -> Result<Image, String> { Image::load(p) }
+#[cfg(unix)]
+fn pack(p: &Program) -> Result<Vec<u8>, String> { Image::pack(p) }
+#[cfg(windows)]
+fn load(p: &Program) -> Result<Image, String> { Image::load(p, &pon_codegen::shims_for(Platform::host())) }
+#[cfg(windows)]
+fn pack(p: &Program) -> Result<Vec<u8>, String> { Image::pack(p, &pon_codegen::shims_for(Platform::host())) }
 
 fn failed(req: &Request, code: &str, message: &str) -> Done {
     let text = report::plain(req.json, code, message, Some(&req.file));
     let (out, err) = if req.json { (text, String::new()) } else { (String::new(), text) };
     Done { out, err, code: 2, ..Done::default() }
+}
+
+/// Some may have written files and the like, so none is started again without being asked for.
+pub fn tests_interrupted(req: &Request) -> Done {
+    failed(req, "interrupted", "the background process stopped while tests were running, so there is no result; run it again")
 }
 
 pub fn execute(
@@ -98,6 +118,9 @@ pub fn execute(
     times.add("read", read_time);
     if !req.target.is_supported() {
         return Step::Done(failed(req, "unsupported", &format!("target `{}` is not implemented yet", req.target.triple())));
+    }
+    if pon_ir::cleanup() && req.target.arch() == pon_ir::Arch::X64 {
+        return Step::Done(failed(req, "unsupported", &format!("panic cleanup for target `{}` is not implemented yet", req.target.triple())));
     }
     if source.len() > (u32::MAX / 2) as usize { return Step::Done(failed(req, "file-too-large", "the file is larger than 2 GB")); }
     let src = match String::from_utf8(source) {
@@ -110,11 +133,15 @@ pub fn execute(
             return Step::Done(errors(req, &[d], good, times));
         }
     };
-    let compile_debug = !req.release && req.cmd != Cmd::Check;
+    let compile_debug = !req.release && req.cmd != Cmd::Check && !(req.cmd == Cmd::Test && engine.for_tests.is_some());
     let Stats { total, redone, scan_ns, compile_ns } = engine.update_file(src, compile_debug, &req.file);
     times.add("scan", Duration::from_nanos(scan_ns));
     times.add("compile", Duration::from_nanos(compile_ns));
     let _ = write!(times.text, " ({redone} of {total} functions)");
+    // Re-check after `update_file` in case cleanup policy is activated dynamically (xk02).
+    if pon_ir::cleanup() && req.target.arch() == pon_ir::Arch::X64 {
+        return Step::Done(failed(req, "unsupported", &format!("panic cleanup for target `{}` is not implemented yet", req.target.triple())));
+    }
 
     let mut diags = engine.diags();
     if matches!(req.cmd, Cmd::Run | Cmd::Build) { diags.extend(engine.missing_main()); }
@@ -122,13 +149,25 @@ pub fn execute(
         let src = engine.source();
         return Step::Done(errors(req, &diags, src, times));
     }
+    if req.cmd == Cmd::Test && engine.needs_another() {
+        let (engine, Stats { total, redone, scan_ns, compile_ns }) = engine.for_tests(&req.file);
+        times.add("compile for tests", Duration::from_nanos(scan_ns + compile_ns));
+        let _ = write!(times.text, " ({redone} of {total} functions)");
+        let mut diags = engine.diags();
+        if !diags.is_empty() {
+            for d in &mut diags { d.message.push_str(" (this is so only for `test`, where all code sees the traits and `impl` blocks with `#[cfg(test)]`)") }
+            return Step::Done(errors(req, &diags, engine.source(), times));
+        }
+        engine.ensure_debug_code();
+        return Step::Test(TestRun::new(engine, true, req, times));
+    }
 
     if req.release && let Some(main) = engine.main() {
         let t = Instant::now();
         let n = engine.optimize(main);
         times.add("optimize", t.elapsed());
         let _ = write!(times.text, " ({n} functions)");
-    } else if compile_debug {
+    } else if compile_debug || req.cmd == Cmd::Test {
         engine.ensure_debug_code();
     }
     let t = Instant::now();
@@ -137,10 +176,10 @@ pub fn execute(
             let err = if req.json { String::new() } else { format!("ok: {total} function{} checked\n", plural(total)) };
             Step::Done(Done { err: err + &times.finish(), ..Done::default() })
         }
-        Cmd::Test => Step::Test(TestRun::new(engine, req, times)),
+        Cmd::Test => Step::Test(TestRun::new(engine, false, req, times)),
         Cmd::Build => {
             let main = engine.main().expect("`main` was checked above");
-            match engine.with_program(main, req.release, &req.file, runtime(req.target), |p, nums| pon_link::link(p, Some(&engine.labels(nums)), req.target)) {
+            match engine.with_program(main, req.release, &req.file, runtime(req.target), |p, nums| pon_link::link(p, Some(&engine.labels(nums)), req.target, &pon_codegen::shims_for(req.target))) {
                 Err(e) => Step::Done(failed(req, "link-failed", &e)),
                 Ok(binary) => {
                     times.add("link", t.elapsed());
@@ -160,10 +199,11 @@ pub fn execute(
                         pon_ir::CFn::Spawn | pon_ir::CFn::Open | pon_ir::CFn::Openat
                     ))
                 );
-                if run_target.as_ref().is_some_and(|rt| rt.client ||
+                // On Windows a program is a file in any case.
+                if cfg!(windows) || run_target.as_ref().is_some_and(|rt| rt.client ||
                     prog.funcs.iter().any(|f| f.code.relocs.iter().any(|r| needs_client(r.target)))) {
                     let t = Instant::now();
-                    let binary = Image::pack(prog)?;
+                    let binary = pack(prog)?;
                     return Ok((LaunchKind::Client(binary), t.elapsed()));
                 }
                 if let Some(rt) = run_target
@@ -174,7 +214,7 @@ pub fn execute(
                     }
                 }
                 let t = Instant::now();
-                let mut image = Image::load(prog)?;
+                let mut image = load(prog)?;
                 image.set_process(&req.process);
                 Ok((LaunchKind::Image(image), t.elapsed()))
             });
@@ -223,6 +263,8 @@ pub fn run_packed(req: &Request, bytes: &[u8]) -> Done {
 impl ProgramRun {
     fn local(self, req: &Request) -> Done {
         sys::kill_kids_on_signal();
+        #[cfg(windows)]
+        sys::leave_keys_to_program();
         match self.start([0, 1, 2], None) {
             Err(e) => cannot_run(req, &e),
             Ok((pid, started)) => {
@@ -249,7 +291,7 @@ impl ProgramRun {
     pub fn finish(mut self, exit: Result<Exit, String>, started: Instant) -> Done {
         self.times.add("run", started.elapsed());
         let (code, mut err) = match exit {
-            Ok(Exit::Code(c)) => (c, String::new()),
+            Ok(Exit::Code(c)) => (c, code_text(c).map_or(String::new(), |t| format!("pon: the program ended with {t}\n"))),
             Ok(Exit::Signal(s)) => (128 + s, format!("pon: {}\n", signal_text(s))),
             Err(e) => (2, format!("pon: cannot get the program's result: {e}\n")),
         };
@@ -261,6 +303,19 @@ impl ProgramRun {
 fn signal_text(s: i32) -> String {
     let why = if s == 10 || s == 11 { ", usually a stack overflow from recursion that is too deep" } else { "" };
     format!("the program was killed by signal {s}{why}")
+}
+
+/// Windows ends a program with the number of the exception that nobody handled. A program can also give such a number itself.
+fn code_text(code: i32) -> Option<String> {
+    let why = match code as u32 {
+        0xC000_00FD => "which stands for a stack overflow, usually from recursion that is too deep",
+        0xC000_0409 => "which `abort` gives",
+        // Somebody pressed Ctrl+C.
+        0xC000_013A => return None,
+        0xC000_0000..0xD000_0000 => "which stands for an exception",
+        _ => return None,
+    };
+    cfg!(windows).then(|| format!("exit code {code:#x}, {why}"))
 }
 
 // ------------------------------------------------------------ tests
@@ -311,7 +366,7 @@ fn verdict(expected: Option<&str>, exit: Result<Exit, String>, report: Capture) 
         },
         (_, Ok(Exit::Code(0))) if expected.is_none() => return Verdict::Passed,
         (_, Ok(Exit::Code(0))) => "it did not panic, as `#[should_panic]` wants".into(),
-        (_, Ok(Exit::Code(c))) => format!("exit code {c}"),
+        (_, Ok(Exit::Code(c))) => code_text(c).unwrap_or_else(|| format!("exit code {c}")),
         (_, Ok(Exit::Signal(s))) => signal_text(s),
         (_, Err(e)) => format!("no result: {e}"),
     })
@@ -328,6 +383,9 @@ struct Running {
     pipes: [Option<OwnedFd>; 3],
     text: [Capture; 3],
     started: Instant,
+    /// Tells when it ended, whatever we are busy with then.
+    #[cfg(unix)]
+    ended: Option<std::sync::mpsc::Receiver<Instant>>,
     killed: bool,
 }
 
@@ -335,10 +393,17 @@ struct Running {
 pub struct TestRun {
     snapshot: Snapshot,
     /// Identifies the code being tested, for `Engine::record_pass`.
-    pub generation: u64,
+    generation: u64,
+    /// Did `Engine::for_tests` make it?
+    pub another: bool,
     file: String,
+    /// What of the caller's surroundings the tests see.
+    #[cfg(unix)]
+    process: Vec<u8>,
+    #[cfg(windows)]
+    home: Option<std::sync::Arc<pon_link::Home>>,
     json: bool,
-    limit: Duration,
+    given: Given,
     times: Times,
     /// Tests to run, in file order.
     tests: Vec<TestInfo>,
@@ -351,13 +416,18 @@ pub struct TestRun {
 }
 
 impl TestRun {
-    fn new(engine: &mut Engine<Real>, req: &Request, times: Times) -> TestRun {
-        let mut tests = engine.tests();
+    fn new(engine: &mut Engine<Real>, another: bool, req: &Request, times: Times) -> TestRun {
+        let given = Given { time: req.limit, limits: pon_link::limits_of(&req.process).to_vec() };
+        let mut tests = engine.tests(&given);
         let all = tests.len();
         tests.retain(|t| !t.cached || t.expects.ignored);
         TestRun {
-            snapshot: engine.snapshot(false), generation: engine.generation(),
-            file: req.file.clone(), json: req.json, limit: req.limit, times,
+            snapshot: engine.snapshot(false), generation: engine.generation(), another,
+            file: req.file.clone(), json: req.json, given, times,
+            #[cfg(unix)]
+            process: req.process.clone(),
+            #[cfg(windows)]
+            home: pon_link::Home::new(&req.process),
             outcomes: tests.iter().map(|_| None).collect(), skipped: all - tests.len(),
             tests, next: 0, running: vec![], began: Instant::now(), null: None,
         }
@@ -386,40 +456,50 @@ impl TestRun {
 
     fn start(&mut self, test: usize, queue: &Queue, cwd: Option<RawFd>) -> Result<(), String> {
         let text = |e: std::io::Error| e.to_string();
-        let image = Image::load(&self.snapshot.program(self.tests[test].sym, &self.file, test_runtime()))?;
         if self.null.is_none() {
-            self.null = Some(std::fs::File::open("/dev/null").map_err(text)?.into());
+            self.null = Some(std::fs::File::open(if cfg!(windows) { "NUL" } else { "/dev/null" }).map_err(text)?.into());
         }
         let (out_r, out_w) = sys::new_pipe().map_err(text)?;
         let (err_r, err_w) = sys::new_pipe().map_err(text)?;
         let (report_r, report_w) = sys::new_pipe().map_err(text)?;
+        let runtime = test_runtime(report_w.as_raw_fd());
+        let mut image = load(&self.snapshot.program(self.tests[test].sym, &self.file, &runtime))?;
+        #[cfg(unix)]
+        image.set_process(&self.process);
+        #[cfg(windows)]
+        image.set_home(self.home.clone());
         for p in [&out_r, &err_r, &report_r] {
             sys::set_nonblocking(p);
             queue.watch_read(p.as_raw_fd()).map_err(text)?;
         }
-        // A second line of defence if we are killed while the test hangs.
-        let backstop = self.limit.as_secs().saturating_add(3).min(u32::MAX as u64) as u32;
-        sys::limit_children(backstop);
+        let limit = self.given.time.as_micros().min(u64::MAX as u128) as u64;
+        sys::limit_children(limit);
         let io = stdio([self.null.as_ref().unwrap().as_raw_fd(), out_w.as_raw_fd(), err_w.as_raw_fd()]);
-        let pid = image.spawn_reporting(io, report_w.as_raw_fd(), cwd);
+        let pid = image.spawn_reporting(io, report_w.as_raw_fd(), cwd, limit);
         sys::limit_children(0);
-        let pid = pid?;
+        let pid = pid.inspect_err(|_| for p in [&out_r, &err_r, &report_r] { queue.forget(p.as_raw_fd()) })?;
         sys::add_kid(pid);
         // All of the message is looked at.
         let text = [0, 0, 1 << 24].map(|keep| Capture { keep, ..Capture::default() });
         self.running.push(Running {
             test, pid, pipes: [Some(out_r), Some(err_r), Some(report_r)], text, started: Instant::now(), killed: false,
+            #[cfg(unix)]
+            ended: {
+                let (tell, told) = std::sync::mpsc::channel();
+                let wait = move || if sys::wait_for_end(pid) { let _ = tell.send(Instant::now()); };
+                std::thread::Builder::new().stack_size(1 << 16).spawn(wait).ok().map(|_| told)
+            },
         });
-        if !queue.watch_exit(pid) { self.on_exit(pid); }
+        if !queue.watch_exit(pid) { self.on_exit(pid, queue); }
         Ok(())
     }
 
     /// Read whatever a test printed. False when `fd` is not ours.
-    pub fn on_readable(&mut self, fd: RawFd) -> bool {
+    pub fn on_readable(&mut self, fd: RawFd, queue: &Queue) -> bool {
         for r in &mut self.running {
             for i in 0..3 {
                 if r.pipes[i].as_ref().is_some_and(|p| p.as_raw_fd() == fd) {
-                    r.drain(i);
+                    r.drain(i, queue);
                     return true;
                 }
             }
@@ -428,42 +508,57 @@ impl TestRun {
     }
 
     /// Note that a process ended. False when `pid` is not ours.
-    pub fn on_exit(&mut self, pid: i32) -> bool {
+    pub fn on_exit(&mut self, pid: i32, queue: &Queue) -> bool {
         let Some(i) = self.running.iter().position(|r| r.pid == pid) else { return false };
         let mut r = self.running.swap_remove(i);
+        // We may be late, so its own clock says that: `pon_link::took` or `sys::limit_children`.
+        #[cfg(windows)]
+        let (took, late) = pon_link::took(pid).unwrap_or((r.started.elapsed(), true));
+        // It may have ended by itself after its time, before the thread that waits for that came to end it.
+        #[cfg(windows)]
+        let too_slow = late || took > self.given.time;
+        #[cfg(unix)]
+        let took = r.ended.as_ref().and_then(|e| e.recv().ok()).unwrap_or_else(Instant::now) - r.started;
         let exit = pon_link::wait(pid);
+        #[cfg(unix)]
+        let too_slow = matches!(exit, Ok(Exit::Signal(s)) if s == sys::SIGALRM || r.killed && s == sys::SIGKILL);
         sys::remove_kid(pid);
         // Whatever it printed is in the pipes by now.
-        for i in 0..3 { r.drain(i) }
+        for i in 0..3 { r.drain(i, queue) }
+        r.forget(queue);
         let [stdout, stderr, report] = r.text;
-        // One that ended just before it was to be killed has a verdict of its own.
-        let verdict = if r.killed && exit != Ok(Exit::Code(0)) { Verdict::TimedOut } else { verdict(self.tests[r.test].expects.panic.as_deref(), exit, report) };
+        // One that ended by itself before that has a verdict of its own, even if we come late.
+        let verdict = if too_slow { Verdict::TimedOut } else { verdict(self.tests[r.test].expects.panic.as_deref(), exit, report) };
         let [stdout, stderr] = [stdout, stderr].map(Capture::text);
-        self.outcomes[r.test] = Some(Outcome { verdict, stdout, stderr, took: r.started.elapsed() });
+        self.outcomes[r.test] = Some(Outcome { verdict, stdout, stderr, took });
         true
     }
 
     /// When `on_time` next has something to do.
     pub fn deadline(&self) -> Option<Instant> {
-        self.running.iter().filter(|r| !r.killed).filter_map(|r| r.started.checked_add(self.limit)).min()
+        if cfg!(windows) { return None }
+        self.running.iter().filter(|r| !r.killed).filter_map(|r| r.started.checked_add(self.given.time)).min()
     }
-    /// End tests that have run for too long.
+    /// End tests that have run for too long. On Windows a thread for each does it.
     pub fn on_time(&mut self) {
+        if cfg!(windows) { return }
         for r in &mut self.running {
-            if !r.killed && r.started.elapsed() >= self.limit {
+            if !r.killed && r.started.elapsed() >= self.given.time {
                 r.killed = true;
                 sys::kill(r.pid);
             }
         }
     }
     /// Give up. Returns processes that must still be waited for.
-    pub fn cancel(self) -> Vec<i32> {
-        self.running.iter().map(|r| { sys::kill(r.pid); sys::remove_kid(r.pid); r.pid }).collect()
+    pub fn cancel(self, queue: &Queue) -> Vec<i32> {
+        self.running.iter().map(|r| { r.forget(queue); sys::kill(r.pid); sys::remove_kid(r.pid); r.pid }).collect()
     }
 
-    /// Tests that passed, for `Engine::record_pass`.
-    pub fn passed(&self) -> impl Iterator<Item = pon_ir::SymId> + '_ {
-        self.tests.iter().zip(&self.outcomes).filter(|(_, o)| o.as_ref().is_some_and(|o| o.verdict == Verdict::Passed)).map(|(t, _)| t.sym)
+    /// Have `engine`, which the tests are from, remember those that passed.
+    pub fn record(&self, engine: &mut Engine<Real>) {
+        for (t, o) in self.tests.iter().zip(&self.outcomes) {
+            if o.as_ref().is_some_and(|o| o.verdict == Verdict::Passed) { engine.record_pass(t, self.generation, &self.given) }
+        }
     }
 
     pub fn finish(mut self) -> Done {
@@ -472,7 +567,7 @@ impl TestRun {
         for (t, o) in self.tests.iter().zip(&self.outcomes) {
             let Some(o) = o else { continue };
             match o.verdict { Verdict::Passed => passed += 1, Verdict::Ignored => ignored += 1, _ => bad += 1 }
-            let secs = self.limit.as_secs_f64();
+            let secs = self.given.time.as_secs_f64();
             let (status, why) = match &o.verdict {
                 Verdict::Passed => ("passed", String::new()),
                 Verdict::Ignored => ("ignored", String::new()),
@@ -508,13 +603,15 @@ impl TestRun {
 }
 
 impl Running {
-    fn drain(&mut self, i: usize) {
+    /// Before its pipes are closed.
+    fn forget(&self, queue: &Queue) { for p in self.pipes.iter().flatten() { queue.forget(p.as_raw_fd()) } }
+    fn drain(&mut self, i: usize, queue: &Queue) {
         let mut buf = [0u8; 16 * 1024];
         // Bounded, so that a test printing without end cannot hold us here.
         for _ in 0..64 {
             let Some(p) = &self.pipes[i] else { return };
             match sys::read_fd(p.as_raw_fd(), &mut buf) {
-                Ok(0) => self.pipes[i] = None,
+                Ok(0) => { queue.forget(p.as_raw_fd()); self.pipes[i] = None }
                 Ok(n) => self.text[i].push(&buf[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => return,
@@ -552,8 +649,10 @@ pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
                 let limit = run.deadline().map(|d| d.saturating_duration_since(Instant::now()));
                 for ev in queue.wait(limit) {
                     match ev {
-                        sys::Event::Readable(fd) => { run.on_readable(fd); }
-                        sys::Event::Exited(pid) => { run.on_exit(pid); }
+                        sys::Event::Readable(fd) => { run.on_readable(fd, &queue); }
+                        sys::Event::Exited(pid) => { run.on_exit(pid, &queue); }
+                        // Writing and signals matter to the background process only.
+                        #[cfg(unix)]
                         _ => {}
                     }
                 }

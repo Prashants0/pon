@@ -1,0 +1,1 @@
+fn main() { { use std::io as x; use x::Write as _; let mut v = vec![]; v.write_all(b"a").unwrap(); println!("{v:?}"); } { use std::{collections as c, fmt::{self, Debug}}; use c::HashMap; use fmt::Write; let mut s = String::new(); s.write_str("a").unwrap(); let mut m = HashMap::new(); m.insert(1, s); fn p(d: &dyn Debug) { println!("{d:?}") } p(&m); } }

@@ -1,0 +1,6 @@
+// Result by use, by an alias and both.
+ok | use Result;fn main(){let r:Result<i32,i32>=Ok(1);println!("{:?}",r)}
+ok | use Result as R;fn main(){let r:R<i32,i32>=Ok(1);let q:Result<i32,u8>=Ok(1); println!("{:?} {q:?}",r)} mod m { use Result; pub fn f() -> Result<u8,u8> { Ok(1) } }
+ok | type Result<T> = std::result::Result<T, u8>; mod m { use super::Result; pub fn f() -> Result<u8> { Ok(1) } } fn main(){let r:Result<i32>=Ok(1); println!("{:?} {:?}",r, m::f())}
+ok | mod m { use std::result::Result; pub fn f() -> Result<u8, i8> { Ok(1) } pub fn g() -> std::fmt::Result { Ok(()) } } fn main(){ use std::fmt::Result; let r: Result = Ok(()); println!("{r:?} {:?} {:?}", m::f(), m::g()) }
+wrong-count | use std::fmt::Result; fn main(){ let r: Result<u8, u8> = Ok(1); }

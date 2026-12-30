@@ -1,0 +1,178 @@
+// `<T as Trait<'a>>::Name`: which lifetimes it has, and what it asks for
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: for<'z> As<'z>>(p: &'a &'b i32) where <T as As<'b>>::O: Clone { }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub trait S<'a, 'b, T: for<'z> As<'z>>: Bs<<T as As<'static>>::O> { }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<'a, 'b, T: As<'a>>(&'a &'b T) where <T as As<'a>>::O: 'static;
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(p: &'a &'b i32) where <T as As<'a>>::O: 'static { }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, T: 'static>(p: &'a T, x: <&'static T as Bs<i32>>::O) where &'static T: Bs<i32> {}
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: for<'z> As<'z>>(p: &'a &'b i32) -> Option<<T as As<'b>>::O> { None }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'a>> S<(&'a T, &'b T)> { pub fn g(x: <T as As<'a>>::O) {} }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: for<'z> As<'z>>(p: &'a &'b i32, x: Option<<T as As>::O>) {}
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<'a, 'b, T: As<'static>>(<T as As<'static>>::O, &'a &'b T);
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn g<X>() {} pub fn f<'a, 'b, T: for<'z> As<'z>>(p: &'a &'b i32) { g::<<T as As<'static>>::O>() }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<'a, T: 'static>(<&'static T as Bs<i32>>::O, &'a T) where &'static T: Bs<i32>;
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<'a, 'b, T: As<'static>>(&'a &'b T) where <T as As<'static>>::O: 'static;
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: Bs<&'a str>>(p: &'a &'b i32) -> Option<<T as Bs<&'a str>>::O> { None }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32) where <T as As<'static>>::O: 'static { }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(x: &'a &'b str) { let v: Vec<<T as As<'a>>::O> = vec![]; let w = Vec::<<T as As<'a>>::O>::new(); }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(p: &'a &'b i32, x: <T as As<'a>>::O) {}
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: for<'z> As<'z>> S<(&'a T, &'b T)> { pub fn g(x: <T as As<'a>>::O) {} }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: for<'z> Bs<&'z str>>(p: &'a &'b i32) -> Option<<T as Bs<&'a str>>::O> { None }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: for<'z> As<'z>> Bs<<T as As<'b>>::O> for S<(&'a T, &'b T)> { type O = i32; }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: for<'z> As<'z>>(p: &'a &'b i32) -> Option<<T as As<'a>>::O> { None }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: Bs<&'static str>>(p: &'a &'b i32, x: <T as Bs<&'static str>>::O) {}
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'static>> S<(&'a T, &'b T)> where <T as As<'static>>::O: 'static { pub fn g() {} }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(p: &'a &'b i32, x: fn(<T as As<'a>>::O)) { }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(p: &'a &'b i32, x: Box<dyn Bs<<T as As<'a>>::O, O = i32>>) { }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: for<'z> As<'z>>(p: &'a &'b i32, x: <T as As<'static>>::O) {}
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); impl<'q> As<'q> for i32 { type O = &'q str; } pub fn f<'a>(p: &'a i32, x: <i32 as As<'static>>::O) {}
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub trait S<'a, 'b, T: for<'z> As<'z>> { fn g(x: <T as As<'a>>::O); }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub trait S<'a, 'b, T: As<'a>> { type Q: Bs<<T as As<'a>>::O>; }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); impl<'q> As<'q> for i32 { type O = &'q str; } pub fn f<'a>(p: &'a i32, x: <i32 as As<'a>>::O) {}
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(p: &'a i32) -> Option<<T as As<'_>>::O> { None }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<'a, 'b, T: for<'z> Bs<&'z str>>(<T as Bs<&'static str>>::O, &'a &'b T);
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(x: &'a &'b str) { let c = |x: <T as As<'a>>::O| 1; }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub trait S<'a, 'b, T: As<'a>> where <T as As<'a>>::O: 'static { }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); impl As<'static> for i32 { type O = u8; } pub fn f<'a>(p: &'a i32, x: <i32 as As<'static>>::O) {}
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32) where W<<T as As<'static>>::O>: Bs<i32> { }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32) { let x: Option<<T as As<'_>>::O> = None; }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub trait S<'a, 'b, T: As<'static>> where <T as As<'static>>::O: 'static { }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<'a, T: 'static>(<&'a T as Bs<i32>>::O, &'a T) where &'a T: Bs<i32>;
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32, x: fn(<T as As<'static>>::O)) { }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); impl As<'static> for i32 { type O = u8; } pub type S<'a> = <i32 as As<'a>>::O;
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32) where <T as As<'static>>::O: Clone { }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub enum S<'a, 'b, T: for<'z> As<'z>> { A { x: Vec<<T as As<'b>>::O> }, B(&'a &'b T) }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub enum S<'a, 'b, T: for<'z> As<'z>> { A { x: Vec<<T as As<'static>>::O> }, B(&'a &'b T) }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: for<'z> As<'z>>(p: &'a &'b i32) -> Option<<T as As<'static>>::O> { None }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, T: 'static>(p: &'a T, x: <&'static T as Bs<i32>>::O) where for<'z> &'z T: Bs<i32> {}
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32) -> Option<<T as As<'static>>::O> { None }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: for<'z> As<'z>> Bs<<T as As<'static>>::O> for S<(&'a T, &'b T)> { type O = i32; }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: for<'z> Bs<&'z str>>(p: &'a &'b i32, x: <T as Bs<&'static str>>::O) {}
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: for<'z> As<'z>>(p: &'a &'b i32) where <T as As<'a>>::O: 'static { }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn g<X>() {} pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32) { g::<<T as As<'static>>::O>() }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(p: &'a &'b i32) { let x: Option<<T as As<'b>>::O> = None; }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<'a, T: 'static>(<&'a T as Bs<i32>>::O, &'a T) where &'static T: Bs<i32>;
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'a>> Bs<i32> for S<(&'a T, &'b T, <T as As<'b>>::O)> { type O = i32; }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32) -> Option<<T as As<'a>>::O> { None }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32, x: <T as As<'_>>::O) {}
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'static>> Bs<<T as As<'b>>::O> for S<(&'a T, &'b T)> { type O = i32; }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub trait S<'a, 'b, T: As<'a>> { type Q: Bs<<T as As<'b>>::O>; }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: Bs<&'static str>>(p: &'a &'b i32) -> Option<<T as Bs<&'a str>>::O> { None }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: Bs<&'a str>>(p: &'a &'b i32) -> Option<<T as Bs<&'b str>>::O> { None }
+borrowed-too-short | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(x: &'a &'b str) { let v: Vec<<T as As<'b>>::O> = vec![]; let w = Vec::<<T as As<'b>>::O>::new(); }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub trait S<'a, 'b, T: As<'static>> where <T as As<'b>>::O: 'static { }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(p: &'a &'b i32, x: <T as As<'_>>::O) {}
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: Bs<&'static str>>(p: &'a &'b i32, x: <T as Bs<&'b str>>::O) {}
+missing-trait | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T> S<(&'a T, &'b T)> { pub const N: Option<<T as As<'b>>::O> = None; pub fn g() where T: As<'static> {} }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: Bs<&'a str>>(p: &'a &'b i32, x: <T as Bs<&'static str>>::O) {}
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, T: 'static>(p: &'a T, x: <&T as Bs<i32>>::O) where &'static T: Bs<i32> {}
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<'a, 'b, T: Bs<&'a str>>(<T as Bs<&'b str>>::O, &'a &'b T);
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(p: &'a &'b i32, x: impl Fn(&'a <T as As<'static>>::O) -> i32) { }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: Bs<&'a str>>(p: &'a &'b i32) -> Option<<T as Bs<&'static str>>::O> { None }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<'a, 'b, T: As<'static>>(<T as As<'a>>::O, &'a &'b T);
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'static>> S<(&'a T, &'b T, <T as As<'b>>::O)> { pub fn g() {} }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'a>> Bs<i32> for S<(&'a T, &'b T, <T as As<'static>>::O)> { type O = i32; }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32) where <T as As<'a>>::O: 'static { }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub trait S<'a, 'b, T: As<'a>> { fn g(x: <T as As<'b>>::O); }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub enum S<'a, 'b, T: As<'static>> { A { x: Vec<<T as As<'b>>::O> }, B(&'a &'b T) }
+missing-trait | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T> S<(&'a T, &'b T)> { pub const N: Option<<T as As<'static>>::O> = None; pub fn g() where T: As<'static> {} }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, T: 'static>(p: &'a T, x: <&'a T as Bs<i32>>::O) where &'static T: Bs<i32> {}
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub type Al<'b, T> = <T as As<'b>>::O; pub fn f<'a, 'b, T: As<'a>>(p: &'a &'b i32, x: Al<'b, T>) {}
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(p: &'a &'b i32) -> Option<<T as As<'b>>::O> { None }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<'a, 'b, T: As<'a>>(&'a &'b T) where <T as As<'b>>::O: 'static;
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, T: 'static>(p: &'a T, x: <&'static T as Bs<i32>>::O) where &'a T: Bs<i32> {}
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); impl As<'static> for i32 { type O = u8; } pub fn f<'a>(p: &'a i32, x: <i32 as As<'a>>::O) {}
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(p: &'a &'b i32, x: &<T as As<'_>>::O) { }
+missing-trait | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T> S<(&'a T, &'b T)> { pub const N: Option<<T as As<'b>>::O> = None; pub fn g() where T: As<'a> {} }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'a>> Bs<(&'a T, &'b T)> for S<T> { type O = <T as As<'b>>::O; }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32) where W<<T as As<'a>>::O>: Bs<i32> { }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'static>> Bs<<T as As<'a>>::O> for S<(&'a T, &'b T)> { type O = i32; }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub trait S<'a, 'b, T: As<'a>>: Bs<<T as As<'b>>::O> { }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'static>> S<(&'a T, &'b T, <T as As<'a>>::O)> { pub fn g() {} }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub trait S<'a, 'b, T: As<'a>> { fn g(x: <T as As<'static>>::O); }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'a>> S<(&'a T, &'b T, <T as As<'static>>::O)> { pub fn g() {} }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'a>> S<(&'a T, &'b T, <T as As<'b>>::O)> { pub fn g() {} }
+unsupported | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(x: &'a &'b str) { let s = std::mem::size_of::<<T as As<'a>>::O>(); }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32) -> Option<<T as As<'b>>::O> { None }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32) where <T as As<'a>>::O: Clone { }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(x: Option<<T as As<'a>>::O>, y: &'a str, z: &'b str) -> &'b str { y }
+rust borrowed-too-short | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(x: &'a &'b str) { let c = |x: <T as As<'a>>::O| 1; }
+unsupported | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(x: &'a &'b str) { let s = std::mem::size_of::<<T as As<'b>>::O>(); }
+borrowed-too-short | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'static>> S<(&'a T, &'b T)> { pub const N: Option<<T as As<'b>>::O> = None; }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub trait S<'a, 'b, T: As<'a>>: Bs<<T as As<'static>>::O> { }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(p: &'a &'b i32, x: impl Fn(&'a <T as As<'a>>::O) -> i32) { }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<'a, 'b, T: As<'a>>(&'a &'b T) where <T as As<'static>>::O: 'static;
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'a>> S<(&'a T, &'b T)> { pub fn g(x: <T as As<'b>>::O) {} }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: Bs<&'a str>>(p: &'a &'b i32, x: <T as Bs<&str>>::O) {}
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); impl As<'static> for i32 { type O = u8; } pub fn f<'a>(p: &'a i32, x: <i32 as As<'_>>::O) {}
+rust wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(x: &'a &'b str) { let c = |x: <T as As<'b>>::O| 1; }
+missing-trait | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T> S<(&'a T, &'b T)> { pub const N: Option<<T as As<'a>>::O> = None; pub fn g() where T: As<'a> {} }
+borrowed-too-short | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'static>> S<(&'a T, &'b T)> { pub const N: Option<<T as As<'a>>::O> = None; }
+ok | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub type Al<'b, T> = <T as As<'static>>::O; pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32, x: Al<'static, T>) {}
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<'a, 'b, T: As<'static>>(&'a &'b T) where <T as As<'a>>::O: 'static;
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32, x: Box<dyn Bs<<T as As<'a>>::O, O = i32>>) { }
+missing-trait | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T> S<(&'a T, &'b T)> { pub const N: Option<<T as As<'static>>::O> = None; pub fn g() where T: As<'a> {} }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<'a, 'b, T: As<'a>>(<T as As<'static>>::O, &'a &'b T);
+borrowed-too-short | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32) { let x: Option<<T as As<'a>>::O> = None; }
+missing-trait | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T> S<(&'a T, &'b T)> { pub const N: Option<<T as As<'a>>::O> = None; pub fn g() where T: As<'static> {} }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'static>> S<(&'a T, &'b T)> where <T as As<'b>>::O: 'static { pub fn g() {} }
+unsupported | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(x: &'a &'b str) { let s = std::mem::size_of::<<T as As<'static>>::O>(); }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(p: &'a &'b i32, x: fn(<T as As<'b>>::O)) { }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(x: Option<<T as As<'a>>::O>, y: &'a str, z: &'b str) -> &'b str { y }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(p: &'a &'b i32, x: fn(<T as As<'static>>::O)) { }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, T: 'static>(p: &'a T, x: <&T as Bs<i32>>::O) where &'a T: Bs<i32> {}
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub trait S<'a, 'b, T: As<'static>> { fn g(x: <T as As<'b>>::O); }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'static>> Bs<i32> for S<(&'a T, &'b T, <T as As<'a>>::O)> { type O = i32; }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a i32) -> Option<<T as As<'_>>::O> { None }
+wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: Bs<&'static str>>(p: &'a &'b i32) -> Option<<T as Bs<&'b str>>::O> { None }
+// Lifetimes that are left out there, and in types of functions
+ok | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>>(x: <T as As<'_>>::O) -> &str { loop {} }
+missing-lifetime | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>>(x: <T as As<'_>>::O, y: &str) -> &str { loop {} }
+missing-lifetime | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>>(x: <T as As>::O, y: &str) -> &str { loop {} }
+ok | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>>(x: <T as As>::O) -> <T as As>::O { x }
+ok | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>>(x: &str) -> <T as As>::O { loop {} }
+missing-lifetime | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>>(x: &str, y: &str) -> <T as As>::O { loop {} }
+missing-lifetime | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>>() -> <T as As>::O { loop {} }
+ok | pub trait Bs<X> { type O; } pub fn f<T: for<'z> Bs<&'z str>>(x: <T as Bs<&str>>::O) -> &str { loop {} }
+missing-lifetime | pub trait Bs<X> { type O; } pub fn f<T: for<'z> Bs<&'z str>>(x: <T as Bs<&str>>::O, y: &str) -> &str { loop {} }
+missing-lifetime | pub trait Bs<X> { type O; } pub fn f<T>(x: <&T as Bs<i32>>::O, y: &str) -> &str where for<'z> &'z T: Bs<i32> { loop {} }
+ok | pub trait Bs<X> { type O; } pub fn f<T>(x: <&T as Bs<i32>>::O) -> &str where for<'z> &'z T: Bs<i32> { loop {} }
+missing-lifetime | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>>(x: Option<<T as As>::O>, y: &T) -> &T { y }
+missing-lifetime | pub trait As<'q> { type O; } pub fn f<'a, T: As<'a>>(x: Option<<T as As<'a>>::O>, y: &T) -> &T { y }
+ok | pub trait As<'q> { type O; } pub fn f<'a, T: As<'a>>(x: <T as As<'a>>::O) -> &'a str { loop {} }
+ok | pub trait As<'q> { type O; } pub fn f<'a, T: As<'a>>(x: <T as As<'a>>::O) -> &str { loop {} }
+unknown-lifetime | pub trait As<'q> { type O; } pub fn f<'a, T: for<'z> As<'z>>(g: fn(<T as As<'_>>::O) -> &str) { }
+unknown-lifetime | pub trait As<'q> { type O; } pub fn f<'a, T: for<'z> As<'z>>(g: impl Fn(<T as As<'_>>::O) -> &str) { }
+missing-lifetime | pub trait As<'q> { type O; } pub fn f<'a, T: for<'z> As<'z>>(g: impl Fn(<T as As<'_>>::O, &str) -> &str) { }
+ok | pub trait As<'q> { type O; } pub fn f<'a, T: for<'z> As<'z>>(g: impl Fn(<T as As<'_>>::O)) { }
+ok | pub trait As<'q> { type O; } pub fn f<'a, T: As<'static>>(g: impl Fn(<T as As<'_>>::O)) { }
+wrong-lifetime | pub trait As<'q> { type O; } pub fn f<'a, T: As<'static>>(g: &dyn Fn(<T as As<'_>>::O)) { }
+rust wrong-lifetime | pub trait As<'q> { type O; } pub fn f<'a, T: As<'static>>(g: fn(<T as As<'_>>::O)) { }
+missing-lifetime | pub trait As<'q> { type O; } pub struct S<T: As<'static>>(<T as As<'_>>::O);
+missing-lifetime | pub trait As<'q> { type O; } pub struct S<T: As<'static>>(<T as As>::O);
+unused-parameter | pub trait As<'q> { type O; } pub struct S<X>(X); impl<T: As<'static>> S<<T as As<'_>>::O> { fn f(&self) {} }
+ok | pub trait As<'q> { type O; } pub struct S<X>(X); impl<T: for<'z> As<'z>> S<(T, <T as As<'_>>::O)> { fn f(&self) {} }
+wrong-lifetime | pub trait As<'q> { type O; } pub fn f<T: As<'static>>(g: &dyn for<'z> Fn(<T as As<'z>>::O)) { }
+rust wrong-lifetime | pub trait As<'q> { type O; } pub fn f<T: As<'static>>(g: for<'z> fn(<T as As<'z>>::O)) { }
+rust wrong-lifetime | pub trait As<'q> { type O; } pub fn f<T: As<'static>>(g: Box<dyn Fn(<T as As<'_>>::O)>) { }
+ok | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>>(g: Box<dyn Fn(<T as As<'_>>::O)>) { }
+ok | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>>(g: for<'z> fn(<T as As<'z>>::O)) { }
+unknown-lifetime | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>>(g: for<'z> fn(<T as As<'z>>::O) -> &'z str) { }
+unknown-lifetime | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>>(g: impl for<'z> Fn(<T as As<'z>>::O) -> &'z str) { }
+ok | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>>(g: impl for<'z> Fn(<T as As<'z>>::O, &'z str) -> &'z str) { }
+missing-lifetime | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>>(g: fn(<T as As<'_>>::O, &str) -> &str) { }
+unknown-lifetime | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>>(g: &dyn Fn(<T as As<'_>>::O) -> &str) { }
+rust borrowed-too-short | pub trait As<'q> { type O; } pub fn f<T: As<'static>>() { let g: Option<fn(<T as As<'_>>::O)> = None; }
+rust wrong-lifetime | pub trait As<'q> { type O; } pub struct S<T: As<'static>>(for<'z> fn(<T as As<'z>>::O));
+rust unsupported | pub trait As<'q> { type O; } pub struct S<T: As<'static>>(for<'z> fn(<T as As<'static>>::O, &'z str));
+rust unsupported | pub fn f<'a, F: Fn(&str) -> &str>(g: &dyn Fn(&str, fn(&str) -> &str) -> i32, f: F) {}
+unknown-lifetime | pub trait As<'q> { type O; } pub fn f<F: for<'z> Fn(i32) -> &'z str>(g: F) { }
+unknown-lifetime | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>, F: for<'z> Fn(i32) -> <T as As<'z>>::O>(g: F) { }
+ok | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>, F: for<'z> Fn(&'z str) -> <T as As<'z>>::O>(g: F) { }
+ok | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>, F: Fn(&str) -> <T as As<'_>>::O>(g: F) { }
+missing-lifetime | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>, F: Fn(i32) -> <T as As<'_>>::O>(g: F) { }
+missing-lifetime | pub trait As<'q> { type O; } pub fn f<T: for<'z> As<'z>, F: Fn(&T, <T as As<'_>>::O) -> &T>(g: F) { }
+unknown-lifetime | pub trait As<X> { type O; } pub fn f<T: for<'z> As<&'z i32>, F: for<'z> Fn(<T as As<&'z i32>>::O) -> &'z i32>(g: F) { }
+unknown-lifetime | pub trait As<X> { type O; } pub fn f<T, F: for<'z> Fn(<&'z T as As<i32>>::O) -> &'z i32>(g: F) where for<'z> &'z T: As<i32> { }
+ok | pub trait As<X> { type O; } pub fn f<T, F: for<'z> Fn(&'z T, <&'z T as As<i32>>::O) -> &'z i32>(g: F) where for<'z> &'z T: As<i32> { }
+ok | pub fn f<F: for<'z> Fn(&'z str, fn(&'z str)) -> &'z str>(g: F) { }
+rust unknown-lifetime | pub fn f<F: for<'z> Fn(fn(&'z str)) -> &'z str>(g: F) { }

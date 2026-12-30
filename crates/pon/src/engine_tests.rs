@@ -1,6 +1,8 @@
 //! Engine tests with a toy language: one function per line, written
 //! `fn NAME PARAM_COUNT = CALLEE CALLEE ..`. A `!` in the body is an error, a
 //! line starting with `?` breaks the scan, and `#[test]` goes on its own line.
+#[path = "trees.rs"]
+mod trees;
 use super::*;
 use pon_front::{FnSig, Type};
 use pon_ir::Ty;
@@ -24,7 +26,7 @@ impl Stages for &Fake {
         SymId(i as u32)
     }
     fn set(&self, s: &mut FakeSigs, sym: SymId, sig: Option<Sig>) { s.sigs[sym.0 as usize] = sig; }
-    fn scan(&self, src: &str) -> Result<Vec<Item>, Vec<Diag>> {
+    fn scan(&self, src: &str, _made: bool) -> Result<Vec<Item>, Vec<Diag>> {
         self.scans.fetch_add(1, Relaxed);
         let (mut items, mut at, mut test_at) = (vec![], 0u32, None);
         for (n, line) in src.split('\n').enumerate() {
@@ -241,12 +243,13 @@ fn calling_a_test_is_an_error() {
     assert!(e.main().is_none() && e.missing_main().is_some());
 }
 
+fn given() -> Given { Given { time: std::time::Duration::from_secs(10), limits: vec![] } }
 fn cached(e: &mut Engine<&Fake>) -> String {
-    e.tests().iter().filter(|t| t.cached).map(|t| t.name.clone()).collect::<Vec<_>>().join(" ")
+    e.tests(&given()).iter().filter(|t| t.cached).map(|t| t.name.clone()).collect::<Vec<_>>().join(" ")
 }
 fn pass_all(e: &mut Engine<&Fake>) {
     let g = e.generation();
-    for t in e.tests() { e.record_pass(t.sym, g); }
+    for t in e.tests(&given()) { e.record_pass(&t, g, &given()); }
 }
 
 #[test]
@@ -276,16 +279,36 @@ fn passes_are_kept_until_something_reachable_changes() {
 fn a_late_pass_from_old_code_does_not_count() {
     let src = |x: &str| format!("fn x 0 ={x}\n#[test]\nfn t 0 = x");
     engine!(f, e, &src(""));
-    let (old, t) = (e.generation(), e.tests()[0].sym);
+    let (old, t) = (e.generation(), e.tests(&given()).remove(0));
     step(&mut e, &f, &src(" "));
-    e.record_pass(t, old);
+    e.record_pass(&t, old, &given());
     assert_eq!(cached(&mut e), "");
-    e.record_pass(t, e.generation());
+    e.record_pass(&t, e.generation(), &given());
     assert_eq!(cached(&mut e), "t");
     // Removed and added again: a new function, so no pass is remembered.
     step(&mut e, &f, "fn x 0 =");
     step(&mut e, &f, &src(" "));
     assert_eq!(cached(&mut e), "");
+}
+
+/// The time that it may take, the limits of the system and its attributes decide too (xy30, xy31).
+#[test]
+fn a_pass_counts_only_for_what_was_asked() {
+    let src = |of: &str| format!("#[test]\n#[should_panic(expected = \"{of}\")]\nfn t() {{ panic!(\"red\"); }}\n");
+    let mut e = Engine::new(Real::HOST);
+    e.update(&src("red"));
+    assert_eq!(e.diags(), []);
+    let with = |ms, limits: &[u8]| Given { time: std::time::Duration::from_millis(ms), limits: limits.to_vec() };
+    let (old, t) = (e.generation(), e.tests(&with(500, &[1])).remove(0));
+    e.record_pass(&t, old, &with(500, &[1]));
+    let known = |e: &mut Engine<Real>, ms, limits: &[u8]| e.tests(&with(ms, limits))[0].cached;
+    assert_eq!([known(&mut e, 500, &[1]), known(&mut e, 900, &[1]), known(&mut e, 499, &[1]), known(&mut e, 500, &[2])], [true, true, false, false]);
+    // It ends only after the text was changed.
+    e.update(&src("bad"));
+    e.record_pass(&t, old, &with(500, &[1]));
+    assert!(!known(&mut e, 500, &[1]));
+    e.update(&src("red"));
+    assert!(known(&mut e, 500, &[1]));
 }
 
 #[test]
@@ -295,7 +318,7 @@ fn snapshot_has_only_what_main_reaches() {
     let main = e.main().unwrap();
     let lines = |sym| s.program(sym, "f", &[]).funcs.iter().map(|f| f.line).collect::<Vec<_>>();
     assert_eq!(lines(main), [2, 3, 4]);
-    assert_eq!(lines(e.tests()[0].sym), [2, 3, 6]);
+    assert_eq!(lines(e.tests(&given())[0].sym), [2, 3, 6]);
 }
 
 #[test]
@@ -370,7 +393,7 @@ impl Stages for &Front {
     fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId { Real::HOST.intern(sigs, name) }
     fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>) { Real::HOST.set(sigs, sym, sig) }
     fn set_order(&self, sigs: &mut Self::Sigs, sym: SymId, order: u32) { Real::HOST.set_order(sigs, sym, order) }
-    fn scan(&self, src: &str) -> Result<Vec<Item>, Vec<Diag>> { Real::HOST.scan(src) }
+    fn scan(&self, src: &str, made: bool) -> Result<Vec<Item>, Vec<Diag>> { Real::HOST.scan(src, made) }
     fn lower(&self, text: &str, item: &Item, sigs: &Self::Sigs) -> Result<Lowered, Vec<Diag>> {
         self.redone.lock().unwrap().push(item.name.clone());
         let mut low = Real::HOST.lower(text, item, sigs)?;
@@ -692,7 +715,7 @@ fn built(e: &mut Engine<Real>, release: bool) -> Result<Vec<u8>, Vec<Diag>> {
     if !d.is_empty() { return Err(d) }
     let Some(main) = e.main() else { return Ok(vec![]) };
     if release { e.optimize(main); } else { e.ensure_debug_code() }
-    Ok(e.with_program(main, release, "x.pon", &pon_codegen::runtime(), |p, nums| pon_link::macho_with_names(p, &e.labels(nums))).unwrap())
+    Ok(e.with_program(main, release, "x.pon", &pon_codegen::runtime(), |p, nums| pon_link::link(p, Some(&e.labels(nums)), pon_ir::Platform::host(), &pon_codegen::shims_for(pon_ir::Platform::host()))).unwrap())
 }
 /// How many functions of the library were made again for this text, whose program must be that of a build from nothing.
 fn closure_step(e: &mut Engine<Real>, src: &str) -> usize {
@@ -1047,9 +1070,52 @@ fn main() {{
     e.update(&tests);
     assert_eq!(e.diags(), []);
     let at = e.generation();
-    for t in e.tests() { e.record_pass(t.sym, at); }
+    for t in e.tests(&given()) { e.record_pass(&t, at, &given()); }
     e.update(&tests.replace(others[0].0, others[0].1));
-    assert_eq!(e.tests().iter().map(|t| t.cached).collect::<Vec<_>>(), [false, true]);
+    assert_eq!(e.tests(&given()).iter().map(|t| t.cached).collect::<Vec<_>>(), [false, true]);
+}
+
+/// A file or a variable can have changed since a test passed, and nothing in the source says so (xl10).
+#[test]
+fn passes_count_only_without_anything_outside() {
+    let outside = [
+        "std::fs::read_to_string(\"x\").is_err()", "std::path::Path::new(\"x\").exists()", "std::fs::read_dir(\".\").is_ok()", "std::fs::write(\"x\", \"\").is_ok()",
+        "std::env::var(\"X\").is_ok()", "std::env::vars().count() > 0", "std::env::args().count() > 0", "std::env::current_dir().is_ok()",
+        "std::time::Instant::now().elapsed().as_secs() < 9", "std::time::SystemTime::now() > std::time::UNIX_EPOCH", "std::io::stdin().read_line(&mut String::new()).is_ok()",
+        "std::process::Command::new(\"x\").status().is_err()", "std::process::id() > 0", "std::net::TcpStream::connect(\"127.0.0.1:1\").is_err()",
+        "[1].iter().map(|_| deep()).all(|x| x)", "{ let f: Box<dyn Fn() -> bool> = Box::new(deep); f() }", "{ let l: &dyn Look = &1; l.look() }",
+    ];
+    let mut src = String::from("use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write;
+fn deep() -> bool { std::env::var(\"X\").is_ok() }
+trait Look { fn look(&self) -> bool; }
+impl Look for i32 { fn look(&self) -> bool { std::fs::metadata(\"x\").is_ok() } }
+#[test]
+fn pure() -> Result<(), Box<dyn std::error::Error>> {
+    println!(\"{:?}\", 1.5);
+    eprintln!(\"{:>5}\", \"é\");
+    let mut m: HashMap<String, Vec<i32>> = HashMap::new();
+    m.entry(\"a\".to_string()).or_default().push(\"12\".parse()?);
+    let (sorted, set): (BTreeMap<_, _>, HashSet<_>) = (m.iter().collect(), m.keys().cloned().collect());
+    let mut s = String::new();
+    write!(s, \"{sorted:?} {set:?} {:.2}\", \"2.5\".parse::<f64>()?.sqrt().sin())?;
+    let add: Box<dyn Fn(usize) -> usize> = Box::new(move |x| x + m.len());
+    let mut v: Vec<_> = s.chars().rev().collect();
+    v.sort();
+    assert_eq!(add(v.len()), s.chars().count() + 1, \"{v:?}\");
+    Ok(())
+}
+#[test]
+#[should_panic(expected = \"no\")]
+fn panics() { let v: Vec<i32> = vec![]; let r: Result<i32, String> = Err(format!(\"no {v:?}\")); r.unwrap(); }
+");
+    for (i, o) in outside.iter().enumerate() { src += &format!("#[test]\nfn t{i}() {{ assert!({o}); }}\n"); }
+    let mut e = Engine::new(Real::HOST);
+    e.update(&src);
+    assert_eq!(e.diags(), []);
+    let at = e.generation();
+    for t in e.tests(&given()) { e.record_pass(&t, at, &given()); }
+    assert_eq!(e.tests(&given()).into_iter().filter(|t| t.cached).map(|t| t.name).collect::<Vec<_>>(), ["pure", "panics"]);
 }
 
 /// `use .. as` can make an `impl` one for another type or trait, without a change to its text (o02).
@@ -1268,6 +1334,19 @@ fn plain() -> i32 { made().v.len() as i32 }
 fn main() { println!(\"{} {} {}\", boxed(), plain().t(), m::f()); }
 ";
     there_and_back(base, &[("struct S", "type Zz = i32;\nstruct S"), ("struct S", "type Box<T> = std::rc::Rc<T>;\nstruct S"), ("struct S", "use std::rc::Rc as Box;\nstruct S"), ("pub type A", "type Own = i32; pub type A")]);
+    // Declarations with a name that the compiler knows look the same when the program has another one of that name.
+    let known = "
+struct S;
+trait Of { fn of(&self) -> i32; }
+impl Of for Vec<i32> { fn of(&self) -> i32 { 1 } }
+fn list(v: Vec<i32>) -> i32 { let _ = v; 1 }
+fn may() -> Result<(), String> { Ok(()) }
+fn show(f: &mut std::fmt::Formatter) -> Result<(), std::fmt::Error> { write!(f, \"x\") }
+fn calls() { let _ = (list(vec![1]), may().is_ok(), vec![1].of(), show); }
+fn main() { calls() }
+";
+    there_and_back(known, &[("struct S;", "struct S;\nstruct Vec<T>(T);"), ("struct S;", "struct S;\ntype Vec<T> = Option<T>;"), ("struct S;", "struct S;\nuse std::collections::VecDeque as Vec;"), ("struct S;", "struct S;\nuse std::fmt::Result;"),
+        ("struct S;", "struct S;\ntype Result<T, E> = std::result::Result<E, T>;"), ("struct S;", "struct S;\nstruct String;"), ("struct S;", "struct S;\nmod m { pub struct Vec<T>(T); }\nuse m::Vec;"), ("struct S;", "struct S;\nmod m { pub struct Vec<T>(T); }")]);
     let f = Front::default();
     let mut e = Engine::new(&f);
     let mut step = |text: &str| real_step(&mut e, &f, text);
@@ -1279,6 +1358,102 @@ fn main() { println!(\"{} {} {}\", boxed(), plain().t(), m::f()); }
     step(base);
     assert_eq!(step(&format!("{base}type Box<T> = std::rc::Rc<T>;\n")), "Box boxed");
 }
+
+/// Random trees of modules, and random edits of them. (seed, how many items at first, edits)
+fn random_modules(mut seed: u64, size: usize, steps: usize) {
+    let mut rnd = |n: usize| { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 33) as usize % n };
+    let mut tree = trees::Tree::new(&mut rnd, size, &mut |text| { let mut e = Engine::new(Real::HOST); e.update(text); e.diags().is_empty() });
+    let (mut e, mut last, mut good) = (Engine::new(Real::HOST), tree.clone(), 0);
+    for step in 0..=steps {
+        if std::env::var_os("SHOW").is_some() { println!("//### {step}\n{}", tree.text()) }
+        closure_step(&mut e, &tree.text());
+        if e.diags().is_empty() { (last, good) = (tree.clone(), good + 1) } else if rnd(8) > 0 { tree = last.clone() }
+        if step < steps { for _ in 0..[1, 1, 2, 4][rnd(4)] { tree.edit(&mut rnd); } }
+    }
+    assert!(good > steps / 8, "only {good} of these were programs without errors");
+}
+/// What an edit in one module says to others that do not write what was edited. Each line has the text and what comes instead.
+#[test]
+fn what_a_name_means_in_a_module() {
+    let base = "
+struct S(i32);
+#[derive(Clone, Copy)]
+enum E { X = m::K as isize, Y }
+pub trait P { fn p(&self) -> i32; }
+pub trait Q { fn p(&self) -> i32; }
+impl P for S { fn p(&self) -> i32 { 1 } }
+impl Q for S { fn p(&self) -> i32 { 2 } }
+mod m {
+    use super::P;
+    use super::a::*;
+    pub const K: i32 = L + 1;
+    pub fn method() -> i32 { super::S(1).p() }
+    pub fn generic<X>(_: X) -> i32 { super::S(1).p() + f() }
+    pub const fn fixed() -> i32 { L * 2 }
+}
+mod a { pub const L: i32 = 1; pub fn f() -> i32 { 10 } }
+mod b { pub const L: i32 = 2; pub fn f() -> i32 { 20 } }
+mod n { pub type T = super::a::T; pub use super::inner::N; pub fn local() -> i32 { use super::star::*; super::S(1).p() } }
+mod star { pub use super::P; }
+mod inner { pub const N: usize = 1; }
+mod c { impl super::S { pub fn own(&self) -> i32 { near() } } fn near() -> i32 { 100 } }
+mod d { fn near() -> i32 { 200 } pub fn d() -> i32 { near() } }
+trait Of { fn of(&self) -> i32 { 5 } }
+impl Of for [i32; n::N] {}
+fn main() { println!(\"{} {} {} {} {} {} {} {}\", E::X as i32, m::method(), m::generic('a'), m::fixed(), n::local(), S(1).own(), d::d(), [1; n::N].of()); }
+".replace("mod n { pub type T = super::a::T; ", "mod n { ");
+    let own = "impl super::S { pub fn own(&self) -> i32 { near() } }";
+    let moved = base.replace(&format!("mod c {{ {own}"), "mod c {").replace("mod d {", &format!("mod d {{ {own}"));
+    assert!(moved != base);
+    there_and_back(&base, &[
+        ("    use super::P;", "    use super::Q;"), ("    use super::P;", "    use super::Q as _;"), ("    use super::P;", ""), ("    use super::P;", "    use super::{P, Q};"),
+        ("use super::a::*;", "use super::b::*;"), ("use super::a::*;", "use super::a::*;\n    use super::b::*;"), ("use super::a::*;", "use super::a::*;\n    use super::b::{L, f};"), ("pub const L: i32 = 1;", "const L: i32 = 1;"),
+        ("mod star { pub use super::P; }", "mod star { pub use super::Q; }"), ("mod star { pub use super::P; }", "mod star { use super::P; }"), ("mod star { pub use super::P; }", "mod star {}"),
+        ("pub use super::inner::N;", "pub const N: usize = 2;"), ("mod inner { pub const N: usize = 1; }", "mod inner { pub const N: usize = 2; }"), ("pub fn own", "fn own"), ("mod b {", "mod b2 {"),
+    ]);
+    let mut e = Engine::new(Real::HOST);
+    for text in [&base, &moved, &base] { closure_step(&mut e, text); assert_eq!(e.diags(), []) }
+}
+/// A trait of which several `*` bring one of the same name, and all that may be behind it.
+#[test]
+fn a_trait_that_several_stars_bring() {
+    let base = "
+struct S;
+mod x { pub trait Q { fn x(&self) -> i32 { 1 } } impl Q for super::S {} }
+mod y { pub trait Q { fn y(&self) -> i32 { 2 } } impl Q for super::S {} }
+mod z { pub trait Q { fn z(&self) -> i32 { 3 } } impl Q for super::S {} }
+mod u {
+    use super::x::*;
+    pub fn f() -> i32 { super::S.x() }
+}
+mod v { pub use super::u::*; pub mod w { pub use crate::x::*; } pub fn g() -> i32 { use w::*; crate::S.x() } }
+fn main() { println!(\"{} {}\", u::f(), v::g()); }
+";
+    let two = base.replace("    use super::x::*;", "    use super::x::*;\n    use super::y::*;");
+    let inner = base.replace("pub use crate::x::*;", "pub use crate::x::*; pub use crate::y::*;");
+    there_and_back(base, &[("    use super::x::*;", "    use super::x::*;\n    use super::y::*;"), ("pub use crate::x::*;", "pub use crate::x::*; pub use crate::y::*;"), ("use w::*;", "use w::*; use crate::y::*;"), ("use w::*;", "use w::*; use crate::y::Q;")]);
+    // These begin with an error.
+    let from = |base: &str, edits: &[(&str, &str)]| {
+        let mut e = Engine::new(Real::HOST);
+        for text in edits.iter().flat_map(|(a, b)| { assert!(base.contains(a), "{a}"); [base.to_string(), base.replace(a, b)] }) { closure_step(&mut e, &text); }
+    };
+    from(&two, &[("use super::y::*;", "use super::z::*;"), ("use super::y::*;", "use super::y::*;\n    use super::z::*;"), ("use super::x::*;", "use super::z::*;"), ("    use super::x::*;", "    use super::x::*;\n    use super::x::Q;"), ("S.x() }\n}", "S.y() }\n}")]);
+    from(&inner, &[("pub use crate::y::*;", "pub use crate::z::*;"), ("pub use crate::x::*; pub use crate::y::*;", "pub use crate::z::*; pub use crate::y::*;"), ("pub use crate::y::*;", "use crate::y::*;")]);
+}
+/// SEEDS=100..200 runs others. With SHOW=1 it prints the programs too.
+#[test]
+#[ignore]
+fn random_edits_of_modules_more() {
+    let seeds = std::env::var("SEEDS").unwrap_or("100..110".into());
+    let (from, to) = seeds.split_once("..").unwrap();
+    for seed in from.parse().unwrap()..to.parse().unwrap() { println!("seed {seed}"); random_modules(seed, 20 + seed as usize % 5 * 10, 60) }
+}
+#[test]
+fn random_edits_of_modules_1() { for seed in 0..6 { random_modules(seed, 40, 60) } }
+#[test]
+fn random_edits_of_modules_2() { for seed in 6..12 { random_modules(seed, 25, 60) } }
+#[test]
+fn random_edits_of_modules_3() { for seed in 12..18 { random_modules(seed, 60, 60) } }
 
 /// What the header of an `impl` reaches through names, in any mixture, and all of it in one edit (j01 to j03).
 #[test]

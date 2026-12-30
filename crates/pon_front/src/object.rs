@@ -3,7 +3,8 @@
 //! Its type is a `Struct` with the number of the trait. The arguments are those of the trait and then
 //! its associated types; `dyn Fn(A) -> B` has those of `fn(A) -> B`. Its only lifetime is that of `dyn Trait + 'a`.
 //! It has no size, so a reference to it consists of an address and that of a table. In this come first
-//! the function that drops the value, or 0, and then those of the trait and of the ones that it asks for.
+//! the function that drops the value, or 0, and then those of the trait and of the ones that it asks for. Behind that
+//! stand the same for each of the latter alone.
 use crate::instance::{self, Calls, is_std};
 use crate::traits::Trait;
 use crate::types::*;
@@ -59,7 +60,7 @@ impl<'s> Types<'s> {
             let name = if first == SEND { "Send" } else { "Sync" };
             (instance::std_item(name).unwrap().0, all ^ first)
         };
-        if let Some(i) = self.structs.iter().position(|s| s.sym == sym && s.markers == markers && s.args == args) { return STRUCT + i as u32 }
+        if let Some(i) = self.declared_as(sym, &args, Some(markers)) { return STRUCT + i as u32 }
         self.used(sym);
         let mut known = 0;
         for s in self.asked_for(sym) { if let Some(k) = instance::known(s) { known |= k.bit() } }
@@ -117,7 +118,11 @@ impl<'s> Types<'s> {
         let (of, mut args) = (s.sym, vec![t]);
         let count = self.trait_sig(of).map_or(1, |s| s.around.gen_.types.len());
         args.extend(&s.args[..count - 1]);
-        let (mut all, mut i) = (vec![Trait { of, args }], 0);
+        self.with_supers(Trait { of, args })
+    }
+    /// A trait and those that it asks for.
+    fn with_supers(&mut self, is: Trait) -> Vec<Trait> {
+        let (mut all, mut i) = (vec![is], 0);
         while i < all.len() {
             for s in self.supers(&all[i].clone()) { if !all.iter().any(|a: &Trait| a.of == s.of && a.args.iter().zip(&s.args).all(|(x, y)| self.same(*x, *y))) { all.push(s) } }
             i += 1;
@@ -137,9 +142,26 @@ impl<'s> Types<'s> {
         s.args.get(is.args.len() - 1 + i).copied()
     }
     /// The functions in the table of an object, in their order: the trait, and the function in that.
-    pub fn in_table(&mut self, t: Tv) -> Vec<(Trait, SymId)> {
+    pub fn in_table(&mut self, t: Tv) -> Vec<(Trait, SymId)> { let all = self.object_traits(t); self.functions_of(all) }
+    /// After them comes a whole table for each trait that the one of an object asks for, so that a reference to it can turn
+    /// into one to the `dyn` of that: which they are, and what is in them.
+    pub fn tables_within(&mut self, t: Tv) -> Vec<(Trait, Vec<(Trait, SymId)>)> {
+        let all: Vec<Trait> = self.object_traits(t).into_iter().skip(1).filter(|is| self.auto_trait(is.of) == 0 && instance::calls(is.of).is_none()).collect();
+        all.into_iter().map(|is| { let own = self.with_supers(is.clone()); (is, self.functions_of(own)) }).collect()
+    }
+    /// Where in the table of the object `t` the one for the object `to` begins, in words, if `t` has its trait.
+    pub fn table_within(&mut self, t: Tv, to: Tv) -> Option<u32> {
+        let (of, args) = { let s = self.as_struct(self.find(to)).filter(|s| s.object)?; (s.sym, s.args.clone()) };
+        let mut at = 1 + self.in_table(t).len();
+        for (is, own) in self.tables_within(t) {
+            if is.of == of && is.args.len() == 1 + args.len() && is.args[1..].iter().zip(&args).all(|(a, b)| self.same(*a, *b)) { return Some(at as u32) }
+            at += 1 + own.len();
+        }
+        None
+    }
+    fn functions_of(&mut self, traits: Vec<Trait>) -> Vec<(Trait, SymId)> {
         let mut all = vec![];
-        for is in self.object_traits(t) {
+        for is in traits {
             let Some(sig) = self.trait_sig(is.of) else { continue };
             for m in sig.methods.iter().filter(|m| in_table(sig, m)) {
                 if let Some(f) = self.function_of(is.of, &m.name) { all.push((is.clone(), f)) }
@@ -171,8 +193,10 @@ fn own_types(sig: &TraitSig, f: &FnSig) -> usize { f.generics.as_ref().map_or(0,
 /// With `where Self: Sized`, an object does without it.
 fn is_for_sized(sig: &TraitSig, m: &MethodSig) -> bool { own_bounds(sig, &m.sig).iter().any(|b| b.ty == Type::Param(0) && last(&b.of.name) == "Sized") }
 fn is_by_reference(f: &FnSig) -> bool { f.has_self && matches!(&f.params[0], Type::Ref(_, t) | Type::RefMut(_, t) if **t == Type::Param(0)) }
+/// Has it a `self: Box<Self>` or `self: Rc<Self>`? Of these the table is a part, as of a reference.
+fn is_by_owner(f: &FnSig) -> bool { f.typed && matches!(&f.params[0], Type::Of(o) if o.args == [Type::Param(0)]) }
 fn in_table(sig: &TraitSig, m: &MethodSig) -> bool {
-    !is_for_sized(sig, m) && is_by_reference(&m.sig) && own_types(sig, &m.sig) == 0 && !m.sig.params[1..].iter().chain([&m.sig.ret]).any(names_self)
+    !is_for_sized(sig, m) && (is_by_reference(&m.sig) || is_by_owner(&m.sig)) && own_types(sig, &m.sig) == 0 && !m.sig.params[1..].iter().chain([&m.sig.ret]).any(names_self)
 }
 /// At least as many registers as its parameters need, of those that are not for F64: see `lower::by_address`.
 fn needs(f: &FnSig) -> usize {
@@ -191,8 +215,9 @@ fn refused(sig: &TraitSig, m: &MethodSig) -> Option<&'static str> {
     Some(if !f.has_self { "has no `self`; write `where Self: Sized` after it if a `dyn` can do without" }
     else if own_types(sig, f) > 0 { "has type parameters; write `where Self: Sized` after it if a `dyn` can do without, or take a `&dyn Trait` there" }
     else if f.params[1..].iter().chain([&f.ret]).any(names_self) { "takes or gives a `Self`; write `where Self: Sized` after it if a `dyn` can do without" }
+    else if f.generics.as_ref().is_some_and(|g| !g.opaque.is_empty()) { "gives an `impl Trait`; write `where Self: Sized` after it if a `dyn` can do without, or give a `Box<dyn Trait>`" }
     else if needs(f) > 7 { "has too many parameters for one; put some of them together in a struct" }
     else if !own_bounds(sig, f).is_empty() { "has bounds, which are not supported in one" }
-    else if f.params[0] != Type::Param(0) && !is_by_reference(f) { "has a `self` of a type that is not supported" }
+    else if f.params[0] != Type::Param(0) && !is_by_reference(f) && !is_by_owner(f) { "has a `self` of a type that is not supported" }
     else { return None })
 }

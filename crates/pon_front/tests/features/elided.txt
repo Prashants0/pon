@@ -14,10 +14,10 @@ unknown-type | fn main() { let v = Vec::<T>::new(); }
 unknown-type | fn f<T>() {} fn main() { f::<Q>(); let g = f::<Q>; }
 unknown-type | fn main() { let f = <Q>::new; let x = Some::<Q>; }
 wrong-count | fn main() { let f = str::len::<Q>; }
-type-mismatch | fn main() { let f = String::from::<Q>; }
+wrong-count | fn main() { let f = String::from::<Q>; }
 wrong-count | fn main() { let f = i32::pow::<Q>; }
 wrong-count | fn main() { let f = str::trim::<Q>; }
-unknown-type | fn main() { let f = str::parse::<Q, Q>; }
+wrong-count | fn main() { let f = str::parse::<Q, Q>; }
 missing-lifetime | struct H<'a> { s: &'a str } impl H<'_> { fn near(self) -> &str { self.s } } fn main() { }
 missing-lifetime | struct H<'a> { s: &'a str } impl<'a> H<'a> { fn near(self) -> &str { self.s } } fn main() { }
 ok | struct H<'a> { s: &'a str } impl<'a> H<'a> { fn near(self, t: &str) -> &str { t } } fn main() { }
@@ -45,8 +45,8 @@ missing-trait | struct Q; trait R where Q: Clone {} fn main() {}
 missing-trait | struct Q; trait R {} impl R for Q where Q: Clone {} fn main() {}
 missing-trait | struct Q; struct W<T>(T); impl<T> W<T> where Q: Clone { fn a() {} } fn main() {}
 missing-trait | fn f<T: Iterator>() where T::Item: Copy, <std::vec::IntoIter<String> as Iterator>::Item: Copy {} fn main() {}
-rust missing-trait | fn f<'a>() where &'a str: Default {} fn main() {}
-rust missing-trait | fn f<'a>() where &'a mut i32: Copy {} fn main() {}
+rust unsupported | fn f<'a>() where &'a str: Default {} fn main() {}
+rust unsupported | fn f<'a>() where &'a mut i32: Copy {} fn main() {}
 ok | struct H<'a> { s: &'a str } impl<'a> H<'a> { fn near(self, t: &str) -> usize { t.len() } fn b(self, t: &str) -> &str { t } } fn main() { }
 ok | struct Q; impl Clone for Q { fn clone(&self) -> Q { Q } } fn f<T>(t: T) -> Q where Q: Clone { Q.clone() } fn main() { f(1); }
 ok | fn f<T>(t: T) where u8: Into<T> {} fn main() { f(1u32); }

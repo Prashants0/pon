@@ -7,7 +7,7 @@
 use crate::check::{Hold, Keep, Kept, Plan, Planned};
 use crate::instance::{Calls, STD, STD_TEXT, WrittenTraits, is_std};
 use crate::types::{FEW, Kind};
-use crate::modules::{Is, Module, Modules, Name};
+use crate::modules::{Is, Module, Modules, Name, Space};
 use crate::{
     AliasSig, Around, AssocSig, Body, Bound, ConstSig, ConstValue, FieldSig, Fixed, FnSig, Form, Generics,
     ImplSig, Known, Len, Lowered, MethodSig, Of, Prim, Sig, Sigs, StructSig, TraitRef, TraitSig,
@@ -143,6 +143,10 @@ impl<'a> Codec<'a> for SymId {
     fn dec(d: &mut Dec<'a>) -> Result<Self, PreErr> { Ok(SymId(u32::from_le_bytes(d.read_bytes(4)?.try_into().unwrap()))) }
 }
 impl<'a> Codec<'a> for Box<str> {
+    fn enc(&self, e: &mut Enc) { let id = e.intern_str(self); e.push_vu32(id); }
+    fn dec(d: &mut Dec<'a>) -> Result<Self, PreErr> { Ok(d.read_str()?.into()) }
+}
+impl<'a> Codec<'a> for Arc<str> {
     fn enc(&self, e: &mut Enc) { let id = e.intern_str(self); e.push_vu32(id); }
     fn dec(d: &mut Dec<'a>) -> Result<Self, PreErr> { Ok(d.read_str()?.into()) }
 }
@@ -284,7 +288,7 @@ impl<'a> Codec<'a> for Body {
 
 // Type tables (one declaration per type)
 codec_newtype!(Value, Local, BlockId, SlotId);
-codec_unit!(Prim: Unit, Bool, I32, U32, I64, U64, Usize, I8, U8, I16, U16, F64, Isize, Char, F32, I128, U128);
+codec_unit!(Prim: Unit, Bool, I32, U32, I64, U64, Usize, I8, U8, I16, U16, F64, Isize, Char, F32, I128, U128, Never);
 codec_unit!(Form: Plain, Tuple, Named);
 codec_unit!(Calls: Shared, Changing, Once);
 codec_unit!(Kind: Array, Slice, Ref, RefMut, Vec, Str, RefStr, String, Fault, Tuple, Option, Result);
@@ -305,9 +309,15 @@ codec_enum!(Type {
 });
 codec_enum!(Sig { Fn(a), Struct(a), Const(a), Trait(a), Impl(a), Alias(a), Use(a), Modules(a) });
 codec_enum!(Is { Item(a), Module(a) });
-codec_struct!(Name { name, is, seen, star, vague });
-codec_struct!(Module { path, up, names });
-codec_struct!(Modules { list, homes, hidden });
+codec_unit!(Space: Type, Value);
+codec_struct!(Name { name, space, is, seen, star, vague });
+codec_struct!(Module { path, up, at, names });
+codec_struct!(Modules { list, blocks, homes, inside, hidden, order, unclear, index, whole, apart });
+// Without it, names are found more slowly.
+impl<'a> Codec<'a> for crate::modules::Index {
+    fn enc(&self, _: &mut Enc) {}
+    fn dec(_: &mut Dec<'a>) -> Result<Self, PreErr> { Ok(Self::default()) }
+}
 codec_enum!(Inst {
     Const { ty, bits }, Checked, Get(a), Set(a, b), Bin { op, ty, a, b, trap, pos },
     Cmp { op, ty, a, b }, Not { ty, a }, Neg { ty, a, trap, pos }, Cast { from, to, a },
@@ -323,19 +333,19 @@ codec_enum!(Term { Jump(a), Branch { cond, then, els }, Return(a), Panic { msg, 
 codec_struct!(Of { name, lives, args });
 codec_struct!(TraitRef { name, lives, args, assoc });
 codec_struct!(Bound { ty, of });
-codec_struct!(Generics { lives, types, numbers, bounds, loose, outlives, lasting, opaque, around });
+codec_struct!(Generics { lives, types, numbers, bounds, loose, outlives, lasting, defaults, opaque, around });
 codec_struct!(Around { gen_, this, of });
-codec_struct!(FieldSig { name, ty, public });
+codec_struct!(FieldSig { name, ty, public, plain_prim });
 codec_struct!(VariantSig { name, form, fields, number, usual });
 codec_struct!(StructSig { fields, variants, form, derives, numbers, generics, clone_at });
-codec_struct!(ConstSig { ty, value, place });
+codec_struct!(ConstSig { ty, value, place, at });
 codec_struct!(Fixed { text, constant });
 codec_struct!(AssocSig { name, bounds, loose, lives });
 codec_struct!(MethodSig { name, sig, default });
 codec_struct!(TraitSig { around, supers, assoc, methods });
 codec_struct!(ImplSig { around, of, assoc, methods });
 codec_struct!(AliasSig { generics, ty });
-codec_struct!(FnSig { params, ret, has_self, generics, body, fixed });
+codec_struct!(FnSig { params, ret, has_self, typed, generics, body, fixed });
 codec_struct!(Keep { root, steps, how, at, node, decl });
 codec_struct!(Kept { params, ret, keeps, kind, fixed });
 codec_struct!(Planned { key, sym, env, stars, borrow });
@@ -454,6 +464,7 @@ pub fn install(bytes: &'static [u8]) { let _ = INSTALLED.set(bytes); }
 
 #[inline]
 pub(crate) fn get() -> Option<&'static PreLib> {
+    if !crate::instance::is_host_platform() { return None; }
     #[cfg(test)]
     if let Some(ov) = TEST_OVERRIDE.with(|c| c.get()) { return ov; }
     let bytes = *INSTALLED.get()?;
@@ -842,7 +853,7 @@ mod tests {
 
     #[test]
     fn codec_writer_and_reader_match_all_variants() {
-        for p in [Prim::Unit, Prim::Bool, Prim::I32, Prim::U32, Prim::I64, Prim::U64, Prim::Usize, Prim::I8, Prim::U8, Prim::I16, Prim::U16, Prim::F64, Prim::Isize, Prim::Char, Prim::F32, Prim::I128, Prim::U128] { roundtrip(&p); }
+        for p in [Prim::Unit, Prim::Bool, Prim::I32, Prim::U32, Prim::I64, Prim::U64, Prim::Usize, Prim::I8, Prim::U8, Prim::I16, Prim::U16, Prim::F64, Prim::Isize, Prim::Char, Prim::F32, Prim::I128, Prim::U128, Prim::Never] { roundtrip(&p); }
         for f in [Form::Plain, Form::Tuple, Form::Named] { roundtrip(&f); }
         for c in [Calls::Shared, Calls::Changing, Calls::Once] { roundtrip(&c); }
         for k in [Kind::Array, Kind::Slice, Kind::Ref, Kind::RefMut, Kind::Vec, Kind::Str, Kind::RefStr, Kind::String, Kind::Fault, Kind::Tuple, Kind::Option, Kind::Result] { roundtrip(&k); }
@@ -871,14 +882,14 @@ mod tests {
         let gen_ = Arc::new(Generics {
             lives: vec!["a".into()], types: vec!["T".into()], numbers: vec![(1, Prim::Usize)],
             bounds: vec![Bound { ty: Type::Param(0), of: tr.clone() }], loose: vec![Type::Param(0)],
-            outlives: vec![(2, 1)], lasting: vec![(Type::Param(0), 2)], opaque: vec![vec![tr.clone()]], around: None,
+            outlives: vec![(2, 1)], lasting: vec![(Type::Param(0), 2)], defaults: vec![(0, Type::String)], opaque: vec![vec![tr.clone()]], around: None,
         });
         let around = Arc::new(Around { gen_: (*gen_).clone(), this: Type::Param(0), of: Some(tr.clone()) });
-        let fnsig = FnSig { params: vec![Type::Param(0)], ret: Type::Prim(Prim::Bool), has_self: true, generics: Some(gen_.clone()), body: Some(Arc::new(Body { text: "fn f() {}".into(), col: 2 })), fixed: Some(Arc::new(Fixed { text: "const fn f() {}".into(), constant: true })) };
+        let fnsig = FnSig { params: vec![Type::Param(0)], ret: Type::Prim(Prim::Bool), has_self: true, typed: false, generics: Some(gen_.clone()), body: Some(Arc::new(Body { text: "fn f() {}".into(), col: 2 })), fixed: Some(Arc::new(Fixed { text: "const fn f() {}".into(), constant: true })) };
         for sig in [
             Sig::Fn(fnsig.clone()),
-            Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), public: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, numbers: Prim::U8, generics: Some(gen_.clone()), clone_at: (1, 10) }),
-            Sig::Const(ConstSig { ty: Type::Prim(Prim::Usize), value: ConstValue::Bits(7), place: true }),
+            Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), public: true, plain_prim: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, numbers: Prim::U8, generics: Some(gen_.clone()), clone_at: (1, 10) }),
+            Sig::Const(ConstSig { ty: Type::Prim(Prim::Usize), value: ConstValue::Bits(7), place: true, at: (1, 2) }),
             Sig::Trait(TraitSig { around: around.clone(), supers: vec![tr.clone()], assoc: vec![AssocSig { name: "Item".into(), bounds: vec![tr.clone()], loose: true, lives: vec![1] }], methods: vec![MethodSig { name: "next".into(), sig: fnsig, default: true }] }),
             Sig::Impl(ImplSig { around, of: tr, assoc: vec![("Item".into(), Type::Prim(Prim::I32))], methods: vec!["next".into()] }),
             Sig::Alias(AliasSig { generics: Some(gen_), ty: Type::Prim(Prim::U64) }),

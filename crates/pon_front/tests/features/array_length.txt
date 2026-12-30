@@ -1,0 +1,9 @@
+// A pattern says how long an array is
+ok | fn f<const N: usize>() -> [u8; N] { [7; N] } fn main() { let [a, b, c] = f(); println!("{a}{b}{c}"); if let [x, 7] = f() { println!("{x}"); } match f() { [] => println!("none") } let [[p, q], [r, s]] = [f(), f()]; println!("{}", p + q + r + s); }
+ok | fn f<const N: usize>(v: &[i32]) -> Option<[i32; N]> { v.get(..N)?.try_into().ok() } fn main() { let v = vec![1, 2, 3]; if let Some([a, b]) = f(&v) { println!("{a} {b}"); } let Some([a, _, c]) = f(&v) else { return }; println!("{a} {c}"); let g = |[x, y]: [i32; 2]| x * y; println!("{:?}", f(&v).map(g)); println!("{:?}", f(&v).map(|[a, b, c]| a + b * c)); }
+ok | fn main() { let [a, b]: [i32; 2] = vec![1, 2].try_into().unwrap(); println!("{}", a + b); let [x, y] = <[&str; 2]>::try_from(vec!["p", "q"]).unwrap(); println!("{x}{y}"); let [k, v] = "a=b".split('=').collect::<Vec<_>>().try_into().unwrap(); let k: &str = k; println!("{k} {v}"); }
+ok | fn f<const N: usize>() -> [u8; N] { [7; N] } fn main() { let r = &f(); let [a, b] = r; println!("{} {}", a + b, r.len()); }
+type-mismatch | fn f<const N: usize>() -> [u8; N] { [7; N] } fn main() { let [a, ..] = f() else { return }; }
+type-mismatch | fn f<const N: usize>(v: [u8; N]) { let [a, b] = v; } fn main() { }
+type-mismatch | fn main() { let [a, b] = [1, 2, 3]; }
+type-mismatch | fn f<const N: usize>() -> [u8; N] { [7; N] } fn g(x: [u8; 3]) {} fn main() { let v = f(); let [a, b] = v; g(v); }

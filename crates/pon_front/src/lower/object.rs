@@ -20,7 +20,7 @@ pub fn through_table(sym: SymId, k: u32, mut tt: Types) -> Option<Lowered> {
         let whole = by_address(&l.tt, &l.c.vars, &types[..count], ret)?;
         let params = l.begin(&types[..count], ret, whole);
         let (data, table) = (l.word(params[0].0, 0), l.word(params[0].0, 1));
-        types[0] = l.tt.def(Kind::Ref, U8, 0);
+        types[0] = match l.tt.owner(types[0]) { Some((s, _)) => l.tt.with(s, vec![U8]).ok()?, None => l.tt.def(Kind::Ref, U8, 0) };
         let whole = by_address(&l.tt, &l.c.vars, &types[..count], ret)?;
         let mut list = l.result_address();
         list.push(data);
@@ -55,7 +55,7 @@ pub fn entry(sym: SymId, t: Tv, once: bool, mut tt: Types) -> Option<Lowered> {
 pub(super) fn alone(tt: &mut Types, make: impl FnOnce(Lower) -> Option<Lowered>) -> Option<Lowered> {
     let mut p = Parser::new("", None);
     let mut checked = Checked { turned: NONE, ..Checked::default() };
-    make(Lower::new(&mut p, &mut checked, tt, (0, 0)))
+    make(Lower::new(&mut p, &mut checked, tt, (0, 0), &mut Ground::default()))
 }
 
 impl Lower<'_, '_, '_> {
@@ -136,12 +136,18 @@ impl Lower<'_, '_, '_> {
 
     /// The table of what a value of type `t` has for the `dyn` `o`.
     pub(super) fn functions(&mut self, t: Tv, o: Tv) -> Value {
-        let (t, o) = (self.c.vars.settle(t), self.c.vars.settle(o));
+        // Of a cell, the table is about what is in it.
+        let of = |t: Tv| self.c.vars.settle(self.tt.in_cell(t).filter(|_| self.tt.object_in(o).is_some_and(|i| i != o)).unwrap_or(t));
+        let (t, o) = (of(t), of(o));
         let what = Holds::Functions(t);
         let i = self.tables.iter().position(|s| s.0 == o && s.1 == what).unwrap_or_else(|| {
             let mut all = vec![self.tt.owns(&self.c.vars, t).then(|| self.helper_of(t, Helper::Drop))];
             if let Some(calls) = self.tt.object_calls(o) { all.push(Some(self.helper_of(t, if calls == crate::instance::Calls::Once { Helper::CallOnce } else { Helper::Call }))) }
-            for (is, f) in self.tt.in_table(o) {
+            // The one that drops it is the first in each table.
+            let mut wanted: Vec<_> = self.tt.in_table(o).into_iter().map(Some).collect();
+            for (_, own) in self.tt.tables_within(o) { wanted.push(None); wanted.extend(own.into_iter().map(Some)) }
+            for w in wanted {
+                let Some((is, f)) = w else { all.push(all[0]); continue };
                 let env: Vec<Tv> = std::iter::once(t).chain(is.args[1..].iter().copied()).collect();
                 let f = self.tt.chosen(f, &env);
                 self.tt.blocked |= f.is_none();
@@ -157,6 +163,14 @@ impl Lower<'_, '_, '_> {
     }
     /// The reference `n.a`, which `n` turns into one to the `dyn` `o`.
     pub(super) fn object_view(&mut self, n: Node, o: Tv) -> View {
+        let from = self.ty(n.a);
+        let x = self.tt.get(from).map_or(from, |d| self.c.vars.settle(d.elem));
+        if let Some(x) = self.tt.object_in(x) {
+            let v = self.view(n.a);
+            let [at, table] = self.both(v);
+            let o = self.tt.object_in(o).unwrap_or(o);
+            return View { at: Place::Val(at, 0), len: Length::Val(self.table_of_super(table, x, o)) };
+        }
         self.keep_borrowed(self.p.nodes[n.a as usize]);
         let p = self.place(n.a, true);
         let t = self.ty(n.a);
@@ -167,8 +181,14 @@ impl Lower<'_, '_, '_> {
         let from = self.c.ty(n.a);
         self.expr_into(n.a, p, from);
         let (Some((_, x)), Some((_, o))) = (self.tt.owner(from), self.tt.owner(t)) else { return };
-        let word = if self.tt.is_object(o) { self.functions(x, o) } else { let len = self.tt.get(x).map_or(0, |d| d.len); self.constant(Ty::Usize, len) };
+        let word = if self.tt.object_in(o).is_some() && let Some(x) = self.tt.object_in(x) { let table = self.word(p, 1); let o = self.tt.object_in(o).unwrap_or(o); self.table_of_super(table, x, o) } else if self.tt.object_in(o).is_some() { self.functions(x, o) } else { let len = self.tt.get(x).map_or(0, |d| d.len); self.constant(Ty::Usize, len) };
         self.set_word(p, 1, word);
+    }
+    /// The table for the `dyn` `o` in that of something for the `dyn` `x`.
+    fn table_of_super(&mut self, table: Value, x: Tv, o: Tv) -> Value {
+        let Some(at) = self.tt.table_within(x, self.c.vars.settle(o)) else { self.tt.blocked = true; return table };
+        let by = self.constant(Ty::Usize, 8 * at as u64);
+        self.plain(BinOp::Add, Ty::Usize, table, by)
     }
     /// Something at a place that has both words of what leads to a `dyn`.
     pub(super) fn object_place(&mut self, id: u32, later: u8) -> Place {
@@ -191,7 +211,7 @@ impl Lower<'_, '_, '_> {
             return self.drop_elements(v.at, Held::Num(0), len, elem);
         }
         if to == STR { return }
-        if !self.tt.is_object(to) {
+        if self.tt.object_in(to).is_none() {
             let p = Place::Val(self.word(p, 0), 0);
             let p = self.stable(p, CF);
             return self.drop_value(p, to);
@@ -204,7 +224,9 @@ impl Lower<'_, '_, '_> {
         let cond = self.emit(Inst::Cmp { op: CmpOp::Ne, ty: Ty::Usize, a, b });
         self.end(Term::Branch { cond, then: some, els: none });
         self.place_label(some);
-        let args = vec![self.word(p, 0), self.emit(Inst::Get(f))];
+        let mut at = self.word(p, 0);
+        if !self.tt.is_object(to) { let by = self.constant(Ty::Usize, 8); at = self.plain(BinOp::Add, Ty::Usize, at, by) }
+        let args = vec![at, self.emit(Inst::Get(f))];
         self.emit(Inst::CallAt { args: args.into(), ret: Ty::Unit });
         self.jump(none);
         self.place_label(none);

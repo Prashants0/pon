@@ -1,0 +1,10 @@
+// Functions and closures that meet become pointers
+ok | fn a(x: i32) -> i32 { x + 1 } fn b(x: i32) -> i32 { x + 2 } fn main() { let f = match 1 { 0 => a, _ => b, }; println!("{}", f(10)); let g = if f(1) == 3 { a } else { |x: i32| x * 9 }; println!("{}", g(2)); }
+ok | fn add(a: f64, b: f64) -> f64 { a + b } fn sub(a: f64, b: f64) -> f64 { a - b } fn main() { for (c, x, y) in [('+', 1.0, 2.0), ('-', 5.0, 3.0), ('*', 3.0, 4.0), ('/', 1.0, 4.0)] { let op = match c { '+' => add, '-' => sub, '*' => |a: f64, b: f64| a * b, _ => |a: f64, b: f64| a / b }; println!("{}", op(x, y)); } }
+ok | fn a(x: i32) -> i32 { x + 1 } fn b(x: i32) -> i32 { x + 2 } fn main() { let all = [a, b, a]; println!("{:?}", all.iter().map(|f| f(1)).collect::<Vec<_>>()); let v = vec![a, |x: i32| x * 5]; println!("{}", v[1](v[0](1))); let n = [i32::abs, i32::signum]; println!("{} {}", n[0](-4), n[1](-4)); }
+ok | fn a(x: i32) -> i32 { x + 1 } fn main() { let all = [a, a]; println!("{}", all[1](1)); let f = if all.len() > 1 { a } else { a }; println!("{}", f(4)); }
+type-mismatch | fn a(x: i32) -> i32 { x + 1 } fn b(x: i64) -> i64 { x + 2 } fn main() { let f = match 1 { 0 => a, _ => b, }; println!("{}", f(10)); }
+wrong-closure | fn a(x: i32) -> i32 { x + 1 } fn main() { let k = 3; let f = match 1 { 0 => a, _ => |x: i32| x + k }; println!("{}", f(10)); }
+wrong-closure | fn main() { let k = 3; let all = [|x: i32| x + k, |x: i32| x - k]; println!("{}", all[0](10)); }
+ok | fn main() { let all = [|x: i32| x + 1, |x: i32| x - 1, |x: i32| -> i32 { panic!("{x}") }]; println!("{}", all[0](10)); let f = match all.len() { 0 => return, 1 => |x: i32| x, _ => |x: i32| x + 100 }; println!("{}", f(1)); }
+ok | fn sq(x: u8) -> u8 { x * x } fn main() { let f = loop { break sq; }; println!("{}", f(3)); let g = match 4u8 { n if n > 9 => sq, _ => u8::count_ones_ as fn(u8) -> u8 }; println!("{}", g(2)); } trait C { fn count_ones_(self) -> u8; } impl C for u8 { fn count_ones_(self) -> u8 { self.count_ones() as u8 } }

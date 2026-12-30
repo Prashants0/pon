@@ -10,7 +10,7 @@ mutable-constant | const X: &&&i32 = &mut &&5; fn main() { println!("{:?}", X); 
 mutable-constant | const X: &&str = { &mut "k" }; fn main() { println!("{:?}", X); }
 type-mismatch | const X: &&str = &(&mut "k"); fn main() { println!("{:?}", X); }
 ok | const X: &str = &*&*"k"; fn main() { println!("{:?}", X); }
-unsupported | const X: &str = &mut *"k"; fn main() { println!("{:?}", X); }
+immutable-reference | const X: &str = &mut *"k"; fn main() { println!("{:?}", X); }
 unsupported | const X: &str = &mut "k"[..]; fn main() { println!("{:?}", X); }
 ok | const X: &str = *&mut "k"; fn main() { println!("{:?}", X); }
 ok | const X: &str = *&"k"; fn main() { println!("{:?}", X); }
@@ -25,7 +25,7 @@ mutable-constant | const X: &[&str] = &mut ["a"]; fn main() { println!("{:?}", X
 mutable-constant | const X: &Option<i32> = &mut None; fn main() { println!("{:?}", X); }
 mutable-constant | const K: &str = "k"; const X: &&str = &mut K; fn main() { println!("{:?}", X); }
 ok | const K: &str = "k"; const X: &&str = &K; fn main() { println!("{:?}", X); }
-unsupported | const K: &str = "k"; const X: &str = &mut *K; fn main() { println!("{:?}", X); }
+immutable-reference | const K: &str = "k"; const X: &str = &mut *K; fn main() { println!("{:?}", X); }
 ok | static K: i32 = 1; const X: &i32 = &K; fn main() { println!("{:?}", X); }
 ok | static K: i32 = 1; static X: &i32 = &K; fn main() { println!("{:?}", X); }
 mutable-constant | static K: i32 = 1; static X: &i32 = &mut K; fn main() { println!("{:?}", X); }
@@ -144,7 +144,7 @@ not-constant | fn f() -> i32 { 1 } const fn g() -> i32 { 2 } const fn r(a: &i32)
 ok | fn f() -> i32 { 1 } const fn g() -> i32 { 2 } const fn r(a: &i32) -> &i32 { a } const fn m(a: &mut i32) -> i32 { *a += 1; *a }  static X: &i32 = &g(); fn main() { println!("{:?}", X); }
 ok | fn f() -> i32 { 1 } const fn g() -> i32 { 2 } const fn r(a: &i32) -> &i32 { a } const fn m(a: &mut i32) -> i32 { *a += 1; *a }  static X: &i32 = r(&5); fn main() { println!("{:?}", X); }
 ok | fn f() -> i32 { 1 } const fn g() -> i32 { 2 } const fn r(a: &i32) -> &i32 { a } const fn m(a: &mut i32) -> i32 { *a += 1; *a }  static X: i32 = { let mut z = 3; m(&mut z) }; fn main() { println!("{:?}", X); }
-unsupported | fn f() -> i32 { 1 } const fn g() -> i32 { 2 } const fn r(a: &i32) -> &i32 { a } const fn m(a: &mut i32) -> i32 { *a += 1; *a }  static X: i32 = (f as fn() -> i32)(); fn main() { println!("{:?}", X); }
+not-constant | fn f() -> i32 { 1 } const fn g() -> i32 { 2 } const fn r(a: &i32) -> &i32 { a } const fn m(a: &mut i32) -> i32 { *a += 1; *a }  static X: i32 = (f as fn() -> i32)(); fn main() { println!("{:?}", X); }
 ok | static X: f64 = (-2.0f64).abs(); fn main() { println!("{:?}", X); }
 ok | static X: f64 = 2.5f64.floor(); fn main() { println!("{:?}", X); }
 ok | static X: f64 = 2.0f64.mul_add(1.0, 2.0); fn main() { println!("{:?}", X); }
@@ -156,14 +156,14 @@ ok | static X: bool = Some(1).is_some(); fn main() { println!("{:?}", X); }
 not-constant | static X: i32 = Some(1).unwrap_or(2); fn main() { println!("{:?}", X); }
 ok | static X: i32 = [1, 2, 3][1]; fn main() { println!("{:?}", X); }
 ok | static X: i32 = { let mut s = 0; while s < 5 { s += 2; } s }; fn main() { println!("{:?}", X); }
-unsupported | static X: i32 = (|| 1)(); fn main() { println!("{:?}", X); }
+not-constant | static X: i32 = (|| 1)(); fn main() { println!("{:?}", X); }
 not-constant | static X: i32 = Default::default(); fn main() { println!("{:?}", X); }
 ok | static X: &str = concat!("a", 1); fn main() { println!("{:?}", X.len()); }
 not-constant | static X: &str = "ab".trim(); fn main() { println!("{:?}", X); }
 ok | static X: bool = 'a'.is_ascii_digit(); fn main() { println!("{:?}", X); }
 ok | static X: Option<i32> = 1i32.checked_add(2); fn main() { println!("{:?}", X); }
 not-constant | static X: i32 = i32::from(3u8); fn main() { println!("{:?}", X); }
-unsupported | static X: Option<i32> = Some(1).map(|x| x + 1); fn main() { println!("{:?}", X); }
+not-constant | static X: Option<i32> = Some(1).map(|x| x + 1); fn main() { println!("{:?}", X); }
 ok | static X: i32 = { assert!(true); 1 }; fn main() { println!("{:?}", X); }
 unsupported | static X: &[i32] = &[1, 2, 3][1..]; fn main() { println!("{:?}", X); }
 ok | static X: Option<i32> = { let a = [1, 2]; a.first().copied() }; fn main() { println!("{:?}", X); }

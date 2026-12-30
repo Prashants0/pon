@@ -1,0 +1,1 @@
+fn main() { let v = [1, 2]; println!("{:?}", v.iter().enumerate()); println!("{:?}", v.iter().skip(1)); println!("{:?}", v.iter().peekable()); println!("{:?}", v.iter().skip(1).peekable()); println!("{:?}", v.iter().enumerate().peekable()); }

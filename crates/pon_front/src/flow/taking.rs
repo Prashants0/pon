@@ -15,6 +15,19 @@ struct Spot {
     behind: bool,
 }
 
+type GuardPlaces = Vec<(Place, (u32, u32))>;
+/// What a pattern is bound for.
+enum For<'a> {
+    Arm,
+    /// The guard, which only looks at it. Gets the places that must stay as they are for that.
+    Guard(&'a mut GuardPlaces),
+    /// The arms after a guard that says no: the references were made before it.
+    Next,
+}
+impl For<'_> {
+    fn again(&mut self) -> For<'_> { match self { For::Arm => For::Arm, For::Guard(g) => For::Guard(g), For::Next => For::Next } }
+}
+
 impl Flow<'_, '_, '_> {
     pub(super) fn part_type(&self, t: Tv, i: u32) -> Tv {
         let ty = match self.tt.as_struct(t) {
@@ -73,9 +86,11 @@ impl Flow<'_, '_, '_> {
 
     /// The value that patterns are about. Nothing is read by this alone, but all that the
     /// variable has borrowed must still be there.
-    fn subject(&mut self, id: u32) -> Spot {
+    fn subject(&mut self, id: u32, mut patterns: impl Iterator<Item = u32>) -> Spot {
         let ty = self.c.ty(id);
-        let place = self.find(id, false);
+        let mut place = self.find(id, false);
+        // What would last for ever does not if a pattern may change it.
+        if place.root == NONE && self.full && !self.dead && let whole = whole_of(self.p, id) && self.lasts_anyway(whole, self.sure) && patterns.any(|p| self.changes(p)) { place.root = self.temporary() }
         // It must have got a value at some time.
         if self.c.decls.get(place.root as usize).is_some_and(|d| !d.init) { self.need(&place, self.span(id)) }
         self.touch(&place, self.span(id));
@@ -121,12 +136,143 @@ impl Flow<'_, '_, '_> {
             }
         }
     }
+    /// Collect every place a pattern inspects (and any reference prefixes along `DEREF` steps), deduplicated.
+    fn collect_tested(&mut self, id: u32, s: &Spot, out: &mut Vec<Place>) {
+        let p = self.p.pats[id as usize];
+        let refs = self.c.pats[id as usize].refs;
+        match p.kind {
+            P::Err | P::Wild | P::Rest | P::Path => {}
+            P::Bind => { let sub = self.p.extra[p.a as usize + 3]; if sub != NONE { self.collect_tested(sub, s, out) } }
+            P::Value | P::Range => { let s = self.follow(s, refs); self.push_guard_place(&s.place, out) }
+            P::Ref => { let s = self.follow(s, refs); self.collect_tested(p.a, &s, out) }
+            P::Or => for i in 0..p.b { self.collect_tested(self.p.extra[(p.a + i) as usize], s, out) },
+            P::Tuple | P::Variant | P::Struct => {
+                let s = self.follow(s, refs);
+                if p.kind != P::Tuple && p.c != NONE { self.push_guard_place(&s.place, out) }
+                for (i, q) in children(self.p, self.tt, &p, s.place.ty) { let s = self.inside(&s, i); self.collect_tested(q, &s, out) }
+            }
+            P::List => {
+                let s = self.follow(s, refs);
+                if self.tt.kind(s.place.ty) == Some(T::Slice) { self.push_guard_place(&s.place, out) }
+                for (i, q) in children(self.p, self.tt, &p, s.place.ty) { let s = self.inside(&s, i); self.collect_tested(q, &s, out) }
+            }
+        }
+    }
+    fn push_guard_place(&self, p: &Place, out: &mut Vec<Place>) {
+        if !out.iter().any(|e| e.root == p.root && e.steps == p.steps) { out.push(p.clone()) }
+        if p.root == NONE || p.root as usize >= self.c.decls.len() || !p.steps.contains(&DEREF) { return }
+        let (mut shared, mut t) = (false, self.tt.vars.settle(self.c.decls[p.root as usize].ty));
+        for (k, &step) in p.steps.iter().enumerate() {
+            if step == DEREF {
+                let prefix = &p.steps[..k];
+                if !out.iter().any(|e| e.root == p.root && e.steps == prefix) {
+                    let mut q = Place::new(p.root, prefix.to_vec());
+                    q.called = p.called.filter(|&c| c as usize <= k);
+                    q.within = p.within.filter(|&(_, w)| w as usize <= k);
+                    q.shared = shared;
+                    out.push(q);
+                }
+                shared |= self.tt.kind(t) == Some(T::Ref);
+                t = self.behind_type(t);
+            } else {
+                t = if step == INDEX { self.tt.get(t).map_or(ERR, |d| self.tt.vars.settle(d.elem)) } else { self.part_type(t, step) };
+            }
+        }
+    }
+    fn hold_guard_place(&mut self, p: &Place, at: (u32, u32)) {
+        let mut places = vec![];
+        self.push_guard_place(p, &mut places);
+        // The binding borrows its place, but reference prefixes only need
+        // protection against being replaced while the guard is running.
+        for q in places {
+            let kind = if q.steps.len() < p.steps.len() { Kind::Shallow } else { Kind::Shared };
+            self.hold_one_guard_place(q, kind, at);
+        }
+    }
+    /// Borrow `q` across a match guard. Temporaries and `&`-shared targets cannot be mutated directly,
+    /// so keeping their non-outer regions live avoids creating redundant loans in large guarded matches (bx08).
+    fn hold_one_guard_place(&mut self, q: Place, kind: Kind, at: (u32, u32)) {
+        if q.root != NONE && (q.root as usize) < self.c.decls.len() && !q.shared {
+            self.borrow(q, kind, at);
+            return;
+        }
+        if !self.full {
+            // In the quick walk, a reference inside a temporary (`match (&mut x,) { .. }`) must run full checks if mutated.
+            if q.root != NONE && (q.root as usize) >= self.c.decls.len() && (q.exclusive || q.frozen) {
+                self.clash = true;
+            }
+            return;
+        }
+        let via: Vec<u32> = q.via.iter().copied().filter(|&r| !self.l.is_outer(r)).collect();
+        if !via.is_empty() {
+            let v = self.pooled(&via);
+            self.borrows.push(Borrow::value(v, ERR, at));
+        }
+        if q.val.n > 0 && self.regions_of(q.val).iter().any(|&r| !self.l.is_outer(r)) {
+            self.borrows.push(Borrow::value(q.val, q.ty, at));
+        }
+    }
+    /// Can no value fit both, because they are different variants somewhere?
+    fn apart(&self, a: u32, b: u32) -> bool {
+        let [p, q] = [a, b].map(|i| self.p.pats[i as usize]);
+        let inner = |p: Pat, id: u32| match p.kind { P::Bind => self.p.extra[p.a as usize + 3], P::Ref => p.a, _ => id };
+        let (x, y) = (inner(p, a), inner(q, b));
+        if x == NONE || y == NONE { return false }
+        if (x, y) != (a, b) { return self.apart(x, y) }
+        let all = |p: Pat, other: u32| (0..p.b).all(|i| self.apart(self.p.extra[(p.a + i) as usize], other));
+        match (p.kind, q.kind) {
+            (P::Or, _) => all(p, b),
+            (_, P::Or) => all(q, a),
+            (P::Variant | P::Struct, P::Variant | P::Struct) if p.c != q.c => true,
+            (P::Variant | P::Struct, P::Variant | P::Struct) | (P::Tuple, P::Tuple) => {
+                let [t, u] = [a, b].map(|i| { let mut t = self.tt.vars.settle(self.c.pats[i as usize].ty); while self.tt.is_ref(t) { t = self.behind_type(t) } t });
+                let theirs = children(self.p, self.tt, &q, u);
+                children(self.p, self.tt, &p, t).iter().any(|x| theirs.iter().any(|y| x.0 == y.0 && self.apart(x.1, y.1)))
+            }
+            _ => false,
+        }
+    }
     fn read(&mut self, s: &Spot, at: (u32, u32)) {
+        if self.seen.iter().any(|p| p.root == s.place.root && p.steps == s.place.steps) { return }
         self.need(&s.place, at);
         self.access(Access::Read, &s.place, at);
         self.touch(&s.place, at);
     }
 
+    /// Is there a `ref mut` in it?
+    fn changes(&self, id: u32) -> bool {
+        let p = self.p.pats[id as usize];
+        let (first, step) = if p.kind == P::Struct { (3, 4) } else { (0, 1) };
+        match p.kind {
+            P::Bind => p.flags & (BY_REFERENCE | MUTABLE) == BY_REFERENCE | MUTABLE || { let sub = self.p.extra[p.a as usize + 3]; sub != NONE && self.changes(sub) },
+            P::Ref => self.changes(p.a),
+            P::Or | P::Struct | P::Tuple | P::Variant | P::List => (0..p.b).any(|i| self.changes(self.p.extra[(p.a + first + i * step) as usize])),
+            _ => false,
+        }
+    }
+    /// Does it bind something by reference?
+    fn lends(&self, id: u32) -> bool {
+        let p = self.p.pats[id as usize];
+        let (first, step) = if p.kind == P::Struct { (3, 4) } else { (0, 1) };
+        match p.kind {
+            P::Bind => p.flags & (BY_REFERENCE | IMPLICIT) != 0 || { let sub = self.p.extra[p.a as usize + 3]; sub != NONE && self.lends(sub) },
+            P::Ref => self.lends(p.a),
+            P::Or | P::Struct | P::Tuple | P::Variant | P::List => (0..p.b).any(|i| self.lends(self.p.extra[(p.a + first + i * step) as usize])),
+            _ => false,
+        }
+    }
+    /// Does a pattern contain an or-pattern (`a | b`), so a guard on it may run more than once?
+    fn has_or(&self, id: u32) -> bool {
+        let p = self.p.pats[id as usize];
+        let (first, step) = if p.kind == P::Struct { (3, 4) } else { (0, 1) };
+        match p.kind {
+            P::Or => p.b > 1,
+            P::Bind => { let sub = self.p.extra[p.a as usize + 3]; sub != NONE && self.has_or(sub) }
+            P::Ref => self.has_or(p.a),
+            P::Struct | P::Tuple | P::Variant | P::List => (0..p.b).any(|i| self.has_or(self.p.extra[(p.a + first + i * step) as usize])),
+            _ => false,
+        }
+    }
     /// The variables that a pattern binds.
     fn names(&self, id: u32, out: &mut Vec<u32>) {
         let p = self.p.pats[id as usize];
@@ -140,13 +286,13 @@ impl Flow<'_, '_, '_> {
     }
     /// Give the names in a pattern that fits their values. `look`: only for the condition of an
     /// arm, for which everything stays where it is.
-    fn bind(&mut self, id: u32, s: &Spot, look: bool) {
+    fn bind(&mut self, id: u32, s: &Spot, mut holds: For) {
         if self.dead { return }
         let p = self.p.pats[id as usize];
         let refs = self.c.pats[id as usize].refs;
         match p.kind {
             P::Err | P::Wild | P::Rest | P::Path | P::Value | P::Range => {}
-            P::Ref => { let s = self.follow(s, refs); self.bind(p.a, &s, look) }
+            P::Ref => { let s = self.follow(s, refs); self.bind(p.a, &s, holds) }
             P::Or if { let mut names = vec![]; self.names(id, &mut names); !names.is_empty() } => {
                 let join = self.label();
                 let base = self.scope.len();
@@ -156,7 +302,7 @@ impl Flow<'_, '_, '_> {
                     self.end([this, if i + 1 < p.b { other } else { NONE }]);
                     self.place(this);
                     self.scope.truncate(base);
-                    self.bind(self.p.extra[(p.a + i) as usize], s, look);
+                    self.bind(self.p.extra[(p.a + i) as usize], s, holds.again());
                     if i == 0 { names = self.scope[base..].to_vec() }
                     self.jump(join);
                     self.place(other);
@@ -168,18 +314,18 @@ impl Flow<'_, '_, '_> {
             P::Or => {}
             P::Tuple | P::Variant | P::Struct | P::List => {
                 let s = self.follow(s, refs);
-                if self.full && !look { self.said(says::PATTERN | id, s.place.ty, s.place.val, (p.start, p.end)); }
-                for (i, q) in children(self.p, self.tt, &p, s.place.ty) { let s = self.inside(&s, i); self.bind(q, &s, look) }
+                if self.full && matches!(holds, For::Arm) { self.said(says::PATTERN | id, s.place.ty, s.place.val, (p.start, p.end)); }
+                for (i, q) in children(self.p, self.tt, &p, s.place.ty) { let s = self.inside(&s, i); self.bind(q, &s, holds.again()) }
             }
             P::Bind => {
                 let sub = self.p.extra[p.a as usize + 3];
                 // What is copied out of it comes before the whole is moved.
-                if sub != NONE { self.bind(sub, s, look) }
-                self.bind_name(&p, s, look);
+                if sub != NONE { self.bind(sub, s, holds.again()) }
+                self.bind_name(&p, s, holds);
             }
         }
     }
-    fn bind_name(&mut self, p: &Pat, s: &Spot, look: bool) {
+    fn bind_name(&mut self, p: &Pat, s: &Spot, holds: For) {
         let (d, at) = (p.b, (p.start, p.end));
         let mut whole = s.clone();
         if s.place.steps.last().is_some_and(|i| i >> 28 == SPAN >> 28) {
@@ -189,17 +335,21 @@ impl Flow<'_, '_, '_> {
         }
         let s = &whole;
         let to = if self.full { self.held[d as usize] } else { NO };
+        let look = matches!(holds, For::Guard(_));
         if p.flags & (BY_REFERENCE | IMPLICIT) != 0 {
             let change = !look && self.tt.kind(self.tt.vars.settle(self.c.decls[d as usize].ty)) == Some(T::RefMut);
+            if let For::Next = holds { self.lend(&s.place, if change { Kind::Mut } else { Kind::Shared }, at, to); return }
             self.need(&s.place, at);
             if change { self.writable(&s.place, at) }
             self.access(if change { Access::Borrow } else { Access::Read }, &s.place, at);
             if to != NO { self.lend(&s.place, if change { Kind::Mut } else { Kind::Shared }, at, to); } else { self.clash = true }
         } else {
+            if let For::Next = holds { return }
             let t = s.place.ty;
             let r = if look { self.copy(&s.place, t, at) } else { self.take_at(&s.place, t, at, false) };
             self.hand_over(r, to, t, at);
         }
+        if let For::Guard(holds) = holds { holds.push((whole.place, at)) }
         let path = self.path_of[d as usize];
         if path != NONE { self.event(Event::Set(path)) }
         if self.full { self.scope.push(d) }
@@ -208,13 +358,19 @@ impl Flow<'_, '_, '_> {
     pub(super) fn match_expr(&mut self, id: u32, n: Node) -> Val {
         let t = self.c.ty(id);
         let value = self.fresh(t, NONE);
-        let s = self.subject(n.a);
+        let p = self.p;
+        let s = self.subject(n.a, (0..n.c).map(|i| p.extra[(n.b + 3 * i) as usize]));
         let join = self.label();
+        let mut tested = vec![];
+        if (0..n.c).any(|i| self.p.extra[(n.b + 3 * i + 1) as usize] != NONE) {
+            for i in 0..n.c { self.collect_tested(self.p.extra[(n.b + 3 * i) as usize], &s, &mut tested) }
+        }
+        let arms: Vec<u32> = (0..n.c).map(|_| self.label()).collect();
         for i in 0..n.c {
             let [p, guard, body] = [0, 1, 2].map(|k| self.p.extra[(n.b + 3 * i + k) as usize]);
             let base = self.scope.len();
             self.test(p, &s);
-            let (arm, next) = (self.label(), self.label());
+            let (arm, next) = (arms[i as usize], self.label());
             self.end([arm, next]);
             self.place(arm);
             let mut all = vec![];
@@ -222,29 +378,77 @@ impl Flow<'_, '_, '_> {
             if guard != NONE {
                 let held = self.borrows.len();
                 let at = self.span(guard);
+                let repeat = if self.has_or(p) {
+                    let l = self.label();
+                    self.jump(l);
+                    self.place(l);
+                    l
+                } else { NONE };
                 // Nor may what the patterns look at be changed.
-                let place = s.place.clone();
-                self.borrow(place, Kind::Shared, self.span(n.a));
-                self.bind(p, &s, true);
+                for q in &tested { self.hold_one_guard_place(q.clone(), Kind::Shallow, at) }
+                // Define guard loans at the join. A loan defined in just one
+                // alternative but used on every path can otherwise remain live
+                // through a sibling alternative into the next iteration (xl08).
+                let mut holds = vec![];
                 let mut names = vec![];
                 self.names(p, &mut names);
+                // The guard only looks at what they stand for: the arm makes them anew, and may borrow that in another way.
+                let own: Vec<_> = if self.full { names.iter().map(|d| (*d, self.held[*d as usize])).collect() } else { vec![] };
+                for &(d, v) in &own { self.held[d as usize] = self.regions_for(v.n as usize, d) }
+                self.bind(p, &s, For::Guard(&mut holds));
+                for (place, span) in holds { self.hold_guard_place(&place, span) }
                 let outer = self.guarded.len();
                 self.guarded.extend(names);
                 let names = self.scope.len();
                 let (yes, no) = (self.label(), self.label());
                 self.condition(guard, yes, no);
                 self.guarded.truncate(outer);
+                for (d, v) in own { self.held[d as usize] = v }
                 all = self.scope[base..].to_vec();
                 more = self.scope.split_off(names);
                 self.place(no);
+                if self.full { self.bind(p, &s, For::Next) }
                 self.use_from(held, at);
-                self.jump(next);
+                if repeat != NONE {
+                    let again = self.label();
+                    self.end([again, next]);
+                    self.place(again);
+                    let saved = self.scope.split_off(base);
+                    self.scope.extend_from_slice(&all);
+                    self.unwind(base);
+                    self.jump(repeat);
+                    self.scope.extend(saved);
+                } else if self.full && self.lends(p) {
+                    // After a guard that says no, only the arms that the same value may fit look at it, and not at what
+                    // is known. rustc lets all of them follow, whatever they fit. That matters for what is borrowed by then.
+                    let saved = self.scope.split_off(base);
+                    self.scope.extend_from_slice(&all);
+                    self.unwind(base);
+                    let mut known = vec![];
+                    self.collect_tested(p, &s, &mut known);
+                    for k in i + 1..n.c {
+                        let q = self.p.extra[(n.b + 3 * k) as usize];
+                        if !self.apart(p, q) {
+                            self.seen = known;
+                            self.test(q, &s);
+                            known = std::mem::take(&mut self.seen);
+                            self.collect_tested(q, &s, &mut known);
+                        }
+                        let other = self.label();
+                        self.end([arms[k as usize], other]);
+                        self.place(other);
+                    }
+                    self.end([NONE; 2]);
+                    self.scope.extend(saved);
+                } else {
+                    self.jump(next);
+                }
                 self.place(yes);
                 self.use_from(held, at);
                 self.borrows.truncate(held);
                 self.unwind(base);
             }
-            self.bind(p, &s, false);
+            self.bind(p, &s, For::Arm);
             self.scope.append(&mut more);
             self.one_of(body, value, t);
             self.unwind(base);
@@ -263,12 +467,12 @@ impl Flow<'_, '_, '_> {
 
     /// `let p = x` as a condition.
     pub(super) fn fits(&mut self, n: Node, yes: u32, no: u32) {
-        let s = self.subject(n.b);
+        let s = self.subject(n.b, [n.a].into_iter());
         self.test(n.a, &s);
         let bind = self.label();
         self.end([bind, no]);
         self.place(bind);
-        self.bind(n.a, &s, false);
+        self.bind(n.a, &s, For::Arm);
         self.jump(yes);
     }
 
@@ -278,7 +482,7 @@ impl Flow<'_, '_, '_> {
         let base = self.scope.len();
         let outer = std::mem::take(&mut self.lasting);
         let [p, ty] = [0, 1].map(|k| self.p.extra[(n.a + k) as usize]);
-        let s = self.subject(n.b);
+        let s = self.subject(n.b, [p].into_iter());
         if n.flags & HELD != 0 && s.place.root != NONE && let Some(i) = self.scope.iter().rposition(|r| *r == s.place.root) && i >= base {
             self.lasting.push(self.scope.remove(i));
         }
@@ -295,7 +499,7 @@ impl Flow<'_, '_, '_> {
             self.place(fits);
         }
         let from = self.scope.len();
-        self.bind(p, &s, false);
+        self.bind(p, &s, For::Arm);
         let names = self.scope.split_off(from);
         self.keep_lasting(base, outer);
         if n.flags & APART != 0 && let Some(i) = self.scope.iter().rposition(|r| *r == s.place.root) { self.scope.splice(i + 1..i + 1, names); } else { self.scope.extend(names) }

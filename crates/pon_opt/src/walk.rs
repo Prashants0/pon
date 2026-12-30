@@ -1044,7 +1044,7 @@ impl Walk<'_> {
                 }
             }
             // Which function it is has turned out.
-            Op::CallAt { args } if let Some(Op::FnAddr(callee)) = self.f.args(args).last().map(|&a| self.op(a)) => Op::Call { caller: pon_ssa::Loc { func: self.f.sym, pos: Default::default() }, callee, args: Args { len: args.len - 1, ..args } },
+            Op::CallAt { args } if let Some(Op::FnAddr(callee)) = self.f.args(args).last().map(|&a| self.op(a)) => Op::Call { caller: pon_ssa::Loc { func: self.f.sym, pos: pon_ir::Pos::LIBRARY }, callee, args: Args { len: args.len - 1, ..args } },
             Op::CallC { f, args } if f.is_pure() => {
                 let consts: Option<Vec<u64>> = self.f.args(args).iter().map(|&a| if let Op::Const(c) = self.op(a) { Some(c) } else { None }).collect();
                 if let Some(r) = consts.and_then(|c| interp::pure(f, &c)) { return self.constant(ty, r, None) }

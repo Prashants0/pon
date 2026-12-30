@@ -18,7 +18,7 @@ impl Lower<'_, '_, '_> {
         let wraps = Cell::new(false);
         let found = consts::promoted(&self.p, consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: &self.tt, wraps: Some(&wraps) }, id)?;
         // Something may be moved out of one that could own memory, and that writes there.
-        if self.tt.owns(&self.c.vars, t) && !self.is_referred(id) { return None }
+        if self.tt.owns(&self.c.vars, t) && self.borrowed != id && !self.is_referred(id) { return None }
         let tree = match found {
             Ok(tree) => tree,
             // With its type parameters, it was said to last.
@@ -30,6 +30,7 @@ impl Lower<'_, '_, '_> {
             self.expr_into(id, first, t);
         }
         if self.lasting == id { self.lasting = NONE }
+        if self.borrowed == id { self.borrowed = NONE }
         Some(self.table_of(t, tree))
     }
     /// Does a `&` stand before this, or before a part of it?
@@ -46,6 +47,8 @@ impl Lower<'_, '_, '_> {
             table.bytes.resize(self.layout(t).size as usize, 0);
             self.fill_table(&mut table, 0, t, &tree);
             table.links.sort_unstable();
+            table.funcs.sort_unstable();
+            for f in &table.funcs { self.c.callees.add(f.1); }
             self.tables.push((t, Holds::Constant(tree), table.into()));
             self.tables.len() - 1
         });
@@ -56,6 +59,7 @@ impl Lower<'_, '_, '_> {
         let t = self.c.vars.settle(t);
         let put = |table: &mut Table, at: usize, v: u64, size: usize| table.bytes[at..at + size].copy_from_slice(&v.to_le_bytes()[..size]);
         if let Tree::Bits(v) = **tree && is_single(t) { return put(table, at, v, machine(t).size() as usize) }
+        if let Tree::Func(sym) = **tree { return table.funcs.push((at as u32, sym)) }
         if let Tree::Bits128(v) = **tree && is_128_ty(t) { put(table, at, v as u64, 8); return put(table, at + 8, (v >> 64) as u64, 8) }
         let elem = self.tt.get(t).filter(|d| !d.kind.is_compound()).map(|d| self.c.vars.settle(d.elem));
         if t == REF_STR || self.tt.is_ref(t) {

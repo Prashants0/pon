@@ -1,0 +1,7 @@
+// Parts of what a RefCell lends
+ok | use std::cell::*; fn main() { let c = RefCell::new(vec![1, 2, 3]); { let r = c.borrow(); let q = Ref::clone(&r); println!("{} {}", r.len(), q.len()); drop(r); println!("{}", c.try_borrow_mut().is_err()); } println!("{}", c.try_borrow_mut().is_ok()); }
+ok | use std::cell::*; fn main() { let c = RefCell::new(vec![1, 2, 3]); match Ref::filter_map(c.borrow(), |v| v.get(1)) { Ok(x) => println!("{x}"), Err(_) => println!("no") } match Ref::filter_map(c.borrow(), |v| v.get(9)) { Ok(x) => println!("{x}"), Err(v) => println!("no {}", v.len()) } println!("{}", c.try_borrow_mut().is_ok()); }
+ok | use std::cell::*; fn main() { let c = RefCell::new((1, String::from("a"))); { let (a, b) = Ref::map_split(c.borrow(), |t| (&t.0, &t.1)); println!("{a} {b}"); drop(a); println!("{}", c.try_borrow_mut().is_err()); } println!("{}", c.try_borrow_mut().is_ok()); }
+ok | use std::cell::*; fn main() { let c = RefCell::new((1, String::from("ab"))); { let (a, b) = Ref::map_split(c.borrow(), |t| (&t.0, t.1.as_str())); println!("{a} {b}"); } }
+ok | use std::cell::*; fn main() { let c = RefCell::new(vec![1, 2, 3]); if let Ok(mut x) = RefMut::filter_map(c.borrow_mut(), |v| v.last_mut()) { *x += 5; } println!("{c:?}"); if let Err(mut v) = RefMut::filter_map(c.borrow_mut(), |v| v.get_mut(7)) { v.push(9); } println!("{c:?} {}", c.try_borrow().is_ok()); }
+ok | use std::cell::*; fn main() { let c = RefCell::new(vec![1, 2, 3]); if let Ok(mut x) = RefMut::filter_map(c.borrow_mut(), |v| v.get_mut(1..)) { x[0] += 5; x.reverse(); } println!("{c:?}"); }

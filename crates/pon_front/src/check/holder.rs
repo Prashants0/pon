@@ -56,7 +56,7 @@ impl Checker<'_, '_, '_> {
                 _ => return self.no_value_for(op, at, value, "is for an `Option` of a `String` or `Vec`"),
             },
             Gives::Owned => match self.pointee(value) {
-                Some((Kind::Ref, inner)) if !self.tt.is_unsized(inner) => {
+                Some((Kind::Ref | Kind::RefMut, inner)) if !self.tt.is_unsized(inner) => {
                     self.require(op, at, inner);
                     self.option(inner)
                 }
@@ -67,7 +67,6 @@ impl Checker<'_, '_, '_> {
         match m.needs {
             Needs::ShowError if parts.len() == 1 => {}
             Needs::ShowError => self.require(op, at, error),
-            Needs::NoRef => for p in parts { self.require(op, at, p) },
             Needs::Show | Needs::Default => self.require(op, at, value),
             // A method that all values have.
             _ if op == CLONE => self.require(op, at, t),

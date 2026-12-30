@@ -7,34 +7,6 @@ found/sa08 on purpose: Rust promises no exact last digit of this function, and `
 found/sa09 on purpose, as sa08
 found/sb03 on purpose, as sa08
 found/sb04 on purpose, as sa08; x * x for `powf(x, 2.0)` is still to come, because it is faster
-found/kb02 names in modules, being repaired
-found/kb03 names in modules, being repaired
-found/kb04 names in modules, being repaired
-found/kb05 names in modules, being repaired
-found/kb06 names in modules, being repaired
-found/kb07 names in modules, being repaired
-found/kb08 names in modules, being repaired
-found/kb09 names in modules, being repaired
-found/kb10 names in modules, being repaired
-found/kb11 names in modules, being repaired
-found/kb12 names in modules, being repaired
-found/kb13 names in modules, being repaired
-found/kb14 names in modules, being repaired
-found/kb22 names in modules, being repaired
-found/lc01 how often the library calls a function of the program, being repaired
-found/lc07 how often the library calls a function of the program, being repaired
-found/lc08 how often the library calls a function of the program, being repaired
-found/lc09 how often the library calls a function of the program, being repaired
-found/lc11 how often the library calls a function of the program, being repaired
-found/md01 names in modules, being repaired
-found/md02 names in modules, being repaired
-found/md03 names in modules, being repaired
-found/md04 names in modules, being repaired
-found/md05 names in modules, being repaired
-found/md06 names in modules, being repaired
-found/md07 names in modules, being repaired
-found/md08 names in modules, being repaired
-found/hv05 names in modules, being repaired
 found/ks04 on purpose: a lint of rustc about calculations that always fail
 found/ks05 on purpose: a lint of rustc about calculations that always fail
 found/ks06 on purpose: a lint of rustc about calculations that always fail
@@ -51,20 +23,13 @@ found/ue13 cleanup on panics, being repaired
 found/ue14 cleanup on panics, being repaired
 found/ue15 cleanup on panics, being repaired
 found/ue16 cleanup on panics, being repaired
-found/ue17 cleanup on panics, being repaired
 found/ue18 cleanup on panics, being repaired
 found/ue19 cleanup on panics, being repaired
 found/ue21 cleanup on panics, being repaired
-found/lt01 limits of deep types, being repaired
-found/lt02 crash on deep types, being repaired
-found/lt03 crash on deep types, being repaired
-found/kt01 `ref` patterns on values that last for ever, being repaired
-found/kt02 methods on values that last for ever, being repaired
-found/yg02 how much a reader reads ahead, being repaired
-found/yg04 destructors in constants, being repaired
-found/yg05 an own `Deref` for a reference, being repaired
-found/yg06 the order in which a derived `==` compares, being repaired
-found/yd04 refused: too many types in one function, being repaired
-found/kg11 refused: `let _: T = x;` moves here, in Rust it does not
-found/kg12 refused: a change in the index of an array of arrays
 found/kg13 refused: a function pointer in an implementation that takes less than the one in the trait
+found/km01 a value that always fails, seen by rustc, being repaired
+found/km02 a value that always fails, seen by rustc, being repaired
+found/km03 a value that always fails, seen by rustc, being repaired
+found/by05 refused: `as_mut` on a `&mut String`, being repaired
+found/mn07 text that a macro throws away and that Rust refuses, being repaired
+found/mn08 text that a macro throws away and that Rust refuses, being repaired

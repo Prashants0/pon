@@ -1,0 +1,43 @@
+// Byte strings as patterns, constants of types that are only known later, as_ref for references.
+ok | fn f(x: &[u8]) -> u8 { match x { b"GET" => 1, b"r" | b"q" => 2, b"" => 3, [b'a', ..] => 4, _ => 5 } } fn main() { println!("{} {} {} {} {} {}", f(b"GET"), f(b"q"), f(b""), f(b"abc"), f(b"GE"), f(&[114])); }
+ok | fn f(x: &[u8; 3]) -> u8 { match x { b"GET" => 1, b"P\x01\\" => 2, _ => 5 } } fn main() { println!("{} {}", f(b"GET"), f(&[80, 1, 92])); }
+ok | fn main() { let v = vec![71u8, 72]; match v.as_slice() { b"GH" => println!("a"), _ => println!("b") } match &v[..] { br"GH" => println!("a"), _ => println!("b") } if let b"G" = &v[..1] { println!("c"); } println!("{}", matches!(&v[..], b"GH" | b"X")); }
+type-mismatch | fn main() { let x: [u8; 2] = [1, 2]; match x { b"ab" => {} _ => {} } }
+type-mismatch | fn main() { let x: &[i32] = &[1, 2]; match x { b"ab" => {} _ => {} } }
+type-mismatch | fn main() { let x: &[u8; 3] = &[1, 2, 3]; match x { b"ab" => {} _ => {} } }
+type-mismatch | fn main() { let mut a = [1u8, 2]; let x: &mut [u8] = &mut a; match x { b"ab" => {} _ => {} } }
+type-mismatch | fn main() { let mut a = [1u8, 2]; let x: &mut [u8; 2] = &mut a; match x { b"ab" => {} _ => {} } }
+type-mismatch | fn main() { let mut a = [97u8, 98]; let x = &mut &a[..]; match x { b"ab" => println!("y"), _ => {} } }
+type-mismatch | fn main() { let mut a = [97u8, 98]; let y: &mut [u8] = &mut a; let x = &y; match x { b"ab" => println!("y"), _ => {} } }
+type-mismatch | fn main() { let x: &&[u8] = &&b"ab"[..]; match x { b"ab" => println!("y"), _ => {} } match (*x, 1) { (b"ab", 1) => println!("z"), _ => {} } match &(*x, 1) { (b"ab", 1) => println!("z"), _ => {} } }
+non-exhaustive | fn main() { let x: &[u8] = b"a"; match x { b"a" => {} } }
+ok | fn main() { let x: &[u8; 0] = b""; match x { b"" => println!("all") } }
+ok | fn main() { let x: Option<&[u8]> = Some(b"k"); match x { Some(b"k") => println!("k"), Some(_) => {}, None => {} } let y: Result<&[u8], ()> = Ok(b"zz"); if let Ok(b"zz") = y { println!("zz"); } }
+ok | fn main() { let x = "GET /".as_bytes(); let n = match x { [b'G', rest @ ..] if rest.len() > 9 => 0, b"GET /" => 1, _ => 2 }; println!("{n}"); }
+ok | fn main() { let x: &[u8] = b"ab"; match x { b"ab" => println!("1"), [b'a', b'b'] => println!("2"), _ => {} } }
+type-mismatch | fn main() { let v: Vec<u8> = vec![1]; match v { b"a" => {} _ => {} } }
+bad-character | fn main() { let x: &[u8] = b"ab"; match x { b"é" => {} _ => {} } }
+syntax | fn main() { let x: &[u8] = b"ab"; match x { b"a"..=b"b" => {} _ => {} } }
+ok | fn main() { for w in "add sub  mul".split(' ').map(|w| w.as_bytes()) { let k = match w { b"add" => '+', b"sub" => '-', b"mul" => '*', b"" => '_', _ => '?' }; print!("{k}"); } println!(); }
+refutable-pattern | fn f(&b"ab": &&[u8; 2]) {} fn main() {}
+ok | fn main() { let b"ab" = b"ab" else { panic!() }; let x: &[u8] = b"q"; let b"ab" = x else { println!("no"); return }; }
+ok | #[derive(Clone, Copy, PartialEq, Debug)] struct M<const N: usize>([i32; N]); impl<const N: usize> M<N> { const ZERO: Self = M([0; N]); const SIZE: usize = N; } impl<const N: usize> std::ops::Sub for M<N> { type Output = M<N>; fn sub(self, o: Self) -> Self { let mut r = self; for i in 0..N { r.0[i] -= o.0[i]; } r } } fn main() { let m = M([1, 2, 3]); println!("{}", m - m == M::ZERO); println!("{}", M::ZERO == m); let mut z = M::ZERO; z = z - m; println!("{:?} {}", z, M::<4>::SIZE); assert_eq!(M::ZERO, m - m); }
+ok | #[derive(Debug, PartialEq, Clone)] struct V<T> { x: Option<T>, n: i32 } impl<T> V<T> { const EMPTY: V<T> = V { x: None, n: 0 }; const N: i32 = 7; } fn main() { let mut v = V::EMPTY; println!("{}", v.n); v.x = Some("a"); println!("{:?} {}", v, V::<u8>::N); let w: V<u8> = V::EMPTY; println!("{}", w == V::EMPTY); let k = V { n: 5, ..V::EMPTY }; println!("{:?}", V { x: Some(1.5), ..k.clone() } == k); }
+unknown-type | struct V<T>(T); impl<T> V<T> { const N: i32 = 7; } fn main() { println!("{}", V::N); }
+unknown-type | trait Z { const ZERO: Self; } impl Z for i32 { const ZERO: i32 = 0; } impl Z for f64 { const ZERO: f64 = 0.0; } fn main() { let x: f64 = Z::ZERO; let y = 5 + i32::ZERO; println!("{x} {y}"); let mut s = Z::ZERO; s += 1.5f64; println!("{s}"); }
+ok | trait Z { const NAME: &'static str; } impl Z for i32 { const NAME: &'static str = "i32"; } struct W<T>(T); impl<T: Z> W<T> { const N: &'static str = T::NAME; } fn main() { let w = W(5); println!("{}", W::<i32>::N); }
+unknown-type | struct S<const N: usize>; impl<const N: usize> S<N> { const A: [u8; N] = [1; N]; } fn main() { let a: [u8; 3] = S::A; let r: &'static [u8; 2] = &S::A; println!("{a:?} {r:?} {}", S::A.len() + r.len() - { let q: [u8; 1] = S::A; q.len() }); }
+unknown-type | struct S<const N: usize>; impl<const N: usize> S<N> { const A: [u8; N] = [1; N]; } fn main() { let r: &'static [u8; 2] = &S::A; let q = &S::A; let k: &[u8; 5] = q; println!("{r:?} {k:?}"); let mut m = S::A; m[0] = 4; let z: [u8; 2] = m; println!("{z:?}"); for x in S::A.iter() { let _: &u8 = x; } let _u: [u8; 1] = S::A; }
+ok | fn main() { let a = Some(&5); let b = a.as_ref().map(|x| **x + 1); println!("{b:?}"); let v = vec![Some("a"), None]; println!("{:?}", v.iter().filter_map(|x| x.as_ref()).map(|s| s.len()).collect::<Vec<_>>()); let r: Result<&str, &i32> = Ok("k"); println!("{:?}", r.as_ref().map(|s| s.len())); }
+ok | fn main() { let mut n = 1; let mut a = Some(&mut n); if let Some(x) = a.as_mut() { **x += 1; } if let Some(x) = a.as_ref() { println!("{}", **x); } let b = a.as_mut().unwrap(); **b += 5; println!("{n}"); }
+ok | fn main() { let (x, y) = (1, 2); let mut a = Some(&x); if let Some(r) = a.as_mut() { *r = &y; } println!("{a:?} {}", a.as_ref() == Some(&&2)); }
+ok | struct P<I: Iterator> { last: Option<I::Item>, it: I } impl<I: Iterator> P<I> where I::Item: PartialEq + Clone { fn step(&mut self) -> Option<I::Item> { let last = self.last.as_ref(); let f = self.it.by_ref().find(|x| last != Some(x))?; self.last = Some(f.clone()); Some(f) } } fn main() { let v = [1, 1, 2, 2, 3]; let mut p = P { last: None, it: v.iter() }; while let Some(x) = p.step() { print!("{x} "); } let mut p = P { last: None, it: "aabbc".chars() }; while let Some(x) = p.step() { print!("{x} "); } println!(); }
+ok | fn main() { let x: &&[u8] = &&b"ab"[..]; match (*x, 1) { (b"ab", 1) => println!("z"), _ => {} } match &(*x, 1) { (b"ab", 1) => println!("z"), _ => {} } }
+ok | fn main() { let x: &&[u8] = &&b"ab"[..]; match *x { b"ab" => println!("z"), _ => {} } }
+ok | fn main() { let x: &&[u8] = &&b"ab"[..]; match x { &b"ab" => println!("z"), _ => {} } }
+ok | const GET: &[u8] = b"GET"; const TWO: &[u8; 2] = b"ab"; fn main() { match &b"GET"[..] { GET => println!("get"), _ => println!("other") } match b"ab" { TWO => println!("two"), _ => {} } }
+ok | #[derive(PartialEq, Eq, Debug, Clone, Copy)] struct P { x: i32, y: i32 } const O: P = P { x: 0, y: 0 }; impl P { const UNIT: P = P { x: 1, y: 1 }; } fn f(p: P) -> &'static str { match p { O => "origin", P::UNIT => "unit", P { x: 0, .. } => "axis", _ => "else" } } fn main() { println!("{} {} {} {}", f(P { x: 0, y: 0 }), f(O), f(P { x: 1, y: 1 }), f(P { x: 0, y: 3 })); }
+ok | const LIMIT: Option<u8> = Some(3); const PAIR: (i32, char) = (1, 'a'); const ARR: [u8; 2] = [1, 2]; fn main() { match Some(3u8) { LIMIT => println!("limit"), _ => {} } match (1, 'a') { PAIR => println!("pair"), _ => {} } match [1u8, 2] { ARR => println!("arr"), _ => {} } }
+ok | #[derive(PartialEq, Eq)] enum K { A, B(u8) } const Z: K = K::B(2); fn main() { for k in [K::A, K::B(2), K::B(3)] { println!("{}", match k { Z => 1, K::A => 2, K::B(_) => 3 }); } }
+bad-pattern | #[derive(Clone, Copy)] struct P { x: i32 } const O: P = P { x: 0 }; fn main() { match O { O => {} _ => {} } }
+ok | struct C; impl C { const RED: u32 = 0xff0000; const NAME: &'static str = "c"; } fn main() { match 0xff0000 { C::RED => println!("red"), _ => {} } match "c" { C::NAME => println!("name"), _ => {} } }

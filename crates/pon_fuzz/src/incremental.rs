@@ -7,6 +7,7 @@ use crate::infer::{self, Decls};
 use crate::interp::{self, End};
 use crate::shrink::{plain_value, remove_field, remove_part, remove_variant};
 use crate::util::*;
+use crate::trees::Tree;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -1159,6 +1160,33 @@ impl PlaceSession {
     }
 }
 
+/// While somebody writes one of two programs into the file again and again, in both ways, every answer is that for one of them,
+/// or for the empty file in between. Afterwards the answer is that for what stands there.
+fn beside_a_writer(t: &Tools, file: &Path, texts: [&str; 2]) -> Option<String> {
+    let run = |args: &[&str]| { let o = t.pon(args, file, 20); (o.code, o.stdout.clone(), o.err_text()) };
+    let right: Vec<_> = ["", texts[0], texts[1]].iter().map(|text| { write(file, text); run(&["run", "--no-daemon"]) }).collect();
+    let over = std::sync::atomic::AtomicBool::new(false);
+    let other = file.with_extension("new");
+    let bad = std::thread::scope(|s| {
+        s.spawn(|| for i in 0usize.. {
+            if over.load(std::sync::atomic::Ordering::Relaxed) { break }
+            if i / 2 % 2 == 0 { write(file, texts[i % 2]) } else { write(&other, texts[i % 2]); let _ = std::fs::rename(&other, file); }
+            std::thread::sleep(std::time::Duration::from_micros(200 + i as u64 % 7 * 300));
+        });
+        let bad = (0..12).map(|_| run(&["run"])).find(|o| !right.contains(o));
+        over.store(true, std::sync::atomic::Ordering::Relaxed);
+        bad
+    });
+    if let Some(o) = bad { return Some(format!("beside a writer: an answer for no version of the file: {o:?}")) }
+    for (i, text) in texts.iter().enumerate() {
+        write(file, text);
+        let o = run(&["run"]);
+        if o != right[i + 1] { return Some(format!("after a writer: {o:?}
+and not {:?}", right[i + 1])) }
+    }
+    None
+}
+
 const ALL: [&[&str]; 4] = [&["run"], &["run", "--release"], &["check", "--json"], &["test"]];
 
 /// A failed template used to leave a failed specialization without any
@@ -1210,9 +1238,21 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
             (0..2).map(|_| (Session::new(&mut r, o.functions), t.fresh("pon"), vec![])).collect();
         let mut trait_file = (TraitSession::new(), t.fresh("pon"), Vec::<Shown>::new());
         let mut place_file = (PlaceSession::new(i % PlaceSession::PROGRAMS), t.fresh("pon"), Vec::<Shown>::new());
+        // A tree of modules, and the last one without errors.
+        let tree_file = (t.fresh("pon"), &mut Vec::<Shown>::new());
+        let right = |text: &str| { write(&tree_file.0, text); t.pon(&["check", "--no-daemon"], &tree_file.0, 20).code == Some(0) };
+        let mut tree = Tree::new(&mut |n| r.below(n), 30, &mut |text| right(text));
+        let mut good = tree.clone();
         for step in 0..o.edits {
-            let pick = if step < 4 { step } else { r.weighted(&[5, 2, 3, 6]) };
-            let (file, history, shown) = if pick == 2 {
+            let pick = if step < 5 { step } else { r.weighted(&[5, 2, 3, 6, 8]) };
+            let (file, history, shown) = if pick == 4 {
+                let mut label = String::from("first tree of modules");
+                if !tree_file.1.is_empty() {
+                    if right(&tree.text()) { good = tree.clone() } else if r.chance(75) { tree = good.clone() }
+                    label = (0..*r.pick(&[1, 1, 2, 4])).map(|_| tree.edit(&mut |n| r.below(n))).collect();
+                }
+                (&mut tree_file.0.clone(), &mut *tree_file.1, Shown { label, text: tree.text(), expect: None })
+            } else if pick == 2 {
                 let (ts, file, history) = &mut trait_file;
                 let shown = if history.is_empty() {
                     Shown { label: "first trait/impl version".into(), text: ts.render(), expect: None }
@@ -1279,6 +1319,12 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
                 break;
             }
         }
+        if let Some(note) = beside_a_writer(t, &tree_file.0, [&good.text(), &tree.text()]) {
+            let path = t.failures.join(format!("incremental_writer_{seed}"));
+            for (n, text) in [good.text(), tree.text()].iter().enumerate() { write(&path.join(format!("{n}.pon")), text) }
+            failures.lock().unwrap().push(format!("{note} {}", path.display()));
+        }
+        let _ = std::fs::remove_file(&tree_file.0);
         // rustc confirms that the model behind the expected results is right.
         for (s, file, history) in &files {
             if history.is_empty() {

@@ -41,6 +41,8 @@ pub enum Tree {
     Repeat(Arc<Tree>, u64),
     /// A list of `u8`.
     Bytes(Vec<u8>),
+    /// A pointer to this function.
+    Func(SymId),
 }
 impl Tree {
     /// Look through references.
@@ -64,7 +66,7 @@ fn value_in(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId), leng
         return Ok(tt.keep_tree(ty, &w.is));
     }
     // The names in the length of an array begin at the root of the file.
-    let home = tt.sigs.modules().map_or(0, |m| if length { NOWHERE } else { m.home_of(if of == NOBODY { owner } else { tt.sigs.name(of) }) });
+    let home = tt.sigs.modules().map_or(0, |m| if length { NOWHERE } else { m.stands(if of == NOBODY { owner } else { tt.sigs.name(of) }) });
     let home = std::mem::replace(&mut tt.home, home);
     let r = if of == NOBODY { value_here(tt, text, ty, (owner, of)) } else {
         // It is kept for all others that need it, with everything that it depends on.
@@ -77,6 +79,7 @@ fn value_in(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId), leng
 }
 fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) -> Result<Arc<Tree>, (Vec<Diag>, Trouble)> {
     let mut p = Parser::new(text, Some(owner).filter(|o| !o.is_empty()));
+    p.lx.marked = tt.sigs.marked;
     p.scope.mods = tt.modules();
     let e = p.only_expr();
     if p.fatal { return Err((p.diags, Trouble::Blocked)) }
@@ -103,7 +106,7 @@ fn found(tt: &mut Types, p: &Parser, checked: &Checked, (e, ty): (u32, Tv), text
     let typed = Typed { tys: &checked.tys, vars: &checked.vars, tt, wraps: None };
     let bad = |(code, at, msg): Bad| (vec![diag(code, at.0, at.1, msg)], Trouble::Blocked);
     if of != NOBODY && typed.tt.holds_cell(typed.vars, ty) { typed.tt.sigs.keep_cell(of, shows_cell(p, typed, e)) }
-    let found = if is_single(ty) { eval(p, typed, e).map(|b| Tree::Bits(b).into()) } else { tree(p, typed, e) };
+    let found = eval_or_tree(p, typed, e, ty);
     match found {
         Ok(v) => Ok(v),
         // It takes more than looking at it.
@@ -116,8 +119,9 @@ fn found(tt: &mut Types, p: &Parser, checked: &Checked, (e, ty): (u32, Tv), text
 pub fn ran(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) -> Result<Arc<Tree>, (Vec<Diag>, Trouble)> {
     let mut diags = vec![];
     let v = tt.sigs.worth(of, |m| {
-        let low = crate::of_value(text, ty, owner, tt).map_err(|d| { diags = d; Stop::Blocked })?;
+        let low = crate::of_value(text, ty, (owner, of), tt).map_err(|d| { diags = d; Stop::Blocked })?;
         m.uses.extend(low.uses);
+        m.uses.extend(low.callees.iter().filter(|c| !crate::instance::is_made(**c)));
         m.value(Rc::new(low.ir), tt, ty)
     });
     let v = v.map_err(|s| match s.trouble() {
@@ -134,7 +138,7 @@ pub fn length(tt: &mut Types, text: &str, ty: Tv, owner: &str) -> Result<u64, Tr
     value_in(tt, text, ty, (owner, NOBODY), true).map_err(|(diags, t)| match diags.into_iter().next() {
         Some(d) => Trouble::Report(d.code, format!("in the length: {}", d.message), None),
         // Each declaration may be shallow enough, and only this use of the last one too deep.
-        None if tt.starts_too_deep() => Trouble::Report("too-deep", TOO_DEEP.into(), None),
+        None if tt.starts_too_deep() => Trouble::Report(tt.deep_code(), tt.why_deep().into(), None),
         None => t,
     })
 }
@@ -162,6 +166,7 @@ pub fn builtin(t: Tv, name: &[u8]) -> Option<u64> {
         };
         return Some(v.to_bits() as u64);
     }
+    if t == CHAR { return match name { b"MAX" => Some(char::MAX as u64), b"MIN" => Some(0), b"REPLACEMENT_CHARACTER" => Some(char::REPLACEMENT_CHARACTER as u64), _ => None } }
     if !is_int_ty(t) || is_128_ty(t) { return None }
     let (max, signed) = limit(t);
     match name { b"MAX" => Some(max), b"MIN" => Some(if signed { max + 1 } else { 0 }), _ => None }
@@ -173,7 +178,7 @@ pub fn of_f64(name: &[u8]) -> Option<f64> {
     Some(match name {
         b"PI" => PI, b"TAU" => TAU, b"E" => E, b"SQRT_2" => SQRT_2, b"LN_2" => LN_2, b"LN_10" => LN_10, b"LOG2_E" => LOG2_E, b"LOG2_10" => LOG2_10, b"LOG10_E" => LOG10_E, b"LOG10_2" => LOG10_2,
         b"FRAC_PI_2" => FRAC_PI_2, b"FRAC_PI_3" => FRAC_PI_3, b"FRAC_PI_4" => FRAC_PI_4, b"FRAC_PI_6" => FRAC_PI_6, b"FRAC_PI_8" => FRAC_PI_8,
-        b"FRAC_1_PI" => FRAC_1_PI, b"FRAC_2_PI" => FRAC_2_PI, b"FRAC_1_SQRT_2" => FRAC_1_SQRT_2, b"FRAC_2_SQRT_PI" => FRAC_2_SQRT_PI,
+        b"FRAC_1_PI" => FRAC_1_PI, b"FRAC_2_PI" => FRAC_2_PI, b"FRAC_1_SQRT_2" => FRAC_1_SQRT_2, b"FRAC_2_SQRT_PI" => FRAC_2_SQRT_PI, b"GOLDEN_RATIO" => 1.618033988749894848204586834365638118, b"EULER_GAMMA" => 0.577215664901532860606512090082402431,
         _ => return None,
     })
 }
@@ -184,7 +189,7 @@ pub fn of_f32(name: &[u8]) -> Option<f32> {
     Some(match name {
         b"PI" => PI, b"TAU" => TAU, b"E" => E, b"SQRT_2" => SQRT_2, b"LN_2" => LN_2, b"LN_10" => LN_10, b"LOG2_E" => LOG2_E, b"LOG2_10" => LOG2_10, b"LOG10_E" => LOG10_E, b"LOG10_2" => LOG10_2,
         b"FRAC_PI_2" => FRAC_PI_2, b"FRAC_PI_3" => FRAC_PI_3, b"FRAC_PI_4" => FRAC_PI_4, b"FRAC_PI_6" => FRAC_PI_6, b"FRAC_PI_8" => FRAC_PI_8,
-        b"FRAC_1_PI" => FRAC_1_PI, b"FRAC_2_PI" => FRAC_2_PI, b"FRAC_1_SQRT_2" => FRAC_1_SQRT_2, b"FRAC_2_SQRT_PI" => FRAC_2_SQRT_PI,
+        b"FRAC_1_PI" => FRAC_1_PI, b"FRAC_2_PI" => FRAC_2_PI, b"FRAC_1_SQRT_2" => FRAC_1_SQRT_2, b"FRAC_2_SQRT_PI" => FRAC_2_SQRT_PI, b"GOLDEN_RATIO" => 1.618033988749894848204586834365638118, b"EULER_GAMMA" => 0.577215664901532860606512090082402431,
         _ => return None,
     })
 }
@@ -199,6 +204,13 @@ pub fn wide(ty: Ty, v: u64) -> i128 {
 fn is_lost(p: &Parser, c: Typed, mut id: u32) -> bool {
     while p.nodes[id as usize].kind == K::Ref { id = p.nodes[id as usize].a }
     !matches!(p.nodes[id as usize].kind, K::Table | K::Nothing | K::Field | K::Index | K::Deref | K::Path) && { let t = c.ty(id); t >= STRUCT && c.tt.owns(c.vars, t) }
+}
+#[inline(never)]
+fn eval_or_tree(p: &Parser, c: Typed, e: u32, ty: Tv) -> Result<Arc<Tree>, Bad> {
+    if let Some(&n) = p.nodes.iter().find(|n| n.kind == K::Ref && n.op & FOREVER == 0 && is_lost(p, c, whole_of(p, n.a))) {
+        return Err(unfit(n));
+    }
+    if is_single(ty) { eval(p, c, e).map(|b| Tree::Bits(b).into()) } else { tree(p, c, e) }
 }
 /// Evaluate a checked expression of any type.
 fn tree(p: &Parser, c: Typed, id: u32) -> Result<Arc<Tree>, Bad> {
@@ -320,6 +332,7 @@ fn may_last(p: &Parser, c: Typed, id: u32, sure: u32) -> bool {
     if matches!(n.kind, K::Struct | K::Variant) && c.tt.as_struct(c.ty(id)).is_some_and(|s| s.marked()) { return false }
     let all = |a: u32, count: u32| (a..a + count).all(|i| may(p.extra[i as usize]));
     match n.kind {
+        K::Bool if n.op != 0 => false,
         K::Table | K::Long | K::Lit | K::Float | K::Bool | K::Char | K::Str | K::Const | K::Number | K::Nothing | K::Unit => true,
         K::Tuple | K::Variant => all(n.a, n.b),
         K::Array => n.op != VEC && all(n.a, n.b),
@@ -462,6 +475,7 @@ pub fn eval128(p: &Parser, c: Typed, id: u32) -> Result<u128, Bad> {
         }
         K::Number if n.op == 0 => (n.a as u64 | (n.b as u64) << 32) as u128,
         K::Float | K::Const => p.lit_value(n),
+        K::Bool if n.op != 0 => return Err(unfit(n)),
         K::Bool | K::Char => n.a as u128,
         K::Not => {
             let v = !eval128(p, c, n.a)?;

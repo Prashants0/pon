@@ -14,6 +14,7 @@ mod check;
 mod columns;
 mod consts;
 mod flow;
+mod defaults;
 mod formed;
 mod instance;
 mod item;
@@ -22,6 +23,7 @@ pub mod macros;
 mod library;
 mod list;
 mod lower;
+mod marks;
 mod modules;
 mod names;
 mod object;
@@ -34,6 +36,7 @@ mod scan;
 mod traits;
 mod types;
 mod written;
+pub use instance::set_target;
 use instance::is_std;
 pub use modules::{path as item_path, short as item_short};
 use list::List;
@@ -44,7 +47,8 @@ pub use written::{Around, Bound, Generics, Len, Lt, Of, TraitRef, Type};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]
-pub enum Prim { Unit, Bool, I32, U32, I64, U64, Usize, I8, U8, I16, U16, F64, Isize, Char, F32, I128, U128 }
+/// `Never` is only the result of a function.
+pub enum Prim { Unit, Bool, I32, U32, I64, U64, Usize, I8, U8, I16, U16, F64, Isize, Char, F32, I128, U128, Never }
 
 /// What others can see of an item. Equal declarations mean the same as long as
 /// the items they mention do.
@@ -61,6 +65,8 @@ pub enum Sig {
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct FnSig {
     pub params: Vec<Type>, pub ret: Type, pub has_self: bool,
+    /// That `self` is none of `Self`, `&Self` and `&mut Self`, but as `Rc<Self>` or `&Rc<Self>`.
+    pub typed: bool,
     pub generics: Option<Arc<Generics>>,
     /// Who uses a function with type parameters makes a copy of it, and needs its text.
     pub body: Option<Arc<Body>>,
@@ -71,6 +77,8 @@ pub struct FnSig {
 impl FnSig {
     /// Is it a constant of a trait or `impl`?
     pub fn is_constant(&self) -> bool { self.fixed.as_ref().is_some_and(|f| f.constant) }
+    /// Is there an `impl Trait` in its result?
+    pub fn hides(&self) -> bool { self.generics.as_ref().is_some_and(|g| !g.opaque.is_empty()) }
     /// Has it only simple types, and no parameters for lifetimes or types? Then nothing in it can be kept or demanded.
     pub fn is_plain(&self) -> bool { self.generics.is_none() && self.params.iter().chain([&self.ret]).all(|t| matches!(t, Type::Prim(_))) }
 }
@@ -95,6 +103,11 @@ pub struct StructSig {
     pub clone_at: (u32, u32),
 }
 
+/// In `StructSig::derives`: there is a `#[derive()]`, but nothing in it. That still makes a difference for names.
+pub const NOTHING_DERIVED: u16 = 1 << 15;
+/// In `StructSig::derives`: `Clone` is derived where `Copy` is known to be, and there is no type parameter. Then `clone`
+/// copies the value as it is, without asking what is in it.
+pub const CLONE_COPIES: u16 = 1 << 14;
 /// Traits that the compiler itself knows, in the order of their bits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Known { Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Display,
@@ -139,13 +152,15 @@ pub struct VariantSig { pub name: Box<str>, pub form: Form, pub fields: Vec<Fiel
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Form { Plain, Tuple, Named }
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct FieldSig { pub name: Box<str>, pub ty: Type, pub public: bool }
+pub struct FieldSig { pub name: Box<str>, pub ty: Type, pub public: bool, pub plain_prim: bool }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct ConstSig {
     pub ty: Type, pub value: ConstValue,
     /// It is a `static`, which is one place that all use, not a value of its own for each.
     pub place: bool,
+    /// If there may be a closure in it: how many lines below the item the text begins, and in which column.
+    pub at: (u32, u32),
 }
 /// The bits of the value where the text shows it, or else the text.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -217,7 +232,8 @@ impl Item {
             return Some(diag("unknown-name", user.start + i as u32, user.start + (i + name.len()) as u32, format!("`{name}` is declared inside a function, so it is in no module; write it without a path")));
         }
         if self.known_at(user.start, user.end) { return None }
-        let (at, len) = text.match_indices(name).find(|m| whole(m.0)).map_or((0, 1), |m| (m.0, name.len()));
+        // Without its name, it is there by what a function gives that hides its result, as in `-> impl Display`.
+        let (at, len) = text.match_indices(name).find(|m| whole(m.0)).map(|m| (m.0, name.len()))?;
         // Known in a block of `user`: then it must not stand beside that, where it may mean something else.
         let blocks: Vec<_> = self.within.iter().flat_map(|w| w.iter()).filter(|w| user.start <= w.0 && w.1 <= user.end).collect();
         if !blocks.is_empty() {
@@ -246,7 +262,7 @@ impl Item {
                 for (a, _) in &im.assoc { push(a); }
             }
             _ if !owner(&self.name).is_empty() => {
-                if let Some((_, m)) = self.name.rsplit_once("::") { push(m); }
+                if let Some((_, m)) = self.name.rsplit_once("::") { push(m.split(modules::IN).next().unwrap_or(m)); }
             }
             Sig::Trait(t) => {
                 push(modules::short(&self.name));
@@ -259,8 +275,12 @@ impl Item {
     }
 }
 
+/// The block around a function.
+fn block_of(s: &Sig) -> Option<&written::Around> { match s { Sig::Fn(f) => f.generics.as_ref()?.around.as_deref(), _ => None } }
+
+/// Is it known that who has a value of this type knows one of those in `out`?
 fn collect_user_types(sigs: &Sigs, ty: &Type, depth: u8, out: &mut Vec<SymId>) -> bool {
-    let mut any_user = false;
+    let (mut any_user, mut lost) = (false, false);
     ty.walk(&mut |t| {
         let name = match t {
             Type::Named(n) => Some(&**n),
@@ -280,6 +300,7 @@ fn collect_user_types(sigs: &Sigs, ty: &Type, depth: u8, out: &mut Vec<SymId>) -
                         out.push(s);
                         any_user = true;
                     }
+                    Sig::Alias(_) => lost = true,
                     _ => {}
                 }
             }
@@ -288,7 +309,7 @@ fn collect_user_types(sigs: &Sigs, ty: &Type, depth: u8, out: &mut Vec<SymId>) -
             any_user = true;
         }
     });
-    any_user
+    any_user && !lost
 }
 
 /// The type whose `impl` block an item stands in, the trait, or `<Type as Trait>`. Or else "".
@@ -297,7 +318,8 @@ fn owner(name: &str) -> &str { if name.ends_with('>') { "" } else { name.rfind("
 /// Names and declarations of all items. `SymId`s are never reused or changed by
 /// later `set` calls, so a daemon can keep one table for its whole life.
 pub struct Sigs {
-    origins: Option<Box<macros::hygiene::Table>>,
+    /// The text of the file is what macros made, see `marks`.
+    pub marked: bool,
     /// Those of the library come first, without a name here.
     syms: Vec<Sym>,
     /// Every name, one after another.
@@ -306,6 +328,10 @@ pub struct Sigs {
     slots: Vec<u32>,
     /// How many constants outside `impl` there are.
     consts: u32,
+    /// How many types and traits have defaults for their parameters.
+    defaults: u32,
+    /// How many functions have a `self` like `Rc<Self>`.
+    typed: u32,
     /// Structs whose name is also a value, as that of `struct A;` or `struct A(i32);`.
     values: u32,
     /// How many of the items are traits or `impl Trait for Type`.
@@ -322,6 +348,8 @@ pub struct Sigs {
     known_impls_without: std::sync::OnceLock<instance::Impls>,
     /// How many traits and `impl` blocks are there only for tests.
     for_tests: u32,
+    /// See `see_tests`.
+    all_tests: bool,
 }
 struct Sym { start: u32, end: u32, hash: u32, order: u32, sig: Option<Sig>, is_test: bool, /** Is it known only to tests, or only in a function? */ testing: bool, inner: bool, helpers: Helpers, /** See `Sig::is_quiet`. */ quiet: bool }
 
@@ -360,7 +388,7 @@ impl Sigs {
         s
     }
     /// An empty table in which the numbers start at 0.
-    fn for_library() -> Self { Sigs { origins: None, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, check_only: false, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
+    fn for_library() -> Self { Sigs { marked: false, syms: vec![], text: String::new(), slots: vec![], consts: 0, defaults: 0, typed: 0, values: 0, impls: 0, imports: vec![], library: true, check_only: false, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0, all_tests: false } }
 
     /// Id for `name`, allocated on first use.
     pub fn intern(&mut self, name: &str) -> SymId {
@@ -412,8 +440,12 @@ impl Sigs {
             if import { self.imports.insert(i, sym) } else { self.imports.remove(i); }
         }
         if matches!(sig, Some(Sig::Modules(_))) { self.modules = Some(sym) } else if self.modules == Some(sym) { self.modules = None }
+        let is_typed = |s: &Option<Sig>| matches!(s, Some(Sig::Fn(f)) if f.typed);
+        self.typed = self.typed + is_typed(&sig) as u32 - is_typed(&s.sig) as u32;
         if plain {
             self.consts -= matches!(s.sig, Some(Sig::Const(_))) as u32;
+            self.defaults -= s.sig.as_ref().is_some_and(Sig::has_defaults) as u32;
+            self.defaults += sig.as_ref().is_some_and(Sig::has_defaults) as u32;
             self.consts += matches!(sig, Some(Sig::Const(_))) as u32;
             let is_value = |s: &Option<Sig>| matches!(s, Some(Sig::Struct(s)) if s.variants.is_none() && s.form != Form::Named);
             self.values -= is_value(&s.sig) as u32;
@@ -453,7 +485,7 @@ impl Sigs {
         self.forget_plans();
     }
     /// Does what a function without `#[cfg(test)]` can use depend on whether it is a test?
-    pub(crate) fn sees_tests(&self, sym: SymId) -> bool { self.for_tests == 0 || is_std(sym) || self.syms.get(sym.0 as usize).is_none_or(|s| s.testing) }
+    pub(crate) fn sees_tests(&self, sym: SymId) -> bool { self.for_tests == 0 || self.all_tests || is_std(sym) || self.syms.get(sym.0 as usize).is_none_or(|s| s.testing) }
     /// Is it there only for tests?
     pub(crate) fn is_testing(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.testing) }
     fn is_inner(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.inner) }
@@ -498,6 +530,10 @@ impl Sigs {
         Some((id, self.syms[id.0 as usize].sig.as_ref()?))
     }
 
+    /// The functions of this name for other type arguments, without the first one. See `Scanner::numbered`.
+    pub(crate) fn twins(&self, name: &str) -> Vec<(SymId, &written::Around)> {
+        (1..modules::MAX_TWINS).map_while(|n| self.lookup(&format!("{name}{}{n}", modules::IN))).filter_map(|(s, sig)| Some((s, block_of(sig)?))).collect()
+    }
     fn own(&self, id: SymId) -> Option<&Sig> { self.syms.get(id.0 as usize)?.sig.as_ref() }
     pub(crate) fn sym_count(&self) -> usize { self.syms.len() }
     pub(crate) fn sym_meta(&self, i: usize) -> (u32, u32, u32) { let s = &self.syms[i]; (s.start, s.end, s.hash) }
@@ -513,6 +549,10 @@ impl Sigs {
     /// For a one-shot check whose lowered functions will never be emitted.
     /// A daemon keeps its functions for later builds and needs their positions.
     pub fn omit_call_sites(&mut self) { self.check_only = true }
+    /// Check ordinary functions as `rustc --test` does too: with the traits and `impl` blocks that are there only for tests.
+    pub fn see_tests(&mut self) { self.all_tests = true }
+    /// Are there any of those?
+    pub fn has_some_for_tests(&self) -> bool { self.for_tests > 0 }
     pub(crate) fn is_library(&self) -> bool { self.library }
 
     fn any_consts(&self) -> bool { self.consts > 0 }
@@ -522,8 +562,8 @@ impl Sigs {
 
     fn has_uses(&self) -> bool { !self.imports.is_empty() || self.modules.is_some() }
     fn modules(&self) -> Option<&Modules> { match self.own(self.modules?) { Some(Sig::Modules(m)) => Some(m), _ => None } }
-    /// The modules, and the one in which the item with this name stands.
-    fn at(&self, name: &str) -> Option<(&Modules, u16)> { self.modules().map(|m| (m, m.home_of(name))) }
+    /// The modules, and the one or the block in which the item with this name stands.
+    fn at(&self, name: &str) -> Option<(&Modules, u16)> { self.modules().map(|m| (m, m.stands(name))) }
 
     /// Names outside `impl` blocks that are declared as `wanted`.
     fn names(&self, wanted: impl Fn(&Sig) -> bool) -> impl Iterator<Item = &[u8]> {
@@ -535,7 +575,7 @@ impl Sigs {
     fn members(&self, of: &str, constants: bool) -> impl Iterator<Item = &[u8]> {
         let all = self.syms.iter().enumerate();
         let all = all.filter(move |(_, s)| s.sig.as_ref().is_some_and(|s| matches!(s, Sig::Const(_)) == constants));
-        all.filter_map(move |(i, _)| self.name_at(i).split_once("::").filter(|n| n.0 == of).map(|n| n.1.as_bytes()))
+        all.filter_map(move |(i, _)| self.name_at(i).split_once("::").filter(|n| n.0 == of && !n.1.contains(modules::IN)).map(|n| n.1.as_bytes()))
     }
     /// The struct or enum that `item` is a function of. Its name says something only to those who know that type.
     ///
@@ -550,12 +590,17 @@ impl Sigs {
         let Sig::Fn(_) = item.sig else { return None };
         let (of, name) = item.name.rsplit_once("::")?;
         let (sym, Sig::Struct(_)) = self.lookup(of)? else { return None };
-        (!self.uses().any(|u| u.1.rsplit("::").next() == Some(name))).then(|| (sym, self.name(sym)))
+        let short = modules::short(self.name(sym));
+        // In a module it may have another name.
+        if self.modules().is_some_and(|m| m.names_of(self.name(sym)).any(|n| n != short)) { return None }
+        (!self.uses().any(|u| u.1.rsplit("::").next() == Some(name))).then_some((sym, short))
     }
     /// What other items can change meaning when `item` is added, removed, or changes signature.
     /// Appends identifier words to match against item text, each with the type that must be known there for it to
     /// matter, and `SymId`s to treat as changed; returns `true` when every item and provided function must be
     /// checked again (blanket or non-user-type `impl`).
+    ///
+    /// The table of modules is not for this: see `Modules::renamed`.
     pub fn affects<'a>(&'a self, item: &'a Item, words: &mut Vec<Word<'a>>, syms: &mut Vec<SymId>) -> bool {
         let mut plain = vec![];
         item.own_words(&mut plain);
@@ -568,8 +613,6 @@ impl Sigs {
     }
     fn affects_beyond<'a>(&'a self, item: &'a Item, words: &mut Vec<&'a str>, syms: &mut Vec<SymId>) -> bool {
         match &item.sig {
-            // `renamed` sees to that.
-            Sig::Modules(_) => false,
             Sig::Use(path) => {
                 if let Some((_, Sig::Trait(t))) = self.look(path, false) { t.words(words) }
                 false
@@ -577,6 +620,14 @@ impl Sigs {
             Sig::Impl(im) => self.affected_by(im, words, syms),
             _ => false,
         }
+    }
+    /// The functions of a trait that a name of a module means, if it does: they can be called where it is brought in.
+    pub fn brought<'a>(&'a self, is: &str, words: &mut Vec<&'a str>) {
+        let found = if is.starts_with("std::") { names::find(is).and_then(instance::std_item) } else { self.lookup(is) };
+        let Some((_, Sig::Trait(t))) = found else { return };
+        let from = words.len();
+        t.words(words);
+        if words[from..].contains(&"write_fmt") { words.extend(["write", "writeln"]) }
     }
     fn affected_by<'a>(&'a self, im: &'a ImplSig, words: &mut Vec<&'a str>, syms: &mut Vec<SymId>) -> bool {
         if let Some((of, sig)) = self.look(&im.of.name, false) {
@@ -588,58 +639,94 @@ impl Sigs {
 }
 /// A name, and the type that it is one of, if it is.
 pub type Word<'a> = (&'a str, Option<(SymId, &'a str)>);
-/// The names that mean something else in one state of a file than in the other, in some module of it. This is about what a
-/// name leads to: the items themselves are compared elsewhere. With a trait, those of its functions, which can be called
-/// where it is known. `changed`: what was added, removed or changed. None if anything may mean something else.
-pub fn renamed(old: (&[Item], &[usize]), new: (&[Item], &[usize])) -> Option<Vec<String>> {
-    let table = |items: &[Item]| items.iter().rev().find_map(|i| match &i.sig { Sig::Modules(m) => Some(m.clone()), _ => None });
-    let mut names = vec![];
-    match (table(old.0), table(new.0)) {
-        (None, None) => {}
-        (Some(a), Some(b)) => if a != b {
-            for (name, is) in a.moved(&b)? {
-                if let modules::Is::Item(is) = is {
-                    let own = [old.0, new.0].into_iter().filter_map(|l| l.iter().find(|i| *i.name == *is)).map(|i| &i.sig);
-                    let std = names::find(&is).and_then(instance::std_item).map(|f| f.1);
-                    for sig in own.chain(std) { if let Sig::Trait(t) = sig { let mut words = vec![]; t.words(&mut words); names.extend(words.into_iter().map(String::from)) } }
-                }
-                names.push(name);
-            }
+/// A set of names, to look for in text.
+pub struct Names<'w> { all: std::collections::HashSet<&'w str>, first: [bool; 256] }
+impl<'w> Names<'w> {
+    pub fn new(all: impl IntoIterator<Item = &'w str>) -> Self {
+        let mut names = Names { all: Default::default(), first: [false; 256] };
+        for n in all { names.add(n); }
+        names
+    }
+    /// False if it is there.
+    pub fn add(&mut self, n: &'w str) -> bool { if let Some(&c) = n.as_bytes().first() { self.first[c as usize] = true } !n.is_empty() && self.all.insert(n) }
+    pub fn is_empty(&self) -> bool { self.all.is_empty() }
+    /// Those that stand in a text as whole words, until `is` says yes to one.
+    pub fn find(&self, text: &str, mut is: impl FnMut(&str) -> bool) -> bool {
+        const WORD: [bool; 256] = { let (mut t, mut i) = ([false; 256], 0); while i < 256 { let c = i as u8; t[i] = c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80; i += 1 } t };
+        // What stands between a module and a name has bytes like those of letters.
+        let (b, mut i) = (text.as_bytes(), 0);
+        let part = |i: usize| WORD[b[i] as usize] && (b[i] != 0xE2 || !b[i..].starts_with("›".as_bytes()));
+        while i < b.len() {
+            if !part(i) { i += if b[i] == 0xE2 { 3 } else { 1 }; continue }
+            let start = i;
+            while i < b.len() && part(i) { i += 1 }
+            if self.first[b[start] as usize] && let Some(w) = self.all.get(&text[start..i]) && is(w) { return true }
         }
-        _ => return None,
+        false
     }
-    // One of the library that has this name too is hidden from now on, or not any more.
-    let last = |i: &Item| modules::short(&i.name).to_string();
-    for (items, changed) in [old, new] {
-        let types = changed.iter().map(|&i| &items[i]).filter(|i| matches!(i.sig, Sig::Alias(_) | Sig::Struct(_) | Sig::Trait(_)) && !i.name.contains("::"));
-        names.extend(types.map(last).filter(|n| names::is_prelude(n) || modules::is_built_in(n)));
-    }
-    if names.iter().any(|n| n == "write_fmt") { names.extend(["write".into(), "writeln".into()]) }
-    names.sort_unstable();
-    names.dedup();
-    Some(names)
+    pub fn stand_in(&self, text: &str) -> bool { self.find(text, |_| true) }
+}
+/// The name of an item if the compiler or the prelude has that too. As long as the item is there it hides the other one, so
+/// declarations with this name mean something else without it, though they look the same; see `shows`.
+pub fn hides_built_in(item: &Item) -> Option<&str> {
+    let name = modules::short(&item.name);
+    (matches!(item.sig, Sig::Alias(_) | Sig::Struct(_) | Sig::Trait(_) | Sig::Use(_)) && (names::is_prelude(name) || modules::is_built_in(name))).then_some(name)
 }
 /// Is one of these names in what others see of this item? `text`: its own.
-pub fn shows(item: &Item, text: &str, names: &[String]) -> bool {
-    let has = |t: &str| t.split(|c: char| c != '_' && !c.is_alphanumeric()).any(|w| names.iter().any(|n| n == w));
-    if item.is_fn() { has(&format!("{:?}", item.sig)) } else { has(text) }
+pub fn shows(item: &Item, text: &str, names: &Names) -> bool {
+    if item.is_fn() { names.stand_in(&text[..text.find('{').unwrap_or(text.len())]) || names.stand_in(&format!("{:?}", item.sig)) } else { names.stand_in(text) }
 }
-/// Does an `impl` or a trait depend on a name that means something else now? Then who has which trait may be different
-/// for any type, and everything must be checked again. `changed` are those of `items` that were added, removed or changed,
-/// `names` those that `renamed` gives.
-/// This goes by words, so it sees more than there is, but nothing between the two is missed: any mixture of `use`,
-/// aliases and constants. In declarations of a file with modules, all names are whole and end with that of the item.
-pub fn reaches_impls(items: &[Item], changed: &[usize], names: &[String]) -> bool {
-    let leads = |i: &&Item| matches!(i.sig, Sig::Use(_) | Sig::Alias(_) | Sig::Const(_));
-    let last = |i: &Item| i.name.rsplit(|c: char| c != '_' && !c.is_alphanumeric()).next().unwrap_or("").to_string();
-    let mut names: Vec<String> = changed.iter().map(|&i| &items[i]).filter(leads).map(last).chain(names.iter().cloned()).collect();
-    if names.is_empty() { return false }
-    let words = |i: &Item| -> Vec<String> { format!("{:?}", i.sig).replace("\\n", " ").split(|c: char| c != '_' && !c.is_alphanumeric()).map(String::from).collect() };
-    let mut others: Vec<(String, Vec<String>)> = items.iter().filter(leads).map(|i| (last(i), words(i))).collect();
-    while let Some(k) = others.iter().position(|o| o.1.iter().any(|w| names.contains(w))) { names.push(others.swap_remove(k).0) }
-    items.iter().filter(|i| matches!(i.sig, Sig::Impl(_) | Sig::Trait(_))).any(|i| words(i).iter().any(|w| names.contains(w)))
+/// The table of modules, which is the last of the items if there is one.
+pub fn table(items: &[Item]) -> Option<&modules::Modules> { match &items.last()?.sig { Sig::Modules(m) => Some(m), _ => None } }
+/// The items whose declaration means something else because it reaches one of those that `changed`: any mixture of `use`,
+/// aliases and constants leads there. An `impl` among them is as good as another one. `text`: that of an item.
+/// This goes by words, so it sees more than there is, but misses nothing between the two.
+pub fn reached<'s>(items: &'s [Item], text: impl Fn(usize) -> &'s str, changed: &[usize]) -> Vec<usize> {
+    let leads = |i: &Item| matches!(i.sig, Sig::Use(_) | Sig::Alias(_) | Sig::Const(_));
+    let last = |i: &'s Item| i.name.rsplit(|c: char| c != '_' && !c.is_alphanumeric()).next().unwrap_or("");
+    let mut names = Names::new(changed.iter().map(|&i| &items[i]).filter(|i| leads(i)).map(last));
+    if names.is_empty() { return vec![] }
+    // A module can know it by another name.
+    let table = table(items);
+    let others = |i: &'s Item, names: &mut Names<'s>| if let Some(t) = table { for n in t.names_of(&i.name) { names.add(n); } };
+    for &i in changed { if leads(&items[i]) { others(&items[i], &mut names) } }
+    let mut open: Vec<usize> = (0..items.len()).filter(|&i| leads(&items[i])).collect();
+    loop {
+        let before = open.len();
+        open.retain(|&i| {
+            let hit = names.stand_in(text(i)) || matches!(&items[i].sig, Sig::Use(p) if names.stand_in(p));
+            if hit { names.add(last(&items[i])); others(&items[i], &mut names) }
+            !hit
+        });
+        if open.len() == before { break }
+    }
+    // The body of a function says nothing about its declaration.
+    let head = |i: &Item| match &i.sig {
+        Sig::Fn(f) => format!("{:?} {:?} {:?}", f.params, f.ret, f.generics),
+        s => format!("{s:?}"),
+    };
+    (0..items.len()).filter(|&i| !matches!(items[i].sig, Sig::Modules(_)) && names.stand_in(text(i)) && (leads(&items[i]) || names.stand_in(&head(&items[i])))).collect()
+}
+impl Item {
+    /// Does its declaration have code in it, whose names were not looked up when it was read?
+    pub fn has_open_names(&self) -> bool {
+        match &self.sig {
+            Sig::Fn(f) => f.body.is_some() || f.fixed.is_some(),
+            Sig::Const(c) => matches!(c.value, ConstValue::Text(_)),
+            Sig::Struct(s) => s.variants.iter().flatten().any(|v| matches!(v.number, Some(ConstValue::Text(_)))),
+            _ => false,
+        }
+    }
+    /// Does it stand in this block, or is it that?
+    pub fn is_in(&self, block: &str) -> bool { self.name == block || owner(&self.name) == block }
+}
+impl StructSig {
+    /// Is it written like `struct Name(..)`, with fields that only its module sees?
+    pub fn is_closed(&self) -> bool { self.variants.is_none() && self.form != Form::Named && self.fields.iter().any(|f| !f.public) }
 }
 impl Sig {
+    /// Is it something that has names in it as a module does, so that `path::{self}` can mean it? An alias has not.
+    pub(crate) fn holds(&self) -> bool { match self { Sig::Struct(s) => s.variants.is_some(), Sig::Trait(_) => true, _ => false } }
     /// Does this demand nothing of lifetimes, beyond what each reference in a call does? If all that a function names is like
     /// that and it keeps no references, no loan in it can last too long. What is not listed here is taken to demand something.
     pub(crate) fn is_quiet(&self) -> bool {
@@ -666,6 +753,8 @@ impl TraitSig {
 /// Reports duplicate names, anything at top level that is not supported, and
 /// unbalanced braces.
 pub fn scan(src: &str) -> Result<Vec<Item>, Vec<Diag>> { scan::scan(src, false) }
+/// The same for what `macros::expand` made. `Sigs::marked` must say so too.
+pub fn scan_made(src: &str) -> Result<Vec<Item>, Vec<Diag>> { scan::scan_made(src, false, true) }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Lowered {
@@ -763,7 +852,7 @@ pub fn label(sym: SymId, sigs: &Sigs) -> String {
             let of: &str = match of { Type::Named(n) => n, Type::Of(o) => &o.name, _ => "closure" };
             format!("{of}::{{{}}}", format!("{which:?}").to_lowercase())
         }
-        _ => sigs.name(sym).to_string(),
+        _ => modules::unnumbered(sigs.name(sym)).into_owned(),
     }
 }
 
@@ -790,7 +879,7 @@ pub fn complete(funcs: &mut Vec<IrFn>, sigs: &Sigs) -> Option<SymId> {
 pub fn lower_fn(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
     let Some(names) = sigs.modules else { return lowered(text, item, sigs) };
     if let Sig::Modules(_) = item.sig { return Ok(empty(names, vec![])) }
-    // Every name goes through the modules; `renamed` tells which of them mean something else after an edit.
+    // Every name goes through the modules; `Modules::renamed` tells which of them mean something else after an edit.
     lowered(text, item, sigs).map_err(modules::explain)
 }
 fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
@@ -852,7 +941,7 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
         }
         Some(item::Start::Struct | item::Start::Enum) => {
             let (mut name, mut at) = Default::default();
-            let sig = item::struct_decl(&mut p.lx, &mut p.diags, start == Some(item::Start::Enum), &attrs, p.scope.mods, &mut name, &mut at);
+            let sig = item::struct_decl(&mut p.lx, &mut p.diags, start == Some(item::Start::Enum), &attrs, p.scope.mods, &item.name[..item.name.len() - modules::short(&item.name).len()], &mut name, &mut at);
             (tt.declaring, tt.at) = (Some(sym), name);
             if p.diags.is_empty() && let Some(StructSig { derives, .. }) = sig && let Err(t) = tt.enter(sym, derives) { tt.report(t, name, text.as_bytes(), &mut p.diags) }
             let args = tt.frame.env.clone();
@@ -875,11 +964,12 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
                             };
                             if bad { p.diags.push(diag("unsupported", s, e, item::ONE_FIELD.into())) }
                         }
-                        let mut say = |at: (u32, u32), m: Option<String>| if let Some(m) = m && p.diags.is_empty() { p.diags.push(diag("missing-trait", at.0, at.1, m)) };
-                        say(name, tt.ill_formed_bounds(tt.bounds_of(sym)));
+                        if p.diags.is_empty() && let Some(g) = tt.generics_of(sym) && let Err(t) = tt.check_defaults(g) { tt.report(t, name, text.as_bytes(), &mut p.diags) }
+                        let mut say = |at: (u32, u32), m: Option<String>| if let Some(m) = m && p.diags.is_empty() { p.diags.push(diag(formed::code(&m), at.0, at.1, m)) };
+                        say(name, tt.said_twice(tt.bounds_of(sym)).or_else(|| tt.ill_formed_bounds(tt.bounds_of(sym))));
                         if tt.is_strict() { for (f, at) in tt.as_struct(t).map_or(vec![], |s| tt.fields_of(s).iter().map(|f| f.ty).collect()).into_iter().zip(&at) { say(at.ty, tt.ill_formed(f)) } }
                         // Only for what a field asks to last for ever: the rest follows by itself.
-                        if p.diags.is_empty() && let Some(Sig::Struct(s)) = sigs.signature(sym) && let Some(g) = &s.generics && let Err((code, m)) = flow::formed(&mut tt, sym, flow::Header::Fields(s, g), name) { p.diags.push(diag(code, name.0, name.1, m)) }
+                        if p.diags.is_empty() && !tt.blocked && let Some(Sig::Struct(s)) = sigs.signature(sym) && let Some(g) = &s.generics && let Err((code, m)) = flow::formed(&mut tt, sym, flow::Header::Fields(s, g), name) { p.diags.push(diag(code, name.0, name.1, m)) }
                     }
                 }
             }
@@ -907,7 +997,7 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
 fn begin<'t>(text: &'t str, name: &'t str, sig: &Sig, sigs: &'t Sigs) -> (parse::Parser<'t>, Option<item::Start>, item::Attrs, u32) {
     let owner = Some(owner(name)).filter(|o| !o.is_empty());
     let mut p = parse::Parser::new(text, owner);
-    if let Some(table) = &sigs.origins { p.origins = table.get(name); }
+    p.lx.marked = sigs.marked;
     // The library is in none of the modules, whatever their names mean.
     let mods = sigs.at(name).filter(|_| !name.starts_with("::"));
     if let Sig::Fn(FnSig { generics: Some(g), .. }) = sig && let Some(a) = &g.around {
@@ -915,6 +1005,7 @@ fn begin<'t>(text: &'t str, name: &'t str, sig: &Sig, sigs: &'t Sigs) -> (parse:
         p.scope.gen_.around = Some(a.clone());
     }
     p.scope.mods = mods;
+    if let Some((m, _)) = mods { p.blocks = m.blocks_in(name) }
     let (mut attrs, mut line) = (item::Attrs::default(), 0);
     p.lx.next();
     while matches!(p.lx.tok, lex::T::Hash | lex::T::OuterDoc) {
@@ -928,7 +1019,9 @@ fn of_text(sym: SymId, text: &str, sigs: &Sigs) -> Option<Lowered> {
     let sig = sigs.signature(sym)?;
     let (p, _, _, line) = begin(text, sigs.name(sym), sig, sigs);
     let what = Source { name: sigs.name(sym), line, col: 0, is_test: false };
-    function(p, types::Types::new(sigs), what, sym, line - 1, Mode::Plain).ok().map(|l| l.0)
+    let mut tt = types::Types::new(sigs);
+    tt.from_text = true;
+    function(p, tt, what, sym, line - 1, Mode::Plain).ok().map(|l| l.0)
 }
 /// The function `of` for these types. None if there is something wrong with it, which it reports itself.
 fn copy(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Lowered> {
@@ -936,14 +1029,15 @@ fn copy(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Lowered> {
 }
 fn copied(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Result<Lowered, Vec<Diag>>> {
     let sig = sigs.signature(of)?;
-    let Sig::Fn(FnSig { body: Some(body), .. }) = sig else { return None };
+    let Sig::Fn(f @ FnSig { body: Some(body), .. }) = sig else { return None };
     let plan = sigs.plan(of)?;
     let name = if is_std(of) { format!("::{}", sigs.name(of)) } else { sigs.name(of).to_string() };
-    let built = body.text.strip_suffix(';').filter(|_| is_std(of)).map(|head| format!("{head}{}", instance::built(sigs.name(of))));
+    let built = body.text.strip_suffix(';').filter(|_| is_std(of) && !f.is_constant()).map(|head| format!("{head}{}", instance::built(sigs.name(of))));
     let (p, start, _, line) = begin(built.as_deref().unwrap_or(&body.text), &name, sig, sigs);
     if !matches!(start, Some(item::Start::Fn | item::Start::Const)) { return None }
     let mut tt = types::Types::new(sigs);
-    tt.in_copy = true;
+    // Already the types that it is made for may be met here first, and their fields are seen as in the function.
+    (tt.in_copy, tt.home) = (true, p.scope.mods.map_or(0, |m| m.1));
     let env: Vec<types::Tv> = args.iter().map(|t| tt.known(t)).collect();
     if env.first().is_some_and(|t| tt.is_object(*t)) && let Some(k) = tt.place_in_table(of, &env) { return lower::through_table(sym, k, tt).map(Ok) }
     tt.frame = types::Frame { env, std: is_std(of), bounds: tt.bounds_of(of), of: Some(of) };
@@ -1004,10 +1098,17 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
     let known = sigs_fixed(tt.sigs, sym);
     if known == Some(true) { item::const_header(&mut p.lx, &mut p.diags, &mut h) } else { item::header(&mut p.lx, &mut p.diags, &mut h) }
     if !p.diags.is_empty() { return Err(finish(p.diags)) }
+    if tt.sigs.defaults > 0 && !tt.frame.std { defaults::fill_header(tt.sigs, &mut h) }
     let sig = h.sig();
     tt.at = h.name;
     p.scope = written::Scope { declare: 0, ..std::mem::take(&mut h.scope) };
     if let Mode::Template = mode && let Err(t) = tt.enter(sym, 0) { tt.report(t, h.name, p.lx.src, &mut p.diags) }
+    if let Mode::Plain = mode {
+        let g = &p.scope.gen_;
+        let wrong = g.lasting.iter().find_map(|l| tt.resolve_unsized(&l.0).err()).or_else(|| g.bounds.iter().find_map(|b| tt.resolve_unsized(&b.ty).and_then(|t| tt.trait_ref(t, &b.of)).err()));
+        if let Some(t) = wrong { tt.report(t, h.name, p.lx.src, &mut p.diags) }
+    }
+    if !matches!(mode, Mode::Copy(_)) && item.name.contains(modules::IN) && let Some(m) = tt.has_twin(sym) { p.diags.push(diag("duplicate-name", h.name.0, h.name.1, m)) }
     let bare = p.lx.tok == lex::T::Semi;
     if bare && let Some(q) = h.params.iter().find(|q| q.apart || q.mutable) {
         p.diags.push(diag("syntax", q.name.0, q.name.1, "a function without a body can only name its parameters; write a name, without `mut` or a pattern".into()));
@@ -1040,7 +1141,17 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
     let mut in_header = |t: &Type, at| if bare && matches!(t, Type::Param(_) | Type::Assoc(_)) && let Ok(t) = tt.resolve_unsized(t) { t } else { tt.in_header(t, owner, at, p.lx.src, &mut p.diags) };
     for q in &h.params { params.push(in_header(&q.ty, q.ty_at)) }
     let mut ret = in_header(&h.ret, h.ret_at);
-    if !tt.vars.0.is_empty() { for t in params.iter_mut().chain([&mut ret]) { *t = tt.closed(*t) } }
+    if !tt.vars.0.is_empty() {
+        for t in params.iter_mut().chain([&mut ret]) { *t = tt.closed(*t) }
+        tt.close_bounds();
+    }
+    if sig.typed && p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) && let Some(this) = p.scope.self_type() {
+        // A `Box` or `Rc` of the program is another type.
+        let mut t = tt.get(params[0]).filter(|_| tt.is_ref(params[0])).map_or(params[0], |d| tt.find(d.elem));
+        for _ in 0..item::holders(&sig.params[0], &this).unwrap_or(0) {
+            match tt.owner(t) { Some((s, to)) if tt.sigs.name(s) != "Weak" => t = to, _ => { p.diags.push(item::odd_self(h.params[0].ty_at)); break } }
+        }
+    }
     if p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) && !tt.frame.std {
         // What is hidden has only what is said of it.
         let shown = if hidden > 0 && tt.is_strict() {
@@ -1058,15 +1169,15 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
             if !p.diags.is_empty() { return Err(finish(p.diags)) }
         }
         let wrong = wrong.or_else(|| Some((h.name, tt.ill_formed_header(sig.generics.as_deref()?)?)));
-        if let Some((at, m)) = wrong { p.diags.push(diag("missing-trait", at.0, at.1, m)) }
-        if !matches!(mode, Mode::Template) && p.diags.is_empty() && let Some(g) = sig.generics.as_deref().filter(|g| !g.bounds.is_empty() || !g.loose.is_empty()) && let Err(t) = tt.where_types(sym, g) {
+        if let Some((at, m)) = wrong { p.diags.push(diag(formed::code(&m), at.0, at.1, m)) }
+        if !matches!(mode, Mode::Template) && p.diags.is_empty() && let Some(g) = sig.generics.as_deref().filter(|g| !g.bounds.is_empty() || !g.loose.is_empty() || !g.lasting.is_empty()) && let Err(t) = tt.where_types(sym, g) {
             tt.report(t, h.name, p.lx.src, &mut p.diags);
         }
         if p.diags.is_empty() {
             let block = sig.generics.as_ref().and_then(|g| g.around.as_ref()).filter(|a| a.of.is_none() && a.this != Type::Param(0) && tt.block_demands(a));
             let own = tt.function_demands(&sig, h.constant);
             for of in block.map(|a| flow::Header::Block(a)).into_iter().chain(own.then_some(flow::Header::Function(&sig))) {
-                if p.diags.is_empty() && let Err((code, m)) = flow::formed(tt, sym, of, h.name) { p.diags.push(diag(code, h.name.0, h.name.1, m)) }
+                if p.diags.is_empty() && !tt.blocked && let Err((code, m)) = flow::formed(tt, sym, of, h.name) { p.diags.push(diag(code, h.name.0, h.name.1, m)) }
             }
         }
     }
@@ -1079,14 +1190,7 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
                 for t in of.args.iter().chain(of.assoc.iter().map(|a| &a.1)) { tt.lifetimes(t, &mut all) }
             }
         }
-        if all.contains(&written::ANON) {
-            let found = tt.elided(&sig);
-            let more = if found.is_ok() && sig.has_self { 0 } else { tt.in_assoc(&sig.params) };
-            let n = more + found.err().unwrap_or(1);
-            if n == 1 && more == 1 {
-                p.diags.push(diag("unsupported", h.ret_at.0, h.ret_at.1, "a result that takes its lifetime from that of a trait in a parameter, as in `<S as Tr<'_>>::A`, is not supported; name the lifetime in both".into()));
-            } else if n != 1 { p.diags.push(item::no_lifetime(n, h.ret_at)) }
-        }
+        if all.contains(&written::ANON) && let Err(n) = tt.elided(&sig) { p.diags.push(item::no_lifetime(n, h.ret_at)) }
     }
     if p.diags.is_empty() && !tt.frame.std && !matches!(mode, Mode::Copy(_)) && let Some(t) = if h.constant { tt.leaves(&sig.ret, false) } else { tt.result_leaves(&sig) } { tt.report(t, h.ret_at, p.lx.src, &mut p.diags) }
     // The header of an `impl` for a trait is looked at by itself.
@@ -1096,10 +1200,10 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
         let m = "the parameters of this function need more than 8 registers; put some of them together in a struct".into();
         p.diags.push(diag("unsupported", h.name.0, h.name.1, m));
     }
-    if ret != types::UNIT && tt.sigs.starts(sym) && p.diags.is_empty() {
+    if ret != types::UNIT && ret != types::NEVER && tt.sigs.starts(sym) && p.diags.is_empty() {
         let mut success = ret;
         while let &[ok, error] = tt.parts(success, types::Kind::Result) {
-            if !tt.is_debug(&types::Vars::default(), error) {
+            if !tt.is_debug(&types::Vars::default(), error) && !tt.finds(error, Known::Debug) {
                 let m = format!("an error that leaves `{}` is printed, but `{}` does not derive `Debug`", item.name, tt.show(&types::Vars::default(), error));
                 p.diags.push(diag("not-printable", h.ret_at.0, h.ret_at.1, m));
                 break;
@@ -1124,7 +1228,7 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
     if h.constant && !matches!(mode, Mode::Copy(_)) && tt.may_hold_cell(&tt.vars, ret) && p.diags.is_empty() && !tt.blocked {
         tt.sigs.keep_cell(sym, consts::shows_cell(&p, consts::Typed { tys: &checked.tys, vars: &tt.vars, tt, wraps: None }, body));
     }
-    if known.is_some() && !matches!(mode, Mode::Copy(_)) && p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, tt, h.constant)) }
+    if known.is_some() && !matches!(mode, Mode::Copy(_)) && p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, tt, h.constant, body, false)) }
     let plan = if let Mode::Copy(plan) = mode { Some(&**plan) } else { None };
     if checked.needs_flow && !tt.blocked && (plan.is_none() || !checked.inner.is_empty()) {
         // An unscanned item can start on line one even with leading attributes.
@@ -1152,30 +1256,42 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
 }
 
 /// The code of a function that gives the value of a constant expression of type `ty`.
-fn of_value(text: &str, ty: types::Tv, owner: &str, outer: &types::Types) -> Result<Lowered, Vec<Diag>> {
+/// `of`: which one that is, or `NOBODY`.
+fn of_value(text: &str, ty: types::Tv, owner: (&str, SymId), outer: &types::Types) -> Result<Lowered, Vec<Diag>> {
     let mut tt = types::Types::new(outer.sigs);
     let r = of_value_in(text, ty, owner, outer, &mut tt);
     if tt.is_over() { Err(given_up(&tt, r.err(), text.as_bytes())) } else { r }
 }
-fn of_value_in<'s>(text: &str, ty: types::Tv, owner: &str, outer: &types::Types<'s>, tt: &mut types::Types<'s>) -> Result<Lowered, Vec<Diag>> {
+fn of_value_in<'s>(text: &str, ty: types::Tv, (owner, of): (&str, SymId), outer: &types::Types<'s>, tt: &mut types::Types<'s>) -> Result<Lowered, Vec<Diag>> {
     let mut p = parse::Parser::new(text, Some(owner).filter(|o| !o.is_empty()));
+    p.lx.marked = tt.sigs.marked;
     p.scope.mods = outer.modules();
     let e = p.only_expr();
     if p.fatal { return Err(finish(p.diags)) }
     tt.home = outer.home;
-    let ty = tt.known(&outer.write(ty));
+    // Only what was written says which lifetimes a pointer to a function links.
+    let said = match tt.sigs.signature(of) { Some(Sig::Const(c)) => tt.resolve(&c.ty, "", types::At::Fn).ok(), _ => None };
+    let ty = said.unwrap_or_else(|| tt.known(&outer.write(ty)));
     let mut c = check::Checker::new(&mut p, tt, ty);
     c.constant(e, ty);
     let mut checked = c.done();
     tt.vars = checked.vars.clone();
     tt.wants.clear();
-    if p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, tt, true)) }
+    if p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, tt, true, e, of == instance::NOBODY)) }
     let sym = instance::NOBODY;
-    if checked.needs_flow && !tt.blocked && p.diags.is_empty() { flow::check(&mut p, &mut checked, tt, (sym, &FnSig::default(), ty), e, 0, None) }
+    if checked.needs_flow && !tt.blocked && p.diags.is_empty() {
+        let mut sig = FnSig::default();
+        if !checked.inner.is_empty() && let Some(Sig::Const(c)) = tt.sigs.signature(of) {
+            sig.ret = c.ty.clone();
+            written::each_life(&mut sig.ret, &|_| 0, &mut |l| if *l == written::ANON { *l = written::STATIC });
+        }
+        flow::check(&mut p, &mut checked, tt, (sym, &sig, ty), e, 0, None)
+    }
     if !p.diags.is_empty() || tt.blocked { return Err(finish(p.diags)) }
-    checked.settle(&mut p, tt, sym);
+    checked.settle(&mut p, tt, of);
     if !p.diags.is_empty() || tt.blocked { return Err(finish(p.diags)) }
-    lower::lower(&mut p, &mut checked, tt, &[], ty, e, sym, (0, 0)).ok_or_else(|| finish(p.diags))
+    let at = match tt.sigs.signature(of) { Some(Sig::Const(c)) => (c.at.0.wrapping_neg(), c.at.1), _ => (0, 0) };
+    lower::lower(&mut p, &mut checked, tt, &[], ty, e, sym, at).ok_or_else(|| finish(p.diags))
 }
 
 /// Is it a constant of a trait or `impl`, or (false) a `const fn`? None for everything else.
@@ -1183,6 +1299,9 @@ fn sigs_fixed(sigs: &Sigs, sym: SymId) -> Option<bool> { sigs.function(sym)?.fix
 
 /// Reports beyond this many are dropped.
 const MAX_DIAGS: usize = 50;
+/// How many types, declarations or implementations may stand in each other, the same as in Rust. `robustness.rs` sees
+/// that a thread has room for that.
+pub(crate) const MAX_LEVELS: u32 = 128;
 
 fn finish(mut diags: Vec<Diag>) -> Vec<Diag> {
     diags.sort_by_key(|d| (d.start, d.end));

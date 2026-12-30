@@ -1,0 +1,74 @@
+// Pointers to functions that never return
+ok | fn quit(x: i32) -> ! { println!("bye {x}"); panic!("exit {}", 3) } fn main() { let f: fn(i32) -> ! = quit; f(2) }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let f: fn(i32) -> ! = die; let x: i32 = if false { f(2) } else { 3 }; println!("{x}"); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn go(f: fn(i32) -> !, x: Option<i32>) -> i32 { match x { Some(x) => x, None => f(4) } } fn main() { println!("{}", go(die, Some(3))); go(die, None); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let f: fn(i32) -> ! = |x| die(x); f(2) }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let f: fn(i32) -> ! = |x| panic!("c {x}"); f(2) }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let f: fn(i32) -> ! = |x| loop {}; let g = f; println!("{}", 1); if false { g(1) } }
+rust unsupported | fn die(x: i32) -> ! { panic!("{x}") } fn go<F: Fn(i32) -> !>(f: F) -> ! { f(3) } fn main() { go(die) }
+rust unsupported | fn die(x: i32) -> ! { panic!("{x}") } fn go<F: Fn(i32) -> !>(f: F, c: bool) -> i32 { if c { f(3) } 4 } fn main() { println!("{}", go(die, false)); println!("{}", go(|x| panic!("{x}!"), false)); go(|x| die(x + 1), true); }
+rust unsupported | fn die(x: i32) -> ! { panic!("{x}") } fn go(f: impl FnOnce(i32) -> !) -> ! { f(3) } fn main() { let s = String::from("k"); go(move |x| panic!("{s}{x}")) }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn go(f: &dyn Fn(i32) -> !) -> ! { f(3) } fn main() { go(&die) }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let f: Box<dyn Fn(i32) -> !> = Box::new(|x| panic!("b{x}")); f(1) }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let f: Box<dyn Fn(i32) -> !> = Box::new(die); f(1) }
+ok | fn die(x: i32) -> ! { panic!("{x}") } struct H { on: fn(i32) -> !, n: u8 } fn main() { let h = H { on: die, n: 1 }; if h.n == 1 { println!("one"); } (h.on)(5) }
+ok | fn die(x: i32) -> ! { panic!("{x}") } #[derive(Clone, Copy)] struct H { on: fn(i32) -> ! } impl H { fn fail(&self) -> ! { (self.on)(7) } } fn main() { let h = H { on: die }; let k = h; let v: Vec<u8> = "12x".chars().map(|c| match c.to_digit(10) { Some(d) => d as u8, None => k.fail() }).collect(); println!("{v:?}"); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } const F: fn(i32) -> ! = die; fn main() { F(1) }
+ok | fn die(x: i32) -> ! { panic!("{x}") } static T: [fn(i32) -> !; 2] = [die, die]; fn main() { T[1](1) }
+ok | type Handler = fn(&str) -> !; fn h(s: &str) -> ! { println!("fatal: {s}"); panic!("e") } fn run(h: Handler) -> usize { let v = vec![1]; if v.len() > 1 { h("long") } v.len() } fn main() { println!("{}", run(h)); }
+ok | type R<T> = fn(T) -> !; fn h(s: String) -> ! { panic!("{s}") } fn main() { let r: R<String> = h; r("a".to_string()) }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let v: Vec<fn(i32) -> !> = vec![die]; for f in &v { f(1); } }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let v: Vec<fn(i32) -> !> = vec![die]; let r: i32 = v[0](1); println!("{r}"); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let f: Option<fn(i32) -> !> = None; if let Some(f) = f { f(1) } println!("none"); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn pick(b: bool) -> fn(i32) -> ! { if b { die } else { |x| panic!("no {x}") } } fn main() { pick(false)(1) }
+type-mismatch | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let f: fn(i32) -> ! = die; let g: fn(i32) = f; g(1); }
+type-mismatch | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let f: fn(i32) -> ! = die; let g: fn(i32) -> i32 = f; g(1); }
+type-mismatch | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let f: fn(i32) = die; f(1); }
+type-mismatch | fn ok(x: i32) {} fn main() { let f: fn(i32) -> ! = ok; f(1) }
+type-mismatch | fn ok(x: i32) -> i32 { x } fn main() { let f: fn(i32) -> ! = ok; f(1) }
+type-mismatch | fn main() { let f: fn(i32) -> ! = |x| x; f(1) }
+type-mismatch | fn main() { let f: fn(i32) -> ! = |x| (); f(1) }
+type-mismatch | fn main() { let f: fn(i32) -> ! = |x| {}; f(1) }
+missing-else | fn main() { let f: fn(i32) -> ! = |x| { if x > 1 { panic!() } }; f(1) }
+ok | fn main() { let f: fn(i32) -> ! = |x| { panic!(); }; f(1) }
+ok | fn main() { let f: fn(i32) -> ! = |x| { return panic!("r") }; f(1) }
+missing-return-value | fn main() { let f: fn(i32) -> ! = |x| { return; }; f(1) }
+unsupported | fn go<F: Fn() -> !>(f: F) -> ! { f() } fn main() { go(|| ()) }
+unsupported | fn go<F: Fn() -> !>(f: F) -> ! { f() } fn k() {} fn main() { go(k) }
+unsupported | fn go<F: Fn() -> !>(f: F) -> ! { f() } fn main() { go(|| Default::default()) }
+rust unsupported | fn go<F: Fn() -> !>(f: F) -> i32 { f() } fn main() { println!("{}", go(|| panic!("i"))); }
+rust unsupported | fn go<F: Fn() -> !>(f: F) -> i32 { f(); } fn main() { println!("{}", go(|| panic!("i"))); }
+rust unsupported | fn go<F: Fn() -> !>(f: F) -> i32 { let x = f(); } fn main() { println!("{}", go(|| panic!("i"))); }
+rust unsupported | fn go<F: Fn() -> !>(f: F) -> i32 { let x: u8 = f(); x as i32 } fn main() { println!("{}", go(|| panic!("i"))); }
+ok | fn go<T, F: Fn() -> T>(f: F) -> T { f() } fn main() { let f: fn() -> ! = || panic!("t"); let x: i32 = go(f); println!("{x}"); }
+ok | fn go<T, F: Fn() -> T>(f: F) -> T { f() } fn main() { let f: fn() -> ! = || panic!("t"); go(f); println!("x"); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let x: u32 = Some(4).unwrap_or_else(|| (die as fn(i32) -> !)(1)); println!("{x}"); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let r: Result<i32, String> = Err("e".into()); let f: fn(String) -> ! = |e| panic!("{e}"); let n: i32 = r.unwrap_or_else(|e| f(e)); println!("{n}"); }
+missing-trait | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let r: Result<i32, String> = Err("e".into()); let f: fn(String) -> ! = |e| panic!("{e}"); let n: i32 = r.unwrap_or_else(f); println!("{n}"); }
+ok | fn f(g: fn() -> !) { let x = [g(), 1]; println!("{x:?}"); } fn main() { f(|| panic!("z")); }
+ok | fn f(g: fn() -> !) -> String { let s = String::from("a"); let t = (s, g()); t.0 } fn main() { println!("{}", f(|| panic!("z"))); }
+ok | trait T { fn h(&self) -> fn(&str) -> !; } struct A; impl T for A { fn h(&self) -> fn(&str) -> ! { |s| panic!("{s}") } } fn main() { let t: &dyn T = &A; (t.h())("q") }
+rust unsupported | fn main() { let f: fn() -> (!) = || panic!(); f() }
+rust unsupported | fn main() { let f: fn(!) = |x| (); }
+rust unsupported | fn main() { let f: fn() -> Option<!> = || None; }
+rust unsupported | fn main() { let f = || -> ! { panic!("c") }; f() }
+rust unsupported | fn main() { let f = |x: i32| -> ! { panic!("c {x}") }; let y: i32 = if false { f(1) } else { 2 }; println!("{y}"); f(3); }
+unsupported | fn main() { let f = || -> ! { 1 }; f() }
+unsupported | fn main() { let f = || -> ! { }; f() }
+rust unsupported | fn main() { let f = || -> ! { loop {} }; if false { f() } println!("a"); }
+rust unsupported | fn main() { let f = |a: &[i32]| -> ! { println!("{}", a.len()); panic!("end") }; let v = vec![1, 2]; if v.len() == 2 { f(&v) } println!("no"); }
+unsupported | fn main() { let f = || -> ! { return }; f() }
+rust unsupported | fn main() { let f = || -> ! { return panic!("r") }; f() }
+ok | fn main() { let f = |x: i32| -> i32 { panic!("q{x}") }; let g: fn(i32) -> i32 = f; println!("{}", if true { 1 } else { g(1) }); }
+ok | fn main() { let g: fn(i32) = |x| panic!("q{x}"); println!("{}", 1); if false { g(1) } }
+ok | fn main() { let c = |x: i32| panic!("q{x}"); let g: fn(i32) = c; println!("{}", 1); if false { g(1) } }
+ok | fn main() { let c = |x: i32| panic!("q{x}"); let g: fn(i32) -> i32 = c; println!("{}", 1); if false { g(1); } }
+type-mismatch | fn main() { let c = |x: i32| -> u8 { panic!("q{x}") }; let g: fn(i32) -> i32 = c; }
+type-mismatch | fn a(_: i32) -> ! { panic!() } fn b(_: i32) {} fn main() { let v: [fn(i32); 2] = [b, a]; v[0](1); println!("k"); }
+ok | fn a(_: i32) -> ! { panic!("a") } fn b(_: i32) -> ! { panic!("b") } fn main() { let v = [a, b]; if false { v[0](1); } println!("k"); }
+ok | fn a(_: i32) -> ! { panic!("a") } fn main() { let mut f: fn(i32) -> ! = a; f = |x| panic!("n{x}"); f(3) }
+ok | trait Log { fn go(&self) -> !; } impl Log for fn() -> ! { fn go(&self) -> ! { self() } } fn main() { let f: fn() -> ! = || panic!("w"); f.go() }
+ok | trait N { fn n(&self) -> u8; } impl N for fn() -> ! { fn n(&self) -> u8 { 1 } } impl N for fn() { fn n(&self) -> u8 { 2 } } impl N for fn() -> i32 { fn n(&self) -> u8 { 3 } } fn main() { let f: fn() -> ! = || panic!("w"); let g: fn() = || (); let h: fn() -> i32 = || 1; println!("{}{}{}", f.n(), g.n(), h.n()); }
+ok | fn main() { let f: Vec<Box<dyn Fn() -> !>> = vec![Box::new(|| panic!("1")), Box::new(|| loop {})]; println!("{}", f.len()); f[0]() }
+ok | fn show<T: Copy>(t: T) -> (T, T) { (t, t) } fn main() { let f: fn() -> ! = || panic!("w"); let (a, _) = show(f); a() }
+type-mismatch | fn main() { let x: u8 = (|| panic!("w") as fn() -> !)(); }
