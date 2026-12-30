@@ -185,11 +185,11 @@ ok | struct I<'a>(&'a [u8]); impl<'a> Iterator for I<'a>{type Item=&'a u8;fn nex
 borrowed-too-short | struct I<'a>(&'a [u8]); impl<'a> Iterator for I<'a>{type Item=&'a u8;fn next(&mut self)->Option<Self::Item>{let q=3u8;let r=Option::<Self::Item>::Some(&q);None}} fn main(){println!("{:?}",I(&[1,2]).collect::<Vec<_>>());}
 borrowed-too-short | fn f<I:Iterator<Item=&'static str>>(i:I){let s=String::from("x");let x=Some::<I::Item>(&s);} fn main(){f(vec!["a"].into_iter());println!("a");}
 ok | trait W{type T;} struct S; impl W for S{type T=(u8,Option<&'static str>);} fn main(){let s=String::from("x");let v=vec![(1,Some(&s[..]))];let mut w=Vec::<<S as W>::T>::new();w.extend(v);println!("a");}
-rust unsupported | struct S(i32); fn main(){let S{0:x}=S(1);println!("{x}");}
-rust unsupported | struct S(i32); fn main(){let s=S{0:4};println!("{}",s.0);}
+ok | struct S(i32); fn main(){let S{0:x}=S(1);println!("{x}");}
+ok | struct S(i32); fn main(){let s=S{0:4};println!("{}",s.0);}
 rust unsupported | fn main(){match Some(1){Some{0:x}=>println!("{x}"),None{}=>{}}}
 rust unsupported | fn main(){match Some(1){Some::<i32>{0:x}=>println!("{x}"),None::<i32>{}=>{}}}
-rust unsupported | enum E<T>{A(T),B} fn main(){match E::A(7){E::<u8>::A{0:x}=>println!("{}",!x),E::B::<u8>{}=>{}}}
+ok | enum E<T>{A(T),B} fn main(){match E::A(7){E::<u8>::A{0:x}=>println!("{}",!x),E::B::<u8>{}=>{}}}
 ok | use std::option::Option as Q; fn main(){match Some(4){Q::Some(y)=>println!("{y}"),Q::None=>{}}}
 ok | fn main(){let x=std::option::Option::<u8>::Some(4);println!("{x:?}");}
 ok | mod m{pub use std::option::Option as Q;} fn main(){let x=m::Q::<u8>::Some(4);println!("{x:?}");}

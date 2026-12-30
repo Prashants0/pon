@@ -4,7 +4,7 @@ ok | use std::ops::*; trait Num: Add<Output = Self> + Sized {} impl Num for i32 
 unsized-value | use std::ops::*; trait Num: Add {} fn main() { }
 ok | use std::ops::*; trait Num: Add<i32> {} fn main() { }
 unsized-value | use std::ops::*; trait Num: AddAssign {} fn main() { }
-missing-trait | trait A<R = Self> {} trait B: A {} fn main() { }
+unsized-value | trait A<R = Self> {} trait B: A {} fn main() { }
 ok | trait A<R: ?Sized = Self> {} trait B: A {} fn main() { }
 unsized-value | trait A<R> {} trait B: A<Self> {} fn main() { }
 unsized-value | trait A<R> {} trait B where Self: A<Self> {} fn main() { }

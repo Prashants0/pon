@@ -5,7 +5,7 @@ ok | struct P<T=u8,U=i32>{a:T,b:U}fn main(){let p=P::<u16>{a:1,b:2};let P::<u16>
 ok | enum E<T,U=T>{A(T,U),B}fn main(){let e=E::A::<i64>(1,2);match e{E::A::<i64>(x,y)=>println!("{x}{y}"),E::<i64>::B=>{}}}
 ok | type R<T>=Result<T,String>;fn f()->R<u8>{Ok(1)}fn main(){match f(){R::<u8>::Ok(x)=>println!("{x}"),R::Err(e)=>println!("{e}")}}
 ok | type R<T>=Result<T,String>;fn f(n:i32)->R<u8>{if n>1{return R::Err("no".into())}R::Ok(1)}fn main(){println!("{:?}{:?}",f(1),f(2))}
-rust unsupported | type A=Pair<i32>;struct Pair<T>(T,T);impl A{fn s(&self)->i32{self.0+self.1}}fn main(){let A{0:x,1:y}=Pair(1,2);println!("{}{x}{y}",Pair(3,4).s())}
+ok | type A=Pair<i32>;struct Pair<T>(T,T);impl A{fn s(&self)->i32{self.0+self.1}}fn main(){let A{0:x,1:y}=Pair(1,2);println!("{}{x}{y}",Pair(3,4).s())}
 type-mismatch | use std::ops::Mul;#[derive(Clone,Copy,Debug)]struct V(i32);impl Mul<i32> for V{type Output=V;fn mul(self,o:i32)->V{V(self.0*o)}}impl Mul<u8> for V{type Output=u8;fn mul(self,o:u8)->u8{self.0 as u8*o}}fn main(){let k=3;println!("{:?}",V(2)*k);let n:u8=V(2)*7;println!("{n}");let j=4;let w=V(1)*j;let _:u8=j;println!("{w}")}
 ok | use std::ops::AddAssign;struct V(i32);impl AddAssign<i32> for V{fn add_assign(&mut self,o:i32){self.0+=o}}impl AddAssign<u8> for V{fn add_assign(&mut self,o:u8){self.0-=o as i32}}fn main(){let mut v=V(9);let k=2;v+=k;let n:u8=k;println!("{}{n}",v.0);v+=3;println!("{}",v.0)}
 ok | fn h<T:Fn(i32)->i32>(t:T)->i32{(t)(1)}fn g(x:i32)->i32{x+1}fn main(){println!("{} {}",h(g),(g)(4));println!("{}",(Some)(3).unwrap());println!("{:?}",(Vec::<u8>::new)())}

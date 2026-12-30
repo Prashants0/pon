@@ -422,8 +422,8 @@ ok | type SS = &'static str; struct W<T>(T); fn main() { let s = String::from("h
 ok | type SS = &'static str; struct W<T>(T); fn main() { let s = String::from("hi"); let w = W::<_>("lit"); println!("{} {}", w.0, s); }
 borrowed-too-short | type SS = &'static str; struct W<T>(T); fn main() { let s = String::from("hi"); let w = W::<SS>(s.as_str()); println!("{} {}", w.0, s); }
 ok | type SS = &'static str; struct W<T>(T); fn main() { let s = String::from("hi"); let w = W::<SS>("lit"); println!("{} {}", w.0, s); }
-unsupported | type SS = &'static str; struct W<T>(T); fn main() { let s = String::from("hi"); let w = W::<&'static str> { 0: s.as_str() }; println!("{} {}", w.0, s); }
-unsupported | type SS = &'static str; struct W<T>(T); fn main() { let s = String::from("hi"); let w = W::<SS> { 0: s.as_str() }; println!("{} {}", w.0, s); }
+borrowed-too-short | type SS = &'static str; struct W<T>(T); fn main() { let s = String::from("hi"); let w = W::<&'static str> { 0: s.as_str() }; println!("{} {}", w.0, s); }
+borrowed-too-short | type SS = &'static str; struct W<T>(T); fn main() { let s = String::from("hi"); let w = W::<SS> { 0: s.as_str() }; println!("{} {}", w.0, s); }
 borrowed-too-short | type SS = &'static str; mod m { pub struct W<T> { pub x: T } } fn main() { let s = String::from("hi"); let w = m::W::<&'static str> { x: s.as_str() }; println!("{} {}", w.x, s); }
 ok | type SS = &'static str; mod m { pub struct W<T> { pub x: T } } fn main() { let s = String::from("hi"); let w = m::W::<&'static str> { x: "lit" }; println!("{} {}", w.x, s); }
 ok | type SS = &'static str; mod m { pub struct W<T> { pub x: T } } fn main() { let s = String::from("hi"); let w = m::W::<&str> { x: s.as_str() }; println!("{} {}", w.x, s); }
