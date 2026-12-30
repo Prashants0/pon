@@ -1480,6 +1480,31 @@ fn a_test_is_too_slow_while_the_background_process_is_busy() {
 }
 
 #[test]
+fn the_time_of_a_test_is_its_own() {
+    let e = Env::new();
+    e.write("t.pon", "#[test]\nfn t() { std::fs::write(\"started\", \"1\").unwrap(); std::thread::sleep(std::time::Duration::from_millis(150)); }\n");
+    let many = |n: usize| (0..n).map(|i| format!("fn f{i}() -> i32 {{ {i} }}\n")).collect::<String>() + "fn main() {}\n";
+    e.pon("check t.pon");
+    // As much as takes long enough on this computer.
+    let mut n = 50_000;
+    loop {
+        e.write("many.pon", &many(n));
+        let start = Instant::now();
+        e.pon("check many.pon");
+        if start.elapsed() > Duration::from_millis(1000) { break }
+        n *= 2;
+        assert!(n < 10_000_000);
+    }
+    e.write("many.pon", &many(n + 1).replace("i32", "i64"));
+    let c = e.cmd("test t.pon --json").stdout(Stdio::piped()).spawn().unwrap();
+    until("the test to start", || e.path("started").exists());
+    e.pon("check many.pon");
+    let r = finish(c);
+    let ms: f64 = r.out.split_once("\"ms\":").unwrap().1.split(',').next().unwrap().parse().unwrap();
+    assert!(r.code == Some(0) && (149.0..700.0).contains(&ms), "{r:?}");
+}
+
+#[test]
 fn shared_input_and_buffered_output() {
     let e = Env::new();
     e.write("stream.pon", r#"use std::io::{self, Write, BufRead};

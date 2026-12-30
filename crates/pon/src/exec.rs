@@ -383,6 +383,9 @@ struct Running {
     pipes: [Option<OwnedFd>; 3],
     text: [Capture; 3],
     started: Instant,
+    /// Tells when it ended, whatever we are busy with then.
+    #[cfg(unix)]
+    ended: Option<std::sync::mpsc::Receiver<Instant>>,
     killed: bool,
 }
 
@@ -480,6 +483,12 @@ impl TestRun {
         let text = [0, 0, 1 << 24].map(|keep| Capture { keep, ..Capture::default() });
         self.running.push(Running {
             test, pid, pipes: [Some(out_r), Some(err_r), Some(report_r)], text, started: Instant::now(), killed: false,
+            #[cfg(unix)]
+            ended: {
+                let (tell, told) = std::sync::mpsc::channel();
+                let wait = move || if sys::wait_for_end(pid) { let _ = tell.send(Instant::now()); };
+                std::thread::Builder::new().stack_size(1 << 16).spawn(wait).ok().map(|_| told)
+            },
         });
         if !queue.watch_exit(pid) { self.on_exit(pid, queue); }
         Ok(())
@@ -504,9 +513,12 @@ impl TestRun {
         let mut r = self.running.swap_remove(i);
         // We may be late, so its own clock says that: `pon_link::took` or `sys::limit_children`.
         #[cfg(windows)]
-        let (took, too_slow) = pon_link::took(pid).unwrap_or((r.started.elapsed(), true));
+        let (took, late) = pon_link::took(pid).unwrap_or((r.started.elapsed(), true));
+        // It may have ended by itself after its time, before the thread that waits for that came to end it.
+        #[cfg(windows)]
+        let too_slow = late || took > self.given.time;
         #[cfg(unix)]
-        let took = r.started.elapsed();
+        let took = r.ended.as_ref().and_then(|e| e.recv().ok()).unwrap_or_else(Instant::now) - r.started;
         let exit = pon_link::wait(pid);
         #[cfg(unix)]
         let too_slow = matches!(exit, Ok(Exit::Signal(s)) if s == sys::SIGALRM || r.killed && s == sys::SIGKILL);

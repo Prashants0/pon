@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: timer-boundaries-${{ github.ref }}
+  group: time-recheck-${{ github.ref }}
   cancel-in-progress: true
 env:
   RUST: 1.100.1
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
+        os: [windows-latest, ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -30,5 +30,7 @@ jobs:
       - run: cargo build -p pon
       - if: runner.os == 'Windows'
         run: cargo test -p pon --test on_windows compare_review -- --nocapture
-      - if: always()
-        run: cargo test -p pon_link --lib only_our_own_folders_are_swept
+      - if: runner.os != 'Windows'
+        run: python3 elapsed.py
+      - if: runner.os != 'Windows' && always()
+        run: cargo test -p pon --test e2e the_time_of_a_test_is_its_own

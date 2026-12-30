@@ -34,4 +34,5 @@ try:
     assert 'status' in row,r
     rows.append((row['status'],row['ms'],r[0]))
    print('short',delay,limit,flags,collections.Counter(x[0] for x in rows),[x for x in rows if x[0]=='passed'][:5],flush=True)
+   assert all(status=="timed-out" and code==1 for status,ms,code in rows),rows
 finally:print(go('stop'))

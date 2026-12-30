@@ -295,6 +295,19 @@ fn tests_that_passed_otherwise_run_again() {
 }
 
 /// Each has its own clock, which ends it and says how long it took (xy33, xy35, xy37).
+/// Nothing ends them in time if everybody is late, but their time was over (xy38).
+#[test]
+fn a_test_that_ends_soon_after_its_time_is_too_slow() {
+    let f = Folder::new("soon");
+    for (ms, limit) in [(3, "0.001"), (13, "0.01")] {
+        f.put("t.pon", &(0..60).map(|i| format!("#[test]\nfn t{i}() {{\n    let start = std::time::Instant::now();\n    while start.elapsed().as_millis() < {ms} {{}}\n}}\n")).collect::<String>());
+        let args = ["test", "t.pon", "--timeout", limit];
+        for (code, out, err) in [f.once(&args, ""), f.in_background(&args)] {
+            assert!(code == 1 && out.contains("FAILED: 0 passed, 60 failed"), "{ms}: {out}{err}");
+        }
+    }
+}
+
 #[test]
 fn the_time_of_a_test_goes_on_while_the_background_process_is_busy() {
     let f = Folder::new("busy");

@@ -165,6 +165,16 @@ pub fn limit_children(micros: u64) {
 static CHILD_ALARM: AtomicU64 = AtomicU64::new(0);
 extern "C" fn in_child() { alarm_micros(CHILD_ALARM.load(Relaxed)); }
 
+/// Wait until `pid` has ended, and leave it to be waited for.
+pub fn wait_for_end(pid: i32) -> bool {
+    let mut info = [0u64; 16];
+    loop {
+        // SAFETY: `info` has room for the 128 bytes or less of a siginfo_t.
+        if unsafe { waitid(P_PID, pid as c_uint, info.as_mut_ptr().cast(), WEXITED | WNOWAIT) } == 0 { return true }
+        if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted { return false }
+    }
+}
+
 pub fn read_fd(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
     let n = unsafe { read(fd, buf.as_mut_ptr().cast(), buf.len()) };
     if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
