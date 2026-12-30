@@ -32,7 +32,7 @@ fn survive_unscanned(src: &str) {
     let _culprit = Culprit(src);
     let item = pon_front::Item {
         name: "f".into(), sig: pon_front::Sig::Fn(pon_front::FnSig::default()),
-        start: 0, end: src.len() as u32, line: 1, col: 0, is_test: false, expects: Default::default(), testing: false, within: None,
+        start: 0, end: src.len() as u32, line: 1, col: 0, is_test: false, expects: Default::default(), testing: false, within: None, allows: 0,
     };
     let mut sigs = pon_front::Sigs::new();
     assert!(pon_front::lower_fn(src, &item, &sigs).is_err(), "the name is not interned");
@@ -288,7 +288,7 @@ fn long_chains_of_declarations_and_huge_types() {
     let deep = format!("{}1{}", "(1 + ".repeat(40), ")".repeat(40));
     // The default stack of a thread; the compiler gives itself more.
     std::thread::Builder::new().stack_size(2 << 20).spawn(move || {
-        for n in [40, 60, 63, 64, 65, 3000] {
+        for n in [40, 60, 63, 64, 65, 2000] {
             for src in [
                 format!("{}const C0: i32 = 1; fn f() -> i32 {{ C{} }}", chain(n, &|i| format!("const C{i}: i32 = C{} + 1;\n", i - 1)), n - 1),
                 format!("{}const C0: i32 = 1; fn f() -> i32 {{ C{} }}", chain(n, &|i| format!("const C{i}: i32 = C{} / {deep};\n", i - 1)), n - 1),
@@ -304,8 +304,8 @@ fn long_chains_of_declarations_and_huge_types() {
                 let t = Clock::start();
                 let ok = compile(&src).is_ok();
                 assert!(t.elapsed() < Duration::from_secs(20), "slow: {n} {:.60}", src);
-                // Nested expressions count too, so only a plain chain is sure to be accepted.
-                if n <= 40 && src.contains(" + 1;") { assert!(ok, "{src}") }
+                // Of constants there may be any number.
+                if src.contains(" + 1;") { assert!(ok, "{n} {src:.60}") }
             }
         }
         // In vectors any number of them can lead to each other: who has one looks only at what it needs.
@@ -344,21 +344,26 @@ fn types_as_deep_as_in_rust() {
     }).unwrap().join().unwrap();
 }
 
+/// Each function also has those in it that stand deeper, so these are more blocks than there are numbers for.
+#[test]
+fn functions_nested_too_deeply() {
+    for n in [62, 100, 1000] {
+        let d = compile(&("fn a() {".repeat(n) + &"}".repeat(n) + " fn main() {}")).err().unwrap();
+        assert!(d.iter().all(|d| ["too-deep", "unsupported"].contains(&d.code)), "{n}: {:?}", d[0]);
+    }
+}
+
 /// The value of one that was looked at before is kept, but it counts with all that it is built from.
 #[test]
 fn the_order_of_constants_does_not_matter() {
     std::thread::Builder::new().stack_size(8 << 20).spawn(|| {
         for (ty, value) in [("i32", "C# + 1"), ("usize", "[0; C#].len()"), ("[usize; 2]", "[C#[0] + 1, 2]")] {
             let first = if ty.starts_with('[') { "[1, 2]" } else { "1" };
-            let mut most = [0; 2];
-            for n in 40..150 {
+            for n in (40..90).step_by(7).chain([400]) {
                 let one = |i: usize| format!("const C{i}: {ty} = {};\n", value.replace('#', &(i - 1).to_string()));
                 let (up, down) = ((1..n).map(one).collect::<String>(), (1..n).rev().map(one).collect::<String>());
-                for (most, all) in most.iter_mut().zip([up, down]) {
-                    if compile(&format!("const C0: {ty} = {first};\n{all}fn f() -> {ty} {{ C{} }}", n - 1)).is_ok() { *most = n }
-                }
+                for all in [up, down] { assert!(compile(&format!("const C0: {ty} = {first};\n{all}fn f() -> {ty} {{ C{} }}", n - 1)).is_ok(), "{value}: {n}") }
             }
-            assert!(most[0] == most[1] && (40..149).contains(&most[0]), "{value}: {most:?}");
         }
     }).unwrap().join().unwrap();
 }

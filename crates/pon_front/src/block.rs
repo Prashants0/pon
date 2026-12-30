@@ -375,7 +375,9 @@ impl<'s> Block<'_, 's> {
     fn is_only_one(&mut self, sym: SymId, is: &Trait, s: &'s ImplSig) {
         let (trait_, this) = (self.tt.show_trait(is), self.tt.show(&self.tt.vars, is.args[0]));
         let clash = format!("`{trait_}` is implemented for `{this}` already");
-        if self.tt.object_traits(is.args[0]).iter().any(|t| t.of == is.of) { return self.say("conflicting-impls", clash) }
+        // Every reference has a `Deref`, which is part of the language here.
+        let leads = self.tt.is_ref(is.args[0]) && instance::std_item("Deref").is_some_and(|d| d.0 == is.of);
+        if leads || self.tt.object_traits(is.args[0]).iter().any(|t| t.of == is.of) { return self.say("conflicting-impls", clash) }
         if let Some(k) = instance::known(is.of) {
             if self.tt.attempt(|tt| overlaps_derive(tt, sym, s, k)) {
                 return self.say("conflicting-impls", format!("{clash}, by `#[derive({trait_})]`"));

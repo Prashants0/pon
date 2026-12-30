@@ -1,5 +1,6 @@
 //! The parts of items that are not code: attributes, signatures, fields and
 //! variants, constants and written types. `scan` and `lower_fn` share them.
+use crate::certain::{PANICS, TOO_LARGE};
 use crate::lex::{self, Lexer, T};
 use crate::marks;
 use crate::modules::{Modules, SEP};
@@ -56,12 +57,14 @@ pub struct Attrs { pub test: bool, pub inline: bool, pub derive: Option<(u32, u3
     /// `#[should_panic]`, and the text that the message must have in it, or an empty place.
     pub panics: Option<(u32, u32)>,
     pub deprecated: bool,
+    /// Which errors of `certain` may stay: see `Item::allows`.
+    pub allows: u8,
     /// The place of `#[non_exhaustive]`.
     pub unfinished: Option<(u32, u32)>,
 }
 impl Attrs {
     /// Do they say nothing but what matters to warnings, tools and readers?
-    pub fn harmless(&self) -> bool { !self.test && !self.inline && !self.testing && !self.ignored && self.derive.is_none() && self.repr.at.is_none() && self.panics.is_none() && self.unfinished.is_none() }
+    pub fn harmless(&self) -> bool { !self.test && !self.inline && !self.testing && !self.ignored && self.derive.is_none() && self.repr.at.is_none() && self.panics.is_none() && self.unfinished.is_none() && self.allows == 0 }
 }
 /// What `#[repr(..)]` says of a type. Only the type of the numbers of an enum changes what a program does.
 #[derive(Default, Clone, Copy)]
@@ -574,6 +577,7 @@ fn harmless(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bool {
             while lx.tok != T::RParen {
                 let first = text_word(lx);
                 if first.is_empty() { return false }
+                attrs.allows |= match first { b"arithmetic_overflow" => TOO_LARGE, b"unconditional_panic" => PANICS, _ => 0 };
                 lx.next();
                 if first == b"reason" && lx.tok == T::Eq {
                     if given(lx, diags).is_none() { return false }

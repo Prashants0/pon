@@ -45,7 +45,7 @@ case $V in
   crash) grep -q 'loop {' "$file" && kill -SEGV $$;;
   internal) grep -q 'loop {' "$file" && exit 2;;
   acceptall) [ $cmd = check ] && exit 0;;
-  lenient) [ $cmd = check ] && sed 's/let /let mut /; s/mut mut/mut/' "$file" > $d/s.rs && src=$d/s.rs;;
+  lenient) [ $cmd = check ] && sed 's/let \([a-z_]\)/let mut \1/; s/mut mut/mut/; s/mut ref/ref/' "$file" > $d/s.rs && src=$d/s.rs;;
   # A cache that only looks at the path and the size of the file.
   size) key=$cmd$json$(echo "$file" $(wc -c < "$file") | cksum | cut -d' ' -f1);;
   # A change to a struct is not noticed.

@@ -10,7 +10,7 @@ pub struct Case {
     /// Pon may refuse with `unsupported`.
     pub optional: bool,
     /// What every error of rustc must contain, such as `E0499`, so that a case fails for the reason
-    /// it is about.
+    /// it is about. For a valid one `fails`, see accept.txt.
     pub why: String,
     /// The file it stands in.
     pub table: &'static str,
@@ -70,7 +70,8 @@ fn parse(table: &'static str, text: &str) -> Vec<Case> {
             }
         } else {
             let (items, rest) = hoist(&c.text);
-            c.text = format!("{items}fn main() {{\n{rest}}}\n");
+            let allow = if c.why == "fails" { crate::ast::ALLOW } else { "" };
+            c.text = format!("{items}{allow}fn main() {{\n{rest}}}\n");
         }
         c.text.insert_str(0, &shared);
         if c.name.contains("crlf") {

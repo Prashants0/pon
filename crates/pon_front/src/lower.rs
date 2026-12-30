@@ -343,6 +343,17 @@ fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, 
         let (from, t) = l.field(from, t, i as u32);
         l.homes[d as usize] = match from {
             Place::Locals(at) if l.tt.is_ref(t) => Place::Ptr(Local(at), 0),
+            // It may lead to something else at the next call, so it stays where it is. At offset 0 it would count as what
+            // it leads to.
+            Place::Ptr(at, off) if l.tt.is_ref(t) && l.c.decls[d as usize].mutable && l.tt.kind(env) == Some(Kind::RefMut) => {
+                l.c.decls[d as usize].mem = true;
+                if off > 0 { from } else {
+                    let (a, by, to) = (l.emit(Inst::Get(at)), l.constant(Ty::Usize, 8), l.new_local(Ty::Usize));
+                    let before = l.plain(BinOp::Sub, Ty::Usize, a, by);
+                    l.store(Place::Locals(to.0), Ty::Usize, before);
+                    Place::Ptr(to, 8)
+                }
+            }
             // What it leads to is found once: the variable itself does not change for the next call.
             Place::Ptr(..) if l.tt.is_ref(t) => {
                 let Place::Locals(to) = l.new_locals(t) else { continue };
@@ -830,6 +841,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     fn expr(&mut self, id: u32, to: To) -> Value {
         let n = self.p.nodes[id as usize];
+        if self.must_last(id) { self.not_kept(id) }
         if (self.refs || matches!(to, To::Ref(..))) && self.is_reference(self.c.ty(id)) && let Some(v) = self.reference(id, n, to) { return v }
         // A value that nobody wants goes away after all that is in the block.
         if to == To::Nowhere && matches!(n.kind, K::Block | K::If | K::Loop | K::Match) && self.tt.owns(&self.c.vars, self.c.ty(id)) { self.place(id, false); return NO_VALUE }
@@ -1435,7 +1447,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             }
             K::Method if n.op < method::BY_VALUE && (self.tt.is_ref(self.c.ty(id)) || t == REF_STR) && !self.delivers(n) => self.part_by_method(n),
             K::Path if self.tt.is_unsized(t) => match self.homes[n.c as usize] {
-                at @ Place::Ptr(l, _) => View { at, len: Length::Local(Local(l.0 + 1)) },
+                at @ Place::Ptr(l, 0) => View { at, len: Length::Local(Local(l.0 + 1)) },
                 p => self.words_at(p),
             },
             K::Field | K::Deref | K::Index if self.tt.is_unsized(t) => { let p = self.raw_place(id, false); self.words_at(p) }

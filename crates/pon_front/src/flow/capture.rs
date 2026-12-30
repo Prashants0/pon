@@ -13,7 +13,7 @@ use crate::written::{FIRST, LINK};
 
 /// The walk of a closure's body.
 pub(super) struct Within {
-    number: usize,
+    pub(super) number: usize,
     /// It only finds out what the body does to the variables around it.
     pub record: bool,
     /// The lifetime of the closure itself while it is called, if it can be called again.
@@ -94,18 +94,15 @@ pub fn closures(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, pla
         }
         let l = &mut tt.closures[i];
         (l.kind, l.fixed) = (Some(kind), fixed);
-        let moved = |k: &&Keep| k.how == Hold::Value && c.decls[k.root as usize].mutable && types_at(c, tt, k.root, &k.steps).last().is_some_and(|t| tt.is_ref(*t));
-        if !fixed && kind != Calls::Once && let Some(k) = keeps.iter().find(moved) {
-            p.diags.push(diag("unsupported", k.at.0, k.at.1, "a closure that can be called again cannot keep a reference that is declared `mut`; use a variable without `mut`, or leave out `move`".into()));
-        }
         let before = p.nodes.len() as u32;
         keep(p, c, tt, k, keeps, &names.of[k]);
         names.of[k].extend((before..p.nodes.len() as u32).filter(|id| is_name(&p.nodes[*id as usize])));
         if plan.is_none() {
             let mut f = walk(p, c, tt, head, c.inner[k].body, first_line, true, Some(Within::new(p, c, k, false, &names.of[k], &mut room)), known_calls.clone());
             f.give_back(&mut room);
-            let (diags, flows) = (f.diags, f.within.map_or(vec![], |w| w.flows));
+            let (diags, flows, keeps) = (f.diags, f.within.map_or(vec![], |w| w.flows), f.keeps);
             p.diags.extend(diags);
+            c.keep(p, &keeps);
             c.inner[k].flows = flows;
         }
         names.pass_on(k);
@@ -313,8 +310,6 @@ impl Flow<'_, '_, '_> {
             met
         });
         let hides = g.is_some_and(|g| !g.opaque.is_empty());
-        // How long something hidden lasts is not known by what is in it.
-        if hides && g.is_some_and(|g| g.lasting.iter().any(|l| matches!(l.0, Type::Opaque(_)))) { return None }
         let count = g.map_or(0, |g| g.lives.len());
         let named: Vec<u32> = (0..count).map(|i| if i < around || bound(i) { ALWAYS } else { EACH + i as u32 }).collect();
         let runs: Vec<Vec<u32>> = env.iter().map(|t| vec![ALWAYS; self.slots(*t)]).collect();
@@ -403,6 +398,15 @@ impl Flow<'_, '_, '_> {
             if b != 0 { each.push((b, r)) }
             slots.push(r);
         }
+        // One that is new for each call can be in a parameter too.
+        if self.tt.hides {
+            let mut from = 0;
+            for t in fields.iter().copied().chain([params, ret]) {
+                let run: Vec<u32> = slots[from..from + self.slots(t)].iter().map(|r| if each.iter().any(|e| e.1 == *r) { ALWAYS } else { *r }).collect();
+                from += run.len();
+                self.hush(t, &run);
+            }
+        }
         for _ in 0..lives { let r = self.l.outer(NONE); self.lives.push(r) }
         for _ in 0..self.tt.params.len() { let r = self.l.outer(NONE); self.rigid.push(r) }
         let env = self.l.outer(NONE);
@@ -410,7 +414,7 @@ impl Flow<'_, '_, '_> {
             if kind != Some(Calls::Once) { w.env = env }
             (w.slots, w.bound) = (slots.clone(), each.iter().map(|e| e.1).collect());
         }
-        let implied: Vec<(u32, u32)> = self.implied(params).into_iter().map(|(a, b)| (slots[kept + a], slots[kept + b])).collect();
+        let implied: Vec<(u32, u32)> = self.implied(params).into_iter().map(|(a, b)| (slots[kept + a], slots[kept + b])).filter(|l| !self.l.is_quiet(l.0)).collect();
         for &(a, b) in &implied { self.l.flow(a, b, (0, 0)) }
         if let Some(w) = &mut self.within { w.implied = implied }
         self.l.allow();

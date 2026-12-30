@@ -31,7 +31,7 @@ ok | fn main() { let v = vec![String::from("a")]; match v[0] { _ => {} } println
 ok | fn main() { let v = vec![String::from("a")]; let r = &v; match *r { _ => {} } println!("{:?}", v); }
 ok | fn main() { let s = String::from("a"); let t = s; match s { _ => {} } println!("{}", t); }
 rust uninitialised | fn main() { let s: String; match s { _ => {} } }
-ok | fn main() { let a = [1, 2]; let i = 5; let _: i32 = a[i]; }
+always-fails | fn main() { let a = [1, 2]; let i = 5; let _: i32 = a[i]; }
 ok | fn main() { let v = vec![1, 2]; let i = 5; let _: i32 = v[i]; println!("k"); }
 ok | fn main() { let s = String::from("hi"); _ = s; println!("{}", s); }
 ok | fn main() { let x: i32 = 5; let _: i32 = x; let _: i64 = x as i64; let _: &str = &String::from("a"); println!("{}", x); }
