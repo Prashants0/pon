@@ -221,6 +221,8 @@ struct Flow<'p, 'a, 's> {
     lasting: Vec<u32>,
     /// What the pattern before the current guard binds.
     guarded: Vec<u32>,
+    /// The references among them that the arm goes on with.
+    bound: Vec<u32>,
     /// The line of the file that the function's text starts on.
     first_line: u32,
 }
@@ -257,7 +259,7 @@ fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (
         checked_bounds: HashSet::new(),
         projections: HashMap::new(),
         calls: listed.0, says: listed.1,
-        sure, temp: c.decls.len() as u32, late: vec![], last: vec![], made: vec![], keeps: vec![], scope: vec![], lasting: vec![], guarded: vec![], first_line,
+        sure, temp: c.decls.len() as u32, late: vec![], last: vec![], made: vec![], keeps: vec![], scope: vec![], lasting: vec![], guarded: vec![], bound: vec![], first_line,
     }
 }
 /// What every walk of a function looks things up in: `Flow::calls` and `Flow::says`.
@@ -1189,7 +1191,9 @@ impl Flow<'_, '_, '_> {
         self.relate(p.val, r.inner(), p.ty, !matches!(kind, Kind::Shared | Kind::Shallow), at);
         let mut loan = NONE;
         if p.root != NONE && !p.shared {
-            loan = self.l.loan(to, p, kind, at);
+            // The condition of an arm has only a `&` of a `&mut` that the pattern binds.
+            let looks = self.guarded.contains(&p.root) && self.tt.kind(self.tt.vars.settle(self.c.decls[p.root as usize].ty)) == Some(crate::types::Kind::RefMut);
+            loan = if looks { self.l.loan(to, &Place { within: Some((ERR, u32::MAX)), ..p.clone() }, kind, at) } else { self.l.loan(to, p, kind, at) };
             self.event(Event::Issue(loan));
         }
         self.touch(p, at);

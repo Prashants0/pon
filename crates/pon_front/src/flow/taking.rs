@@ -15,7 +15,7 @@ struct Spot {
     behind: bool,
 }
 
-type GuardPlaces = Vec<(Place, (u32, u32))>;
+type GuardPlaces = Vec<(Place, (u32, u32), bool)>;
 
 impl Flow<'_, '_, '_> {
     pub(super) fn part_type(&self, t: Tv, i: u32) -> Tv {
@@ -147,10 +147,11 @@ impl Flow<'_, '_, '_> {
     }
     fn push_guard_place(&self, p: &Place, out: &mut Vec<Place>) {
         if !out.iter().any(|e| e.root == p.root && e.steps == p.steps) { out.push(p.clone()) }
-        if p.root == NONE || p.root as usize >= self.c.decls.len() || !p.steps.contains(&DEREF) { return }
+        if p.root == NONE || p.root as usize >= self.c.decls.len() || p.steps.is_empty() { return }
         let (mut shared, mut t) = (false, self.tt.vars.settle(self.c.decls[p.root as usize].ty));
         for (k, &step) in p.steps.iter().enumerate() {
-            if step == DEREF {
+            // What is in a `Box` is a field of it here.
+            if step == DEREF || self.tt.boxed(t).is_some() {
                 let prefix = &p.steps[..k];
                 if !out.iter().any(|e| e.root == p.root && e.steps == prefix) {
                     let mut q = Place::new(p.root, prefix.to_vec());
@@ -160,18 +161,19 @@ impl Flow<'_, '_, '_> {
                     out.push(q);
                 }
                 shared |= self.tt.kind(t) == Some(T::Ref);
-                t = self.behind_type(t);
-            } else {
+            }
+            if step == DEREF { t = self.behind_type(t) } else {
                 t = if step == INDEX { self.tt.get(t).map_or(ERR, |d| self.tt.vars.settle(d.elem)) } else { self.part_type(t, step) };
             }
         }
     }
-    fn hold_guard_place(&mut self, p: &Place, at: (u32, u32)) {
+    fn hold_guard_place(&mut self, p: &Place, at: (u32, u32), lent: bool) {
         let mut places = vec![];
         self.push_guard_place(p, &mut places);
-        // The binding borrows its place, but reference prefixes only need
+        // A name for the value borrows its place, but reference prefixes only need
         // protection against being replaced while the guard is running.
         for q in places {
+            if lent && q.steps.len() == p.steps.len() { continue }
             let kind = if q.steps.len() < p.steps.len() { Kind::Shallow } else { Kind::Shared };
             self.hold_one_guard_place(q, kind, at);
         }
@@ -281,8 +283,12 @@ impl Flow<'_, '_, '_> {
         let s = &whole;
         let to = if self.full { self.held[d as usize] } else { NO };
         let look = holds.is_some();
-        if p.flags & (BY_REFERENCE | IMPLICIT) != 0 {
-            let change = !look && self.tt.kind(self.tt.vars.settle(self.c.decls[d as usize].ty)) == Some(T::RefMut);
+        // A reference is made once, before the condition of the arm, which only looks at it.
+        let lent = p.flags & (BY_REFERENCE | IMPLICIT) != 0;
+        let change = lent && self.tt.kind(self.tt.vars.settle(self.c.decls[d as usize].ty)) == Some(T::RefMut);
+        if lent && !look && self.bound.contains(&d) {
+        } else if lent {
+            if look { self.bound.push(d) }
             self.need(&s.place, at);
             if change { self.writable(&s.place, at) }
             self.access(if change { Access::Borrow } else { Access::Read }, &s.place, at);
@@ -292,7 +298,7 @@ impl Flow<'_, '_, '_> {
             let r = if look { self.copy(&s.place, t, at) } else { self.take_at(&s.place, t, at, false) };
             self.hand_over(r, to, t, at);
         }
-        if let Some(holds) = holds { holds.push((whole.place, at)) }
+        if let Some(holds) = holds { holds.push((whole.place, at, lent)) }
         let path = self.path_of[d as usize];
         if path != NONE { self.event(Event::Set(path)) }
         if self.full { self.scope.push(d) }
@@ -316,6 +322,7 @@ impl Flow<'_, '_, '_> {
             self.place(arm);
             let mut all = vec![];
             let mut more = vec![];
+            let bound = self.bound.len();
             if guard != NONE {
                 let held = self.borrows.len();
                 let at = self.span(guard);
@@ -332,7 +339,7 @@ impl Flow<'_, '_, '_> {
                 // through a sibling alternative into the next iteration (xl08).
                 let mut holds = vec![];
                 self.bind(p, &s, Some(&mut holds));
-                for (place, span) in holds { self.hold_guard_place(&place, span) }
+                for (place, span, lent) in holds { self.hold_guard_place(&place, span, lent) }
                 let mut names = vec![];
                 self.names(p, &mut names);
                 let outer = self.guarded.len();
@@ -360,9 +367,12 @@ impl Flow<'_, '_, '_> {
                 self.place(yes);
                 self.use_from(held, at);
                 self.borrows.truncate(held);
+                let (names, bound) = (self.scope.split_off(base), &self.bound[bound..]);
+                self.scope.extend(names.into_iter().filter(|d| !bound.contains(d)));
                 self.unwind(base);
             }
             self.bind(p, &s, None);
+            self.bound.truncate(bound);
             self.scope.append(&mut more);
             self.one_of(body, value, t);
             self.unwind(base);

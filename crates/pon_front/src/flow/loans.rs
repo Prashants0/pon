@@ -190,9 +190,8 @@ impl Loans {
     fn overlap(&self, l: &Loan, root: u32, steps: Steps) -> bool {
         if l.root != root { return false }
         let (held, accessed) = (self.steps(l.steps), self.steps(steps));
-        // A shallow guard loan of a reference protects the reference itself.
-        // The pattern has separate loans for the places it uses behind it.
-        if l.shallow && accessed.get(held.len()) == Some(&DEREF) { return false }
+        // That of what a pattern has tested is not about the parts of it, which have their own if they are tested as well.
+        if l.shallow && accessed.len() > held.len() { return false }
         held.iter().zip(accessed).all(|(a, b)| meet(*a, *b))
     }
     /// Must the access not happen while the loan is active?
