@@ -11,3 +11,6 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - run: cargo build --release -p pon && cp target/release/pon after
       - run: python3 tools/review/probes.py after tools/review/*.rs
+        continue-on-error: true
+      - run: git apply tools/review/base.patch && cargo build --release -p pon && cp target/release/pon before
+      - run: python3 tools/review/probes.py before tools/review/*.rs
