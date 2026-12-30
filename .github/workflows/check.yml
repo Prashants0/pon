@@ -3,16 +3,13 @@ on: push
 permissions:
   contents: read
 jobs:
-  speed:
-    runs-on: ${{ matrix.host }}
+  probes:
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        host: [ubuntu-24.04, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - run: cargo build --release -p pon && cp target/release/pon after
-      - run: git apply tools/review/base.patch && cargo build --release -p pon && cp target/release/pon before
-      - run: python3 tools/review/speed2.py
+      - run: python3 tools/review/probes.py after tools/review/*.rs
+      - if: always()
+        run: git apply tools/review/base.patch && cargo build --release -p pon && cp target/release/pon before && python3 tools/review/probes.py before tools/review/*.rs
