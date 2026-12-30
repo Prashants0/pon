@@ -531,7 +531,7 @@ fn lists_filled_from_anywhere() {
     let inputs = (0..20u64).chain([26, 33, 40]).map(|n| vec![n / 3, n, n * 5 % 7]).collect::<Vec<_>>();
     let mut rng = Rng(5521);
     for t in ["u8", "i16", "u32", "u64"] {
-        for (items, vector) in [("a[p..n].iter().map(|x| x ^ k)", true), ("a[p..n].iter().zip(&a[p / 2..]).map(|(x, y)| (x + y) ^ k)", false),
+        for (items, vector) in [("a[p..n].iter().map(|x| (x << 3) + (x >> 1))", t != "u8"),("a[p..n].iter().map(|x| x ^ k)", true), ("a[p..n].iter().zip(&a[p / 2..]).map(|(x, y)| (x + y) ^ k)", false),
             ("a[p..n].iter().rev().map(|x| x ^ k)", false), ("(p..n).map(|x| x as T ^ k)", false), ("a[p..n].iter().take(9).copied()", false)] {
             let fs = front(&format!("fn f(p: usize, n: usize, had: usize) -> u64 {{
                 let k = {} as T;

@@ -558,7 +558,7 @@ pub fn run(is: &mut Isel, f: &Func, cfg: &Cfg) {
                 }
                 Op::Vector { e, a, b: vb, .. } if !e.0.contains(&pon_ssa::Lane::C) => {
                     let uses_b_ptr = e.0.contains(&pon_ssa::Lane::B);
-                    let uses_c_scalar = e.0.contains(&pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index);
+                    let uses_c_scalar = e.spreads(pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index);
                     let (pa, abs_a) = match_addr(f, a, 0);
                     if uses_b_ptr {
                         let (pb, abs_b) = match_addr(f, vb, 0);
@@ -1140,22 +1140,22 @@ fn mark_live_and_regs(
         Op::Vector { e, a, b, c, .. } => match pkt_p {
             Some(PktPlan::VecSlotIdx { idx, .. }) => {
                 use_reg(idx);
-                if e.0.contains(&pon_ssa::Lane::ScalarB) { use_reg(b); }
-                if e.0.contains(&pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index) { use_reg(c); }
+                if e.spreads(pon_ssa::Lane::ScalarB) { use_reg(b); }
+                if e.spreads(pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index) { use_reg(c); }
             }
             Some(PktPlan::VecBaseIdx { base_a, base_b, idx, .. }) => {
                 use_reg(base_a);
                 use_reg(idx);
                 if let Some(bb) = base_b {
                     use_reg(bb);
-                } else if e.0.contains(&pon_ssa::Lane::ScalarB) {
+                } else if e.spreads(pon_ssa::Lane::ScalarB) {
                     use_reg(b);
                 }
             }
             None => {
                 use_reg(a);
-                if b != a { use_reg(b); }
-                if c != a { use_reg(c); }
+                if b != a && !e.only_far(pon_ssa::Lane::ScalarB) { use_reg(b); }
+                if c != a && !e.only_far(pon_ssa::Lane::ScalarC) { use_reg(c); }
             }
             _ => unreachable!(),
         },
@@ -2175,8 +2175,8 @@ impl<'a> XSel<'a> {
                         self.is.slot_used[slot_a as usize] = true;
                         if slot_b != NONE { self.is.slot_used[slot_b as usize] = true; }
                         let ri = self.vreg(idx);
-                        let rb = if e.0.contains(&pon_ssa::Lane::ScalarB) { self.vreg(b) } else { NONE };
-                        let rc = if e.0.contains(&pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index) {
+                        let rb = if e.spreads(pon_ssa::Lane::ScalarB) { self.vreg(b) } else { NONE };
+                        let rc = if e.spreads(pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index) {
                             self.vreg(c)
                         } else {
                             NONE
@@ -2191,7 +2191,7 @@ impl<'a> XSel<'a> {
                         let ra = self.vreg(base_a);
                         let (rb, b_is_ptr) = if let Some(bb) = base_b {
                             (self.vreg(bb), true)
-                        } else if e.0.contains(&pon_ssa::Lane::ScalarB) {
+                        } else if e.spreads(pon_ssa::Lane::ScalarB) {
                             (self.vreg(b), false)
                         } else {
                             (NONE, false)
@@ -2205,8 +2205,8 @@ impl<'a> XSel<'a> {
                     }
                     None => {
                         let ra = self.vreg(a);
-                        let rb = if b != a { self.vreg(b) } else { ra };
-                        let rc = if c != a { self.vreg(c) } else { ra };
+                        let rb = if b != a && !e.only_far(pon_ssa::Lane::ScalarB) { self.vreg(b) } else { ra };
+                        let rc = if c != a && !e.only_far(pon_ssa::Lane::ScalarC) { self.vreg(c) } else { ra };
                         self.is.code.push(Mi { k: K::Packet, fl: 0, enc: NONE, d, a: ra, b: rb, c: rc, n: v.0 });
                     }
                     _ => unreachable!(),

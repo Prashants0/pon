@@ -3137,8 +3137,9 @@ impl X64Out {
             pon_ssa::Op::Packet { kind, lane, .. } => {
                 self.emit_packet_sse2(is, ra, m, i, addr, kind, lane, node.ty);
             }
-            pon_ssa::Op::Vector { bytes, e, store, lane, .. } => {
-                self.emit_vector_sse2(is, ra, m, i, addr, bytes, e, store, lane, node.ty);
+            pon_ssa::Op::Vector { bytes, e, store, lane, b, c, .. } => {
+                let far = [b, c].map(|v| match f.node(v).op { pon_ssa::Op::Const(k) => k as u8, _ => 0 });
+                self.emit_vector_sse2(is, ra, m, i, addr, bytes, e, store, lane, node.ty, far);
             }
             _ => unreachable!(),
         }
@@ -3654,6 +3655,7 @@ impl X64Out {
         store: bool,
         lane: Ty,
         ret_ty: Ty,
+        far: [u8; 2],
     ) {
         let float = lane.is_float();
         let sz = lane.size() as i32;
@@ -3662,7 +3664,7 @@ impl X64Out {
 
         // Pre-broadcast scalar inputs once before the packet loop.
         for (tok, v, dst) in [(Lane::ScalarB, m.b, V_SB), (Lane::ScalarC, m.c, V_SC)] {
-            if !e.0.contains(&tok) {
+            if !e.spreads(tok) {
                 continue;
             }
             if float {
@@ -3695,7 +3697,7 @@ impl X64Out {
             }
             let mut stack = [0u8; 4];
             let mut top = 0usize;
-            for tok in e.0 {
+            for (at, tok) in e.0.into_iter().enumerate() {
                 let r = match tok {
                     Lane::End => break,
                     Lane::ScalarB => V_SB,
@@ -3725,7 +3727,18 @@ impl X64Out {
                         if lhs != dst {
                             movdqa_rr(&mut self.code, dst, lhs);
                         }
-                        self.vec_lane_bin(tok, lane, dst, rhs, V_STK[top + 1]);
+                        if matches!(tok, Lane::Shl | Lane::Shr) {
+                            let by = far[(e.0[at - 1] == Lane::ScalarC) as usize];
+                            let shift = match (tok, lane.size(), lane.is_signed()) {
+                                (Lane::Shl, 2, _) => psllw_imm, (Lane::Shl, 4, _) => pslld_imm, (Lane::Shl, 8, _) => psllq_imm,
+                                (_, 2, false) => psrlw_imm, (_, 4, false) => psrld_imm, (_, 8, false) => psrlq_imm,
+                                (_, 2, true) => psraw_imm, (_, 4, true) => psrad_imm,
+                                _ => unreachable!("rejected by Expr::valid"),
+                            };
+                            shift(&mut self.code, dst, by);
+                        } else {
+                            self.vec_lane_bin(tok, lane, dst, rhs, V_STK[top + 1]);
+                        }
                         dst
                     }
                 };

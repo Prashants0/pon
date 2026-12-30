@@ -145,9 +145,32 @@ fn lengths() {
     of!(u8 i16 u16 i32 u32 i64 u64 f32 f64);
 }
 
+/// Shifts of all lanes, with and without a sign, into a new list and in sums.
+fn shifts() {
+    macro_rules! of { ($($t:ident)*) => { $(
+        let from: Vec<$t> = (0..70u64).map(|i| (i.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 7) as $t).collect();
+        for n in 0..70 {
+            let part = &from[..n];
+            let lists: [Vec<$t>; 5] = [part.iter().map(|x| x << 3).collect(), part.iter().map(|x| x >> 1).collect(), part.iter().map(|x| x >> 7).collect(),
+                part.iter().map(|x| (x << 5) ^ x).collect(), part.iter().map(|x| x.wrapping_mul(2)).collect()];
+            let mut fine = lists.iter().all(|l| l.len() == n);
+            let mut sum: $t = 0;
+            for i in 0..n {
+                let x = from[i];
+                fine &= lists[0][i] == x << 3 && lists[1][i] == x >> 1 && lists[2][i] == x >> 7 && lists[3][i] == (x << 5) ^ x && lists[4][i] == x.wrapping_add(x);
+                sum = sum.wrapping_add((x << 2) ^ 21);
+            }
+            fine &= part.iter().fold(0, |s: $t, x| s.wrapping_add((x << 2) ^ 21)) == sum;
+            if !fine { wrong(stringify!($t), &lists, &part) }
+        }
+    )* } }
+    of!(u8 i8 u16 i16 u32 i32 u64 i64 usize);
+}
+
 fn main() {
     plain();
     order();
     lengths();
+    shifts();
     if unsafe { WRONG } == 0 { println!("all right") }
 }

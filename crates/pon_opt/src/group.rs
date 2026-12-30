@@ -447,7 +447,10 @@ fn expression(f: &Func, block: &Block, c: &Count, store: Option<(Value, Value)>,
     let mut todo = vec![(root, false)];
     let mut n = 0;
     while let Some((v, visited)) = todo.pop() {
-        if n == code.len() || f.ty(v) != lane { return None }
+        // How far one shifts
+        let far = !visited && !local(block, v) && todo.last().is_some_and(|&(x, done)| done && matches!(f.node(x).op, Op::Bin { op: BinOp::Shl | BinOp::Shr, b, .. } if b == v));
+        if n == code.len() || f.ty(v) != if far { Ty::U64 } else { lane } { return None }
+        if far && !matches!(f.node(v).op, Op::Const(k) if k < lane.bits() as u64) { return None }
         let mut input = |x, scalar| {
             let item = Some((x, scalar));
             let i = inputs.iter().position(|&p| p == item).or_else(|| inputs.iter().position(Option::is_none))?;
@@ -479,7 +482,7 @@ fn expression(f: &Func, block: &Block, c: &Count, store: Option<(Value, Value)>,
                     }
                     match op {
                         BinOp::Add => Add, BinOp::Sub => Sub, BinOp::Mul => Mul, BinOp::Div => Div,
-                        BinOp::And => And, BinOp::Or => Or, BinOp::Xor => Xor, _ => return None,
+                        BinOp::And => And, BinOp::Or => Or, BinOp::Xor => Xor, BinOp::Shl => Shl, BinOp::Shr => Shr, _ => return None,
                     }
                 }
                 _ => return None,

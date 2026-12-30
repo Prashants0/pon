@@ -19,16 +19,16 @@ pub struct Loc { pub func: SymId, pub pos: Pos }
 
 /// Postfix lane expression. A, B and C read consecutive lanes from the
 /// corresponding operand. Next and Skip read A shifted by one or two lanes.
-/// Index starts at C. Each operation covers up to four 16-byte packets, or eight for indexed sums.
+/// Index starts at C. What a shift takes from the scalar before it is a constant. Each operation covers up to four 16-byte packets, or eight for indexed sums.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Lane { End, A, B, C, Next, Skip, ScalarB, ScalarC, Index, Add, Sub, Mul, Div, And, Or, Xor }
+pub enum Lane { End, A, B, C, Next, Skip, ScalarB, ScalarC, Index, Add, Sub, Mul, Div, And, Or, Xor, Shl, Shr }
 
 impl Lane {
     pub fn binary(self) -> Option<BinOp> {
         use Lane::*;
         Some(match self {
             Add => BinOp::Add, Sub => BinOp::Sub, Mul => BinOp::Mul, Div => BinOp::Div,
-            And => BinOp::And, Or => BinOp::Or, Xor => BinOp::Xor, _ => return None,
+            And => BinOp::And, Or => BinOp::Or, Xor => BinOp::Xor, Shl => BinOp::Shl, Shr => BinOp::Shr, _ => return None,
         })
     }
 }
@@ -37,11 +37,17 @@ impl Lane {
 pub struct Expr(pub [Lane; 7]);
 
 impl Expr {
+    /// Is this scalar an operand of each lane, and not only how far one shifts?
+    pub fn spreads(self, scalar: Lane) -> bool { self.0.iter().enumerate().any(|(i, x)| *x == scalar && !self.shifts(i + 1)) }
+    /// Or is it only that?
+    pub fn only_far(self, scalar: Lane) -> bool { self.0.contains(&scalar) && !self.spreads(scalar) }
+    fn shifts(self, i: usize) -> bool { matches!(self.0.get(i), Some(Lane::Shl | Lane::Shr)) }
     pub fn valid(self, lane: Ty, store: bool, b: Option<Ty>, c: Option<Ty>) -> bool {
         use Lane::*;
         let mut depth = 0;
         let mut ended = false;
-        for x in self.0 {
+        for (i, x) in self.0.into_iter().enumerate() {
+            let far = self.shifts(i + 1);
             if x == End { ended = true; continue }
             if ended { return false }
             if x.binary().is_some() {
@@ -52,11 +58,13 @@ impl Expr {
             }
             let ok = match x {
                 B => b == Some(Ty::Usize), C => c == Some(Ty::Usize),
-                ScalarB => b == Some(lane), ScalarC => c == Some(lane),
+                ScalarB => b == Some(if far { Ty::U64 } else { lane }), ScalarC => c == Some(if far { Ty::U64 } else { lane }),
                 Index => lane == Ty::Usize && c == Some(lane) && !self.0.contains(&ScalarC),
                 Next | Skip => !store,
                 Div => lane.is_float(), Mul => lane.bits() <= 32 || lane == Ty::F64,
                 And | Or | Xor => lane.is_int(),
+                // x86-64 has none for lanes of 8 bits, nor one that keeps the sign of 64.
+                Shl | Shr => lane.is_int() && lane.bits() >= 16 && (x == Shl || lane != Ty::I64) && i > 0 && matches!(self.0[i - 1], ScalarB | ScalarC),
                 _ => true,
             };
             if !ok { return false }

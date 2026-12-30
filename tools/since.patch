@@ -1,3 +1,235 @@
+diff --git a/crates/pon_emit/src/enc.rs b/crates/pon_emit/src/enc.rs
+index 590b40c2c..f8d085341 100644
+--- a/crates/pon_emit/src/enc.rs
++++ b/crates/pon_emit/src/enc.rs
+@@ -15,6 +15,11 @@ pub fn lane_op(op: pon_ssa::Lane, log: u32, float: bool, d: u32, n: u32, m: u32)
+     };
+     bits | m << 16 | n << 5 | d
+ }
++/// Shift each lane by a constant.
++pub fn shift_lane(left: bool, signed: bool, log: u32, by: u32, d: u32, n: u32) -> u32 {
++    let bits = 8 << log;
++    (if left { 0x4f00_5400 | (bits + by) << 16 } else { 0x4f00_0400 | (!signed as u32) << 29 | (2 * bits - by) << 16 }) | n << 5 | d
++}
+ pub fn dup_lane(log: u32, float: bool, d: u32, n: u32) -> u32 {
+     (if float { 0x4e000400 } else { 0x4e000c00 }) | 1 << (16 + log) | n << 5 | d
+ }
+@@ -275,6 +280,13 @@ mod tests {
+                     add(sum_lanes(log, false, 1, 2), format!("addv {lane}1, v2.{shape}"));
+                 }
+             }
++            for (log, shape) in [(1, "8h"), (2, "4s"), (3, "2d")] {
++                for by in [1, 7, (8 << log) - 1] {
++                    add(shift_lane(true, false, log, by, 1, 2), format!("shl v1.{shape}, v2.{shape}, #{by}"));
++                    add(shift_lane(false, false, log, by, 1, 2), format!("ushr v1.{shape}, v2.{shape}, #{by}"));
++                    add(shift_lane(false, true, log, by, 1, 2), format!("sshr v1.{shape}, v2.{shape}, #{by}"));
++                }
++            }
+             for (log, shape) in [(2, "4s"), (3, "2d")] {
+                 for (token, name) in [(Add, "fadd"), (Sub, "fsub"), (Mul, "fmul"), (Div, "fdiv")] {
+                     add(lane_op(token, log, true, 1, 2, 3), format!("{name} v1.{shape}, v2.{shape}, v3.{shape}"));
+diff --git a/crates/pon_emit/src/isel.rs b/crates/pon_emit/src/isel.rs
+index e594ec79a..c7ef5df3e 100644
+--- a/crates/pon_emit/src/isel.rs
++++ b/crates/pon_emit/src/isel.rs
+@@ -1112,12 +1112,11 @@ impl Isel {
+                 };
+                 self.access(f, op, addr, off, NONE, value);
+             }
+-            Op::Vector { a, b, c, .. } => {
++            Op::Vector { e, a, b, c, .. } => {
+                 self.expressions = true;
+                 let d = if ty == Ty::Unit { NONE } else { self.vreg(f, v) };
+                 let a = self.reg(f, true, a);
+-                let b = self.reg(f, f.ty(b).bits() == 64, b);
+-                let c = self.reg(f, f.ty(c).bits() == 64, c);
++                let [b, c] = [(b, pon_ssa::Lane::ScalarB), (c, pon_ssa::Lane::ScalarC)].map(|(v, scalar)| if e.only_far(scalar) { a } else { self.reg(f, f.ty(v).bits() == 64, v) });
+                 self.t.push(Mi { k: K::Packet, a, b, c, d, n: v.0, ..Mi::default() });
+             }
+             Op::Packet { a, b, .. } => {
+diff --git a/crates/pon_emit/src/out.rs b/crates/pon_emit/src/out.rs
+index 700962d56..1b431e6de 100644
+--- a/crates/pon_emit/src/out.rs
++++ b/crates/pon_emit/src/out.rs
+@@ -692,12 +692,12 @@ impl Out {
+     // Larger groups amortize the horizontal sum and loop control.
+     // v23 holds a repeated load, v24..27 are the expression stack, v28 the running sum, v29..31
+     // broadcast operands or the increasing index vector and its step.
+-    fn expression(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, lane: Ty, store: bool, bytes: u8, e: pon_ssa::Expr) {
++    fn expression(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, lane: Ty, store: bool, bytes: u8, e: pon_ssa::Expr, far: [u32; 2]) {
+         use pon_ssa::Lane::*;
+         let log = lane.size().ilog2();
+         let float = lane.is_float();
+         for (token, v, d) in [(ScalarB, m.b, 29), (ScalarC, m.c, 30)] {
+-            if !e.0.contains(&token) { continue }
++            if !e.spreads(token) { continue }
+             let r = self.read(is, ra, v, i, if float { FLOAT + d } else { X16 });
+             self.push(dup_lane(log, float, d, r));
+         }
+@@ -722,7 +722,7 @@ impl Out {
+             }
+             let mut stack = [0; 4];
+             let mut top = 0;
+-            for token in e.0 {
++            for (at, token) in e.0.into_iter().enumerate() {
+                 let r = match token {
+                     End => break,
+                     ScalarB => 29, ScalarC | Index => 30,
+@@ -739,7 +739,10 @@ impl Out {
+                     _ => {
+                         top -= 2;
+                         let d = 24 + top as u32;
+-                        self.push(lane_op(token, log, float, d, stack[top], stack[top + 1]));
++                        self.push(match token {
++                            Shl | Shr => shift_lane(token == Shl, lane.is_signed(), log, far[(e.0[at - 1] == ScalarC) as usize], d, stack[top]),
++                            _ => lane_op(token, log, float, d, stack[top], stack[top + 1]),
++                        });
+                         d
+                     }
+                 };
+@@ -770,7 +773,7 @@ impl Out {
+     fn packet(&mut self, f: &Func, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
+         use pon_ssa::Packet::*;
+         let node = f.nodes[m.n as usize];
+-        if let pon_ssa::Op::Vector { bytes, e, lane, store, .. } = node.op { return self.expression(is, ra, m, i, lane, store, bytes, e) }
++        if let pon_ssa::Op::Vector { bytes, e, lane, store, b, c, .. } = node.op { return self.expression(is, ra, m, i, lane, store, bytes, e, [b, c].map(|v| match f.node(v).op { pon_ssa::Op::Const(k) => k as u32, _ => 0 })) }
+         let pon_ssa::Op::Packet { kind, lane, .. } = node.op else { unreachable!() };
+         let float = lane.is_float();
+         let wide = lane.bits() == 64;
+diff --git a/crates/pon_emit/src/x64/isel.rs b/crates/pon_emit/src/x64/isel.rs
+index 83fde3b17..c944cd7b3 100644
+--- a/crates/pon_emit/src/x64/isel.rs
++++ b/crates/pon_emit/src/x64/isel.rs
+@@ -558,7 +558,7 @@ pub fn run(is: &mut Isel, f: &Func, cfg: &Cfg) {
+                 }
+                 Op::Vector { e, a, b: vb, .. } if !e.0.contains(&pon_ssa::Lane::C) => {
+                     let uses_b_ptr = e.0.contains(&pon_ssa::Lane::B);
+-                    let uses_c_scalar = e.0.contains(&pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index);
++                    let uses_c_scalar = e.spreads(pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index);
+                     let (pa, abs_a) = match_addr(f, a, 0);
+                     if uses_b_ptr {
+                         let (pb, abs_b) = match_addr(f, vb, 0);
+@@ -1140,22 +1140,22 @@ fn mark_live_and_regs(
+         Op::Vector { e, a, b, c, .. } => match pkt_p {
+             Some(PktPlan::VecSlotIdx { idx, .. }) => {
+                 use_reg(idx);
+-                if e.0.contains(&pon_ssa::Lane::ScalarB) { use_reg(b); }
+-                if e.0.contains(&pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index) { use_reg(c); }
++                if e.spreads(pon_ssa::Lane::ScalarB) { use_reg(b); }
++                if e.spreads(pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index) { use_reg(c); }
+             }
+             Some(PktPlan::VecBaseIdx { base_a, base_b, idx, .. }) => {
+                 use_reg(base_a);
+                 use_reg(idx);
+                 if let Some(bb) = base_b {
+                     use_reg(bb);
+-                } else if e.0.contains(&pon_ssa::Lane::ScalarB) {
++                } else if e.spreads(pon_ssa::Lane::ScalarB) {
+                     use_reg(b);
+                 }
+             }
+             None => {
+                 use_reg(a);
+-                if b != a { use_reg(b); }
+-                if c != a { use_reg(c); }
++                if b != a && !e.only_far(pon_ssa::Lane::ScalarB) { use_reg(b); }
++                if c != a && !e.only_far(pon_ssa::Lane::ScalarC) { use_reg(c); }
+             }
+             _ => unreachable!(),
+         },
+@@ -2175,8 +2175,8 @@ impl<'a> XSel<'a> {
+                         self.is.slot_used[slot_a as usize] = true;
+                         if slot_b != NONE { self.is.slot_used[slot_b as usize] = true; }
+                         let ri = self.vreg(idx);
+-                        let rb = if e.0.contains(&pon_ssa::Lane::ScalarB) { self.vreg(b) } else { NONE };
+-                        let rc = if e.0.contains(&pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index) {
++                        let rb = if e.spreads(pon_ssa::Lane::ScalarB) { self.vreg(b) } else { NONE };
++                        let rc = if e.spreads(pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index) {
+                             self.vreg(c)
+                         } else {
+                             NONE
+@@ -2191,7 +2191,7 @@ impl<'a> XSel<'a> {
+                         let ra = self.vreg(base_a);
+                         let (rb, b_is_ptr) = if let Some(bb) = base_b {
+                             (self.vreg(bb), true)
+-                        } else if e.0.contains(&pon_ssa::Lane::ScalarB) {
++                        } else if e.spreads(pon_ssa::Lane::ScalarB) {
+                             (self.vreg(b), false)
+                         } else {
+                             (NONE, false)
+@@ -2205,8 +2205,8 @@ impl<'a> XSel<'a> {
+                     }
+                     None => {
+                         let ra = self.vreg(a);
+-                        let rb = if b != a { self.vreg(b) } else { ra };
+-                        let rc = if c != a { self.vreg(c) } else { ra };
++                        let rb = if b != a && !e.only_far(pon_ssa::Lane::ScalarB) { self.vreg(b) } else { ra };
++                        let rc = if c != a && !e.only_far(pon_ssa::Lane::ScalarC) { self.vreg(c) } else { ra };
+                         self.is.code.push(Mi { k: K::Packet, fl: 0, enc: NONE, d, a: ra, b: rb, c: rc, n: v.0 });
+                     }
+                     _ => unreachable!(),
+diff --git a/crates/pon_emit/src/x64/out.rs b/crates/pon_emit/src/x64/out.rs
+index 7a01f51db..ecf2553b0 100644
+--- a/crates/pon_emit/src/x64/out.rs
++++ b/crates/pon_emit/src/x64/out.rs
+@@ -3137,8 +3137,9 @@ impl X64Out {
+             pon_ssa::Op::Packet { kind, lane, .. } => {
+                 self.emit_packet_sse2(is, ra, m, i, addr, kind, lane, node.ty);
+             }
+-            pon_ssa::Op::Vector { bytes, e, store, lane, .. } => {
+-                self.emit_vector_sse2(is, ra, m, i, addr, bytes, e, store, lane, node.ty);
++            pon_ssa::Op::Vector { bytes, e, store, lane, b, c, .. } => {
++                let far = [b, c].map(|v| match f.node(v).op { pon_ssa::Op::Const(k) => k as u8, _ => 0 });
++                self.emit_vector_sse2(is, ra, m, i, addr, bytes, e, store, lane, node.ty, far);
+             }
+             _ => unreachable!(),
+         }
+@@ -3654,6 +3655,7 @@ impl X64Out {
+         store: bool,
+         lane: Ty,
+         ret_ty: Ty,
++        far: [u8; 2],
+     ) {
+         let float = lane.is_float();
+         let sz = lane.size() as i32;
+@@ -3662,7 +3664,7 @@ impl X64Out {
+ 
+         // Pre-broadcast scalar inputs once before the packet loop.
+         for (tok, v, dst) in [(Lane::ScalarB, m.b, V_SB), (Lane::ScalarC, m.c, V_SC)] {
+-            if !e.0.contains(&tok) {
++            if !e.spreads(tok) {
+                 continue;
+             }
+             if float {
+@@ -3695,7 +3697,7 @@ impl X64Out {
+             }
+             let mut stack = [0u8; 4];
+             let mut top = 0usize;
+-            for tok in e.0 {
++            for (at, tok) in e.0.into_iter().enumerate() {
+                 let r = match tok {
+                     Lane::End => break,
+                     Lane::ScalarB => V_SB,
+@@ -3725,7 +3727,18 @@ impl X64Out {
+                         if lhs != dst {
+                             movdqa_rr(&mut self.code, dst, lhs);
+                         }
+-                        self.vec_lane_bin(tok, lane, dst, rhs, V_STK[top + 1]);
++                        if matches!(tok, Lane::Shl | Lane::Shr) {
++                            let by = far[(e.0[at - 1] == Lane::ScalarC) as usize];
++                            let shift = match (tok, lane.size(), lane.is_signed()) {
++                                (Lane::Shl, 2, _) => psllw_imm, (Lane::Shl, 4, _) => pslld_imm, (Lane::Shl, 8, _) => psllq_imm,
++                                (_, 2, false) => psrlw_imm, (_, 4, false) => psrld_imm, (_, 8, false) => psrlq_imm,
++                                (_, 2, true) => psraw_imm, (_, 4, true) => psrad_imm,
++                                _ => unreachable!("rejected by Expr::valid"),
++                            };
++                            shift(&mut self.code, dst, by);
++                        } else {
++                            self.vec_lane_bin(tok, lane, dst, rhs, V_STK[top + 1]);
++                        }
+                         dst
+                     }
+                 };
 diff --git a/crates/pon_front/src/lower.rs b/crates/pon_front/src/lower.rs
 index 0ca0a7add..c69b5aec7 100644
 --- a/crates/pon_front/src/lower.rs
@@ -112,7 +344,7 @@ index 91f1e4191..97fc33f6f 100644
      fn by_number(&self, vars: &Vars, t: Tv) -> bool {
          let t = vars.settle(t);
 diff --git a/crates/pon_opt/src/group.rs b/crates/pon_opt/src/group.rs
-index 4c2487ea5..7b287b9d6 100644
+index 4c2487ea5..1c66b8224 100644
 --- a/crates/pon_opt/src/group.rs
 +++ b/crates/pon_opt/src/group.rs
 @@ -95,6 +95,16 @@ fn reduction(f: &Func, b: &Block, c: &Count) -> bool {
@@ -299,7 +531,28 @@ index 4c2487ea5..7b287b9d6 100644
      reorder(f);
      crate::clean::dead(f);
      true
-@@ -672,6 +793,77 @@ fn chunks(f: &mut Func, h: usize, preds: &Preds, budget: &mut usize) -> Option<(
+@@ -326,7 +447,10 @@ fn expression(f: &Func, block: &Block, c: &Count, store: Option<(Value, Value)>,
+     let mut todo = vec![(root, false)];
+     let mut n = 0;
+     while let Some((v, visited)) = todo.pop() {
+-        if n == code.len() || f.ty(v) != lane { return None }
++        // How far one shifts
++        let far = !visited && !local(block, v) && todo.last().is_some_and(|&(x, done)| done && matches!(f.node(x).op, Op::Bin { op: BinOp::Shl | BinOp::Shr, b, .. } if b == v));
++        if n == code.len() || f.ty(v) != if far { Ty::U64 } else { lane } { return None }
++        if far && !matches!(f.node(v).op, Op::Const(k) if k < lane.bits() as u64) { return None }
+         let mut input = |x, scalar| {
+             let item = Some((x, scalar));
+             let i = inputs.iter().position(|&p| p == item).or_else(|| inputs.iter().position(Option::is_none))?;
+@@ -358,7 +482,7 @@ fn expression(f: &Func, block: &Block, c: &Count, store: Option<(Value, Value)>,
+                     }
+                     match op {
+                         BinOp::Add => Add, BinOp::Sub => Sub, BinOp::Mul => Mul, BinOp::Div => Div,
+-                        BinOp::And => And, BinOp::Or => Or, BinOp::Xor => Xor, _ => return None,
++                        BinOp::And => And, BinOp::Or => Or, BinOp::Xor => Xor, BinOp::Shl => Shl, BinOp::Shr => Shr, _ => return None,
+                     }
+                 }
+                 _ => return None,
+@@ -672,6 +796,77 @@ fn chunks(f: &mut Func, h: usize, preds: &Preds, budget: &mut usize) -> Option<(
      Some(())
  }
  
@@ -394,7 +647,7 @@ index 195c4f9ed..e5c03827f 100644
      if on(pass::GROUP) && !o.overflow_checks && group::rows(&mut func) { layout = None; trace("rows", &func) }
      if on(pass::THREAD) && thread::tails(&mut func) { layout = None; trace("tails", &func) }
 diff --git a/crates/pon_opt/tests/states.rs b/crates/pon_opt/tests/states.rs
-index 149022e16..6b0c30ce7 100644
+index 149022e16..f07376af1 100644
 --- a/crates/pon_opt/tests/states.rs
 +++ b/crates/pon_opt/tests/states.rs
 @@ -482,6 +482,77 @@ fn zipped_slices_stop_at_the_shorter_input() {
@@ -450,7 +703,7 @@ index 149022e16..6b0c30ce7 100644
 +    let inputs = (0..20u64).chain([26, 33, 40]).map(|n| vec![n / 3, n, n * 5 % 7]).collect::<Vec<_>>();
 +    let mut rng = Rng(5521);
 +    for t in ["u8", "i16", "u32", "u64"] {
-+        for (items, vector) in [("a[p..n].iter().map(|x| x ^ k)", true), ("a[p..n].iter().zip(&a[p / 2..]).map(|(x, y)| (x + y) ^ k)", false),
++        for (items, vector) in [("a[p..n].iter().map(|x| (x << 3) + (x >> 1))", t != "u8"),("a[p..n].iter().map(|x| x ^ k)", true), ("a[p..n].iter().zip(&a[p / 2..]).map(|(x, y)| (x + y) ^ k)", false),
 +            ("a[p..n].iter().rev().map(|x| x ^ k)", false), ("(p..n).map(|x| x as T ^ k)", false), ("a[p..n].iter().take(9).copied()", false)] {
 +            let fs = front(&format!("fn f(p: usize, n: usize, had: usize) -> u64 {{
 +                let k = {} as T;
@@ -475,3 +728,61 @@ index 149022e16..6b0c30ce7 100644
  #[test]
  fn indexed_sums_use_full_and_half_groups() {
      let opts = Options { overflow_checks: false, ..Options::default() };
+diff --git a/crates/pon_ssa/src/lib.rs b/crates/pon_ssa/src/lib.rs
+index 6c41774ca..e1f7a18ab 100644
+--- a/crates/pon_ssa/src/lib.rs
++++ b/crates/pon_ssa/src/lib.rs
+@@ -19,16 +19,16 @@ pub struct Loc { pub func: SymId, pub pos: Pos }
+ 
+ /// Postfix lane expression. A, B and C read consecutive lanes from the
+ /// corresponding operand. Next and Skip read A shifted by one or two lanes.
+-/// Index starts at C. Each operation covers up to four 16-byte packets, or eight for indexed sums.
++/// Index starts at C. What a shift takes from the scalar before it is a constant. Each operation covers up to four 16-byte packets, or eight for indexed sums.
+ #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+-pub enum Lane { End, A, B, C, Next, Skip, ScalarB, ScalarC, Index, Add, Sub, Mul, Div, And, Or, Xor }
++pub enum Lane { End, A, B, C, Next, Skip, ScalarB, ScalarC, Index, Add, Sub, Mul, Div, And, Or, Xor, Shl, Shr }
+ 
+ impl Lane {
+     pub fn binary(self) -> Option<BinOp> {
+         use Lane::*;
+         Some(match self {
+             Add => BinOp::Add, Sub => BinOp::Sub, Mul => BinOp::Mul, Div => BinOp::Div,
+-            And => BinOp::And, Or => BinOp::Or, Xor => BinOp::Xor, _ => return None,
++            And => BinOp::And, Or => BinOp::Or, Xor => BinOp::Xor, Shl => BinOp::Shl, Shr => BinOp::Shr, _ => return None,
+         })
+     }
+ }
+@@ -37,11 +37,17 @@ impl Lane {
+ pub struct Expr(pub [Lane; 7]);
+ 
+ impl Expr {
++    /// Is this scalar an operand of each lane, and not only how far one shifts?
++    pub fn spreads(self, scalar: Lane) -> bool { self.0.iter().enumerate().any(|(i, x)| *x == scalar && !self.shifts(i + 1)) }
++    /// Or is it only that?
++    pub fn only_far(self, scalar: Lane) -> bool { self.0.contains(&scalar) && !self.spreads(scalar) }
++    fn shifts(self, i: usize) -> bool { matches!(self.0.get(i), Some(Lane::Shl | Lane::Shr)) }
+     pub fn valid(self, lane: Ty, store: bool, b: Option<Ty>, c: Option<Ty>) -> bool {
+         use Lane::*;
+         let mut depth = 0;
+         let mut ended = false;
+-        for x in self.0 {
++        for (i, x) in self.0.into_iter().enumerate() {
++            let far = self.shifts(i + 1);
+             if x == End { ended = true; continue }
+             if ended { return false }
+             if x.binary().is_some() {
+@@ -52,11 +58,13 @@ impl Expr {
+             }
+             let ok = match x {
+                 B => b == Some(Ty::Usize), C => c == Some(Ty::Usize),
+-                ScalarB => b == Some(lane), ScalarC => c == Some(lane),
++                ScalarB => b == Some(if far { Ty::U64 } else { lane }), ScalarC => c == Some(if far { Ty::U64 } else { lane }),
+                 Index => lane == Ty::Usize && c == Some(lane) && !self.0.contains(&ScalarC),
+                 Next | Skip => !store,
+                 Div => lane.is_float(), Mul => lane.bits() <= 32 || lane == Ty::F64,
+                 And | Or | Xor => lane.is_int(),
++                // x86-64 has none for lanes of 8 bits, nor one that keeps the sign of 64.
++                Shl | Shr => lane.is_int() && lane.bits() >= 16 && (x == Shl || lane != Ty::I64) && i > 0 && matches!(self.0[i - 1], ScalarB | ScalarC),
+                 _ => true,
+             };
+             if !ok { return false }

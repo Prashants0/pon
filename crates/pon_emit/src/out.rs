@@ -692,12 +692,12 @@ impl Out {
     // Larger groups amortize the horizontal sum and loop control.
     // v23 holds a repeated load, v24..27 are the expression stack, v28 the running sum, v29..31
     // broadcast operands or the increasing index vector and its step.
-    fn expression(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, lane: Ty, store: bool, bytes: u8, e: pon_ssa::Expr) {
+    fn expression(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, lane: Ty, store: bool, bytes: u8, e: pon_ssa::Expr, far: [u32; 2]) {
         use pon_ssa::Lane::*;
         let log = lane.size().ilog2();
         let float = lane.is_float();
         for (token, v, d) in [(ScalarB, m.b, 29), (ScalarC, m.c, 30)] {
-            if !e.0.contains(&token) { continue }
+            if !e.spreads(token) { continue }
             let r = self.read(is, ra, v, i, if float { FLOAT + d } else { X16 });
             self.push(dup_lane(log, float, d, r));
         }
@@ -722,7 +722,7 @@ impl Out {
             }
             let mut stack = [0; 4];
             let mut top = 0;
-            for token in e.0 {
+            for (at, token) in e.0.into_iter().enumerate() {
                 let r = match token {
                     End => break,
                     ScalarB => 29, ScalarC | Index => 30,
@@ -739,7 +739,10 @@ impl Out {
                     _ => {
                         top -= 2;
                         let d = 24 + top as u32;
-                        self.push(lane_op(token, log, float, d, stack[top], stack[top + 1]));
+                        self.push(match token {
+                            Shl | Shr => shift_lane(token == Shl, lane.is_signed(), log, far[(e.0[at - 1] == ScalarC) as usize], d, stack[top]),
+                            _ => lane_op(token, log, float, d, stack[top], stack[top + 1]),
+                        });
                         d
                     }
                 };
@@ -770,7 +773,7 @@ impl Out {
     fn packet(&mut self, f: &Func, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
         use pon_ssa::Packet::*;
         let node = f.nodes[m.n as usize];
-        if let pon_ssa::Op::Vector { bytes, e, lane, store, .. } = node.op { return self.expression(is, ra, m, i, lane, store, bytes, e) }
+        if let pon_ssa::Op::Vector { bytes, e, lane, store, b, c, .. } = node.op { return self.expression(is, ra, m, i, lane, store, bytes, e, [b, c].map(|v| match f.node(v).op { pon_ssa::Op::Const(k) => k as u32, _ => 0 })) }
         let pon_ssa::Op::Packet { kind, lane, .. } = node.op else { unreachable!() };
         let float = lane.is_float();
         let wide = lane.bits() == 64;
