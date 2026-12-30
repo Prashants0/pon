@@ -163,11 +163,16 @@ impl<'s> Block<'_, 's> {
             self.say("recursive-type", format!("the trait `{}` asks for itself", self.tt.sigs.name(sym)));
             return Ok(());
         }
+        // Whether `Self` as a default has a size is asked where the trait is named.
+        self.tt.check_defaults(&t.around.gen_)?;
+        // `Self` has a size only if the trait says so. That is known now that all it asks for is.
+        if is_param(this) && !is_std(sym) && !self.tt.givens.iter().any(|g| instance::is_sized(g.of) && g.args[0] == this) { self.tt.params[(this - PARAM) as usize].loose = true }
         for s in &t.supers { let (is, assoc) = self.tt.trait_ref(this, s)?; self.tt.gives_lives(s, true)?; self.tt.declares_all(&is, &assoc)?; }
         self.formed(|tt| t.supers.iter().find_map(|s| tt.ill_formed_bound(&Type::Param(0), s)).or_else(|| tt.ill_formed_bounds(&t.around.gen_.bounds[1..])).or_else(|| tt.said_twice(&t.around.gen_.bounds)));
-        self.tt.check_defaults(&t.around.gen_)?;
+        if !is_std(sym) { for b in &t.around.gen_.bounds[1..] { let of = self.tt.resolve_unsized(&b.ty)?; self.tt.trait_ref(of, &b.of)?; } }
         for a in &t.assoc { for b in &a.bounds {
-            let (is, assoc) = self.tt.trait_ref(this, b)?;
+            // Of the type itself, only whether it has a size matters here.
+            let (is, assoc) = self.tt.trait_ref(if a.loose { this } else { UNIT }, b)?;
             self.tt.gives_lives(b, true)?;
             self.tt.declares_all(&is, &assoc)?;
             self.formed(|tt| tt.ill_formed_trait(&Trait { of: is.of, args: [&[UNIT], &is.args[1..]].concat() }, &assoc));

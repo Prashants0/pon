@@ -87,7 +87,7 @@ borrowed-too-short | fn k<'a>(t: &'a u8) -> impl Fn() -> &'a u8 { move || t } pu
 ok | fn k<'a>(t: &'a u8) -> impl Fn() -> &'a u8 { move || t } pub fn f() { let g = k; { let x = 5; g(&x)(); } g(&7)(); }
 ok | fn k<'a>(t: &'a u8) -> impl Fn() -> u8 + 'a { move || *t } pub fn f() { let g = k; println!("{}", g(&5)()); }
 borrowed-too-short | fn k(t: &u8, u: &str) -> impl Fn() -> u8 { let t = *t + u.len() as u8; move || t } pub fn f() { let g = k; let h; { let s = String::new(); h = g(&5, &s); } h(); }
-rust unsupported | fn k(t: &u8, u: &str) -> impl Fn() -> u8 + use<> { let t = *t + u.len() as u8; move || t } pub fn f() { let g = k; let h; { let s = String::new(); h = g(&5, &s); } h(); }
+ok | fn k(t: &u8, u: &str) -> impl Fn() -> u8 + use<> { let t = *t + u.len() as u8; move || t } pub fn f() { let g = k; let h; { let s = String::new(); h = g(&5, &s); } h(); }
 ok | fn k<'a>(v: &'a [u8]) -> impl Iterator<Item = &'a u8> { v.iter() } pub fn f() { let g = k; let v = vec![1]; let n = g(&v).count(); let r = { g(&v).next() }; println!("{n} {r:?}"); }
 ok | fn k(v: &mut Vec<u8>) -> impl Iterator<Item = &mut u8> { v.iter_mut() } pub fn f() { let g = k; let mut v = vec![1]; for x in g(&mut v) { *x += 1; } v.push(1); }
 borrow-conflict | fn k(v: &mut Vec<u8>) -> impl Iterator<Item = &mut u8> { v.iter_mut() } pub fn f() { let g = k; let mut v = vec![1]; let i = g(&mut v); v.push(1); drop(i); }

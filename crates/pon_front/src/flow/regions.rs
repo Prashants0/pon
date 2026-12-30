@@ -108,7 +108,7 @@ impl Flow<'_, '_, '_> {
         for i in quiet { if let Some(r) = run.get(i) { self.l.hush(*r) } }
     }
     /// Which regions of what a function hides nobody asks for, as its bounds say how long it lasts. `t` is its type.
-    fn veil(&mut self, t: Tv) -> Rc<[bool]> {
+    pub(super) fn veil(&mut self, t: Tv) -> Rc<[bool]> {
         if let Some(v) = self.veils.iter().find(|v| v.0 == t) { return v.1.clone() }
         let v: Rc<[bool]> = self.new_veil(t).unwrap_or_default().into();
         self.veils.push((t, v.clone()));
@@ -116,6 +116,11 @@ impl Flow<'_, '_, '_> {
     }
     fn new_veil(&mut self, t: Tv) -> Option<Vec<bool>> {
         let p = self.tt.params.get(t.checked_sub(PARAM)? as usize)?;
+        // Of `<&'a T as Trait>::Name` that lasts for ever nobody needs the `'a`.
+        if let Some((is, own)) = p.of.as_ref().filter(|_| p.hidden.is_none()) {
+            let last = self.tt.trait_sig(is.of)?.assoc.iter().find(|a| a.name == *own)?.lives.contains(&STATIC);
+            return last.then(|| vec![true; self.slots(t)]);
+        }
         let ((of, env, k), lives) = (p.hidden.clone()?, p.lives as usize);
         let Some(Sig::Fn(f)) = self.tt.sigs.signature(of) else { return None };
         let g = f.generics.as_ref()?;
@@ -367,13 +372,17 @@ impl Flow<'_, '_, '_> {
         // It has all of them in its type. One that nobody asks for is another here, which is the same but for that.
         let (all, veil): (Vec<u32>, _) = (all.collect(), self.veil(is));
         for (i, r) in all.into_iter().enumerate() {
-            if veil.get(i) != Some(&true) || r >= EACH { out.push(r); continue }
-            let new = self.l.region(NONE);
-            self.l.hush(new);
-            self.l.flow(r, new, n.at);
-            self.l.flow(new, r, n.at);
-            out.push(new);
+            let r = if veil.get(i) != Some(&true) || r >= EACH { r } else { self.hushed(r, n.at) };
+            out.push(r);
         }
+    }
+    /// The same as this region, but that nobody asks for it.
+    pub(super) fn hushed(&mut self, r: u32, at: (u32, u32)) -> u32 {
+        let new = self.l.region(NONE);
+        self.l.hush(new);
+        self.l.flow(r, new, at);
+        self.l.flow(new, r, at);
+        new
     }
     /// The same for `dyn of`, whose own lifetime is `r`.
     fn object_run(&mut self, of: &TraitRef, r: u32, as_: Tv, n: Names, out: &mut Vec<u32>) {
@@ -536,7 +545,9 @@ impl Flow<'_, '_, '_> {
                 for (_, p) in &of.assoc { self.learn(p, way, std, new) }
             }
             // What follows from a type says nothing of how that changes.
-            Type::Assoc(_) => {
+            Type::Assoc(a) => {
+                // `<&'a T as Trait>::Name` is there only if `T` lasts as long as `'a`.
+                for p in std::iter::once(&a.0).chain(a.1.iter().flat_map(TraitRef::parts)) { self.learn(p, Way::Both, std, new) }
                 t.walk(&mut |t| if let Type::Param(i) = t { Way::Both.mark(&mut new.types, *i as usize) });
                 for l in t.lifetimes() { mark(new, l, Way::Both) }
             }

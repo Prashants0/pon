@@ -383,6 +383,8 @@ impl<'s> Types<'s> {
         let this = self.find(is.args[0]);
         if is_param(this) && instance::is_sized(is.of) { self.params[(this - PARAM) as usize].loose = false }
         if is_param(this) && let Some(k) = instance::known(is.of) { self.params[(this - PARAM) as usize].known |= k.bit() }
+        // Without a size, what else the trait asks for could not be read, as in `trait Num: Sized + Mul<Self>`.
+        if is_param(this) && self.param(this).loose && self.wants_size(is.of, &mut vec![]) { self.params[(this - PARAM) as usize].loose = false }
         self.givens.push(is.clone());
         for (s, assoc) in self.asked_for_by(&is) {
             self.give(s.clone(), depth + 1);
@@ -394,6 +396,12 @@ impl<'s> Types<'s> {
                 }
             }
         }
+    }
+    /// Does the trait, or one that it asks for, ask for `Sized`?
+    fn wants_size(&self, of: SymId, seen: &mut Vec<SymId>) -> bool {
+        if seen.contains(&of) { return false }
+        seen.push(of);
+        instance::is_sized(of) || self.trait_sig(of).is_some_and(|t| t.supers.iter().any(|s| self.look_trait(&s.name, is_std(of)).is_some_and(|s| self.wants_size(s, seen))))
     }
     fn all_same(&self, a: &Trait, b: &Trait) -> bool { a.of == b.of && a.args.iter().zip(&b.args).all(|(x, y)| self.same(*x, *y)) }
 
@@ -472,7 +480,10 @@ impl<'s> Types<'s> {
         }
         let wants = sig.around.gen_.types.len();
         // In `Add` and the like, what is not written is the type itself.
-        while is_std(of) && args.len() < wants { args.push(this) }
+        while is_std(of) && args.len() < wants {
+            if !self.frame.std && is_param(self.find(this)) && self.is_unsized(self.find(this)) && !sig.around.gen_.is_loose(args.len()) { return Err(self.no_size(this)) }
+            args.push(this)
+        }
         if args.len() != wants {
             let m = format!("`{}` has {} type parameter{}, but this gives {}", t.name, wants - 1, if wants == 2 { "" } else { "s" }, args.len() - 1);
             return Err(Trouble::Report(if args.len() < wants { "missing-type" } else { "wrong-count" }, m, None));
@@ -661,6 +672,7 @@ impl<'s> Types<'s> {
                 // It is kept for longer than the variables that led to it.
                 let is = &Trait { of: is.of, args: is.args.iter().map(|a| self.frozen(*a).unwrap_or(*a)).collect() };
                 let bulk = self.bulk_of(&is.args).unwrap_or_else(|| { self.goes_on(Over::Type); Bulk::ONE });
+                if assoc.is_some_and(|a| a.lives.contains(&crate::written::STATIC)) && self.follows_whole(is.args[0]) { self.hides = true }
                 self.params.push(Param { name: shown, number: NO_NUMBER, known: 0, of: Some((is.clone(), name.into())), hidden: None, lives: 0, number_type: None, loose: assoc.is_some_and(|a| a.loose), bulk });
                 let t = PARAM + self.params.len() as u32 - 1;
                 let bounds = assoc.map_or(&[][..], |a| &a.bounds);
@@ -811,7 +823,9 @@ impl<'s> Types<'s> {
         if marker != 0 { return self.auto_answer(this, marker) }
         // The library asks `kind_of` before it does what only types with a size can.
         if instance::is_sized(is.of) { return if self.is_unsized(this) && !(self.frame.std && is_param(this)) { Answer::No } else { Answer::Yes(Reason::Built) } }
-        let fitting: Vec<Trait> = self.givens.iter().filter(|g| g.of == is.of && self.same(g.args[0], this)).cloned().collect();
+        // With `where &'a C: Trait`, rustc takes a `&` to something still open for a `&C` before it looks at any `impl`.
+        let open = this >= STRUCT && !self.givens.is_empty() && self.any(&self.vars, this, &is_var);
+        let fitting: Vec<Trait> = self.givens.iter().filter(|g| g.of == is.of && (open || self.same(g.args[0], this))).cloned().collect();
         let mut fitting: Vec<Trait> = fitting.into_iter().filter(|g| self.attempt(|tt| g.args.iter().zip(&is.args).all(|(a, b)| tt.unify(*a, *b)))).collect();
         // Two calls of one function that hides its result can turn out to give the same type, which then has all of it twice.
         if fitting.len() > 1 { let mut i = 0; while i < fitting.len() { if fitting[..i].iter().any(|g| self.all_same(g, &fitting[i])) { fitting.remove(i); } else { i += 1 } } }

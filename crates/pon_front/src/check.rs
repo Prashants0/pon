@@ -114,6 +114,8 @@ enum Wait {
     Debug,
     /// The error of a `?`, which must be this one of the function.
     Error(u32, Tv),
+    /// What is looked for in a text.
+    Pattern,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -749,7 +751,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if !clean { return }
         for (wait, at, t) in std::mem::take(&mut self.waits) {
             // One that is still open is reported below.
-            if !self.is_open(t) || matches!(wait, Wait::Error(..)) { self.waited(wait, at, self.res(t)) }
+            if !self.is_open(t) || matches!(wait, Wait::Error(..) | Wait::Pattern) { self.waited(wait, at, self.res(t)) }
         }
         for i in 0..self.arrays.len() {
             let id = self.arrays[i];
@@ -833,6 +835,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             Wait::Print(spec) => self.printable(at, t, &spec),
             Wait::Debug => self.debugged(at, t),
             Wait::Error(id, want) => self.same_error(id, at, t, want),
+            Wait::Pattern if self.is_open(t) => self.report("unknown-type", at, "the type of what is looked for must be known here".into(), None),
+            Wait::Pattern if t == CHAR || t == ERR || self.looks_for_text(t) => {}
+            Wait::Pattern => self.report("unsupported", at, format!("that a `{}` is looked for is known only from later lines, which is not supported; say its type where it is made", self.show(t)), None),
         }
     }
 
@@ -2911,8 +2916,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             for i in 0..n.c { self.any(self.p.extra[(n.b + i) as usize], Exp::None); }
             return ERR;
         }
-        // Rust looks through all that a `Box` or `Rc` leads to for a method, so that must be known.
-        if t >= STRUCT && self.tt.owner(self.behind(t)).is_some() && !self.tt.frame.std {
+        // Rust looks through all that a reference, `Box` or `Rc` leads to for a method, so that must be known.
+        if t >= STRUCT && !self.tt.frame.std && let to = self.behind(t) && (to != t && self.is_unknown(to) || self.tt.owner(to).is_some()) {
             let last = |c: &Self| { let mut t = t; while let Some(to) = c.pointee(t).map(|p| p.1).or_else(|| c.tt.owner(t).filter(|o| c.tt.sigs.name(o.0) != "Weak").map(|o| o.1)) { t = c.res(to) } t };
             if self.is_unknown(last(self)) { self.select() }
             if self.is_unknown(last(self)) { self.unknown_type(n.a); return ERR }
@@ -3135,15 +3140,18 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.report(lacks, at, msg, None);
     }
 
+    fn looks_for_text(&self, t: Tv) -> bool { self.is_text(t) && t != STRING && t != STR && self.tt.kind(t) != Some(Kind::RefMut) }
     /// A char or text to look for.
     fn pattern(&mut self, a: u32) {
         self.c.needs_flow = true;
         let t = self.any(a, Exp::None);
         let t = self.res(t);
         if t == CHAR || t == ERR { return }
-        if t == NEVER || self.is_unknown(t) { return self.unknown_type(a) }
-        if self.is_text(t) && t != STRING && t != STR && self.tt.kind(t) != Some(Kind::RefMut) { return }
         let n = self.node(a);
+        // As in `text.replace(v[0], "")` where a later line says what is in `v`.
+        if self.is_open_var(t) { return self.waits.push((Wait::Pattern, (n.start, n.end), t)) }
+        if t == NEVER || self.is_unknown(t) { return self.unknown_type(a) }
+        if self.looks_for_text(t) { return }
         let fix = if t == STRING || t == STR { Some(insert(n.start, "&", "borrow it")) } else { None };
         let fix = if self.behind(t) == CHAR { Some(insert(n.start, "*", "use what it refers to")) } else { fix };
         self.report("type-mismatch", (n.start, n.end), format!("expected a `char` or a `&str` to look for, found `{}`", self.show(t)), fix);

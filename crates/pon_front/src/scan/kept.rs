@@ -297,7 +297,7 @@ fn read(src: &str, parts: &Parts, old: &mut Map<String, File>, files: &mut Vec<(
             let mut others: Vec<(&str, String)> = vec![];
             for (i, at) in of.items.iter().zip(&of.named_at) {
                 let mut i = std::borrow::Cow::Borrowed(i);
-                if own > 0 && i.within.is_none() && i.name.contains("::") && crate::block_of(&i.sig).is_some_and(|a| a.of.is_none()) && let name = modules::first_twin(&i.name) && s.names.find(&s.items, name.as_bytes(), lex::hash(name.as_bytes())).is_ok() {
+                if own > 0 && i.within.is_none() && i.name.contains("::") && matches!(i.sig, Sig::Fn(_)) && crate::block_of(&i.sig).is_none_or(|a| a.of.is_none()) && let name = modules::first_twin(&i.name) && s.names.find(&s.items, name.as_bytes(), lex::hash(name.as_bytes())).is_ok() {
                     let name = s.numbered(name.into(), &i.sig).0;
                     if *name != *i.name { if let Some(was) = of.items.iter().find(|o| o.name == i.name) { others.push((&was.name, name.clone())) } i.to_mut().name = name.into() }
                 }

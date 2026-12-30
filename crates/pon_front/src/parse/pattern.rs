@@ -341,11 +341,12 @@ impl<'a> Parser<'a> {
             let mut how = 0;
             if self.lx.tok == T::OtherKw && text(&self.lx) == b"ref" { how |= BY_REFERENCE; self.lx.next() }
             if self.lx.tok == T::Mut { how |= MUTABLE; self.lx.next() }
-            if self.lx.tok == T::Int { self.stop_unsupported("the number of a field is not supported here; write `Name(..)`"); break }
-            if self.lx.tok != T::Ident { self.unexpected("a field name"); break }
+            let number = how == 0 && self.lx.tok == T::Int;
+            if self.lx.tok != T::Ident && !number { self.unexpected("a field name"); break }
             let field = [self.lx.start, self.lx.end, self.lx.hash];
-            if how == 0 && self.lx.ahead().first() != Some(&b':') { check_binding(&self.lx, &mut self.diags) }
+            if how == 0 && !number && self.lx.ahead().first() != Some(&b':') { check_binding(&self.lx, &mut self.diags) }
             self.lx.next();
+            if number && self.lx.tok != T::Colon { self.unexpected("`:`"); break }
             let p = if how == 0 && self.lx.tok == T::Colon { self.lx.next(); self.pattern(true) } else {
                 let a = self.extra.len() as u32;
                 self.extra.extend(field);

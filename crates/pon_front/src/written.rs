@@ -114,6 +114,8 @@ pub struct Generics {
     pub defaults: Few<(u8, Type)>,
     /// For each `impl Trait` in the result, what is known of it.
     pub opaque: Vec<Vec<TraitRef>>,
+    /// A bit for each of those with `use<'a>`: every lifetime in it is the one that `lasting` says.
+    pub exact: u32,
     /// The `impl` or trait that a function stands in, whose parameters come first.
     pub around: Option<Arc<Around>>,
 }
@@ -135,7 +137,7 @@ impl Generics {
             || self.bounds.iter().any(|b| b.of.lives.contains(&l) || std::iter::once(&b.ty).chain(b.of.parts()).any(|t| t.lifetimes().contains(&l)))
     }
     pub fn is_empty(&self) -> bool {
-        let Generics { lives, types, numbers, bounds, loose, outlives, lasting, defaults, opaque, around } = self;
+        let Generics { lives, types, numbers, bounds, loose, outlives, lasting, defaults, opaque, exact: _, around } = self;
         lives.is_empty() && types.is_empty() && numbers.is_empty() && bounds.is_empty() && loose.is_empty() && outlives.is_empty() && lasting.is_empty() && defaults.is_empty() && opaque.is_empty() && around.is_none()
     }
 }
@@ -377,7 +379,12 @@ pub struct Scope<'a> {
     pub mods: Option<(&'a Modules, u16)>,
     /// Something like `T::Name<'a>` or `<T as Trait<'a>>::Name` was read, which may be another type for each lifetime.
     pub lasts: bool,
+    /// What stands in `use<..>`.
+    pub uses: Vec<Uses>,
 }
+/// The lifetimes and a bit for each type in the `use<..>` of the `impl Trait` with number `of`.
+#[derive(Clone)]
+pub struct Uses { pub of: u8, pub lives: Vec<Lt>, pub types: u64, pub at: (u32, u32) }
 
 /// Is it the `super` in `super::super::name`?
 pub fn goes_up(lx: &Lexer, before: &str) -> bool { lx.tok == T::Up && text(lx) == b"super" && (before == "self" || before.ends_with("super")) }
@@ -1145,6 +1152,45 @@ fn declared_lives(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> O
     if !lx.close_angle() { diags.push(unexpected(lx, "`>`")); return None }
     Some(())
 }
+/// `use<'a, T>` in the bounds of `of`, with `use` as the current token.
+#[cold]
+#[inline(never)]
+fn uses(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, of: Option<&Type>) -> Option<Uses> {
+    let start = lx.start;
+    fn wrong(diags: &mut Vec<Diag>, at: (u32, u32), m: &str) -> Option<Uses> { diags.push(diag("syntax", at.0, at.1, m.into())); None }
+    let Some(&Type::Opaque(k)) = of else { return wrong(diags, (start, lx.end), "`use<..>` can only stand in an `impl Trait` that a function gives back") };
+    if scope.uses.iter().any(|u| u.of == k) { return wrong(diags, (start, lx.end), "`use<..>` stands here twice") }
+    let mut u = Uses { of: k, lives: vec![], types: 0, at: (start, start) };
+    lx.next();
+    if lx.tok != T::Lt { diags.push(unexpected(lx, "`<`")); return None }
+    lx.next();
+    while matches!(lx.tok, T::Lifetime | T::Ident | T::SelfType) {
+        let (name, at) = (text(lx), (lx.start, lx.end));
+        if lx.tok == T::Lifetime {
+            if u.types != 0 { return wrong(diags, at, "lifetimes stand before the types in `use<..>`") }
+            if name == b"'static" { return wrong(diags, at, "`'static` is always there, so it does not stand in `use<..>`") }
+            let count = diags.len();
+            let l = if name == b"'_" { ANON } else { scope.life(lx, diags) };
+            if diags.len() > count { return None }
+            if u.lives.contains(&l) { diags.push(diag("syntax", at.0, at.1, format!("`{}` stands here twice", shown(name)))); return None }
+            u.lives.push(l);
+        } else {
+            let own = lx.tok == T::SelfType;
+            let Some(i) = (if own { matches!(scope.this, Some(Type::Param(0))).then_some(0) } else { scope.gen_.types.iter().position(|t| t.as_bytes() == name) }) else {
+                diags.push(diag("syntax", at.0, at.1, format!("`{}` is no type parameter here; `use<..>` takes only the names of those", shown(name))));
+                return None;
+            };
+            let bit = 1u64.checked_shl(i as u32).unwrap_or(0);
+            if u.types & bit != 0 { diags.push(diag("syntax", at.0, at.1, format!("`{}` stands here twice", shown(name)))); return None }
+            u.types |= bit;
+        }
+        lx.next();
+        if lx.tok == T::Comma { lx.next() } else { break }
+    }
+    if !lx.close_angle() { diags.push(unexpected(lx, "`>`")); return None }
+    u.at.1 = lx.prev_end;
+    Some(u)
+}
 /// `Trait + Trait + 'a`. The traits go into `list`; `of` is what lifetimes are about.
 pub fn bounds(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, list: &mut Vec<TraitRef>, of: Option<&Type>) -> Option<()> {
     loop {
@@ -1156,8 +1202,8 @@ pub fn bounds(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u3
                 if let Some(t) = of { scope.gen_.lasting.push((t.clone(), l)) }
             }
             _ if text(lx) == b"use" => {
-                diags.push(diag("unsupported", lx.start, lx.end, "saying what a type keeps with `use<..>` is not supported; leave `+ use<..>` out".into()));
-                return None;
+                let u = uses(lx, diags, scope, of)?;
+                scope.uses.push(u);
             }
             T::Question => {
                 lx.next();

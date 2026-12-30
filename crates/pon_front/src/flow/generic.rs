@@ -197,6 +197,8 @@ impl<'s> Flow<'_, '_, 's> {
             let Type::Opaque(k) = t else { continue };
             let l = self.named(*l, n);
             let run = self.hides[*k as usize].clone();
+            // With `use<'a>` it has no other one, not even one that lasts longer.
+            if g.exact.checked_shr(*k as u32).unwrap_or(0) & 1 != 0 { for r in run { if !self.l.is_quiet(r) { self.l.flow(r, l, n.at); self.l.flow(l, r, n.at) } } continue }
             for r in self.kept_in(self.tt.hiding[*k as usize], &run) { self.l.flow(r, l, n.at) }
         }
         for (t, run) in self.tt.hiding.clone().into_iter().zip(self.hides.clone()) { self.well_formed(t, &run, n.at) }
@@ -458,7 +460,7 @@ impl<'s> Flow<'_, '_, 's> {
     /// The regions of the arguments of the trait `by`, and at the end those of its lifetimes, if those of an associated type
     /// in it are `run`.
     fn around(&mut self, by: &Trait, run: &[u32]) -> Vec<Vec<u32>> {
-        let mut all = if self.tt.is_opaque(by.args[0]) { self.split(&by.args, run) } else {
+        let mut all = if self.tt.follows_whole(by.args[0]) { self.split(&by.args, run) } else {
             let mut all = vec![self.rigid_run(by.args[0])];
             all.extend(self.split(&by.args[1..], run.get(1..).unwrap_or(&[])));
             all
@@ -500,8 +502,14 @@ impl<'s> Flow<'_, '_, 's> {
             // `annotate` would ask the same again.
             let t = self.tt.vars.settle(has.args[0]);
             let of = if is_param(t) { self.tt.params[(t - PARAM) as usize].of.clone() } else { None };
-            run = if self.tt.is_opaque(t) { n.types.concat() } else { self.rigid_run(t) };
-            if let (Some((of, _)), Some(written), true) = (of, &a.1, run.len() > 1) {
+            let whole = self.tt.is_opaque(t);
+            run = if !whole { self.rigid_run(t) } else if let Some((by, _)) = of.as_ref().filter(|o| o.0.of != n.of) {
+                // As in `where <&'a C as IntoIterator>::Item: Debug`.
+                let mut this = vec![];
+                self.annotate(&a.0, by.args[0], n.names((0, 0)), &mut this);
+                match &a.1 { Some(written) => self.runs_of(this, Some(written), by, n.names((0, 0))).concat(), None => this }
+            } else { let mut all = n.types.concat(); all.extend(&n.named); all };
+            if whole { if run.len() != self.slots(t) { self.involved((0, 0)) } } else if let (Some((of, _)), Some(written), true) = (of, &a.1, run.len() > 1) {
                 let runs = self.runs_of(vec![], Some(written), &of, n.names((0, 0)));
                 run.splice(1.., runs[1..].concat());
             } else if run.len() > 1 && a.0 == Type::Param(0) && a.1.is_none() && run.len() == 1 + n.types[1..].concat().len() + n.named.len() { run.splice(1.., n.types[1..].iter().flatten().chain(&n.named).copied()); }
@@ -608,6 +616,7 @@ impl<'s> Flow<'_, '_, 's> {
         if is_param(t) && let Some((of, own)) = &self.tt.params[(t - PARAM) as usize].of && of.of == is.of && **own == *name {
             let mut run = if self.tt.is_opaque(t) { runs[0].clone() } else { self.rigid_run(t).into_iter().take(1).collect() };
             run.extend(runs[1..].iter().flatten());
+            if self.tt.is_opaque(t) { for (r, quiet) in run.iter_mut().zip(self.veil(t).to_vec()) { if quiet && *r < EACH { *r = self.hushed(*r, at) } } }
             return (t, run);
         }
         if self.slots(t) == 0 { return (t, vec![]) }

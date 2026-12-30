@@ -825,12 +825,17 @@ impl<'s> Types<'s> {
         if let Some((_, env, _)) = &p.hidden { return p.lives as usize + all(env) }
         let Some((is, _)) = &p.of else { return 1 };
         let lives = self.trait_sig(is.of).map_or(0, |s| s.around.gen_.lives.len());
-        lives + if self.is_opaque(is.args[0]) { all(&is.args) } else { 1 + all(&is.args[1..]) }
+        lives + if self.follows_whole(is.args[0]) { all(&is.args) } else { 1 + all(&is.args[1..]) }
     }
-    /// Does this follow from what the result of a function hides?
+    /// Has what follows from this type all lifetimes that are in it? In `<&'a C as IntoIterator>::IntoIter` that is also the `'a`.
+    pub fn follows_whole(&self, t: Tv) -> bool {
+        let t = self.vars.settle(t);
+        if is_param(t) { self.is_opaque(t) } else { self.slots(&self.vars, t) > 0 }
+    }
+    /// Does this follow from what the result of a function hides, or from another type with lifetimes of its own?
     pub fn is_opaque(&self, t: Tv) -> bool {
         let t = self.vars.settle(t);
-        is_param(t) && self.params.get((t - PARAM) as usize).is_some_and(|p| p.hidden.is_some() || p.of.as_ref().is_some_and(|(is, _)| self.is_opaque(is.args[0])))
+        is_param(t) && self.params.get((t - PARAM) as usize).is_some_and(|p| p.hidden.is_some() || p.of.as_ref().is_some_and(|(is, _)| self.follows_whole(is.args[0])))
     }
     /// How many lifetimes the parameters of a function leave out.
     pub fn left_out(&self, params: &[Type]) -> usize {

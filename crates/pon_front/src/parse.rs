@@ -2047,7 +2047,7 @@ impl<'a> Parser<'a> {
         let param = self.scope.gen_.types.iter().position(|t| t.as_bytes() == self.src(start, end));
         let mut of = if first == T::SelfType { self.scope.this.clone() } else { param.map(|i| Type::Param(i as u8)) };
         // Is the last part of the path a name that stands after `of`?
-        let (mut inner, mut listed) = (false, false);
+        let (mut inner, mut listed, mut empty) = (false, false, false);
         while self.lx.tok == T::PathSep {
             let before = name[1];
             name[1] = end;
@@ -2061,12 +2061,16 @@ impl<'a> Parser<'a> {
                 // `Name::<T>::..`
                 let args: Vec<Type> = self.types.drain(list[0] as usize..).map(|t| t.0).collect();
                 // `Self::<>` is `Self`.
-                if first == T::SelfType && name[2] == start { if !args.is_empty() { self.types_of_self(start) } } else { of = Some(self.holder((start, end), args)?) }
+                if first == T::SelfType && name[2] == start { if !args.is_empty() { self.types_of_self(start) } }
+                // `Name::<>::f` says as little as `Name::f`: the types stay open, also those that have a default.
+                else if args.is_empty() { empty = true; continue } else { of = Some(self.holder((start, end), args)?) }
                 inner = false;
                 continue;
             }
             if inner && let Some(t) = of.take() { of = Some(self.type_in(t, (start, name[2], end))?) }
             inner = true;
+            // The brackets would stand within what is before the last name.
+            if std::mem::take(&mut empty) && let rest = self.lx.ahead() && rest.starts_with(b"::") && !rest[2..].trim_ascii_start().starts_with(b"<") { self.stop_unsupported("`::<>` is only supported before the last name of a path; leave it out"); return None }
             if self.lx.tok != T::Ident && !crate::written::goes_up(&self.lx, &crate::written::path(&self.piece(start, end))) { self.stop_unsupported("this kind of path is not supported"); return None }
             (name[2], end, hash) = (self.lx.start, self.lx.end, self.lx.hash);
             self.lx.next();
@@ -2132,13 +2136,18 @@ impl<'a> Parser<'a> {
                 break;
             }
             let given = self.given_here();
-            if self.lx.tok != T::Ident {
+            // The fields of `struct A(i32, i32)` are called `0` and `1`.
+            let number = self.lx.tok == T::Int;
+            if self.lx.tok != T::Ident && !number {
                 self.tmp.truncate(base);
-                if self.lx.tok == T::Int { return self.stop_unsupported("the number of a field is not supported here; write `Name(..)`") }
                 return self.unexpected("a field name");
             }
             let (s, e, hash) = (self.lx.start, self.lx.end, self.lx.hash);
             self.lx.next();
+            if number && self.lx.tok != T::Colon {
+                self.tmp.truncate(base);
+                return self.unexpected("`:`");
+            }
             let value = if self.lx.tok == T::Colon {
                 self.lx.next();
                 self.expr(0)

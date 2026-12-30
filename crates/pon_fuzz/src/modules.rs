@@ -9,8 +9,8 @@ use std::sync::Mutex;
 
 pub fn main(t: &Tools, o: &Options) -> i32 {
     let failures: Mutex<Vec<String>> = Mutex::default();
-    // How many both accept, both refuse, and only Pon refuses but says so.
-    let counts = Mutex::new([0usize; 4]);
+    // How many both accept, both refuse, only Pon refuses but says so or calls ambiguous, and only rustc calls ambiguous.
+    let counts = Mutex::new([0usize; 5]);
     parallel(o.cases, o.jobs, |i| {
         let seed = case_seed(o.seed, i);
         let mut r = Rng::new(seed);
@@ -25,7 +25,16 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
             let ours = t.pon(&["run", "--no-daemon"], &file, 20);
             let said = ours.err_text();
             let problem = match (said.contains("error["), t.judge_run(&file)) {
+                // Calls itself for ever: both die of it, each in its own way, and may lose what they had not written yet.
+                (false, Ok(w)) if w.signal == Some(6) && w.err_text().contains("has overflowed its stack") && ours.code == Some(139) && said.contains("signal 11") => { counts.lock().unwrap()[0] += 1; None }
                 (false, Ok(w)) => { counts.lock().unwrap()[0] += 1; (w.stdout != ours.stdout || w.code != ours.code).then(|| format!("rustc: {}\n{}\nPon: {}\n{}{said}", w.status(), w.out_text(), ours.status(), ours.out_text())) }
+                // A name that two `use` bring, one of them through a `*`: rustc's rule goes by the order in which it finds them (known.txt, zs18 to zs20).
+                (false, Err(e)) if e.contains("error[E0659]") && e.matches("error[").count() == e.matches("error[E0659]").count() => {
+                    let c = &mut *counts.lock().unwrap();
+                    c[4] += 1;
+                    println!("ambiguous only for rustc: seed {seed}, step {step}, {label}");
+                    (c[4] > 2 + c.iter().sum::<usize>() / 1000).then(|| format!("Pon accepts too much that rustc calls ambiguous\n{}", clip(&e, 1500)))
+                }
                 (false, Err(e)) => Some(format!("Pon accepts what rustc refuses\n{}", clip(&e, 1500))),
                 (true, Err(_)) => { counts.lock().unwrap()[1] += 1; None }
                 (true, Ok(_)) if said.contains("error[unsupported]") || said.contains("Pon wants a `use`") => { counts.lock().unwrap()[2] += 1; None }
@@ -49,7 +58,7 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
         true
     });
     let (failures, c) = (failures.into_inner().unwrap(), counts.into_inner().unwrap());
-    println!("both accept {}, both refuse {}, only Pon refuses and calls it unsupported {}, or ambiguous {} (seed {})", c[0], c[1], c[2], c[3], o.seed);
+    println!("both accept {}, both refuse {}, only Pon refuses and calls it unsupported {}, or ambiguous {}, only rustc calls ambiguous {} (seed {})", c[0], c[1], c[2], c[3], c[4], o.seed);
     println!("PROBLEMS: {}", failures.len());
     for f in &failures { println!("  {f}") }
     !failures.is_empty() as i32

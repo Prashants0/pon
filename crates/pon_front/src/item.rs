@@ -468,6 +468,7 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
         h.ret_at = (start, lx.prev_end);
     }
     h.scope.hidden = 0;
+    if !h.scope.uses.is_empty() && diags.len() == before { uses(diags, h) }
     if diags.len() == before { missing_lifetime(diags, h) }
     if !where_clauses(lx, diags, &mut h.scope) { return }
     let fragment = lx.tok == T::Open && crate::marks::group(text(lx)) == crate::marks::Group::Block;
@@ -499,6 +500,37 @@ impl Header<'_> {
 /// A lifetime that the result leaves out must be that of `self`, if that is a reference, or else the
 /// only one in the parameters. Those of declared types show only when they are looked up, in
 /// `Types::elided`.
+/// What `use<..>` says of what the result hides. Without it, all lifetimes and types around may be in there. With one
+/// lifetime, only that can be; and with none, nothing that is not for ever.
+#[cold]
+#[inline(never)]
+fn uses(diags: &mut Vec<Diag>, h: &mut Header) {
+    let g = &mut h.scope.gen_;
+    // `'_` is what `&self` leaves out, or the only one that is left out.
+    let left_out = h.params.iter().map(|p| p.ty.lifetimes().iter().filter(|l| **l == ANON).count()).sum::<usize>();
+    let hides = h.params.iter().any(|p| p.ty.may_hide());
+    for u in std::mem::take(&mut h.scope.uses) {
+        let mut say = |code, m: String| diags.push(diag(code, u.at.0, u.at.1, m));
+        if let Some(i) = (0..g.types.len()).find(|i| u.types.checked_shr(*i as u32).unwrap_or(0) & 1 == 0) {
+            let name = if g.types[i].is_empty() { "the one of `impl Trait`; give that a name, as in `<T: Trait>`" } else { &g.types[i] };
+            return say("syntax", format!("`use<..>` must name all type parameters, also {}", if g.types[i].is_empty() { name.to_string() } else { format!("`{name}`") }));
+        }
+        let mut named: Vec<crate::written::Lt> = vec![];
+        for b in &g.opaque[u.of as usize] {
+            named.extend(&b.lives);
+            for t in b.parts() { named.extend(t.lifetimes()) }
+        }
+        if named.iter().any(|l| (*l < crate::written::BOUND) && *l != crate::written::STATIC && !u.lives.contains(l)) { return say("syntax", "the bounds here name a lifetime that `use<..>` leaves out; add it".into()) }
+        let all = (0..g.lives.len()).all(|i| u.lives.contains(&(crate::written::FIRST + i as crate::written::Lt)));
+        if all && !hides && (left_out == 0 || left_out == 1 && u.lives.contains(&ANON)) { continue }
+        let one = match u.lives[..] { [] => crate::written::STATIC, [l] => l, _ => ANON };
+        if !g.types.is_empty() || h.scope.of.is_some() || u.lives.len() > 1 || u.of >= 32 {
+            return say("unsupported", "`use<..>` that leaves out a lifetime is only supported in functions without type parameters outside of traits, and with at most one lifetime in it; leave `+ use<..>` out, or return a `Box<dyn Trait>`".into());
+        }
+        g.lasting.push((Type::Opaque(u.of), one));
+        g.exact |= 1 << u.of;
+    }
+}
 fn missing_lifetime(diags: &mut Vec<Diag>, h: &Header) {
     if !h.ret.lifetimes().contains(&ANON) || h.has_self && matches!(h.params[0].ty, Type::Ref(..) | Type::RefMut(..)) { return }
     if h.params.iter().any(|p| p.ty.may_hide() || h.scope.this.as_ref() == Some(&p.ty)) { return }

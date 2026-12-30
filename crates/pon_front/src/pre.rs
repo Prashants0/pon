@@ -342,7 +342,7 @@ codec_enum!(Term { Jump(a), Branch { cond, then, els }, Return(a), Panic { msg, 
 codec_struct!(Of { name, lives, args });
 codec_struct!(TraitRef { name, lives, args, assoc });
 codec_struct!(Bound { ty, of });
-codec_struct!(Generics { lives, types, numbers, bounds, loose, outlives, lasting, defaults, opaque, around });
+codec_struct!(Generics { lives, types, numbers, bounds, loose, outlives, lasting, defaults, opaque, exact, around });
 codec_struct!(Around { gen_, this, of });
 codec_struct!(FieldSig { name, ty, open, plain_prim });
 codec_struct!(VariantSig { name, form, fields, number, usual });
@@ -946,7 +946,7 @@ mod tests {
         let gen_ = Arc::new(Generics {
             lives: vec!["a".into()], types: vec!["T".into()], numbers: vec![(1, Prim::Usize)],
             bounds: vec![Bound { ty: Type::Param(0), of: tr.clone() }], loose: vec![Type::Param(0)],
-            outlives: vec![(2, 1)], lasting: vec![(Type::Param(0), 2)], defaults: crate::written::Few(Some(Box::new(vec![(0, Type::String)]))), opaque: vec![vec![tr.clone()]], around: None,
+            outlives: vec![(2, 1)], lasting: vec![(Type::Param(0), 2)], defaults: crate::written::Few(Some(Box::new(vec![(0, Type::String)]))), opaque: vec![vec![tr.clone()]], exact: 1, around: None,
         });
         let around = Arc::new(Around { gen_: (*gen_).clone(), this: Type::Param(0), of: Some(tr.clone()) });
         let fnsig = FnSig { params: vec![Type::Param(0)], ret: Type::Prim(Prim::Bool), has_self: true, typed: false, generics: Some(gen_.clone()), body: Some(Arc::new(Body { text: "fn f() {}".into(), col: 2 })), fixed: Some(Arc::new(Fixed { text: "const fn f() {}".into(), constant: true })), tracked: true };

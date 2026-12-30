@@ -280,8 +280,8 @@ impl<T, const N: usize> AsMut<[T]> for [T; N] { fn as_mut(&mut self) -> &mut [T]
 impl<T: AsMut<U> + ?Sized, U: ?Sized> AsMut<U> for &mut T { fn as_mut(&mut self) -> &mut U { (**self).as_mut() } }
 
 /// `a[i]`, where the compiler does not know what that is.
-pub trait Index<I> { type Output: ?Sized; fn index(&self, i: I) -> &Self::Output; }
-pub trait IndexMut<I>: Index<I> { fn index_mut(&mut self, i: I) -> &mut Self::Output; }
+pub trait Index<I: ?Sized> { type Output: ?Sized; fn index(&self, i: I) -> &Self::Output; }
+pub trait IndexMut<I: ?Sized>: Index<I> { fn index_mut(&mut self, i: I) -> &mut Self::Output; }
 impl<T> Index<usize> for [T] { type Output = T; fn index(&self, i: usize) -> &T { &self[i] } }
 impl<T> IndexMut<usize> for [T] { fn index_mut(&mut self, i: usize) -> &mut T { &mut self[i] } }
 impl<T> Index<usize> for Vec<T> { type Output = T; fn index(&self, i: usize) -> &T { &self[i] } }

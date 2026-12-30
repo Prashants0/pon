@@ -84,6 +84,8 @@ impl Checker<'_, '_, '_> {
             ret = whole;
         }
         if ret == ERR { return ERR }
+        // As in `attempt`: nothing else needs to say what the value is.
+        if let Some(open) = args.get(1).map(|t| self.res(*t)) && is_var(open) && self.tt.vars.state(open) == ANY { self.tt.vars.set(open, ANY_NEVER) }
         let want = self.tt.as_struct(ret).filter(|s| s.sym == sym).map(|s| s.args[0]);
         // Here nothing turns into another type.
         if !want.is_some_and(|w| self.unify(args[0], w)) {

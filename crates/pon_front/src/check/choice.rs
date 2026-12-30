@@ -299,12 +299,12 @@ impl<'s> Checker<'_, '_, 's> {
         if args.len() != count { return self.report("wrong-count", at, format!("`{}` has {} type parameters, but {} are given", self.text(at), args.len(), typed[1]), None) }
         self.typed_args(id, sym, &args, typed)
     }
-    /// In `E::<i32>::A::<i32>`, `Self::A::<i32>` and `Alias::A::<i32>` the types belong to what stands before the variant, so none may follow it.
+    /// In `E::<i32>::A::<i32>`, `E::<>::A::<i32>`, `Self::A::<i32>` and `Alias::A::<i32>` the types belong to what stands before the variant, so none may follow it.
     #[cold]
     fn has_types(&mut self, name: [u32; NAME]) -> bool {
         if name[1] == 0 { return false }
         let (path, _) = self.real(name);
-        let has = name[1] == IN_TYPES || &*path == b"Self" || matches!(self.tt.look(&crate::written::path(&path)), Some((_, Sig::Alias(_))));
+        let has = name[1] == IN_TYPES || self.p.src(name[1], name[2]).contains(&b'<') || &*path == b"Self" || matches!(self.tt.look(&crate::written::path(&path)), Some((_, Sig::Alias(_))));
         if has {
             let at = (name[2], name[3]);
             self.report("wrong-count", at, format!("type arguments are not allowed after `{}` here; write them once, after the name of the enum or after that of its variant", self.text(at)), None);
@@ -386,6 +386,10 @@ impl<'s> Checker<'_, '_, 's> {
             return (ERR, NONE, 0, 0);
         }
         let at = (name[2], name[3]);
+        if item && library.is_none() && matches!(&*path.1, b"Some" | b"None" | b"Ok" | b"Err") && self.tt.look(&String::from_utf8_lossy(&path.1)).is_none() {
+            self.report("unsupported", at, "braces after this are not supported; write `(..)`, and nothing after `None`".into(), None);
+            return (ERR, NONE, 0, 0);
+        }
         let t = match library { Some(path) => self.tt.named(&path).unwrap_or(ERR), None if item => self.tt.named(&String::from_utf8_lossy(&path.1)).map_err(|t| self.trouble(at, t)).unwrap_or(ERR), None => self.qualifier(at).unwrap_or(ERR) };
         let t = match exp {
             Exp::Has(w) if let w = self.res(w) && self.tt.as_struct(w).is_some_and(|s| !s.args.is_empty()) && self.unify(t, w) => w,
@@ -1066,7 +1070,7 @@ impl<'s> Checker<'_, '_, 's> {
         let want = match exp { Exp::Has(t) if !self.is_unknown(self.res(t)) => Some(t), _ => None };
         let branch_exp = match exp { Exp::Elem(_) | Exp::Like(_) => exp, _ => want.map_or(Exp::None, Exp::Has) };
         let mut ty = NEVER;
-        let mut all = true;
+        let (mut all, mut some) = (true, false);
         let diverges = self.diverges;
         for i in 0..n.c {
             let [p, guard, body] = [0, 1, 2].map(|k| self.p.extra[(n.b + 3 * i + k) as usize]);
@@ -1081,9 +1085,12 @@ impl<'s> Checker<'_, '_, 's> {
             self.diverges = false;
             let b = self.expr(body, branch_exp);
             all &= self.diverges;
+            some |= b == NEVER;
             ty = self.branch(id, body, b, ty, want);
             self.scope.truncate(base);
         }
+        // `match c { Ok(x) => x, Err(e) => return Err(e) }` is `c?`: nothing else needs to say what `x` is.
+        if some && let open = self.res(ty) && self.is_open_var(open) { self.tt.vars.set(open, ANY_NEVER) }
         self.covers.push((id, t));
         self.heavy = true;
         self.diverges = diverges || all;

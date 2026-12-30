@@ -19,7 +19,7 @@ ok | use std::ops::ControlFlow; fn f(x: i32) -> ControlFlow<i32, String> { Contr
 ok | use std::ops::ControlFlow; fn g() -> ControlFlow<i32, usize> { let x = (0..10).try_for_each(|i| if i == 4 { ControlFlow::Break(i) } else { ControlFlow::Continue(()) })?; ControlFlow::Continue(1) } fn main() { println!("{:?}", g()); }
 ok | use std::ops::ControlFlow; fn g(v: Vec<Result<u8, String>>) -> ControlFlow<Result<u8, String>, u32> { let mut t = 0; for r in v { match r { Ok(n) => t += n as u32, e => ControlFlow::Break(e)? } } ControlFlow::Continue(t) } fn main() { println!("{:?} {:?}", g(vec![Ok(1), Ok(2)]), g(vec![Ok(1), Err("x".into())])); }
 not-constant | use std::ops::ControlFlow; fn f() -> ControlFlow<i32, i32> { ControlFlow::Continue(1) } const fn g() -> ControlFlow<i32, i32> { let x = f()?; ControlFlow::Continue(x) } fn main() { }
-rust unknown-type | use std::ops::ControlFlow; fn f() -> ControlFlow<i32, i32> { ControlFlow::Break(1)?; ControlFlow::Continue(2) } fn main() { println!("{:?}", f()); }
+ok | use std::ops::ControlFlow; fn f() -> ControlFlow<i32, i32> { ControlFlow::Break(1)?; ControlFlow::Continue(2) } fn main() { println!("{:?}", f()); }
 ok | use std::ops::ControlFlow; fn f(x: &ControlFlow<i32, i32>) -> ControlFlow<i32, i32> { let y = (*x)?; ControlFlow::Continue(y + 1) } fn main() { println!("{:?}", f(&ControlFlow::Continue(2))); }
 bad-operator | use std::ops::ControlFlow; fn f(x: &ControlFlow<i32, i32>) -> ControlFlow<i32, i32> { let y = x?; ControlFlow::Continue(y + 1) } fn main() { println!("{:?}", f(&ControlFlow::Continue(2))); }
 move-out-of-reference | use std::ops::ControlFlow; fn f(x: &ControlFlow<i32, String>) -> ControlFlow<i32, i32> { let y = (*x)?; ControlFlow::Continue(1) } fn main() { }

@@ -376,10 +376,11 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
         if simple || self.tt.frame.std || qe == IN_TYPES { return (q.into(), name.into()) }
         // Without spaces or marks the original spelling needs no cleanup.
         let raw = self.p.raw(if qe == 0 { s } else { qs }, e);
-        let mut whole = if raw.iter().all(u8::is_ascii_graphic) && let Ok(text) = std::str::from_utf8(raw) {
+        let mut whole = if raw.iter().all(|c| c.is_ascii_graphic() && *c != b'<') && let Ok(text) = std::str::from_utf8(raw) {
             Cow::Borrowed(text)
         } else {
-            Cow::Owned(crate::written::path(raw).into_string())
+            // `Name::<>::f` is `Name::f`.
+            Cow::Owned(crate::written::path(raw).replace("::<>", ""))
         };
         // The innermost block counts, and in it what is written out.
         let mut near: Vec<_> = self.p.uses.iter().filter(|u| (u.from..u.to).contains(&s)).collect();
@@ -433,11 +434,6 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
             if of != "Self" { return self.tt.named(&of).map_err(|t| self.trouble((if qe == 0 { s } else { qs }, e), t)).ok() }
         }
         if qe != IN_TYPES { return self.qualifier((qs, qe)) }
-        // `Name::<>::..` leaves the types open, but `<Name<>>::..` does not.
-        if let Type::Of(of) = &self.p.types[qs as usize].0 && of.args.is_empty() && of.lives.is_empty() && let at = self.p.types[qs as usize].1 && self.p.src(at.0, at.0 + 1) != b"<" {
-            let of = of.name.clone();
-            return self.tt.named(&of).map_err(|t| self.trouble(at, t)).ok();
-        }
         let t = &self.p.types[qs as usize];
         // `<T as Trait>` is about `T`.
         let t = (if let Type::Assoc(a) = &t.0 && a.2.is_empty() { a.0.clone() } else { t.0.clone() }, t.1);
