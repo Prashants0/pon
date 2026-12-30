@@ -130,6 +130,10 @@ pub fn fmov_imm(bits: u64) -> Option<u32> {
     Some(0x1E60_1000 | (imm as u32) << 13)
 }
 
+/// xd = the address so many bytes from here, and a jump to xn.
+pub const ADR: u32 = 0x1000_0000;
+pub const BR: u32 = 0xD61F_0000;
+
 // ---------------------------------------------------------------- Memory
 
 /// What a load or store does, apart from how it forms its address.

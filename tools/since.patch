@@ -1,0 +1,1268 @@
+diff --git a/crates/pon/tests/collections.rs b/crates/pon/tests/collections.rs
+index f84ee50d4..78d241825 100644
+--- a/crates/pon/tests/collections.rs
++++ b/crates/pon/tests/collections.rs
+@@ -72,3 +72,5 @@ fn names() { same_as_rust("names") }
+ fn back() { same_as_rust("back") }
+ #[test]
+ fn captures() { same_as_rust("captures") }
++#[test]
++fn matches() { same_as_rust("matches") }
+diff --git a/crates/pon/tests/collections/matches.rs b/crates/pon/tests/collections/matches.rs
+new file mode 100644
+index 000000000..f9c960fc4
+--- /dev/null
++++ b/crates/pon/tests/collections/matches.rs
+@@ -0,0 +1,78 @@
++//! `match` of many numbers becomes a jump through a table if it has 16 parts or more.
++fn dense(x: u8, q: u64) -> u64 { match x { 0 => q + 1, 1 => q ^ 5, 2 => q * 3, 3 => q >> 2, 4 => !q, 5 => q.rotate_left(9), 6 => q | 64, 7 => q & 77, 8 => 0, 9 => q + 9, 10 => q * 11, 11 => q ^ 11, 12 => q | 12, 13 => 13, 14 => q / 14, 15 => q % 15, _ => q } }
++fn holes(x: i32, q: u64) -> u64 { match x { -7 => 1, -3..=2 => q, 5 | 6 | 9 => q + 2, 7 => q * 7, 12 => q ^ 12, 20..=29 => q | 1, 31 => q << 3, 33 => 33, 35 => q ^ 35, 36 => 36, 38 => q / 38, _ => 1000 } }
++fn far(x: i64, q: u64) -> u64 { match x { 5_000_000_000 => q, 5_000_000_001 => q + 1, 5_000_000_002 => q * 5, 5_000_000_004 => q ^ 4, 5_000_000_005 => 5, 5_000_000_006 => q / 3, 5_000_000_009 => q % 7, 5_000_000_011 => 11, 5_000_000_012 => q + 12, 5_000_000_013 => q ^ 13, 5_000_000_015 => 15, 5_000_000_016 => q * 16, 5_000_000_017 => q % 17, _ => 9 } }
++fn low(x: i64, q: u64) -> u64 { match x { i64::MIN => q, -9223372036854775807 => q + 1, -9223372036854775806 => q * 5, -9223372036854775805 => q ^ 4, -9223372036854775804 => 5, -9223372036854775803 => q / 3, -9223372036854775802 => q | 6, -9223372036854775801 => q % 7, -9223372036854775800 => 8, -9223372036854775799 => q >> 9, -9223372036854775798 => q ^ 10, -9223372036854775797 => 11, -9223372036854775796 => q * 12, -9223372036854775795 => q + 13, -9223372036854775794 => 14, -9223372036854775793 => q & 15, -9223372036854775792 => q ^ 16, -9223372036854775791 => 17, _ => 9 } }
++fn high(x: u64, q: u64) -> u64 { match x { u64::MAX => q, 18446744073709551614 => q + 1, 18446744073709551613 => q * 5, 18446744073709551612 => q ^ 4, 18446744073709551611 => 5, 18446744073709551610 => q / 3, 18446744073709551609 => q | 6, 18446744073709551608 => q % 7, 18446744073709551607 => 8, 18446744073709551606 => q >> 9, 18446744073709551605 => q ^ 10, 18446744073709551604 => 11, 18446744073709551603 => q * 12, 18446744073709551602 => q + 13, 18446744073709551601 => 14, 18446744073709551600 => q & 15, 18446744073709551599 => q ^ 16, 18446744073709551598 => 17, _ => 9 } }
++fn small(x: i8, q: u64) -> u64 { match x { -128 => q, -127 => q + 1, -126 => q * 5, -125 => q ^ 4, -124 => 24, -122 => q | 22, -121 => q % 21, -120 => 20, 118 => q ^ 18, 119 => 19, 120 => q + 20, 122 => q * 22, 123 => 23, 124 => q / 24, 126 => q + 8, 127 => q % 9, _ => 1 } }
++/// Two groups that are far from each other: each has a table.
++fn groups(x: u32, q: u64) -> u64 { match x { 100 => q, 101 => q + 1, 102 => q * 5, 103 => q ^ 4, 104 => 5, 105 => q / 3, 106 => q | 6, 107 => q % 7, 108 => 8, 109 => q >> 9, 110 => q ^ 10, 111 => 11, 112 => q * 12, 113 => q + 13, 114 => 14, 115 => q & 15, 116 => q ^ 16, 117 => 17, 900000 => q, 900001 => q + 1, 900002 => q * 5, 900003 => q ^ 4, 900004 => 5, 900005 => q / 3, 900006 => q | 6, 900007 => q % 7, 900008 => 8, 900009 => q >> 9, 900010 => q ^ 10, 900011 => 11, 900012 => q * 12, 900013 => q + 13, 900014 => 14, 900015 => q & 15, 900016 => q ^ 16, 900017 => 17, _ => 77 } }
++fn guards(x: u16, q: u64) -> u64 { match x { 1 => 1, 2 if q % 2 == 0 => 2, 2 | 3 => 3, 4 if q > 9 => q, 5 => 5, 6 => q + 6, 7 if q == 3 => 0, 8 => q * 8, 9 => 9, 10 if q < 2 => q, 10 => 10, 11 => q ^ 11, 12 => q + 12, 13 | 15 => 13, 14 => q / 14, 16 => q % 16, 17 => 17, 18 => q * 18, _ => 100 } }
++fn letters(c: char, q: u64) -> u64 { match c { 'a' => q, 'b' | 'x' => q + 1, 'c'..='f' => q * 2, 'g' => 7, 'h' => q ^ 1, 'i' => q >> 1, 'j' => 10, 'k' => q + 11, 'l' => q ^ 12, 'm' => 13, 'n' | 'p' => q * 14, 'o' => q % 15, 'q' => 16, 'r' => q | 17, 's' => 18, 't' => q / 19, '\u{10FFFF}' => 1, _ => 0 } }
++/// Arms that go around the loop, leave it, or change several variables at once.
++fn machine(code: &[u8]) -> (u64, u64, usize) {
++    let (mut a, mut b, mut at, mut steps) = (1u64, 2u64, 0, 0);
++    while at < code.len() && steps < 500 {
++        steps += 1;
++        let op = code[at];
++        at += 1;
++        match op {
++            0 => continue,
++            1 => (a, b) = (b, a),
++            2 => { a = a.wrapping_mul(3); continue }
++            3 => b ^= a,
++            4 => if a % 2 == 0 { at = 0 },
++            5 => { let c = a; a = b.wrapping_add(c); b = c }
++            6 => { print!("{a} "); continue }
++            7 => a = 7,
++            8 => return (a, b, at),
++            9 => b = b.rotate_left(a as u32 & 63),
++            10 => break,
++            11 => { b = a; at += 1 }
++            12 => a = b.wrapping_mul(12),
++            13 => { (a, b) = (b ^ 13, a >> 1); continue }
++            14 => b = 14,
++            15 => a |= 1 << 15,
++            16 => { a = a.wrapping_sub(b); b = a }
++            17 => if b > a { continue },
++            18 => return (b, 18, at),
++            _ => { a = a.wrapping_add(1); b = b.wrapping_add(2) }
++        }
++        a = a.wrapping_add(steps);
++    }
++    (b, a, steps as usize)
++}
++#[derive(Clone, Copy, PartialEq, Debug)]
++enum Op { Halt, Nop, Load, Move, Add, Sub, Mul, Jump, Call, Ret }
++fn decode(x: u8) -> Result<Op, u8> {
++    Ok(match x { 0 => Op::Halt, 1 => Op::Nop, 2 => Op::Load, 3 => Op::Move, 0x10 => Op::Add, 0x11 => Op::Sub, 0x12 => Op::Mul, 0x40 => Op::Jump, 0x20 => Op::Nop, 0x22 => Op::Sub, 0x24 => Op::Mul, 0x26 => Op::Load, 0x28 => Op::Ret, 0x50 => Op::Call, 0x51 => Op::Ret, other => return Err(other) })
++}
++fn values(op: Op) -> (i64, bool, f64, char, &'static str) {
++    match op {
++        Op::Halt => (-1, true, 0.5, 'h', "halt"), Op::Nop => (0, false, 1.5, 'n', "nop"), Op::Load => (1 << 40, true, -0.0, 'l', "load"), Op::Move => (3, true, 9.0, 'é', "mv"),
++        Op::Add => (4, false, 1e300, '+', "add"), Op::Sub => (-5, false, 2.0, '-', "sub"), Op::Mul => (6, true, 3.0, '*', ""), Op::Jump => (7, false, 4.0, 'j', "j"),
++        Op::Call => (8, false, 5.0, 'c', "call"), Op::Ret => (i64::MIN, true, 6.0, '\u{10FFFF}', "ret"),
++    }
++}
++fn days(month: u32) -> Option<u32> { Some(match month { 1 | 3 | 5 | 7 | 8 | 10 | 12 => 31, 4 | 6 | 9 | 11 => 30, 2 => 28, _ => return None }) }
++fn main() {
++    for q in [0, 1, 3, 10, 1u64 << 33] {
++        for x in 0..=20 { print!("{} {} ", dense(x, q), guards(x as u16, q)) }
++        for x in (-10..40).chain([i32::MIN, i32::MAX, 1 << 16, 256 + 5]) { print!("{} ", holes(x, q)) }
++        for x in 4_999_999_998..5_000_000_020 { print!("{} {} ", far(x, q | 1), far(x as i32 as i64, q)) }
++        for x in 0..21 { print!("{} {} {} ", low(i64::MIN + x, q), high(u64::MAX - x as u64, q), high(x as u64, q)) }
++        for x in i8::MIN..=i8::MAX { print!("{} ", small(x, q)) }
++        for c in ('`'..='z').chain(['A', '\0', '\u{10FFFE}', '\u{10FFFF}']) { print!("{} ", letters(c, q)) }
++        for x in (95..125).chain(899_995..900_025) { print!("{} ", groups(x, q)) }
++        println!();
++    }
++    let mut x = 1u32;
++    for n in 0..60 {
++        let code: Vec<u8> = (0..n).map(|_| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); (x >> 24) as u8 % if n % 2 == 0 { 20 } else { 40 } }).collect();
++        println!("{:?}", machine(&code));
++    }
++    for x in 0..=255 { match decode(x) { Ok(op) => print!("{op:?} {:?} ", values(op)), Err(e) => print!("{e} ") } }
++    println!();
++    for m in 0..15 { print!("{:?} ", days(m)) }
++    println!();
++}
+diff --git a/crates/pon_codegen/src/enc.rs b/crates/pon_codegen/src/enc.rs
+index 660fdf087..f5a2f577b 100644
+--- a/crates/pon_codegen/src/enc.rs
++++ b/crates/pon_codegen/src/enc.rs
+@@ -161,6 +161,11 @@ pub const fn b_cond(cond: u32) -> u32 { 0x5400_0000 | cond }
+ pub const fn cbz(x: bool, n: u32) -> u32 { 0x3400_0000 | sf(x) | n }
+ pub const fn cbnz(x: bool, n: u32) -> u32 { 0x3500_0000 | sf(x) | n }
+ pub const fn adrp(d: u32) -> u32 { 0x9000_0000 | d }
++/// xd = the address so many words from here, which are to be added in bits 5 to 23.
++pub const fn adr(d: u32) -> u32 { 0x1000_0000 | d }
++pub const fn br(n: u32) -> u32 { 0xD61F_0000 | n << 5 }
++/// xt = the signed 16 bits at xn + wm * 2.
++pub const fn ldrsh_index(t: u32, n: u32, m: u32) -> u32 { 0x78A0_5800 | m << 16 | n << 5 | t }
+ 
+ /// `slot` counts 8-byte words and is below 4096.
+ pub const fn ldr_x(t: u32, n: u32, slot: u32) -> u32 { 0xF940_0000 | slot << 10 | n << 5 | t }
+diff --git a/crates/pon_codegen/src/gen.rs b/crates/pon_codegen/src/gen.rs
+index fa0654e9e..2cacd2bff 100644
+--- a/crates/pon_codegen/src/gen.rs
++++ b/crates/pon_codegen/src/gen.rs
+@@ -21,6 +21,7 @@
+ //! big `IrFn::slots`, those slots, more spill slots, saved registers.
+ 
+ use crate::enc::*;
++use crate::table::{FEW_ARM64, Tables};
+ use crate::*;
+ use std::cell::Cell;
+ 
+@@ -273,6 +274,11 @@ struct Gen {
+     /// Length of the code that runs before the prologue.
+     early: u32,
+     fmt: Vec<u8>,
++    tables: Tables,
++    /// Where a table has its address computed, and which one.
++    table_at: Vec<(u32, usize)>,
++    /// Something is too far away from a table.
++    unfit: bool,
+ }
+ 
+ fn successors(t: &Term) -> ([u32; 2], usize) {
+@@ -305,6 +311,9 @@ fn is_call(i: &Inst) -> bool {
+ 
+ impl Gen {
+     fn run(&mut self, f: &IrFn) -> Option<CompiledFn> {
++        // Of a function that large hardly anything is known to be near.
++        self.tables = Tables::default();
++        if !self.far { self.tables.find(f, FEW_ARM64) }
+         let regular = self.scan_blocks(f);
+         let words = f.locals.len().div_ceil(64);
+         self.unset.clear();
+@@ -392,6 +401,7 @@ impl Gen {
+                     self.blocks[b].fwd = self.blocks[t as usize].fwd.max(if (t as usize) < b { t } else { 0 });
+                 }
+                 Term::Panic { .. } | Term::Unreachable if b != 0 => self.blocks[b].cold = true,
++                _ if self.tables.is_gone(b) => {}
+                 _ => next = b as u32,
+             }
+         }
+@@ -464,7 +474,9 @@ impl Gen {
+             let mut last_call = 0;
+             let mut print_args = 0;
+             self.set_now.copy_from_slice(&self.set_before[b * words..][..words]);
+-            for i in blk.start..blk.end {
++            let table = self.tables.at(b).map(|t| self.tables.list[t].get);
++            let end = if self.tables.is_gone(b) { blk.start } else { table.map_or(blk.end, |get| get + 1) };
++            for i in blk.start..end {
+                 let pos = info.pos + (i - blk.start);
+                 let inst = &f.insts[i as usize];
+                 match *inst {
+@@ -579,7 +591,8 @@ impl Gen {
+                 }
+             }
+             match blk.term {
+-                Term::Branch { cond, .. } => self.count_use(cond, last_call, weight),
++                _ if self.tables.is_gone(b) => {}
++                Term::Branch { cond, .. } => self.count_use(table.map_or(cond, Value), last_call, weight),
+                 Term::Return(Some(v)) => {
+                     self.count_use(v, last_call, weight);
+                     self.hint(f, v, result(f.ret) as u8);
+@@ -1174,6 +1187,8 @@ impl Gen {
+         self.rets.clear();
+         self.panics.clear();
+         self.flags = NONE;
++        self.table_at.clear();
++        self.unfit = false;
+         let past_entry = if cleanup() { self.early = 0; None } else { self.early_return(f) };
+ 
+         for p in 0..f.param_count as usize {
+@@ -1206,6 +1221,7 @@ impl Gen {
+                 }
+                 continue;
+             }
++            if self.tables.is_gone(b) { continue }
+             if info.live && !info.cold && info.fwd == b as u32 {
+                 self.block(f, b, info.next);
+             } else {
+@@ -1230,6 +1246,7 @@ impl Gen {
+             }
+         }
+         self.trap_stubs();
++        self.table_words();
+     }
+ 
+     /// If the entry block only decides whether to return at once, as the base
+@@ -1239,7 +1256,7 @@ impl Gen {
+         self.early = 0;
+         let entry = &f.blocks[0];
+         let Term::Branch { cond, then, els } = entry.term else { return None };
+-        if self.calls.is_empty() && self.callee_used == 0 || self.blocks[0].loop_end != 0 {
++        if self.calls.is_empty() && self.callee_used == 0 || self.blocks[0].loop_end != 0 || self.tables.at(0).is_some() {
+             return None;
+         }
+         // Parameters are still where they arrived, and nothing else is set.
+@@ -1322,6 +1339,7 @@ impl Gen {
+             if t as usize <= b
+                 && header.end - header.start <= MAX_HEADER_COPY
+                 && matches!(header.term, Term::Branch { .. })
++                && self.tables.at(t as usize).is_none()
+                 && !f.insts[header.start as usize..header.end as usize].iter().any(is_call)
+             {
+                 from = t as usize;
+@@ -1334,7 +1352,10 @@ impl Gen {
+         }
+         match *term {
+             Term::Jump(_) => unreachable!(),
+-            Term::Branch { cond, then, els } => self.branch(cond, then, els, next),
++            Term::Branch { cond, then, els } => match self.tables.at(from) {
++                Some(t) => self.table_jump(t),
++                None => self.branch(cond, then, els, next),
++            },
+             Term::Return(v) => {
+                 if let Some(v) = v {
+                     let v = self.root(v);
+@@ -1414,6 +1435,53 @@ impl Gen {
+         }
+     }
+ 
++    fn table_jump(&mut self, n: usize) {
++        let t = &self.tables.list[n];
++        let (x, bits, from, round, last, other) = (t.ty.bits() == 64, t.ty.bits(), t.first(), t.is_round(), t.plan.to.len() as u32 - 1, t.plan.other);
++        let v = self.root(Value(t.get));
++        self.lock = 0;
++        let mut r = self.reg(v);
++        // A constant: 31 is sp in what follows, and x17 is needed.
++        if r == ZR || r == X17 { self.push(mov(X16, r)); r = X16 }
++        if from != 0 {
++            let less = if x { from.wrapping_neg() } else { (from as u32).wrapping_neg() as u64 };
++            if from < 4096 { self.push(sub_imm(x, X16, r, from as u32)) }
++            else if less < 4096 { self.push(add_imm(x, X16, r, less as u32)) }
++            else {
++                mov_imm(&mut self.code, X17, from);
++                self.push(shifted(SUB, x, X16, r, X17, LSL, 0));
++            }
++            r = X16;
++        }
++        if round && bits < 32 { self.push(ext(false, bits, X16, r)); r = X16 }
++        self.push(subs_imm(x, ZR, r, last));
++        let at = self.cond_branch(b_cond(HI));
++        self.fixes.push(Fix { at, block: self.blocks[other.0 as usize].fwd });
++        self.table_at.push((self.here(), n));
++        self.push(adr(X17));
++        self.push(ldrsh_index(X16, X17, r));
++        self.push(shifted(ADD, true, X17, X17, X16, LSL, 2));
++        self.push(br(X17));
++    }
++
++    /// The tables, after the code: how many words from the table to go.
++    fn table_words(&mut self) {
++        for (at, n) in std::mem::take(&mut self.table_at) {
++            let here = self.here();
++            self.unfit |= here - at >= 1 << 18;
++            self.code[at as usize] |= (here - at & 0x3FFFF) << 5;
++            for two in self.tables.list[n].plan.to.chunks(2) {
++                let mut word = 0;
++                for (k, b) in two.iter().enumerate() {
++                    let to = self.blocks[self.blocks[b.0 as usize].fwd as usize].label as i32 - here as i32;
++                    self.unfit |= to < i16::MIN as i32;
++                    word |= (to as u32 & 0xFFFF) << (16 * k);
++                }
++                self.code.push(word);
++            }
++        }
++    }
++
+     /// Consumes one use of a value and writes it to a register whose own
+     /// value is no longer needed.
+     fn move_to(&mut self, reg: u32, root: u32) {
+@@ -1439,12 +1507,12 @@ impl Gen {
+     /// Emits the instructions of a block, without its terminator.
+     fn body(&mut self, f: &IrFn, b: usize) {
+         let blk = &f.blocks[b];
+-        self.end = blk.end;
++        self.end = self.tables.at(b).map_or(blk.end, |t| self.tables.list[t].get + 1);
+         self.returned = if let Term::Return(Some(v)) = blk.term { v.0 } else { NONE };
+         self.branched_on = if let Term::Branch { cond, .. } = blk.term { cond.0 } else { NONE };
+         self.flags = NONE;
+         let mut i = blk.start;
+-        while i < blk.end {
++        while i < self.end {
+             self.lock = 0;
+             let unused = self.vals[i as usize].uses == 0;
+             match f.insts[i as usize] {
+@@ -3168,6 +3236,7 @@ impl Gen {
+     }
+ 
+     fn finish(&mut self) -> Option<CompiledFn> {
++        if self.unfit { return None }
+         for k in 0..self.fixes.len() {
+             let Fix { at, block } = self.fixes[k];
+             if !patch(&mut self.code, at, self.blocks[block as usize].label) {
+diff --git a/crates/pon_codegen/src/lib.rs b/crates/pon_codegen/src/lib.rs
+index a1eaaa0ee..e1c038f70 100644
+--- a/crates/pon_codegen/src/lib.rs
++++ b/crates/pon_codegen/src/lib.rs
+@@ -86,6 +86,7 @@
+ pub mod enc;
+ pub mod x64;
+ pub mod atomic;
++mod table;
+ mod r#gen;
+ mod heap;
+ mod runtime;
+diff --git a/crates/pon_codegen/src/table.rs b/crates/pon_codegen/src/table.rs
+new file mode 100644
+index 000000000..da4b7a058
+--- /dev/null
++++ b/crates/pon_codegen/src/table.rs
+@@ -0,0 +1,128 @@
++//! `match` as a jump through a table. The front end makes a tree of comparisons of one number, which
++//! everything before this can follow. The code generators replace a tree that does nothing else by
++//! one jump: here is how to find it in `IrFn`. `pon_emit` finds it in its own code.
++use pon_ir::table::{MAX_TESTS, Plan, Test, plan};
++use pon_ir::*;
++
++const NONE: u32 = u32::MAX;
++/// Fewer parts than this are found as fast by comparing: a processor guesses the few comparisons that lead to a part well,
++/// and a jump through a table less so. Measured with code in random and in regular order, on an Apple M4, a Neoverse N2
++/// and a Xeon 6975P.
++pub const FEW_ARM64: usize = 12;
++pub const FEW_X64: usize = 8;
++
++/// A block that ends with a jump through a table.
++pub struct Table {
++    pub block: u32,
++    /// The instruction that reads the number. Those behind it have no code.
++    pub get: u32,
++    pub ty: Ty,
++    pub plan: Plan<BlockId>,
++}
++impl Table {
++    /// Do numbers at both ends of the type have a place in it? Then the difference from the first must be cut to its bits.
++    pub fn is_round(&self) -> bool {
++        let bits = self.ty.bits();
++        let sign = if self.ty.is_signed() { 1u64 << (bits - 1) } else { 0 };
++        let last = u64::MAX >> (64 - bits);
++        (self.plan.from ^ sign) > last - (self.plan.to.len() as u64 - 1)
++    }
++    /// `from` as registers hold it.
++    pub fn first(&self) -> u64 {
++        match self.ty { Ty::I8 => self.plan.from as i8 as i32 as u32 as u64, Ty::I16 => self.plan.from as i16 as i32 as u32 as u64, _ => self.plan.from }
++    }
++}
++
++#[derive(Default)]
++pub struct Tables {
++    pub list: Vec<Table>,
++    /// Per block, if there are any: another block's table has taken its place.
++    gone: Vec<bool>,
++}
++
++/// What the end of a block tests of which local, and where that starts.
++fn test(f: &IrFn, b: &Block) -> Option<(Local, u32, Ty, Test)> {
++    let Term::Branch { cond, .. } = b.term else { return None };
++    let at = |i: u32| if i >= b.start && i < b.end { Some(&f.insts[i as usize]) } else { None };
++    if cond.0 + 1 != b.end { return None }
++    let &Inst::Cmp { op, ty, a, b: k } = at(cond.0)? else { return None };
++    if ty.is_float() || ty == Ty::Bool || k.0 + 1 != cond.0 { return None }
++    let &Inst::Const { bits: c, .. } = at(k.0)? else { return None };
++    let t = Test { bits: ty.bits(), add: 0, op, signed: ty.is_signed(), c };
++    let mut i = k.0.wrapping_sub(1);
++    if a.0 != i { return None }
++    match *at(i)? {
++        Inst::Get(l) if f.locals[l.0 as usize] == ty => return Some((l, i, ty, t)),
++        // The difference counts without its sign.
++        Inst::Cast { from, to, a } if to == ty && from.bits() == to.bits() && from != Ty::Bool && !from.is_float() && a.0 + 1 == i => i = a.0,
++        _ => {}
++    }
++    // Whether it is between two: the first is taken away.
++    let &Inst::Bin { op: BinOp::Sub, ty, a, b, trap: false, .. } = at(i)? else { return None };
++    let (&Inst::Get(l), &Inst::Const { bits: from, .. }) = (at(a.0)?, at(b.0)?) else { return None };
++    let fits = b.0 + 1 == i && a.0 + 1 == b.0 && f.locals[l.0 as usize] == ty && ty.bits() == t.bits;
++    fits.then_some((l, a.0, ty, Test { add: from.wrapping_neg(), ..t }))
++}
++
++impl Tables {
++    pub fn is_gone(&self, b: usize) -> bool { self.gone.get(b) == Some(&true) }
++    /// The table that a block ends with, by its place in `list`, which is in the order of the blocks.
++    pub fn at(&self, b: usize) -> Option<usize> { self.list.binary_search_by_key(&(b as u32), |t| t.block).ok() }
++
++    pub fn find(&mut self, f: &IrFn, few: usize) {
++        self.list.clear();
++        self.gone.clear();
++        if f.blocks.len() < few { return }
++        let (mut preds, mut place) = (vec![], vec![]);
++        for (b, block) in f.blocks.iter().enumerate() {
++            // Most branches are no part of a tree.
++            let Term::Branch { then, els, .. } = block.term else { continue };
++            if self.is_gone(b) { continue }
++            let Some((l, get, ty, first)) = test(f, block) else { continue };
++            let more = |s: BlockId| test(f, &f.blocks[s.0 as usize]).filter(|t| (t.0, t.1, t.2) == (l, f.blocks[s.0 as usize].start, ty));
++            if more(then).or_else(|| more(els)).is_none() { continue }
++            if preds.is_empty() {
++                preds.resize(f.blocks.len(), 0u32);
++                place.resize(f.blocks.len(), NONE);
++                preds[0] = 1;
++                for x in &f.blocks {
++                    match x.term {
++                        Term::Jump(t) => preds[t.0 as usize] += 1,
++                        Term::Branch { then, els, .. } => { preds[then.0 as usize] += 1; preds[els.0 as usize] += 1 }
++                        _ => {}
++                    }
++                }
++            }
++            let mut tests = vec![(b as u32, first)];
++            let mut i = 0;
++            while i < tests.len() && tests.len() < MAX_TESTS {
++                let Term::Branch { then, els, .. } = f.blocks[tests[i].0 as usize].term else { unreachable!() };
++                for s in [then, els] {
++                    if preds[s.0 as usize] != 1 || s.0 as usize == b || place[s.0 as usize] != NONE { continue }
++                    let Some((.., t)) = more(s) else { continue };
++                    place[s.0 as usize] = tests.len() as u32;
++                    tests.push((s.0, t));
++                }
++                i += 1;
++            }
++            let mut borders = vec![];
++            for (_, t) in &tests { t.borders(&mut borders) }
++            let go = |n: u64| {
++                let mut i = 0;
++                loop {
++                    let (b, t) = &tests[i];
++                    let Term::Branch { then, els, .. } = f.blocks[*b as usize].term else { unreachable!() };
++                    let s = if t.holds(n) { then } else { els };
++                    match place[s.0 as usize] { NONE => return s, k => i = k as usize }
++                }
++            };
++            let plan = if tests.len() + 1 < few { None } else { plan(few, ty.bits(), &mut borders, go, |a, b| a == b) };
++            for t in &tests[1..] { place[t.0 as usize] = NONE }
++            // Then a part of the tree may be one.
++            let Some(plan) = plan else { continue };
++            self.gone.resize(f.blocks.len(), false);
++            for t in &tests[1..] { self.gone[t.0 as usize] = true }
++            self.list.push(Table { block: b as u32, get, ty, plan });
++        }
++    }
++}
+diff --git a/crates/pon_codegen/src/x64/enc.rs b/crates/pon_codegen/src/x64/enc.rs
+index c6aeb3b4f..682c39674 100644
+--- a/crates/pon_codegen/src/x64/enc.rs
++++ b/crates/pon_codegen/src/x64/enc.rs
+@@ -365,6 +365,39 @@ pub fn patch_rel32(buf: &mut [u8], disp_at: usize, target: usize) {
+     buf[disp_at..disp_at + 4].copy_from_slice(&disp.to_le_bytes());
+ }
+ 
++/// Go to where a table leads `v - from` to, of which only the lowest `bits` count. Returns the places of the jump
++/// for more than `last` and of the address of the table, which `table_words` writes. `index` and `base` are overwritten.
++pub fn table_jump(out: &mut Vec<u8>, bits: u32, v: u8, from: u64, last: i32, index: u8, base: u8) -> (usize, usize) {
++    let x = bits == 64;
++    let less = if x { from.wrapping_neg() as i64 } else { (from as u32).wrapping_neg() as i32 as i64 };
++    let mut r = index;
++    if from == 0 {
++        match bits { 8 => movzx_rr8(out, index, v), 16 => movzx_rr16(out, index, v), 32 => mov_rr(out, false, index, v), _ => r = v }
++    } else {
++        if let Ok(less) = i32::try_from(less) { lea(out, x, index, Mem::base(v, less)) } else {
++            mov_imm64(out, base, from);
++            mov_rr(out, true, index, v);
++            alu_rr(out, Alu::Sub, true, index, base);
++        }
++        match bits { 8 => movzx_rr8(out, index, index), 16 => movzx_rr16(out, index, index), _ => {} }
++    }
++    alu_ri(out, Alu::Cmp, x, r, last);
++    let other = jcc_rel32(out, Cc::A, 0);
++    lea(out, true, base, Mem::rip(0));
++    let table = out.len() - 4;
++    movsxd_rm(out, index, Mem::index(base, r, 2, 0));
++    alu_rr(out, Alu::Add, true, index, base);
++    jmp_reg(out, index);
++    (other, table)
++}
++/// A table behind the code: how far it is from there to each target.
++pub fn table_words(out: &mut Vec<u8>, table: usize, to: impl Iterator<Item = usize>) {
++    align(out, 4);
++    let here = out.len();
++    patch_rel32(out, table, here);
++    for t in to { out.extend_from_slice(&((t as i64 - here as i64) as i32).to_le_bytes()) }
++}
++
+ /// Patches a 1-byte PC-relative displacement at `disp_at` to jump to `target`.
+ #[inline]
+ pub fn patch_rel8(buf: &mut [u8], disp_at: usize, target: usize) {
+diff --git a/crates/pon_codegen/src/x64/gen.rs b/crates/pon_codegen/src/x64/gen.rs
+index 30aedc9a9..03c4b643a 100644
+--- a/crates/pon_codegen/src/x64/gen.rs
++++ b/crates/pon_codegen/src/x64/gen.rs
+@@ -7,6 +7,7 @@
+ //! - `u8`, `u16`, `u32`, `bool` are zero-extended to 64 bits (`bool` is 0 or 1).
+ //! - `i8`, `i16` are sign-extended to 32 bits; upper 32 bits of `i8`/`i16`/`i32` unspecified.
+ //! - Callee-saved registers: `rbx, rbp, r12, r13, r14, r15`.
++use crate::table::{FEW_X64, Tables};
+ use crate::x64::atomic;
+ use crate::x64::enc::*;
+ use crate::*;
+@@ -108,6 +109,9 @@ struct XGen {
+     true_str: Option<u32>,
+     false_str: Option<u32>,
+     print_fmt: Vec<u8>,
++    tables: Tables,
++    /// Where the address of a table is, and which one.
++    table_at: Vec<(usize, usize)>,
+ }
+ 
+ impl XGen {
+@@ -136,6 +140,7 @@ impl XGen {
+         self.true_str = None;
+         self.false_str = None;
+         self.print_fmt.clear();
++        self.table_at.clear();
+     }
+ 
+     fn here(&self) -> usize { self.code.len() }
+@@ -166,6 +171,7 @@ impl XGen {
+ 
+     fn run(&mut self, f: &IrFn) -> CompiledFn {
+         self.reset();
++        self.tables.find(f, FEW_X64);
+         self.plan_layout(f);
+ 
+         // Prologue: push rbp; mov rbp, rsp; save callee-saved regs; allocate frame (with stack probe if > 4 KB).
+@@ -191,6 +197,7 @@ impl XGen {
+         self.block_off.resize(f.blocks.len(), 0);
+         for (bi, block) in f.blocks.iter().enumerate() {
+             self.block_off[bi] = self.here();
++            if self.tables.is_gone(bi) { continue }
+             self.emit_block(f, bi as u32, block);
+         }
+ 
+@@ -216,6 +223,9 @@ impl XGen {
+             let dst = self.block_off[target.0 as usize];
+             patch_rel32(&mut self.code, at, dst);
+         }
++        for (at, n) in std::mem::take(&mut self.table_at) {
++            table_words(&mut self.code, at, self.tables.list[n].plan.to.iter().map(|b| self.block_off[b.0 as usize]));
++        }
+ 
+         CompiledFn {
+             unwind: std::mem::take(&mut self.unwind),
+@@ -734,7 +744,9 @@ impl XGen {
+         // A comparison that only decides the branch leaves its result in the flags.
+         let mut end = block.end;
+         let mut flags = None;
+-        if let Term::Branch { cond, .. } = &block.term && cond.0 + 1 == end && cond.0 >= block.start && let Inst::Cmp { op, ty, .. } = &f.insts[cond.0 as usize]
++        let table = self.tables.at(bi as usize);
++        if let Some(n) = table { end = self.tables.list[n].get + 1 }
++        else if let Term::Branch { cond, .. } = &block.term && cond.0 + 1 == end && cond.0 >= block.start && let Inst::Cmp { op, ty, .. } = &f.insts[cond.0 as usize]
+             && (!ty.is_float() || !matches!(op, CmpOp::Eq | CmpOp::Ne))
+         {
+             end -= 1;
+@@ -754,6 +766,16 @@ impl XGen {
+             }
+             i += 1;
+         }
++        if let Some(n) = table {
++            let t = &self.tables.list[n];
++            let bits = if t.is_round() { t.ty.bits() } else { t.ty.bits().max(32) };
++            let (get, from, last, other) = (t.get, t.first(), t.plan.to.len() as i32 - 1, t.plan.other);
++            let v = self.in_reg(RAX, Value(get));
++            let (at, table) = table_jump(&mut self.code, bits, v, from, last, RAX, R11);
++            self.block_fixups.push((at, other));
++            self.table_at.push((table, n));
++            return;
++        }
+         let cc = flags.map(|i| {
+             let Inst::Cmp { op, ty, a, b } = &f.insts[i as usize] else { unreachable!() };
+             self.settle(f, i);
+diff --git a/crates/pon_emit/src/enc.rs b/crates/pon_emit/src/enc.rs
+index a23341796..21381902e 100644
+--- a/crates/pon_emit/src/enc.rs
++++ b/crates/pon_emit/src/enc.rs
+@@ -130,6 +130,10 @@ pub fn fmov_imm(bits: u64) -> Option<u32> {
+     Some(0x1E60_1000 | (imm as u32) << 13)
+ }
+ 
++/// xd = the address so many bytes from here, and a jump to xn.
++pub const ADR: u32 = 0x1000_0000;
++pub const BR: u32 = 0xD61F_0000;
++
+ // ---------------------------------------------------------------- Memory
+ 
+ /// What a load or store does, apart from how it forms its address.
+diff --git a/crates/pon_emit/src/lib.rs b/crates/pon_emit/src/lib.rs
+index a1df93b6a..936c301b3 100644
+--- a/crates/pon_emit/src/lib.rs
++++ b/crates/pon_emit/src/lib.rs
+@@ -18,6 +18,7 @@ mod enc;
+ mod isel;
+ mod out;
+ mod ra;
++mod table;
+ mod x64;
+ 
+ use pon_ir::{Arch, CompiledFn, Platform};
+diff --git a/crates/pon_emit/src/out.rs b/crates/pon_emit/src/out.rs
+index 69c972444..75b26c2f9 100644
+--- a/crates/pon_emit/src/out.rs
++++ b/crates/pon_emit/src/out.rs
+@@ -6,6 +6,7 @@ use crate::check::{Ev, Trace};
+ use crate::enc::*;
+ use crate::isel::{Con, FLOAT, Isel, K, Mi, Place, STORES, T_BOUNDS, Trap};
+ use crate::ra::{AT_START, BEFORE, Loc, Move, REMAT, Ra, SLOT};
++use crate::table::{Edge, Tables};
+ use pon_ir::*;
+ use pon_ssa::Func;
+ 
+@@ -26,7 +27,7 @@ const UNTOUCHED: u64 = 4096;
+ 
+ /// A branch at `at` to a block, or to the code of an edge or trap.
+ struct Fix { at: u32, to: u32 }
+-/// The moves of edge `k` of `b`, away from the main line.
++/// The moves of edge `k` of `b`, away from the main line. `at` is the branch to them, or NONE for a table.
+ struct Side { at: u32, b: u32, k: usize }
+ /// `args`: what a bounds check compared, and where it is.
+ struct Stub { at: u32, trap: u32, args: [(Loc, Con); 2] }
+@@ -54,6 +55,11 @@ pub struct Out {
+     /// Where a jump to a block really goes.
+     fwd: Vec<u32>,
+     edge_at: Vec<(u32, u32)>,
++    tables: Tables,
++    /// Where tables have their address computed.
++    table_at: Vec<u32>,
++    /// Where the moves of edges from tables are.
++    table_sides: Vec<(Edge, u32)>,
+     /// 0: every conditional branch reaches its target. 1: tbz may not. 2: none may.
+     far: u32,
+     /// Some branch does not reach.
+@@ -116,6 +122,8 @@ impl Out {
+         self.above.clear();
+         self.stubs.clear();
+         self.panics.clear();
++        self.table_at.clear();
++        self.table_sides.clear();
+         self.labels.clear();
+         self.labels.resize(cfg.blocks.len(), NONE);
+         self.epilogue_at = NONE;
+@@ -148,6 +156,8 @@ impl Out {
+         let framed = |b: u32| home.is_some_and(|h| cfg.dominates(h, b));
+ 
+         self.forward(cfg, is, ra, home);
++        let edges = &self.edge_at;
++        self.tables.find(cfg, is, ra, home, self.far == 2, |(b, k)| { let (from, to) = edges[b as usize * 2 + k]; from != to });
+         if home == Some(0) { self.prologue(); }
+         if let Some(t) = &mut self.trace { t.block(0); for &(p, r) in &is.params { if p != NONE { t.push(Ev::Def(p, r)); } } }
+         for &(p, src) in &is.params {
+@@ -170,12 +180,13 @@ impl Out {
+                 [p] if cfg.succs(p).len() == 2 => Some((p, (cfg.blocks[p as usize].succ[1] == b) as u32)),
+                 _ => None,
+             };
++            if self.tables.gone[b as usize] { for k in 0..2 { self.table_edge(cfg, (b, k)); } continue; }
+             if self.fwd[b as usize] != b {
+                 if let Some((p, k)) = sunk { self.note(Ev::Rename(p, k)); }
+                 self.to_edge(x.succ[0], Some((b, 0)));
+                 continue;
+             }
+-            let next = cfg.order[n + 1..].iter().copied().find(|&c| self.fwd[c as usize] == c)
++            let next = cfg.order[n + 1..].iter().copied().find(|&c| self.placed(c))
+                 // Side blocks come between hot and cold ones.
+                 .filter(|&c| flushed || !cfg.blocks[c as usize].cold).unwrap_or(NONE);
+             self.labels[b as usize] = self.label();
+@@ -193,7 +204,10 @@ impl Out {
+                     }
+                 }
+                 let mi = &is.code[i as usize];
++                let table = self.tables.at[b as usize];
++                if table != NONE && i >= self.tables.list[table as usize].cut && mi.k != K::Branch { continue; }
+                 match mi.k {
++                    K::Branch if table != NONE => self.table_jump(cfg, ra, b, i),
+                     K::Op => self.op(is, ra, mi, i),
+                     K::Slot => self.slot_op(is, ra, mi, i),
+                     K::Packet => self.packet(f, is, ra, mi, i),
+@@ -250,6 +264,7 @@ impl Out {
+         }
+         self.side_blocks(cfg, ra);
+         self.trap_stubs(f, is);
++        self.table_words(cfg);
+         for k in 0..self.fixes.len() {
+             let Fix { at, to } = self.fixes[k];
+             self.bad |= !patch(&mut self.code, at, self.labels[self.fwd[to as usize] as usize]);
+@@ -394,14 +409,14 @@ impl Out {
+     fn moves_above(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, top: u32, n: usize) {
+         for &p in cfg.preds(top) {
+             let x = &cfg.blocks[p as usize];
+-            if self.labels[p as usize] != NONE || x.cold || x.end != End::Branch { continue; }
++            if self.labels[p as usize] != NONE || x.cold || x.end != End::Branch || self.tables.gone[p as usize] || self.tables.at[p as usize] != NONE { continue; }
+             let k = (self.fwd[x.succ[1] as usize] == top) as usize;
+             let (from, to) = self.edge_at[p as usize * 2 + k];
+             let freq = |k: usize| cfg.blocks[x.succ[k] as usize].freq;
+             if from == to || x.succ[k] != top || x.succ[0] == x.succ[1] || freq(k) < freq(1 - k) { continue; }
+             let i = is.spans[p as usize].end - 1;
+             if !ra.simple && self.can_hoist(cfg, is, ra, &is.code[i as usize], i, p, k) { continue; }
+-            let last = cfg.order[..n].iter().rfind(|&&c| self.fwd[c as usize] == c);
++            let last = cfg.order[..n].iter().rfind(|&&c| self.placed(c));
+             let falls = last.is_some_and(|&c| cfg.succs(c).iter().any(|&s| self.fwd[s as usize] == top));
+             if falls { self.fixes.push(Fix { at: self.here(), to: top }); self.push(B); }
+             if let Some(t) = &mut self.trace { t.enter_side(p, k as u32); }
+@@ -428,7 +443,8 @@ impl Out {
+         for Side { at, b, k } in std::mem::take(&mut self.sides) {
+             // Side blocks are few and near, but a tbz may still not reach.
+             let here = self.label();
+-            self.bad |= !patch(&mut self.code, at, here);
++            if !self.table_at.is_empty() { self.table_sides.push(((b, k), here)); }
++            if at != NONE { self.bad |= !patch(&mut self.code, at, here); }
+             if let Some(t) = &mut self.trace { t.enter_side(b, k as u32); }
+             self.in_loop = cfg.blocks[b as usize].lp != NONE;
+             self.edge(ra, b, k);
+@@ -438,6 +454,78 @@ impl Out {
+         }
+     }
+ 
++    /// Has a block code of its own?
++    fn placed(&self, b: u32) -> bool { self.fwd[b as usize] == b && !self.tables.gone[b as usize] }
++
++    /// Control may take this edge, from the end of a table's block or one that is gone.
++    fn table_edge(&mut self, cfg: &Cfg, (b, k): Edge) {
++        let to = cfg.blocks[b as usize].succ[k];
++        if self.on_the_side(cfg, (b, k)) { self.table_side((b, k)); self.note(Ev::Side(b, k as u32)); }
++        else { self.to_edge(to, (cfg.preds(to).len() > 1).then_some((b, k as u32))); }
++    }
++    /// Does this edge need moves that cannot be where it leads to?
++    fn on_the_side(&self, cfg: &Cfg, (b, k): Edge) -> bool {
++        let (from, to) = self.edge_at[b as usize * 2 + k];
++        from != to && cfg.preds(cfg.blocks[b as usize].succ[k]).len() > 1
++    }
++    fn table_side(&mut self, e: Edge) {
++        if self.sides.iter().any(|s| (s.b, s.k) == e) || self.table_sides.iter().any(|s| s.0 == e) { return; }
++        self.sides.push(Side { at: NONE, b: e.0, k: e.1 });
++    }
++
++    /// Instead of the branch `i` at the end of `b`.
++    fn table_jump(&mut self, cfg: &Cfg, ra: &Ra, b: u32, i: u32) {
++        let n = self.tables.at[b as usize] as usize;
++        let t = &self.tables.list[n];
++        let (v, x, from, other, width) = (t.v, t.bits == 64, t.plan.from, t.plan.other, t.plan.to.len() as u32);
++        let mut r = ra.at(v, i * 2 + 1);
++        self.note(Ev::Use(v, r));
++        if from != 0 {
++            let less = if x { from.wrapping_neg() } else { (from as u32).wrapping_neg() as u64 };
++            if from < 4096 { self.push(arith_i(SUB, x, from as u32) | r << 5 | X16); }
++            else if less < 4096 { self.push(arith_i(ADD, x, less as u32) | r << 5 | X16); }
++            else { mov_imm(&mut self.code, X16, from); self.push(sh(SUB, x, LSL, 0) | X16 << 16 | r << 5 | X16); }
++            r = X16;
++        }
++        self.push(arith_i(SUBS, x, width - 1) | r << 5 | 31);
++        let at = self.cond_branch(b_cond(HI));
++        if self.on_the_side(cfg, other) { self.sides.push(Side { at, b: other.0, k: other.1 }); }
++        else { self.fixes.push(Fix { at, to: cfg.blocks[other.0 as usize].succ[other.1] }); }
++        for j in 0..width as usize {
++            let e = self.tables.list[n].plan.to[j];
++            if (j == 0 || self.tables.list[n].plan.to[j - 1] != e) && self.on_the_side(cfg, e) { self.table_side(e); }
++        }
++        self.table_at.push(self.here());
++        self.table_at.push(n as u32);
++        self.push(ADR | X17);
++        self.push(mem_index(mem_op(1, false, 2), UXTW, true) | r << 16 | X17 << 5 | X16);
++        self.push(sh(ADD, true, LSL, 2) | X16 << 16 | X17 << 5 | X17);
++        self.push(BR | X17 << 5);
++        for k in 0..2 { self.table_edge(cfg, (b, k)); }
++    }
++
++    /// The tables, after the code: how many words from the table to go.
++    fn table_words(&mut self, cfg: &Cfg) {
++        for at in std::mem::take(&mut self.table_at).chunks(2) {
++            let (here, t) = (self.here(), &self.tables.list[at[1] as usize]);
++            let far = here - at[0];
++            self.bad |= far >= 1 << 18;
++            self.code[at[0] as usize] |= (far & 0x3FFFF) << 5;
++            let mut half = None;
++            for &(b, k) in &t.plan.to {
++                let to = match self.table_sides.iter().find(|s| s.0 == (b, k)) {
++                    Some(s) => s.1,
++                    None => self.labels[self.fwd[cfg.blocks[b as usize].succ[k] as usize] as usize],
++                };
++                let to = to as i32 - here as i32;
++                self.bad |= to < i16::MIN as i32;
++                let to = to as u32 & 0xFFFF;
++                half = match half { None => Some(to), Some(low) => { self.code.push(low | to << 16); None } };
++            }
++            if let Some(low) = half { self.code.push(low); }
++        }
++    }
++
+     // ------------------------------------------------------------ Moves
+ 
+     /// The stack word of a slot.
+diff --git a/crates/pon_emit/src/ra.rs b/crates/pon_emit/src/ra.rs
+index 9f9f189cf..564178c95 100644
+--- a/crates/pon_emit/src/ra.rs
++++ b/crates/pon_emit/src/ra.rs
+@@ -1460,7 +1460,7 @@ impl Ra {
+ }
+ 
+ /// Calls `g` on every register an instruction reads.
+-fn each_use(is: &Isel, i: u32, mut g: impl FnMut(u32)) {
++pub fn each_use(is: &Isel, i: u32, mut g: impl FnMut(u32)) {
+     let m = &is.code[i as usize];
+     match m.k {
+         K::Call => { let c = is.calls[m.n as usize]; for a in &is.pool[c.at as usize..(c.at + c.len) as usize] { if a.v != NONE { g(a.v); } } }
+diff --git a/crates/pon_emit/src/table.rs b/crates/pon_emit/src/table.rs
+new file mode 100644
+index 000000000..2b39830c2
+--- /dev/null
++++ b/crates/pon_emit/src/table.rs
+@@ -0,0 +1,201 @@
++//! `match` as a jump through a table, see `pon_ir::table`. Here registers are known: a tree that only
++//! compares and moves nothing is replaced by one jump, and its blocks other than the first have no code.
++use crate::NONE;
++use crate::cfg::{Cfg, End};
++use crate::enc::*;
++use crate::isel::{Isel, K, Mi, Span};
++use crate::ra::{Ra, SLOT};
++use crate::x64::XOp;
++use pon_ir::table::{MAX_TESTS, Plan, Test, plan};
++use pon_ir::{BinOp, CmpOp};
++
++/// Fewer parts than this are found as fast by comparing, as in debug, where the comparisons are slower.
++const FEW_ARM64: usize = 16;
++const FEW_X64: usize = 12;
++
++/// An edge: `k` of block `b`.
++pub type Edge = (u32, usize);
++
++pub struct Table {
++    /// The number, a virtual register, and how many bits of it count.
++    pub v: u32,
++    pub bits: u32,
++    pub plan: Plan<Edge>,
++    /// Instructions of the first block from here on are not needed any more.
++    pub cut: u32,
++}
++
++/// The test at the end of a block, whether it is true for successor 0. Then its virtual register, the first instruction
++/// that only sets flags or branches, and where all of it starts.
++fn test(is: &Isel, s: Span) -> Option<(Test, u32, u32, u32)> { if is.x64_ops.is_empty() { arm(is, s) } else { x64(is, s) } }
++
++fn arm(is: &Isel, s: Span) -> Option<(Test, u32, u32, u32)> {
++    let at = |i: u32| if i > s.start { Some(&is.code[i as usize - 1]) } else { None };
++    let imm = |m: &Mi| if m.enc >> 22 & 1 == 0 { (m.enc >> 10 & 0xFFF) as u64 } else { ((m.enc >> 10 & 0xFFF) as u64) << 12 };
++    let last = at(s.end)?;
++    if last.k != K::Branch { return None; }
++    let (mut t, mut v, cut) = if last.a != NONE {
++        let (op, signed) = match last.enc & 0x7F00_0000 {
++            0x3400_0000 => (CmpOp::Eq, false),
++            0x3500_0000 => (CmpOp::Ne, false),
++            // The highest bit of 32 or 64.
++            0x3600_0000 if last.enc >> 19 & 31 == 31 => (CmpOp::Ge, true),
++            0x3700_0000 if last.enc >> 19 & 31 == 31 => (CmpOp::Lt, true),
++            _ => return None,
++        };
++        (Test { bits: 32 << (last.enc >> 31), add: 0, op, signed, c: 0 }, last.a, s.end - 1)
++    } else {
++        let m = at(s.end - 1)?;
++        if m.k != K::Op || m.d != NONE || m.b != NONE || m.a == NONE || m.c != NONE { return None; }
++        let c = match m.enc & 0x7F00_0000 { 0x7100_0000 => imm(m), 0x3100_0000 if imm(m) != 0 => imm(m).wrapping_neg(), _ => return None };
++        let (op, signed) = match last.enc & 15 {
++            EQ => (CmpOp::Eq, false), NE => (CmpOp::Ne, false),
++            HS => (CmpOp::Ge, false), LO => (CmpOp::Lt, false), HI => (CmpOp::Gt, false), LS => (CmpOp::Le, false),
++            GE => (CmpOp::Ge, true), LT => (CmpOp::Lt, true), GT => (CmpOp::Gt, true), LE => (CmpOp::Le, true),
++            _ => return None,
++        };
++        (Test { bits: 32 << (m.enc >> 31), add: 0, op, signed, c }, m.a, s.end - 2)
++    };
++    let mut from = cut;
++    // A number from which something is taken away first, to see whether it is between two.
++    if let Some(m) = at(from) && m.k == K::Op && m.d == v && m.a != NONE && m.b == NONE && m.c == NONE && 32 << (m.enc >> 31) == t.bits {
++        let add = match m.enc & 0x7F00_0000 { 0x5100_0000 => Some(imm(m).wrapping_neg()), 0x1100_0000 => Some(imm(m)), _ => None };
++        if let Some(add) = add { (v, t.add) = (m.a, add); from -= 1; }
++    }
++    Some((t, v, cut, from))
++}
++
++fn x64(is: &Isel, s: Span) -> Option<(Test, u32, u32, u32)> {
++    if s.end == s.start { return None; }
++    let last = &is.code[s.end as usize - 1];
++    if last.k != K::Branch || last.enc == NONE { return None; }
++    let XOp::BranchCmpImm { op, ty, imm } = is.x64_ops[last.enc as usize] else { return None };
++    if ty.is_float() || ty.size() == 0 { return None; }
++    // Of a byte no more is compared, all others by 32 or 64 bits.
++    let bits = |ty: pon_ir::Ty| match ty.size() { 1 => 8, 8 => 64, _ => 32 };
++    let mut t = Test { bits: bits(ty), add: 0, op, signed: ty.is_signed(), c: imm as i64 as u64 };
++    let (mut v, cut) = (last.a, s.end - 1);
++    let mut from = cut;
++    if cut > s.start && let m = &is.code[cut as usize - 1] && m.k == K::Op && m.d == v && m.a != NONE
++        && let XOp::IntBinImm { op: op @ (BinOp::Add | BinOp::Sub), ty, imm, trap: None } = is.x64_ops[m.enc as usize] && bits(ty) == t.bits && ty.size() != 2 {
++        let imm = imm as i64 as u64;
++        (v, t.add) = (m.a, if op == BinOp::Add { imm } else { imm.wrapping_neg() });
++        from -= 1;
++    }
++    Some((t, v, cut, from))
++}
++
++#[derive(Default)]
++pub struct Tables {
++    /// Per block: the table it ends with, or NONE.
++    pub at: Vec<u32>,
++    /// Per block: another block's table has taken its place.
++    pub gone: Vec<bool>,
++    pub list: Vec<Table>,
++    tests: Vec<(u32, Test)>,
++    /// Per block: its place in `tests`.
++    test_of: Vec<u32>,
++    borders: Vec<u64>,
++    reads: Vec<u32>,
++    /// See `FEW_ARM64`.
++    few: usize,
++}
++
++impl Tables {
++    /// `moves`: whether an edge has moves. `keep`: a block that must stay.
++    pub fn find(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, keep: Option<u32>, none: bool, moves: impl Fn(Edge) -> bool) {
++        let n = cfg.blocks.len();
++        self.at.clear();
++        self.at.resize(n, NONE);
++        self.gone.clear();
++        self.gone.resize(n, false);
++        self.list.clear();
++        self.reads.clear();
++        self.few = if is.x64_ops.is_empty() { FEW_ARM64 } else { FEW_X64 };
++        if none || cfg.rpo.len() < self.few { return; }
++        self.test_of.clear();
++        self.test_of.resize(n, NONE);
++        for &b in &cfg.rpo {
++            if cfg.blocks[b as usize].end != End::Branch || self.gone[b as usize] { continue; }
++            self.tree(cfg, is, ra, keep, &moves, b);
++        }
++    }
++
++    fn tree(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, keep: Option<u32>, moves: &impl Fn(Edge) -> bool, root: u32) {
++        let Some((mut first, mut v, mut cut, from)) = test(is, is.spans[root as usize]) else { return };
++        self.tests.clear();
++        // The first block may compute something from the number it compares, which others need.
++        if first.add != 0 {
++            if !(0..2).any(|k| self.belongs(cfg, is, ra, keep, moves, (root, k), first.bits, v)) { (v, first.add) = (is.code[from as usize].d, 0); }
++            else if self.is_private(is, from) && self.is_still(ra, from + 1, cut + 1) { cut = from; }
++        }
++        self.tests.push((root, first));
++        let mut i = 0;
++        while i < self.tests.len() && self.tests.len() < MAX_TESTS {
++            let b = self.tests[i].0;
++            for k in 0..2 {
++                if !self.belongs(cfg, is, ra, keep, moves, (b, k), first.bits, v) { continue; }
++                let s = cfg.blocks[b as usize].succ[k];
++                self.test_of[s as usize] = self.tests.len() as u32;
++                self.tests.push((s, test(is, is.spans[s as usize]).unwrap().0));
++            }
++            i += 1;
++        }
++        if self.tests.len() + 1 < self.few { self.forget(); return; }
++        // It is needed further on, so it is somewhere. Only x86-64 has room to load it.
++        if is.x64_ops.is_empty() && ra.at(v, is.spans[root as usize].end * 2 - 1) >= SLOT { self.forget(); return; }
++        // Which numbers lead where.
++        let place = |e: Edge| {
++            let s = cfg.blocks[e.0 as usize].succ[e.1];
++            if moves(e) && cfg.preds(s).len() > 1 { e } else { (s, 2) }
++        };
++        let go = |n: u64| {
++            let mut at = 0;
++            loop {
++                let (b, t) = self.tests[at];
++                let k = !t.holds(n) as usize;
++                match self.test_of[cfg.blocks[b as usize].succ[k] as usize] { NONE => break (b, k), next => at = next as usize }
++            }
++        };
++        self.borders.clear();
++        for (_, t) in &self.tests { t.borders(&mut self.borders); }
++        let mut borders = std::mem::take(&mut self.borders);
++        let plan = plan(self.few, first.bits, &mut borders, go, |a, b| place(a) == place(b));
++        self.borders = borders;
++        self.forget();
++        // If it is None, a part of the tree may still be one.
++        let Some(plan) = plan else { return };
++        for &(b, _) in &self.tests[1..] { self.gone[b as usize] = true; }
++        self.at[root as usize] = self.list.len() as u32;
++        self.list.push(Table { v, bits: first.bits, plan, cut });
++    }
++
++    fn forget(&mut self) { for &(b, _) in &self.tests { self.test_of[b as usize] = NONE; } }
++
++    /// Does no value change its place just before one of these instructions?
++    fn is_still(&self, ra: &Ra, from: u32, to: u32) -> bool {
++        let i = ra.moves.partition_point(|m| m.key < from * 2);
++        ra.moves.get(i).is_none_or(|m| m.key >= to * 2)
++    }
++    /// Does only the test need the difference that the instruction `i` computes?
++    fn is_private(&mut self, is: &Isel, i: u32) -> bool {
++        if self.reads.is_empty() {
++            self.reads.resize(is.vregs.len(), 0);
++            for i in 0..is.code.len() as u32 { crate::ra::each_use(is, i, |v| self.reads[v as usize] += 1); }
++            for (_, a) in &is.edge_moves { if a.v != NONE { self.reads[a.v as usize] += 1; } }
++        }
++        self.reads[is.code[i as usize].d as usize] == 1
++    }
++
++    /// Whether an edge leads to another test of the same number that does nothing else.
++    fn belongs(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, keep: Option<u32>, moves: &impl Fn(Edge) -> bool, e: Edge, bits: u32, v: u32) -> bool {
++        let b = cfg.blocks[e.0 as usize].succ[e.1];
++        let s = is.spans[b as usize];
++        if keep == Some(b) || cfg.blocks[b as usize].end != End::Branch || b == cfg.rpo[0] || cfg.preds(b) != [e.0] || moves(e) { return false; }
++        if self.test_of[b as usize] != NONE { return false; }
++        let Some((t, of, _, from)) = test(is, s) else { return false };
++        if from != s.start || (of, t.bits) != (v, bits) { return false; }
++        if t.add != 0 && !self.is_private(is, from) { return false; }
++        self.is_still(ra, s.start, s.end)
++    }
++}
+diff --git a/crates/pon_emit/src/x64/out.rs b/crates/pon_emit/src/x64/out.rs
+index c6da3a91c..2380dd908 100644
+--- a/crates/pon_emit/src/x64/out.rs
++++ b/crates/pon_emit/src/x64/out.rs
+@@ -7,6 +7,7 @@ use crate::cfg::{Cfg, End};
+ use crate::check::{Ev, Trace};
+ use crate::isel::{Con, FLOAT, Isel, K, Mi, Place, STORES, T_BOUNDS, Trap};
+ use crate::ra::{AT_START, BEFORE, Loc, Move, REMAT, Ra, SLOT};
++use crate::table::{Edge, Tables};
+ use crate::x64::{INT_ARG_REGS, MemAt, PARAM_STACK, PacketAddr, XOp};
+ use crate::NONE;
+ use pon_codegen::x64::atomic;
+@@ -98,6 +99,11 @@ pub struct X64Out {
+     labels: Vec<usize>,
+     fwd: Vec<u32>,
+     edge_at: Vec<(u32, u32)>,
++    tables: Tables,
++    /// Where the address of a table is, and which one.
++    table_at: Vec<(usize, u32)>,
++    /// Where the moves of edges from tables are.
++    table_sides: Vec<(Edge, usize)>,
+     panics: Vec<Tail>,
+ 
+     // Frame layout (all offsets negative from rbp)
+@@ -136,6 +142,8 @@ impl X64Out {
+         self.stubs.clear();
+         self.divisions.clear();
+         self.panics.clear();
++        self.table_at.clear();
++        self.table_sides.clear();
+         self.labels.clear();
+         self.labels.resize(cfg.blocks.len(), usize::MAX);
+         self.pend.clear();
+@@ -162,6 +170,8 @@ impl X64Out {
+ 
+         self.plan_frame(f, is, ra);
+         self.forward(cfg, is, ra);
++        let edges = &self.edge_at;
++        self.tables.find(cfg, is, ra, None, false, |(b, k)| { let (from, to) = edges[b as usize * 2 + k]; from != to });
+ 
+         if self.framed {
+             self.prologue();
+@@ -240,6 +250,10 @@ impl X64Out {
+                 [p] if cfg.succs(p).len() == 2 => Some((p, (cfg.blocks[p as usize].succ[1] == b) as u32)),
+                 _ => None,
+             };
++            if self.tables.gone[b as usize] {
++                for k in 0..2 { self.table_edge(cfg, (b, k)); }
++                continue;
++            }
+             if self.fwd[b as usize] != b {
+                 if let Some((p, k)) = sunk {
+                     self.note(Ev::Rename(p, k));
+@@ -250,7 +264,7 @@ impl X64Out {
+             let next = cfg.order[n + 1..]
+                 .iter()
+                 .copied()
+-                .find(|&c| self.fwd[c as usize] == c)
++                .find(|&c| self.fwd[c as usize] == c && !self.tables.gone[c as usize])
+                 .filter(|&c| flushed || !cfg.blocks[c as usize].cold)
+                 .unwrap_or(NONE);
+             if x.lp != NONE && !x.cold && std::mem::take(&mut inner[x.lp as usize]) {
+@@ -276,6 +290,11 @@ impl X64Out {
+                 }
+                 let mi = &is.code[i as usize];
+                 self.held = 0;
++                let table = self.tables.at[b as usize];
++                if table != NONE {
++                    if mi.k == K::Branch { self.table_jump(cfg, is, ra, b, i); continue; }
++                    if i >= self.tables.list[table as usize].cut { continue; }
++                }
+                 match mi.k {
+                     K::Op => self.emit_op(is, ra, mi, i),
+                     K::Slot => self.emit_slot(is, ra, mi, i),
+@@ -344,6 +363,15 @@ impl X64Out {
+             patch_rel32(&mut self.code, at, dst);
+         }
+ 
++        for (at, n) in std::mem::take(&mut self.table_at) {
++            let (sides, labels, fwd) = (&self.table_sides, &self.labels, &self.fwd);
++            let to = self.tables.list[n as usize].plan.to.iter().map(|e| match sides.iter().find(|s| s.0 == *e) {
++                Some(s) => s.1,
++                None => labels[fwd[cfg.blocks[e.0 as usize].succ[e.1] as usize] as usize],
++            });
++            table_words(&mut self.code, at, to);
++        }
++
+         for (n, &at) in self.str_of.iter().enumerate() {
+             if at != NONE {
+                 self.strs[at as usize] = f.strs[n].as_bytes().to_vec();
+@@ -806,10 +834,58 @@ impl X64Out {
+         self.jump(x.succ[k], next);
+     }
+ 
++    /// Control may take this edge, from the end of a table's block or one that is gone.
++    fn table_edge(&mut self, cfg: &Cfg, (b, k): Edge) {
++        let to = cfg.blocks[b as usize].succ[k];
++        if self.on_the_side(cfg, (b, k)) {
++            self.table_side((b, k));
++            self.note(Ev::Side(b, k as u32));
++        } else {
++            self.to_edge(to, (cfg.preds(to).len() > 1).then_some((b, k as u32)));
++        }
++    }
++    /// Does this edge need moves that cannot be where it leads to?
++    fn on_the_side(&self, cfg: &Cfg, (b, k): Edge) -> bool {
++        let (from, to) = self.edge_at[b as usize * 2 + k];
++        from != to && cfg.preds(cfg.blocks[b as usize].succ[k]).len() > 1
++    }
++    fn table_side(&mut self, e: Edge) {
++        if self.sides.iter().any(|s| (s.b, s.k) == e) || self.table_sides.iter().any(|s| s.0 == e) {
++            return;
++        }
++        self.sides.push(Side { at: usize::MAX, at2: usize::MAX, b: e.0, k: e.1 });
++    }
++
++    /// Instead of the branch `i` at the end of `b`.
++    fn table_jump(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, b: u32, i: u32) {
++        let n = self.tables.at[b as usize];
++        let t = &self.tables.list[n as usize];
++        let (v, bits, from, last, other) = (t.v, t.bits, t.plan.from, t.plan.to.len() as i32 - 1, t.plan.other);
++        let r = self.read_gpr(is, ra, v, i, SCRATCH_G0);
++        let (at, table) = table_jump(&mut self.code, bits, r, from, last, SCRATCH_G0, SCRATCH_G1);
++        if self.on_the_side(cfg, other) {
++            self.sides.push(Side { at, at2: usize::MAX, b: other.0, k: other.1 });
++        } else {
++            self.fixes.push(Fix { at, to: cfg.blocks[other.0 as usize].succ[other.1] });
++        }
++        self.table_at.push((table, n));
++        for j in 0..=last as usize {
++            let to = &self.tables.list[n as usize].plan.to;
++            let e = to[j];
++            if (j == 0 || to[j - 1] != e) && self.on_the_side(cfg, e) {
++                self.table_side(e);
++            }
++        }
++        for k in 0..2 {
++            self.table_edge(cfg, (b, k));
++        }
++    }
++
+     fn side_blocks(&mut self, cfg: &Cfg, ra: &Ra) {
+         for Side { at, at2, b, k } in std::mem::take(&mut self.sides) {
+             let here = self.here();
+-            patch_rel32(&mut self.code, at, here);
++            if !self.table_at.is_empty() { self.table_sides.push(((b, k), here)); }
++            if at != usize::MAX { patch_rel32(&mut self.code, at, here); }
+             if at2 != usize::MAX {
+                 patch_rel32(&mut self.code, at2, here);
+             }
+diff --git a/crates/pon_ir/src/lib.rs b/crates/pon_ir/src/lib.rs
+index 53108b422..9b4337723 100644
+--- a/crates/pon_ir/src/lib.rs
++++ b/crates/pon_ir/src/lib.rs
+@@ -2,6 +2,8 @@
+ //! Data only: no crate-specific logic belongs here.
+ use std::sync::Arc;
+ 
++pub mod table;
++
+ /// Experimental cleanup policy. Set once at process startup, before any
+ /// source or prepared library is read. The driver uses a private compilation.
+ static CLEANUP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+diff --git a/crates/pon_ir/src/table.rs b/crates/pon_ir/src/table.rs
+new file mode 100644
+index 000000000..3e44e9496
+--- /dev/null
++++ b/crates/pon_ir/src/table.rs
+@@ -0,0 +1,83 @@
++//! A tree of comparisons of one number as a table: which numbers lead where. Shared by all that make one of a `match`.
++use crate::CmpOp;
++
++pub const MAX_TESTS: usize = 600;
++const MAX_WIDTH: u64 = 2048;
++/// Is a table for so many numbers small enough, if so many parts lead somewhere?
++pub fn is_dense(width: u64, parts: usize) -> bool { width <= MAX_WIDTH && width <= 10 * parts as u64 }
++
++/// Whether the lowest `bits` of a number, with `add` added to it, are `op` to `c`.
++#[derive(Clone, Copy, PartialEq, Debug)]
++pub struct Test { pub bits: u32, pub add: u64, pub op: CmpOp, pub signed: bool, pub c: u64 }
++
++impl Test {
++    pub fn cut(&self, n: u64) -> u64 { n & u64::MAX >> (64 - self.bits) }
++    pub fn holds(&self, n: u64) -> bool {
++        let sign = if self.signed { 1 << (self.bits - 1) } else { 0 };
++        let (n, c) = (self.cut(n.wrapping_add(self.add)) ^ sign, self.cut(self.c) ^ sign);
++        match self.op { CmpOp::Eq => n == c, CmpOp::Ne => n != c, CmpOp::Lt => n < c, CmpOp::Le => n <= c, CmpOp::Gt => n > c, CmpOp::Ge => n >= c }
++    }
++    /// The answer can only change at these numbers.
++    pub fn borders(&self, all: &mut Vec<u64>) {
++        for n in [0, 1 << (self.bits - 1), self.c, self.c.wrapping_add(1)] { all.push(self.cut(n.wrapping_sub(self.add))) }
++    }
++}
++
++/// Where `from`, `from + 1` and so on lead to. All other numbers go to `other`.
++#[derive(Debug)]
++pub struct Plan<E> { pub from: u64, pub to: Vec<E>, pub other: E }
++
++/// `go`: where a number leads to. None if comparing is as good, which it is for fewer than `few` parts.
++pub fn plan<E: Copy>(few: usize, bits: u32, borders: &mut Vec<u64>, go: impl Fn(u64) -> E, same: impl Fn(E, E) -> bool) -> Option<Plan<E>> {
++    borders.sort_unstable();
++    borders.dedup();
++    // The numbers are a circle.
++    let mut parts: Vec<(u64, E)> = vec![];
++    for &n in &*borders {
++        let e = go(n);
++        if parts.last().is_none_or(|l| !same(l.1, e)) { parts.push((n, e)) }
++    }
++    let len = parts.len();
++    if len < few { return None }
++    let cut = |n: u64| n & u64::MAX >> (64 - bits);
++    let wide = |i: usize| cut(parts[(i + 1) % len].0.wrapping_sub(parts[i].0));
++    let most = (0..len).max_by_key(|&i| wide(i))?;
++    let from = parts[(most + 1) % len].0;
++    let width = cut(parts[most].0.wrapping_sub(from));
++    if !is_dense(width, len) { return None }
++    let mut to = Vec::with_capacity(width as usize);
++    for j in 1..len { let i = (most + j) % len; for _ in 0..wide(i) { to.push(parts[i].1) } }
++    Some(Plan { from, to, other: parts[most].1 })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// A plan leads every number to where the tests lead it, at both ends of the type too.
++    #[test]
++    fn plans_lead_to_the_same() {
++        let (mut x, mut made) = (7u32, 0);
++        let mut next = |n: u32| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); (x >> 16) % n };
++        for round in 0..4000 {
++            let signed = round % 2 == 0;
++            let (first, count) = (next(256) as u64, 10 + next(30));
++            // One after another, as `match` tries them.
++            let tests: Vec<Test> = (0..count).map(|i| {
++                let op = [CmpOp::Eq, CmpOp::Eq, CmpOp::Eq, CmpOp::Lt, CmpOp::Ge][next(if round % 3 == 0 { 5 } else { 3 }) as usize];
++                let add = if next(9) == 0 { next(256) as u64 } else { 0 };
++                Test { bits: 8, add, op, signed, c: first.wrapping_add((i * 2 + next(3)) as u64) }
++            }).collect();
++            let go = |n: u64| tests.iter().position(|t| t.holds(n)).map_or(99, |i| i % 7);
++            let mut borders = vec![];
++            for t in &tests { t.borders(&mut borders) }
++            let Some(plan) = plan(16, 8, &mut borders, go, |a, b| a == b) else { continue };
++            made += 1;
++            for n in 0..256u64 {
++                let at = (n.wrapping_sub(plan.from) & 255) as usize;
++                assert_eq!(*plan.to.get(at).unwrap_or(&plan.other), go(n), "{n} of {plan:?}");
++            }
++        }
++        assert!(made > 1000, "only {made} have a plan");
++    }
++}
