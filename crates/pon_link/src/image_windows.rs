@@ -59,7 +59,7 @@ pub struct Stdio { pub stdin: RawFd, pub stdout: RawFd, pub stderr: RawFd }
 /// A program that can be started.
 pub struct Image { file: Vec<u8>, line: Vec<u16>, /** If not as here. */ home: Option<Arc<Home>> }
 
-struct Kid { pid: i32, process: isize, file: PathBuf, /** Its folder stays that long. */ _home: Option<Arc<Home>> }
+struct Kid { pid: i32, process: isize, file: PathBuf, /** Was it ended because its time was over? */ late: Option<Arc<Mutex<bool>>>, /** Its folder stays that long. */ _home: Option<Arc<Home>> }
 static KIDS: Mutex<Vec<Kid>> = Mutex::new(vec![]);
 fn kids() -> MutexGuard<'static, Vec<Kid>> { lock(&KIDS) }
 
@@ -76,14 +76,16 @@ fn folder_name(pid: u32, time: u128) -> String {
     format!("{start}-{check:x}")
 }
 
-/// The folder that stands in `own`, another one than `lost`; made in `temp` if there is none. It is new and only its owner
+/// What Windows gives every user, in case that the folder that somebody chose does not exist.
+fn usual_temp() -> Option<PathBuf> { std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join("Temp")) }
+
+/// The folder that stands in `own`, another one than `lost`; made in the first place of `temp` that is good if there is none. It is new and only its owner
 /// may write there, so no library of somebody else is loaded from it.
-fn folder(own: &Mutex<Option<PathBuf>>, temp: &Path, lost: Option<&Path>) -> Result<PathBuf, String> {
+fn folder(own: &Mutex<Option<PathBuf>>, temp: &[Option<PathBuf>; 2], lost: Option<&Path>) -> Result<PathBuf, String> {
     let mut own = lock(own);
     if let Some(f) = own.as_deref() && Some(f) != lost { return Ok(f.to_path_buf()) }
     let mut error = String::new();
-    let usual = std::env::var_os("LOCALAPPDATA").map(|d| Path::new(&d).join("Temp"));
-    for place in [Some(temp.to_path_buf()), usual].into_iter().flatten() {
+    for place in temp.iter().flatten() {
         // The clock may stand still for a while.
         for _ in 0..100 {
             let f = place.join(folder_name(std::process::id(), nanos()));
@@ -136,14 +138,15 @@ fn has_no_process(pid: u32) -> bool {
 
 /// The surroundings of a command, for programs that another process starts for it. They get a folder of their own, which
 /// goes with the last of them.
-pub struct Home { temp: PathBuf, here: Vec<u16>, variables: Vec<u16>, folder: Mutex<Option<PathBuf>> }
+pub struct Home { temp: [Option<PathBuf>; 2], here: Vec<u16>, variables: Vec<u16>, folder: Mutex<Option<PathBuf>> }
 impl Home {
     /// `data` is what `home` gave to the command. None if there is nothing: programs start as we did.
     pub fn new(data: &[u8]) -> Option<Arc<Home>> {
         let all: Vec<u16> = data.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
-        let mut parts = all.splitn(3, |&c| c == 0);
-        let (temp, here, variables) = (parts.next()?, parts.next()?, parts.next()?);
-        Some(Home { temp: OsString::from_wide(temp).into(), here: [here, &[0]].concat(), variables: variables.to_vec(), folder: Mutex::new(None) }.into())
+        let mut parts = all.splitn(4, |&c| c == 0);
+        let temp = [parts.next()?, parts.next()?].map(|t| (!t.is_empty()).then(|| OsString::from_wide(t).into()));
+        let (here, variables) = (parts.next()?, parts.next()?);
+        Some(Home { temp, here: [here, &[0]].concat(), variables: variables.to_vec(), folder: Mutex::new(None) }.into())
     }
 }
 impl Drop for Home {
@@ -152,11 +155,11 @@ impl Drop for Home {
 
 /// Where files go that are not kept, where we are, and the variables that we have.
 pub fn home() -> Result<Vec<u8>, String> {
-    let temp = std::path::absolute(std::env::temp_dir()).map_err(|e| format!("cannot find the folder for temporary files: {e}"))?;
+    let temp = [Some(std::env::temp_dir()), usual_temp()].map(|t| t.and_then(|t| std::path::absolute(t).ok()).unwrap_or_default());
     let here = std::env::current_dir().map_err(|e| format!("cannot find the current directory: {e}"))?;
     let here: Vec<u16> = here.as_os_str().encode_wide().collect();
     if here.len() > 257 { return Err("the name of the current directory is too long".into()) }
-    let mut all: Vec<u16> = temp.as_os_str().encode_wide().chain([0]).chain(here).chain([0]).collect();
+    let mut all: Vec<u16> = temp.iter().flat_map(|t| t.as_os_str().encode_wide().chain([0])).chain(here).chain([0]).collect();
     // SAFETY: the system gives texts that end with 0, one after the other, and one more 0. It is freed once.
     unsafe {
         let begin = GetEnvironmentStringsW();
@@ -244,25 +247,26 @@ impl Image {
     /// It starts for a command that is somewhere else.
     pub fn set_home(&mut self, home: Option<Arc<Home>>) { self.home = home }
 
-    pub fn spawn_local(&self, io: Stdio, _: &Path) -> Result<i32, String> { self.spawn(io) }
+    pub fn spawn_local(&self, io: Stdio, _: &Path) -> Result<i32, String> { self.spawn(io, None) }
     pub fn spawn_at(&self, _: Stdio, _: RawFd) -> Result<i32, String> { Err("the background process starts no programs on Windows".into()) }
     /// The program was built to write its report to `report`, so it needs this very number.
-    pub fn spawn_reporting(&self, io: Stdio, report: RawFd, _: Option<RawFd>, _: u64) -> Result<i32, String> {
+    pub fn spawn_reporting(&self, io: Stdio, report: RawFd, _: Option<RawFd>, micros: u64) -> Result<i32, String> {
         // SAFETY: the handle is open, and only its flags change.
         if unsafe { SetHandleInformation(report as isize as Handle, 1, 1) } == 0 { return Err(last("SetHandleInformation")) }
-        let r = self.spawn(io);
+        let r = self.spawn(io, Some(micros));
         // SAFETY: as before.
         unsafe { SetHandleInformation(report as isize as Handle, 1, 0) };
         r
     }
 
-    fn spawn(&self, io: Stdio) -> Result<i32, String> {
+    /// `limit`: microseconds after which it is ended.
+    fn spawn(&self, io: Stdio, limit: Option<u64>) -> Result<i32, String> {
         static NUMBER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let temp;
+        let here;
         let (own, temp) = match &self.home {
             Some(h) => (&h.folder, &h.temp),
-            None => { temp = std::env::temp_dir(); (&FOLDER, &temp) }
+            None => { here = [Some(std::env::temp_dir()), usual_temp()]; (&FOLDER, &here) }
         };
         let first = folder(own, temp, None)?;
         let mut file = first.join(format!("program{n}.exe"));
@@ -273,10 +277,15 @@ impl Image {
             written = std::fs::write(&file, &self.file);
         }
         written.map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-        self.start(&file, io).inspect_err(|_| remove(&file)).map(|(pid, process)| {
-            kids().push(Kid { pid, process: process as isize, file, _home: self.home.clone() });
-            pid
-        })
+        let (pid, process) = self.start(&file, io).inspect_err(|_| remove(&file))?;
+        kids().push(Kid { pid, process: process as isize, file, late: None, _home: self.home.clone() });
+        if let Some(micros) = limit {
+            match end_after(process, micros) {
+                Ok(late) => if let Some(k) = kids().iter_mut().find(|k| k.pid == pid) { k.late = Some(late) },
+                Err(e) => { kill(pid); let _ = wait(pid); return Err(format!("cannot limit its time: {e}")) }
+            }
+        }
+        Ok(pid)
     }
 
     fn start(&self, file: &Path, io: Stdio) -> Result<(i32, Handle), String> {
@@ -329,14 +338,46 @@ pub fn limits_of(_: &[u8]) -> &[u8] { &[] }
 /// The handle of a program that was started here and not waited for.
 pub fn process(pid: i32) -> Option<isize> { kids().iter().find(|k| k.pid == pid).map(|k| k.process) }
 
-/// How long a program ran that has ended and was not waited for.
-pub fn took(pid: i32) -> Option<Duration> {
-    let process = process(pid)? as Handle;
+/// End the program when its time is over, whatever we are busy with then. What this gives becomes true if that happened.
+fn end_after(process: Handle, micros: u64) -> std::io::Result<Arc<Mutex<bool>>> {
+    let ms = micros.div_ceil(1000).min(u32::MAX as u64 - 1) as u32;
+    let mut own = null_mut();
+    // SAFETY: the copy of the handle belongs to the thread, which closes it.
+    unsafe {
+        let ours = GetCurrentProcess();
+        if DuplicateHandle(ours, process, ours, &mut own, 0, 0, 2) == 0 { return Err(std::io::Error::last_os_error()) }
+    }
+    let late = Arc::new(Mutex::new(false));
+    let (own, told) = (own as isize, late.clone());
+    let thread = std::thread::Builder::new().stack_size(1 << 16).spawn(move || {
+        let own = own as Handle;
+        // SAFETY: as before. Who sees that the program has ended finds the answer after it, as that is locked.
+        unsafe {
+            if WaitForSingleObject(own, ms) != 0 {
+                let mut late = lock(&told);
+                // This fails if it has just ended by itself.
+                *late = TerminateProcess(own, 1) != 0;
+            }
+            CloseHandle(own);
+        }
+    });
+    if let Err(e) = thread {
+        // SAFETY: there is no thread that has it.
+        unsafe { CloseHandle(own as Handle) };
+        return Err(e)
+    }
+    Ok(late)
+}
+
+/// How long a program ran that has ended and was not waited for, and whether its time was over then.
+pub fn took(pid: i32) -> Option<(Duration, bool)> {
+    let (process, late) = kids().iter().find(|k| k.pid == pid).map(|k| (k.process as Handle, k.late.clone()))?;
+    let late = late.is_some_and(|l| *lock(&l));
     // Of its beginning, its end, and what it used, in 100 ns.
     let mut times = [0u64; 4];
     let [a, b, c, d] = &mut times;
     // SAFETY: the handle is open until `wait`, and four times are written.
-    (unsafe { GetProcessTimes(process, a, b, c, d) } != 0).then(|| Duration::from_nanos(times[1].saturating_sub(times[0]) * 100))
+    (unsafe { GetProcessTimes(process, a, b, c, d) } != 0).then(|| (Duration::from_nanos(times[1].saturating_sub(times[0]) * 100), late))
 }
 
 pub fn kill(pid: i32) {

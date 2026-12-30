@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: bg-edge-${{ github.ref }}
+  group: final-timers-${{ github.ref }}
   cancel-in-progress: true
 env:
   RUST: 1.100.1
@@ -29,6 +29,6 @@ jobs:
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build -p pon
       - if: runner.os == 'Windows'
-        run: cargo test -p pon --test on_windows compare_review -- --nocapture
+        run: cargo test -p pon --test on_windows -- --nocapture
       - if: always()
         run: cargo test -p pon_link --lib only_our_own_folders_are_swept

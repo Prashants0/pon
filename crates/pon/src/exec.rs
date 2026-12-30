@@ -502,9 +502,11 @@ impl TestRun {
     pub fn on_exit(&mut self, pid: i32, queue: &Queue) -> bool {
         let Some(i) = self.running.iter().position(|r| r.pid == pid) else { return false };
         let mut r = self.running.swap_remove(i);
-        // We may be late, so its own clock says that: here how long it ran, elsewhere it ended it (`sys::limit_children`).
+        // We may be late, so its own clock says that: `pon_link::took` or `sys::limit_children`.
         #[cfg(windows)]
-        let too_slow = pon_link::took(pid).is_none_or(|t| t > self.given.time);
+        let (took, too_slow) = pon_link::took(pid).unwrap_or((r.started.elapsed(), true));
+        #[cfg(unix)]
+        let took = r.started.elapsed();
         let exit = pon_link::wait(pid);
         #[cfg(unix)]
         let too_slow = matches!(exit, Ok(Exit::Signal(s)) if s == sys::SIGALRM || r.killed && s == sys::SIGKILL);
@@ -516,16 +518,18 @@ impl TestRun {
         // One that ended by itself before that has a verdict of its own, even if we come late.
         let verdict = if too_slow { Verdict::TimedOut } else { verdict(self.tests[r.test].expects.panic.as_deref(), exit, report) };
         let [stdout, stderr] = [stdout, stderr].map(Capture::text);
-        self.outcomes[r.test] = Some(Outcome { verdict, stdout, stderr, took: r.started.elapsed() });
+        self.outcomes[r.test] = Some(Outcome { verdict, stdout, stderr, took });
         true
     }
 
     /// When `on_time` next has something to do.
     pub fn deadline(&self) -> Option<Instant> {
+        if cfg!(windows) { return None }
         self.running.iter().filter(|r| !r.killed).filter_map(|r| r.started.checked_add(self.given.time)).min()
     }
-    /// End tests that have run for too long.
+    /// End tests that have run for too long. On Windows a thread for each does it.
     pub fn on_time(&mut self) {
+        if cfg!(windows) { return }
         for r in &mut self.running {
             if !r.killed && r.started.elapsed() >= self.given.time {
                 r.killed = true;

@@ -262,6 +262,13 @@ fn t() {
         assert!(r.0 == 0 && r.2.contains("(background process)"), "{r:?}");
         assert_eq!(std::fs::read_dir(temp).unwrap().count(), 0);
     }
+    // One that does not exist, and what is there for every user then (xy36)
+    f.put("u.pon", "#[test]\nfn t() {\n    let exe = std::env::current_exe().unwrap();\n    assert!(exe.starts_with(std::env::var(\"LOCALAPPDATA\").unwrap()), \"{exe:?}\");\n}\n");
+    std::fs::create_dir(two.join("Temp")).unwrap();
+    for more in [&[][..], &["--no-daemon"]] {
+        let r = result(f.command().args(["test", "u.pon"]).args(more).env("TMP", one.join("no")).env("LOCALAPPDATA", &two).spawn().unwrap());
+        assert_eq!(r.1, "ok: 1 passed, 0 failed\n");
+    }
     std::thread::sleep(Duration::from_millis(300));
     assert!(notes.join("program_notes.exe").exists());
     for d in [one, two, notes] { std::fs::remove_dir_all(d).unwrap(); }
@@ -287,11 +294,16 @@ fn tests_that_passed_otherwise_run_again() {
     assert_eq!(f.once(&["test", "t.pon"], "").0, 1);
 }
 
-/// It counts how long the test took, not when somebody looks (xy33).
+/// Each has its own clock, which ends it and says how long it took (xy33, xy35, xy37).
 #[test]
-fn a_test_is_too_slow_while_the_background_process_is_busy() {
+fn the_time_of_a_test_goes_on_while_the_background_process_is_busy() {
     let f = Folder::new("busy");
-    f.put("t.pon", "#[test]\nfn t() { std::fs::write(\"started\", \"1\").unwrap(); std::thread::sleep(std::time::Duration::from_millis(500)); }\n");
+    f.put("t.pon", r#"use std::{fs::write, thread::sleep, time::Duration};
+#[test]
+fn slow() { write("started", "1").unwrap(); sleep(Duration::from_millis(1200)); write("done", "1").unwrap(); }
+#[test]
+fn quick() { sleep(Duration::from_millis(120)); }
+"#);
     let many = |n: usize| (0..n).map(|i| format!("fn f{i}() -> i32 {{ {i} }}\n")).collect::<String>() + "fn main() {}\n";
     f.in_background(&["check", "t.pon"]);
     // As much as takes long enough on this computer.
@@ -300,16 +312,20 @@ fn a_test_is_too_slow_while_the_background_process_is_busy() {
         f.put("many.pon", &many(n));
         let start = Instant::now();
         f.in_background(&["check", "many.pon"]);
-        if start.elapsed() > Duration::from_millis(900) { break }
+        if start.elapsed() > Duration::from_millis(1700) { break }
         n *= 2;
         assert!(n < 10_000_000);
     }
     f.put("many.pon", &many(n + 1).replace("i32", "i64"));
-    let c = f.command().args(["test", "t.pon", "--timeout", "0.3"]).spawn().unwrap();
+    let c = f.command().args(["test", "t.pon", "--timeout", "0.7", "--json"]).spawn().unwrap();
     until("the test to start", || f.0.join("started").exists());
     f.in_background(&["check", "many.pon"]);
     let r = result(c);
-    assert!(r.0 == 1 && r.1.contains("still running after 0.3 s"), "{r:?}");
+    let line = |name: &str| r.1.lines().find(|l| l.contains(&format!("\"name\":\"{name}\""))).unwrap().to_string();
+    let ms = |name: &str| line(name).split_once("\"ms\":").unwrap().1.split(',').next().unwrap().parse::<f64>().unwrap();
+    assert!(r.0 == 1 && line("slow").contains("\"timed-out\"") && line("quick").contains("\"passed\""), "{r:?}");
+    assert!((699.0..1200.0).contains(&ms("slow")) && (119.0..700.0).contains(&ms("quick")), "{r:?}");
+    assert!(!f.0.join("done").exists());
 }
 
 #[test]
@@ -499,7 +515,7 @@ fn main() {}
 
 #[test]
 fn compare_review() {
-    for file in ["edge.py"] {
+    for file in ["edge.py","variants.py","compare.py", "overlap.py","timing.py","extra.py"] {
         let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let result = Command::new("python").arg(file).current_dir(base).status().unwrap();
         assert!(result.success());
