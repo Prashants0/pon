@@ -82,9 +82,9 @@ pub(super) fn shim(c: CFn) -> Option<CompiledFn> {
         }
         CFn::Flock | CFn::Funlock => {
             a.addr(RCX, Target::Argv);
-            imul_rri(a.buf(), true, RAX, RDI, 40);
+            imul_rri(a.buf(), true, RAX, RDI, LOCK);
             alu_rr(a.buf(), Alu::Add, true, RCX, RAX);
-            alu_ri(a.buf(), Alu::Add, true, RCX, LOCKS - 40);
+            alu_ri(a.buf(), Alu::Add, true, RCX, LOCKS - LOCK);
             call(&mut a, kernel(if c == CFn::Flock { "EnterCriticalSection" } else { "LeaveCriticalSection" }));
         }
         _ => return None,

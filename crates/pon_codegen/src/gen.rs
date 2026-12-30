@@ -1518,6 +1518,7 @@ impl Gen {
                     let target = match c {
                         CFn::Abort => Target::Runtime(Runtime::Abort),
                         CFn::Attempt => Target::Runtime(Runtime::Attempt),
+                        CFn::Exit if pon_ir::threads() => Target::Runtime(Runtime::End),
                         CFn::Block => Target::Runtime(Runtime::Block),
                         c => Target::Import(Import::C(c)),
                     };

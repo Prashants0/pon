@@ -216,7 +216,9 @@ pub fn wide(ty: Ty, v: u64) -> i128 {
 /// Is this made here, only to take a part of it, and must the rest be freed? Whether that can be is not seen here.
 fn is_lost(p: &Parser, c: Typed, mut id: u32) -> bool {
     while p.nodes[id as usize].kind == K::Ref { id = p.nodes[id as usize].a }
-    !matches!(p.nodes[id as usize].kind, K::Table | K::Nothing | K::Field | K::Index | K::Deref | K::Path) && { let t = c.ty(id); t >= STRUCT && c.tt.owns(c.vars, t) }
+    let n = p.nodes[id as usize];
+    // A constant is made anew wherever it stands, unlike a static, which stands behind a `K::Deref`.
+    n.kind == K::Table && n.op == 0 && c.tt.owns(c.vars, c.ty(id)) || !matches!(n.kind, K::Table | K::Nothing | K::Field | K::Index | K::Deref | K::Path) && { let t = c.ty(id); t >= STRUCT && c.tt.owns(c.vars, t) }
 }
 #[inline(never)]
 fn eval_or_tree(p: &Parser, c: Typed, e: u32, ty: Tv) -> Result<Arc<Tree>, Bad> {

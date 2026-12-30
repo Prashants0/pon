@@ -1027,6 +1027,7 @@ impl Isel {
                     // Our allocator is for one thread only.
                     CFn::Malloc | CFn::Realloc | CFn::Free if pon_ir::threads() => Target::Import(Import::C(c)),
                     CFn::Attempt => Target::Runtime(Runtime::Attempt),
+                    CFn::Exit if pon_ir::threads() => Target::Runtime(Runtime::End),
                     CFn::Block => Target::Runtime(Runtime::Block),
                     CFn::Malloc => Target::Runtime(Runtime::Malloc),
                     CFn::Realloc => Target::Runtime(Runtime::Realloc),

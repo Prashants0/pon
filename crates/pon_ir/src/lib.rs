@@ -513,7 +513,7 @@ impl Import {
                     CFn::Readdir if platform == Platform::MacX64 => "_readdir$INODE64",
                     CFn::Stdin => "___stdinp", CFn::GetLine => "_fgetln", CFn::Ferror => "_ferror", CFn::Flush => "_fflush",
                     CFn::Errno => "___error", CFn::Stdout => "___stdoutp", CFn::Fwrite => "_fwrite", CFn::Signal => "_signal", CFn::StrerrorR => "_strerror_r",
-                    CFn::Stderr => "___stderrp", CFn::Flock => "_flockfile", CFn::Funlock => "_funlockfile",
+                    CFn::Stderr => "___stderrp", CFn::Flock => "_flockfile", CFn::Funlock => "_funlockfile", CFn::TryLock => "_ftrylockfile",
                     CFn::Argv => "__NSGetArgv", CFn::Getenv => "_getenv",
                     CFn::Pow => "_pow", CFn::Sin => "_sin", CFn::Cos => "_cos", CFn::Tan => "_tan", CFn::Atan2 => "_atan2",
                     CFn::Exp => "_exp", CFn::Ln => "_log", CFn::Log2 => "_log2", CFn::Log10 => "_log10",
@@ -538,7 +538,7 @@ impl Import {
                     CFn::WaitOn => "___ulock_wait",
                     CFn::WakeOn => "___ulock_wake",
                     CFn::Sysconf => "_sysconf",
-                    CFn::AtExit => "_atexit",
+                    CFn::AtExit => "_atexit", CFn::RawExit => "__exit",
                     CFn::ThreadSelf => "_pthread_self",
                     CFn::StackOf => "_pthread_get_stackaddr_np",
                     CFn::StackSize => "_pthread_get_stacksize_np",
@@ -618,7 +618,7 @@ impl Import {
                     CFn::AttrDrop => "_posix_spawnattr_destroy",
                     CFn::AttrInit => "_posix_spawnattr_init",
                     CFn::PosixGetline | CFn::Fsync | CFn::Syscall
-                    | CFn::PosixSpawn | CFn::Fork | CFn::Dup2 | CFn::Execve | CFn::RawExit
+                    | CFn::PosixSpawn | CFn::Fork | CFn::Dup2 | CFn::Execve
                     | CFn::ActionsCwdPtr | CFn::Pipe2 | CFn::Accept4 | of_windows!() => "",
                     CFn::Strtof => "_strtof",
                     CFn::PowF => "_powf", CFn::SinF => "_sinf", CFn::CosF => "_cosf", CFn::TanF => "_tanf", CFn::Atan2F => "_atan2f",
@@ -635,7 +635,7 @@ impl Import {
                 Import::C(f) => match f {
                     CFn::Stdin => "stdin", CFn::GetLine => "", CFn::Ferror => "ferror", CFn::Flush => "fflush",
                     CFn::Errno => "__errno_location", CFn::Stdout => "stdout", CFn::Fwrite => "fwrite", CFn::Signal => "signal", CFn::StrerrorR => "__xpg_strerror_r",
-                    CFn::Stderr => "stderr", CFn::Flock => "flockfile", CFn::Funlock => "funlockfile",
+                    CFn::Stderr => "stderr", CFn::Flock => "flockfile", CFn::Funlock => "funlockfile", CFn::TryLock => "ftrylockfile",
                     CFn::Argv => "", CFn::Getenv => "getenv",
                     CFn::Pow => "pow", CFn::Sin => "sin", CFn::Cos => "cos", CFn::Tan => "tan", CFn::Atan2 => "atan2",
                     CFn::Exp => "exp", CFn::Ln => "log", CFn::Log2 => "log2", CFn::Log10 => "log10",
@@ -713,7 +713,7 @@ impl Import {
                 Import::C(f) => match f {
                     CFn::Stdin => "__acrt_iob_func", CFn::GetLine => "", CFn::Ferror => "ferror", CFn::Flush => "fflush",
                     CFn::Errno => "_errno", CFn::Stdout => "__acrt_iob_func", CFn::Fwrite => "fwrite", CFn::Signal => "signal", CFn::StrerrorR => "",
-                    CFn::Stderr => "__acrt_iob_func", CFn::Flock => "_lock_file", CFn::Funlock => "_unlock_file",
+                    CFn::Stderr => "__acrt_iob_func", CFn::Flock => "_lock_file", CFn::Funlock => "_unlock_file", CFn::TryLock => "",
                     CFn::Argv => "__p___argv", CFn::Getenv => "getenv",
                     CFn::Pow => "pow", CFn::Sin => "sin", CFn::Cos => "cos", CFn::Tan => "tan", CFn::Atan2 => "atan2",
                     CFn::Exp => "exp", CFn::Ln => "log", CFn::Log2 => "log2", CFn::Log10 => "log10",
@@ -881,6 +881,8 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     PowF, SinF, CosF, TanF, Atan2F, ExpF, LnF, Log2F, Log10F,
     AsinF, AcosF, AtanF, SinhF, CoshF, TanhF, AsinhF, AcoshF, Exp2F, ExpM1F, Ln1pF, CbrtF, HypotF,
     Stderr, Flock, Funlock,
+    /// `ftrylockfile`: 0 if this thread has the lock now. Not on Windows.
+    TryLock,
     /// For threads. The two before `Sysconf` wait until somebody says that a word has changed, and say so.
     ThreadCreate, ThreadJoin, ThreadDetach, ThreadAttrInit, ThreadAttrStack, ThreadAttrDrop, ThreadName, ThreadNumber, KeyCreate, KeyGet, KeySet, Yield, WaitOn, WakeOn, Sysconf, AtExit, ThreadSelf, StackOf, StackSize, SigAction, SigAltStack,
     /// POSIX `getline(char **lineptr, size_t *n, FILE *stream) -> ssize_t` (Linux).
@@ -933,7 +935,7 @@ impl CFn {
             | Ln1p | Cbrt | Hypot | Fma | PowF | SinF | CosF | TanF | Atan2F | ExpF | LnF | Log2F | Log10F | AsinF | AcosF | AtanF
             | SinhF | CoshF | TanhF | Asinh | Acosh | AsinhF | AcoshF | Exp2F | ExpM1F | Ln1pF | CbrtF | HypotF | Strtod | Strtof
             | Malloc | Realloc | Calloc | Free | Mmap | Memcpy | Memmove | Memset | Memcmp
-            | Stderr | Flock | Funlock | KeyCreate | KeyGet | KeySet | AtExit | ThreadSelf | StackOf | StackSize | SigAction | SigAltStack
+            | Stderr | Flock | Funlock | TryLock | KeyCreate | KeyGet | KeySet | AtExit | ThreadSelf | StackOf | StackSize | SigAction | SigAltStack
             | Write | Fwrite | Stdout | Ferror | Flush | Isatty | Errno | StrerrorR | GaiStrerror | Signal | Close | Exit | RawExit | Abort
             | WriteFile | GetStdHandle | GetConsoleMode | GetFileType | GetLastError | SetLastError | FormatMessageW | CloseHandle
             | GetCurrentProcess | GetModuleHandleW | CompareStringOrdinal)
@@ -1004,7 +1006,7 @@ impl CFn {
             _ => return None,
         })
     }
-    pub const ALL: [CFn; 255] = [
+    pub const ALL: [CFn; 256] = [
         CFn::Pow, CFn::Sin, CFn::Cos, CFn::Tan, CFn::Atan2, CFn::Exp, CFn::Ln, CFn::Log2, CFn::Log10,
         CFn::Malloc, CFn::Realloc, CFn::Free, CFn::Memcpy, CFn::Memmove, CFn::Memset, CFn::Memcmp,
         CFn::Calloc, CFn::Write, CFn::Exit, CFn::Strtod,
@@ -1013,7 +1015,7 @@ impl CFn {
         CFn::Strtof,
         CFn::PowF, CFn::SinF, CFn::CosF, CFn::TanF, CFn::Atan2F, CFn::ExpF, CFn::LnF, CFn::Log2F, CFn::Log10F,
         CFn::AsinF, CFn::AcosF, CFn::AtanF, CFn::SinhF, CFn::CoshF, CFn::TanhF, CFn::AsinhF, CFn::AcoshF, CFn::Exp2F, CFn::ExpM1F, CFn::Ln1pF, CFn::CbrtF, CFn::HypotF,
-        CFn::Stderr, CFn::Flock, CFn::Funlock,
+        CFn::Stderr, CFn::Flock, CFn::Funlock, CFn::TryLock,
         CFn::ThreadCreate, CFn::ThreadJoin, CFn::ThreadDetach, CFn::ThreadAttrInit, CFn::ThreadAttrStack, CFn::ThreadAttrDrop, CFn::ThreadName, CFn::ThreadNumber, CFn::KeyCreate, CFn::KeyGet, CFn::KeySet, CFn::Yield, CFn::WaitOn, CFn::WakeOn, CFn::Sysconf, CFn::AtExit, CFn::ThreadSelf, CFn::StackOf, CFn::StackSize, CFn::SigAction, CFn::SigAltStack,
         CFn::PosixGetline, CFn::Fsync, CFn::Syscall,
         CFn::PosixSpawn, CFn::Fork, CFn::Dup2, CFn::Execve, CFn::RawExit,
@@ -1053,6 +1055,7 @@ impl CFn {
             CFn::StrerrorR => (&[I32, Usize, Usize], I32),
             CFn::Stderr => (&[], Usize),
             CFn::Flock | CFn::Funlock => (&[Usize], Unit),
+            CFn::TryLock => (&[Usize], I32),
             CFn::Argv | CFn::Stdin | CFn::Stdout | CFn::Errno => (&[], Usize),
             CFn::GetLine => (&[Usize, Usize], Usize),
             CFn::Ferror | CFn::Flush => (&[Usize], I32),
@@ -1197,6 +1200,9 @@ pub enum Runtime {
     Attempt,
     /// The address of what the runtime knows of this thread, `BLOCK_WORDS` words. See pon_codegen.
     Block,
+    /// The end of a program with threads: `exit(w0)` that waits for nobody who holds the lock of stdout, as in Rust. What such a
+    /// thread has not written yet is lost.
+    End,
     /// Internal; see pon_codegen. Prints to stderr
     /// `panicked at FILE:LINE:COL:\nMESSAGE\n`, then calls exit(101).
     Panic,
@@ -1257,7 +1263,7 @@ pub enum Target {
     Win(WinFn),
 }
 /// See `pon_codegen::shims_for`.
-pub const WIN_STATE: usize = 216 + 4096 + 8192 + 8 + 2 * 2732 + 3 * 1024 + 8 + 136;
+pub const WIN_STATE: usize = 216 + 4096 + 8192 + 2 * 2732 + 16 + 4 * 40;
 /// A library of Windows.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Dll { Kernel32, Ucrt, Ws2, Synch }

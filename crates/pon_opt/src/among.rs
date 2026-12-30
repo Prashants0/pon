@@ -16,8 +16,18 @@ const MOST: usize = 64;
 struct Test { lo: u64, hi: u64, without: u64 }
 impl Test {
     /// In simple operations, without those that make a value of the flags and join it with the others.
-    /// `less`: what the difference of two numbers costs.
-    fn cost(&self, most: u64, less: usize) -> usize { 1 + (if self.lo == self.hi || self.lo == 0 || self.hi == most { 0 } else { less }) + (self.without != 0) as usize }
+    /// `less`: what the difference of two numbers costs. `signed`: whether it may be compared as a number with a sign.
+    fn cost(&self, most: u64, less: usize, signed: bool) -> usize {
+        1 + (if self.lo == self.hi || self.lo == 0 || self.hi == most || signed && self.end(most).is_some() { 0 } else { less }) + (self.without != 0) as usize
+    }
+    /// If it goes to the largest number with a sign or begins with the smallest one: one comparison with a sign that says the same.
+    fn end(&self, most: u64) -> Option<(CmpOp, u64)> {
+        let half = most / 2 + 1;
+        if self.without != 0 { None }
+        else if self.hi == half - 1 { Some((CmpOp::Ge, self.lo)) }
+        else if self.lo == half { Some((CmpOp::Lt, if self.hi == most { 0 } else { self.hi + 1 })) }
+        else { None }
+    }
 }
 /// `of` is the number, `by` the widest form of it that a test uses.
 struct Group { of: Value, by: Value, sets: Vec<(u64, u64)>, from: Vec<Value>, /** What `from` costs. */ before: usize }
@@ -136,9 +146,13 @@ impl New<'_> {
         self.add(Op::Cmp { op, a, b }, Ty::Bool)
     }
     fn less(&mut self, a: Value, c: u64) -> Value { if c == 0 { a } else { let k = self.int(self.f.ty(a), c); self.add(plain(BinOp::Sub, a, k), self.f.ty(a)) } }
-    fn test(&mut self, by: Value, t: Test, not: bool) -> Value {
+    /// `signed` is the same number with a sign, if there is one.
+    fn test(&mut self, by: Value, signed: Option<Value>, t: Test, not: bool) -> Value {
         let ty = self.f.ty(by);
         let most = mask(ty, u64::MAX);
+        if t.lo != t.hi && let (Some(x), Some((op, c))) = (signed, t.end(most)) {
+            return self.cmp(match (op, not) { (CmpOp::Ge, true) => CmpOp::Lt, (CmpOp::Lt, true) => CmpOp::Ge, _ => op }, x, c);
+        }
         let by = if t.without == 0 { by } else { let k = self.int(ty, most & !t.without); self.add(plain(BinOp::And, by, k), ty) };
         if t.lo == t.hi { return self.cmp(if not { CmpOp::Ne } else { CmpOp::Eq }, by, t.lo) }
         if t.hi == most { return self.cmp(if not { CmpOp::Lt } else { CmpOp::Ge }, by, t.lo) }
@@ -254,18 +268,19 @@ pub fn among(f: &mut Func, x64: bool) -> bool {
                 if g.from.len() == 1 { rest.append(&mut g.from); continue }
                 let (top, most) = (mask(new.f.ty(g.of), u64::MAX), mask(new.f.ty(g.by), u64::MAX));
                 let less = difference(most, x64);
+                let signed = [g.by, g.of].into_iter().find(|&v| new.f.ty(v).is_signed() && new.f.ty(v).bits() == new.f.ty(g.by).bits());
                 let mut tests = fewer(&mut g.sets);
                 // Nothing is above `top`.
                 for t in &mut tests { if t.hi == top { t.hi = most } }
-                let cost: usize = tests.iter().map(|t| t.cost(most, less) + join).sum();
+                let cost: usize = tests.iter().map(|t| t.cost(most, less, signed.is_some()) + join).sum();
                 let (lo, hi) = (g.sets[0].0, g.sets.iter().map(|s| s.1).max().unwrap_or(0));
                 // Where all the others are next to each other, those are one test.
-                let others = others(&g.sets, top).map(|(lo, hi)| Test { lo, hi: if hi == top { most } else { hi }, without: 0 }).filter(|t| t.cost(most, less) + join <= cost.min(g.before) + nested[v.0 as usize] as usize);
+                let others = others(&g.sets, top).map(|(lo, hi)| Test { lo, hi: if hi == top { most } else { hi }, without: 0 }).filter(|t| t.cost(most, less, signed.is_some()) + join <= cost.min(g.before) + nested[v.0 as usize] as usize);
                 let look = others.is_none() && x64 && cost > 11 && hi - lo < 64;
                 if others.is_none() && !look && cost >= g.before || tests.iter().any(|t| t.lo == 0 && t.hi == most) { rest.append(&mut g.from); continue }
                 let ty = unsigned(new.f.ty(g.by));
                 let by = if ty == new.f.ty(g.by) { g.by } else { new.add(Op::Cast(g.by), ty) };
-                if let Some(t) = others { rest.push(new.test(by, t, !not)) } else if look { rest.push(new.look(by, lo, &g.sets, not)) } else { for t in tests { rest.push(new.test(by, t, not)) } }
+                if let Some(t) = others { rest.push(new.test(by, signed, t, !not)) } else if look { rest.push(new.look(by, lo, &g.sets, not)) } else { for t in tests { rest.push(new.test(by, signed, t, not)) } }
             }
             if x64 { new.as_one(&mut rest, not, |f, u| u.0 as usize >= uses.len() || uses[u.0 as usize] == 1 && matches!(f.node(u).op, Op::Cmp { .. })) }
             let New { mut nodes, consts: made, .. } = new;

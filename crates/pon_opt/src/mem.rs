@@ -433,7 +433,7 @@ pub fn touches(f: &Func, s: &Slots, lent: &[Lent], op: &Op, ty: Ty, range: impl 
                 CFn::Free | CFn::Realloc => at(0, None, true, true),
                 // Another function runs there, or another thread did what this one goes on with.
                 CFn::Attempt | CFn::ThreadCreate | CFn::ThreadJoin | CFn::WaitOn | CFn::WakeOn | CFn::Yield | CFn::AtExit => out(Write::All, true, true),
-                CFn::Flock | CFn::Funlock if pon_ir::threads() => out(Write::All, true, true),
+                CFn::Flock | CFn::Funlock | CFn::TryLock if pon_ir::threads() => out(Write::All, true, true),
                 CFn::ThreadAttrInit => at(0, None, false, true),
                 CFn::ThreadAttrStack | CFn::ThreadAttrDrop => at(0, None, true, true),
                 CFn::ThreadName => at(0, None, true, false),

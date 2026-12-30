@@ -315,7 +315,7 @@ impl State {
                 return self.mem.constant(&argv.to_le_bytes()).ok_or(Stop::Limit);
             }
             CFn::Fwrite => { self.print_bytes(a[0], a[1] * a[2])?; return Ok(a[2]) }
-            CFn::Signal | CFn::StrerrorR | CFn::Flock | CFn::Funlock => return Ok(0),
+            CFn::Signal | CFn::StrerrorR | CFn::Flock | CFn::Funlock | CFn::TryLock => return Ok(0),
             CFn::Stdout => {
                 // The interpreter prints immediately. Equal current and base
                 // pointers in the FILE struct (Darwin + Linux glibc) indicate no pending bytes.

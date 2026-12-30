@@ -47,7 +47,7 @@ fn required_sites(code: &CompiledFn, mut emit: impl FnMut(u32, u32)) -> Result<(
                 && direct.peek().is_some_and(|r| r.at + 4 == pc) {
                 let r = direct.next().unwrap();
                 if matches!(r.target, Target::Import(_) | Target::Runtime(Runtime::Malloc | Runtime::Realloc
-                    | Runtime::Free | Runtime::Refill | Runtime::FindCaller | Runtime::FormatF64 | Runtime::FormatInt | Runtime::Block)) { continue }
+                    | Runtime::Free | Runtime::Refill | Runtime::FindCaller | Runtime::FormatF64 | Runtime::FormatInt | Runtime::Block | Runtime::End)) { continue }
             } else if !prefix.ends_with(&[0x41, 0xff, 0xd3]) {
                 return Err("x86-64 cleanup entry without a call".into());
             }

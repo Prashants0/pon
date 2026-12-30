@@ -1258,6 +1258,8 @@ pub const ENV_DLL_SUFFIX: &str = ".so";
 pub const ENV_DLL_EXTENSION: &str = "so";
 
 // FILE locks are recursive. Hold them across direct buffer access too.
+/// What the end of the program calls first, see `Runtime::End`.
+fn sys_at_end(run: usize) { atomic_store::<usize>(main_block() + 56, run, 0) }
 fn sys_lock(file: usize) -> usize { c_flock(file); file }
 fn sys_lock_stdin() -> usize { sys_lock(load_usize(c_stdin())) }
 fn sys_lock_stdout() -> usize { sys_lock(load_usize(c_stdout())) }

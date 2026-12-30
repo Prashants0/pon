@@ -28,24 +28,22 @@ const BUFFER: i32 = OUT + STREAM;
 const ROOM: i32 = 4096;
 const INPUT: i32 = BUFFER + ROOM;
 const INPUT_ROOM: i32 = 8192;
-/// What `errno` points to: the last error of the system.
-const CODE: i32 = INPUT + INPUT_ROOM;
-/// A text in UTF-16, on its way from the system.
-const WIDE: i32 = CODE + 8;
-const WIDE_ROOM: i32 = 1024;
+/// A text in UTF-16, on its way from a console.
+const WIDE: i32 = INPUT + INPUT_ROOM;
 /// As many as Rust asks a console for at once.
 const READ_ROOM: i32 = 2730;
 /// The first half of a character that came at the end of what a console gave.
 const HALF: i32 = WIDE + 2 * READ_ROOM;
-/// The last text that `strerror` gave.
-const MESSAGE: i32 = HALF + 4;
-const MESSAGE_ROOM: i32 = 3 * WIDE_ROOM + 8;
 #[path = "win_thread.rs"]
 mod win_thread;
-const TLS_EXIT: i32 = MESSAGE + MESSAGE_ROOM;
+const TLS_EXIT: i32 = HALF + 4;
 const STDERR: i32 = TLS_EXIT + 8;
+/// Critical sections: those of input, output and errors, and one for whoever ends the program.
 const LOCKS: i32 = STDERR + 8;
-const _: () = assert!(LOCKS + 3 * 40 == WIN_STATE as i32);
+const LOCK: i32 = 40;
+const LOCK_OUT: i32 = LOCKS + LOCK;
+const LOCK_EXIT: i32 = LOCKS + 3 * LOCK;
+const _: () = assert!(LOCK_EXIT + LOCK == WIN_STATE as i32);
 const UTF8: i32 = 65001;
 const INVALID_HANDLE: i32 = 6;
 const NO_UNICODE: i32 = 1113;
@@ -405,9 +403,11 @@ fn errno() -> CompiledFn {
     let mut a = XAsm::default();
     alu_ri(a.buf(), Alu::Sub, true, RSP, 40);
     call(&mut a, kernel("GetLastError"));
-    a.addr(RCX, Target::Argv);
-    mov_mr(a.buf(), false, Mem::base(RCX, CODE), RAX);
-    lea(a.buf(), true, RAX, Mem::base(RCX, CODE));
+    mov_mr(a.buf(), false, Mem::base(RSP, 32), RAX);
+    // Each thread has a place of its own there.
+    call(&mut a, ucrt("_errno"));
+    mov_rm(a.buf(), false, RCX, Mem::base(RSP, 32));
+    mov_mr(a.buf(), false, Mem::base(RAX, 0), RCX);
     alu_ri(a.buf(), Alu::Add, true, RSP, 40);
     ret(a.buf());
     a.0
@@ -415,19 +415,21 @@ fn errno() -> CompiledFn {
 
 /// strerror_r(edi, rsi, rdx). Keep the destination and size across both Win64 calls.
 fn strerror() -> CompiledFn {
+    // For the text in UTF-16
+    const TEXT: i32 = 80;
+    const ROOM: i32 = 1024;
     let mut a = XAsm::default();
     push(a.buf(), RBX);
-    alu_ri(a.buf(), Alu::Sub, true, RSP, 80);
+    alu_ri(a.buf(), Alu::Sub, true, RSP, TEXT + 2 * ROOM);
     mov_mr(a.buf(), true, Mem::base(RSP, 64), RSI);
     mov_mr(a.buf(), true, Mem::base(RSP, 72), RDX);
-    a.addr(RBX, Target::Argv);
     mov_rr(a.buf(), false, R8, RDI);
     mov_imm32(a.buf(), false, RCX, 0x1200); // FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS
     alu_rr(a.buf(), Alu::Xor, false, RDX, RDX);
     mov_imm32(a.buf(), false, R9, 0x800); // the language of the system
-    lea(a.buf(), true, RAX, Mem::base(RBX, WIDE));
+    lea(a.buf(), true, RAX, Mem::base(RSP, TEXT));
     mov_mr(a.buf(), true, Mem::base(RSP, 32), RAX);
-    mov_mi(a.buf(), true, Mem::base(RSP, 40), WIDE_ROOM);
+    mov_mi(a.buf(), true, Mem::base(RSP, 40), ROOM);
     mov_mi(a.buf(), true, Mem::base(RSP, 48), 0);
     call(&mut a, kernel("FormatMessageW"));
     mov_rr(a.buf(), false, R9, RAX);
@@ -436,7 +438,7 @@ fn strerror() -> CompiledFn {
     let none = a.skip_jcc(Cc::E);
     mov_imm32(a.buf(), false, RCX, UTF8);
     alu_rr(a.buf(), Alu::Xor, false, RDX, RDX);
-    lea(a.buf(), true, R8, Mem::base(RBX, WIDE));
+    lea(a.buf(), true, R8, Mem::base(RSP, TEXT));
     mov_rm(a.buf(), true, RAX, Mem::base(RSP, 64));
     mov_mr(a.buf(), true, Mem::base(RSP, 32), RAX);
     mov_rm(a.buf(), true, RAX, Mem::base(RSP, 72));
@@ -460,7 +462,7 @@ fn strerror() -> CompiledFn {
     a.land(end);
     mov_mi8(a.buf(), Mem::index(RBX, RAX, 0, 0), 0);
     alu_rr(a.buf(), Alu::Xor, false, RAX, RAX);
-    alu_ri(a.buf(), Alu::Add, true, RSP, 80);
+    alu_ri(a.buf(), Alu::Add, true, RSP, TEXT + 2 * ROOM);
     pop(a.buf(), RBX);
     ret(a.buf());
     a.0
@@ -849,6 +851,8 @@ fn clock_gettime() -> CompiledFn {
     a.0
 }
 
+/// exit(edi). As in Rust, what waits for output goes out unless another thread has the output at that moment: that one may
+/// never give it back.
 fn exit() -> CompiledFn {
     let mut a = XAsm::default();
     alu_ri(a.buf(), Alu::Sub, true, RSP, 40);
@@ -859,7 +863,17 @@ fn exit() -> CompiledFn {
     let empty = a.skip_jcc(Cc::E);
     call_reg(a.buf(), RAX);
     a.land(empty);
+    // The first thread that comes here ends the program. Another one must not do so while the first still writes.
+    a.addr(RCX, Target::Argv);
+    alu_ri(a.buf(), Alu::Add, true, RCX, LOCK_EXIT);
+    call(&mut a, kernel("EnterCriticalSection"));
+    a.addr(RCX, Target::Argv);
+    alu_ri(a.buf(), Alu::Add, true, RCX, LOCK_OUT);
+    call(&mut a, kernel("TryEnterCriticalSection"));
+    test_rr(a.buf(), false, RAX, RAX);
+    let taken = a.skip_jcc(Cc::E);
     a.import(Import::C(CFn::Flush));
+    a.land(taken);
     mov_rm(a.buf(), false, RCX, Mem::base(RSP, 32));
     call(&mut a, kernel("ExitProcess"));
     ud2(a.buf());
@@ -1032,9 +1046,9 @@ pub(super) fn start() -> CompiledFn {
     lea(a.buf(), true, RAX, Mem::base(RCX, BUFFER + ROOM));
     mov_mr(a.buf(), true, Mem::base(RCX, OUT + END), RAX);
     mov_mi(a.buf(), true, Mem::base(RCX, STDERR), 3);
-    for i in 0..3 {
+    for i in 0..4 {
         a.addr(RCX, Target::Argv);
-        alu_ri(a.buf(), Alu::Add, true, RCX, LOCKS + 40 * i);
+        alu_ri(a.buf(), Alu::Add, true, RCX, LOCKS + LOCK * i);
         call(&mut a, kernel("InitializeCriticalSection"));
     }
     a.call(Target::Main);

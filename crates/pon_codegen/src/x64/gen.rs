@@ -1057,6 +1057,7 @@ impl XGen {
                     CFn::Abort => Target::Runtime(Runtime::Abort),
                     CFn::Block => Target::Runtime(Runtime::Block),
                     CFn::Attempt => Target::Runtime(Runtime::Attempt),
+                    CFn::Exit if pon_ir::threads() => Target::Runtime(Runtime::End),
                     _ => Target::Import(Import::C(*cfn)),
                 };
                 self.call(target);

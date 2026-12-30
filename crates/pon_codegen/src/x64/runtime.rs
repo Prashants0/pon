@@ -46,6 +46,7 @@ pub fn all_for(platform: Platform, report: Option<u32>) -> Vec<(Runtime, Compile
     if cleanup() {
         all.extend([(Runtime::Unwind, unwind()), (Runtime::Block, block()), (Runtime::Attempt, attempt())]);
     }
+    if threads() { all.push((Runtime::End, if windows { hand_over() } else { end() })) }
     all
 }
 
@@ -190,14 +191,74 @@ fn start(linux: bool) -> CompiledFn {
     alu_rr(a.buf(), Alu::Xor, false, RCX, RCX);
     a.import(Import::Setvbuf);
     a.call(Target::Main);
+    if threads() {
+        alu_rr(a.buf(), Alu::Xor, false, RDI, RDI);
+        a.jmp(Target::Runtime(Runtime::End));
+        return a.0
+    }
     alu_rr(a.buf(), Alu::Xor, false, RAX, RAX);
     pop(a.buf(), RBP);
     ret(a.buf());
     a.0
 }
 
+/// See `Runtime::End` and the one for ARM64.
+fn end() -> CompiledFn {
+    let mut a = XAsm::default();
+    push(a.buf(), RBP);
+    mov_rr(a.buf(), true, RBP, RSP);
+    alu_ri(a.buf(), Alu::And, true, RSP, -16);
+    mov_rr(a.buf(), true, RBX, RDI);
+    a.call(Target::Runtime(Runtime::Block));
+    mov_rr(a.buf(), true, R12, RAX);
+    mov_rr(a.buf(), true, RDX, RAX);
+    a.addr(R13, Target::Panicking);
+    lea(a.buf(), true, RDI, Mem::base(R13, 72));
+    alu_rr(a.buf(), Alu::Xor, false, RSI, RSI);
+    super::atomic::emit(a.buf(), AtomicOp::CompareExchange, Ty::Usize, 4, 4);
+    test_rr(a.buf(), true, RAX, RAX);
+    let first = a.skip_jcc(Cc::E);
+    alu_rr(a.buf(), Alu::Cmp, true, RAX, R12);
+    let again = a.skip_jcc(Cc::E);
+    let wait = a.here();
+    alu_rr(a.buf(), Alu::Xor, false, RDI, RDI);
+    alu_rr(a.buf(), Alu::Xor, false, RSI, RSI);
+    mov_imm32(a.buf(), false, RDX, -1);
+    a.import(Import::C(CFn::Poll));
+    a.back_jmp(wait);
+    a.land(first);
+    a.land(again);
+    mov_rm(a.buf(), true, R11, Mem::base(R13, 56));
+    test_rr(a.buf(), true, R11, R11);
+    let none = a.skip_jcc(Cc::E);
+    mov_mi(a.buf(), true, Mem::base(R13, 56), 0);
+    call_reg(a.buf(), R11);
+    a.land(none);
+    a.import(Import::C(CFn::Stdout));
+    mov_rm(a.buf(), true, R12, Mem::base(RAX, 0));
+    mov_rr(a.buf(), true, RDI, R12);
+    a.import(Import::C(CFn::TryLock));
+    test_rr(a.buf(), false, RAX, RAX);
+    let taken = a.skip_jcc(Cc::NE);
+    mov_rr(a.buf(), true, RDI, R12);
+    a.import(Import::C(CFn::Flush));
+    a.land(taken);
+    mov_rr(a.buf(), true, RDI, RBX);
+    a.import(Import::C(CFn::RawExit));
+    ud2(a.buf());
+    a.0
+}
+
+/// `Runtime::End` on Windows, where `exit` itself does what is needed.
+fn hand_over() -> CompiledFn {
+    let mut a = XAsm::default();
+    a.jmp(Target::Import(Import::Exit));
+    a.0
+}
+
 fn exit_101(a: &mut XAsm) {
     mov_imm32(a.buf(), false, RDI, 101);
+    if threads() { return a.jmp(Target::Runtime(Runtime::End)) }
     a.import(Import::Exit);
     ud2(a.buf());
 }

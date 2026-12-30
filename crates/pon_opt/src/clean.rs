@@ -118,6 +118,9 @@ pub fn soon(f: &mut Func) -> bool {
     for b in 0..f.blocks.len() {
         s.moved.clear();
         for (i, &v) in f.blocks[b].nodes.iter().enumerate() {
+            // A constant is no value to combine: with one, as many registers are in use after as before, and the operation
+            // may stand between two loads that ARM64 does as one.
+            if matches!(f.node(v).op, Op::Const(_)) { continue }
             s.at[v.0 as usize] = i as u32;
             let Some((x, y)) = candidate(f, v) else { continue };
             // Only what this block makes: the others are there for all of it.
