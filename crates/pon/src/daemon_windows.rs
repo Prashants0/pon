@@ -1,10 +1,9 @@
 //! The background process on Windows. One thread has all that is remembered, compiles, and looks after tests. Another one
 //! waits for commands and gives each a thread of its own, which reads what is asked and writes the answer.
 use crate::exec::{self, Request, Step, TestRun};
-use crate::files::Place as Stands;
 use crate::place::{self, Place};
 use crate::proto;
-use crate::remembered::{Kept, Remembered};
+use crate::remembered::Remembered;
 use crate::sys::{Event, Queue};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -146,11 +145,9 @@ impl Daemon {
         let Job { req, path, base, source, read, pipe, reply } = job;
         BUSY.store(now(), Relaxed);
         let mut req = req;
-        let Kept { engine, disk, made } = self.files.of(&path);
-        engine.outside = proto::outside(&mut req, Some(base.clone()));
-        disk.begin();
-        let step = exec::execute(engine, &req, source, &mut Stands { file: &req.file, base, files: disk, made, helps: true }, read, None);
-        disk.end();
+        let engine = self.files.engine(&path);
+        engine.outside = proto::outside(&mut req, Some(base));
+        let step = exec::execute(engine, &req, source, read, None);
         BUSY.store(0, Relaxed);
         match step {
             Step::Asks => {
@@ -165,7 +162,6 @@ impl Daemon {
                 // The pipe has room for that. A command that does not get it is gone, and nothing starts.
                 if (&*pipe).write_all(&text).is_ok() { self.tests.push(Tests { run, path, pipe, reply }) }
             }
-            Step::Leave => {} // It gets no answer, and does the work itself.
             Step::Run(_) => {} // Programs are started by the command itself.
         }
     }

@@ -121,7 +121,7 @@ ok | fn e<T: 'static>(t: T) {} struct W<'a>(&'a str); fn f<'a>(x: W<'a>) where W
 ok | struct W<'a>(&'a str); fn f<'a>(x: W<'a>) -> &'static str where W<'a>: 'static { x.0 } fn main() { println!("{}", f(W("a"))); }
 ok | struct W<'a>(&'a str); impl<'a> W<'a> where W<'a>: 'static { fn g(self) -> &'static str { self.0 } } fn main() { println!("{}", W("a").g()); }
 ok | struct W<'a>(&'a str); impl<'a> W<'a> { fn g(self) -> &'static str where Self: 'static { self.0 } } fn main() { println!("{}", W("a").g()); }
-ok | struct W<T>(T); impl<T> W<T> { fn g(self) -> Box<dyn std::any::Any> where Self: 'static { Box::new(self) } } fn main() { W(1).g(); println!("k"); }
+rust unsupported | struct W<T>(T); impl<T> W<T> { fn g(self) -> Box<dyn std::any::Any> where Self: 'static { Box::new(self) } } fn main() { W(1).g(); println!("k"); }
 ok | struct W<T>(T); fn e<T: 'static>(t: T) {} impl<T> W<T> { fn g(self) where Self: 'static { e(self) } fn h(self) where Self: 'static { e(self.0) } } fn main() { W(1).g(); W(1).h(); println!("k"); }
 ok | fn f<'a, 'b>(x: &'a str) -> &'b str where &'a str: 'b { x } fn main() { println!("{}", f("a")); }
 ok | fn e<T: 'static>(t: T) {} fn f<'a, T>(x: T) where &'a T: 'static { e(x) } fn main() { f(1); println!("k"); }

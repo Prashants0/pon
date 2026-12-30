@@ -17,7 +17,6 @@ impl OsStr {
     pub fn to_os_string(&self) -> OsString { OsString { bytes: self.as_encoded_bytes().to_vec() } }
     pub fn len(&self) -> usize { extent(self) }
     pub fn is_empty(&self) -> bool { self.len() == 0 }
-    pub fn display(&self) -> PathDisplay<'_> { PathDisplay { path: path_bytes(self.as_encoded_bytes()) } }
     pub fn is_ascii(&self) -> bool { self.as_encoded_bytes().is_ascii() }
     pub fn eq_ignore_ascii_case<S: AsRef<OsStr>>(&self, other: S) -> bool {
         self.as_encoded_bytes().eq_ignore_ascii_case(other.as_ref().as_encoded_bytes())
@@ -38,11 +37,6 @@ impl Debug for OsStr {
 }
 impl OsString {
     pub fn new() -> Self { OsString { bytes: Vec::new() } }
-    pub fn with_capacity(n: usize) -> Self { OsString { bytes: Vec::with_capacity(n) } }
-    pub fn clear(&mut self) { self.bytes.clear() }
-    pub fn reserve(&mut self, more: usize) { self.bytes.reserve(more) }
-    pub fn reserve_exact(&mut self, more: usize) { self.bytes.reserve_exact(more) }
-    pub fn shrink_to_fit(&mut self) { self.bytes.shrink_to_fit() }
     pub fn as_os_str(&self) -> &OsStr { os_bytes(&self.bytes) }
     pub fn into_encoded_bytes(self) -> Vec<u8> { self.bytes }
     pub fn into_string(self) -> Result<String, OsString> {
@@ -88,14 +82,9 @@ impl Path {
 }
 impl PathBuf {
     pub fn new() -> Self { PathBuf { inner: OsString::new() } }
-    pub fn with_capacity(n: usize) -> Self { PathBuf { inner: OsString::with_capacity(n) } }
-    pub fn clear(&mut self) { self.inner.clear() }
-    pub fn reserve(&mut self, more: usize) { self.inner.reserve(more) }
-    pub fn as_mut_os_string(&mut self) -> &mut OsString { &mut self.inner }
     pub fn as_path(&self) -> &Path { path_bytes(&self.inner.bytes) }
     pub fn into_os_string(self) -> OsString { self.inner }
 }
-impl<'a> TryFrom<&'a OsStr> for &'a str { type Error = Utf8Error; fn try_from(s: &'a OsStr) -> Result<&'a str, Utf8Error> { from_utf8(s.as_encoded_bytes()) } }
 impl FromStr for OsString { type Err = Infallible; fn from_str(s: &str) -> Result<OsString, Infallible> { Ok(OsString::from(s)) } }
 impl FromStr for PathBuf { type Err = Infallible; fn from_str(s: &str) -> Result<PathBuf, Infallible> { Ok(PathBuf::from(s)) } }
 impl Default for PathBuf { fn default() -> Self { PathBuf::new() } }
@@ -407,7 +396,6 @@ impl OsString {
     fn to_os_string(&self) -> OsString { self.as_os_str().to_os_string() }
     fn len(&self) -> usize { self.as_os_str().len() }
     fn is_empty(&self) -> bool { self.as_os_str().is_empty() }
-    fn display(&self) -> PathDisplay<'_> { self.as_os_str().display() }
     fn is_ascii(&self) -> bool { self.as_os_str().is_ascii() }
     fn eq_ignore_ascii_case<S: AsRef<OsStr>>(&self, other: S) -> bool { self.as_os_str().eq_ignore_ascii_case(other) }
     fn to_ascii_lowercase(&self) -> OsString { self.as_os_str().to_ascii_lowercase() }
@@ -617,8 +605,6 @@ impl Path {
         }
         Ok(parts.as_path())
     }
-    pub fn trim_prefix<P: AsRef<Path>>(&self, base: P) -> &Path { self.strip_prefix(base).unwrap_or(self) }
-    pub fn is_empty(&self) -> bool { extent(self) == 0 }
     pub fn starts_with<P: AsRef<Path>>(&self, base: P) -> bool { self.strip_prefix(base).is_ok() }
     pub fn ends_with<P: AsRef<Path>>(&self, child: P) -> bool {
         let mut parts = self.components();
@@ -633,8 +619,6 @@ impl PathBuf {
     fn components(&self) -> Components<'_> { self.as_path().components() }
     fn iter(&self) -> PathIter<'_> { self.as_path().iter() }
     fn strip_prefix<P: AsRef<Path>>(&self, base: P) -> Result<&Path, StripPrefixError> { self.as_path().strip_prefix(base) }
-    fn trim_prefix<P: AsRef<Path>>(&self, base: P) -> &Path { self.as_path().trim_prefix(base) }
-    fn is_empty(&self) -> bool { self.as_path().is_empty() }
     fn starts_with<P: AsRef<Path>>(&self, base: P) -> bool { self.as_path().starts_with(base) }
     fn ends_with<P: AsRef<Path>>(&self, child: P) -> bool { self.as_path().ends_with(child) }
 }

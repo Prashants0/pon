@@ -15,11 +15,11 @@ pub(super) fn takes_names(text: &str) -> bool {
 }
 /// Can the argument after these be the format string? Not after one that
 /// has places to fill, except as in `assert_eq!("{", b, HERE)`.
-pub(super) fn may_be_format(before: &[Tree], compares: bool) -> bool {
+pub(super) fn may_be_format(before: &[Tree]) -> bool {
     if before.last().is_some_and(|t| t.kind != T::Comma) { return false }
     let args: Vec<_> = before.split(|t| t.kind == T::Comma).collect();
     let at = args.iter().position(|a| matches!(a, [t] if t.kind == T::Str && t.text.contains('{')));
-    at.is_none() || compares && (at, args.len()) == (Some(0), 3)
+    at.is_none() || (at, args.len()) == (Some(0), 3)
 }
 
 /// All of a format string as text, if that is known: each argument has its name and its own text, and must be used.
@@ -67,7 +67,7 @@ impl Expander<'_> {
     }
     /// The name of the program, which it has from its file, and the modules.
     fn module_path(&self) -> String {
-        let name = std::path::Path::new(self.root).file_stem().map_or("main".into(), |n| n.to_string_lossy().replace('-', "_"));
+        let name = std::path::Path::new(self.file).file_stem().map_or("main".into(), |n| n.to_string_lossy().replace('-', "_"));
         std::iter::once(&*name).chain(self.module.iter().map(|m| m.split(crate::modules::BLOCK).next().unwrap_or(m))).collect::<Vec<_>>().join("::")
     }
     /// The one text that a macro gets.
@@ -79,15 +79,13 @@ impl Expander<'_> {
     /// What is in the file that is named from the folder of this one.
     fn contents(&mut self, args: &[Tree]) -> Res<Vec<u8>> {
         let name = self.only_text(args)?;
-        self.told.outside = true;
-        let Some(folder) = self.folder else { return Err("unsupported: nobody knows in which folder this file is".into()) };
+        let Some(folder) = &self.outside.folder else { return Err("unsupported: nobody knows in which folder this file is".into()) };
         std::fs::read(folder.join(&name)).map_err(|e| format!("cannot read `{name}`: {e}"))
     }
 
     /// The variable of the environment with this name, if there is one.
     fn variable(&mut self, name: &[Tree]) -> Res<(String, Option<String>)> {
         let name = self.only_text(name)?;
-        self.told.outside = true;
         let value = self.outside.variable(&name).map_err(|_| format!("the environment variable `{name}` is not valid Unicode"))?;
         Ok((name, value))
     }
@@ -168,7 +166,7 @@ impl Expander<'_> {
     }
     /// This code, with the values in turn where `__operand` stands.
     fn filled(&mut self, code: &str, values: Vec<Tree>, site: &Tree) -> Res<Vec<Tree>> {
-        let made = trees(&mut written(code), 0, "", 0, Read::All).map_err(|d| d.message)?;
+        let made = trees(&mut written(code), 0, "", 0, true).map_err(|d| d.message)?;
         let number = self.expansion(u32::MAX);
         let context = self.mark(number);
         fn fill(ts: &[Tree], values: &mut dyn Iterator<Item = Tree>, site: &Tree, context: u32) -> Rc<[Tree]> {

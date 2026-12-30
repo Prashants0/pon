@@ -18,9 +18,6 @@ def build(pon, folder, part='1/1'):
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     inputs = json.load(open(root + '/programs/usage/inputs.json'))
     files = [f for k in ('usage', 'trial', 'large', 'ordinary') for f in sorted(glob.glob(f'{root}/programs/{k}/*.rs'))]
-    # What Pon refuses on every computer is known already.
-    refused = {l.split()[0] for l in open(root + '/programs/known.txt') if l.split()[1:2] == ['refused:']}
-    files = [f for f in files if '/'.join(f.split('/')[-2:]).removesuffix('.rs') not in refused]
     files += sorted(glob.glob(root + '/crates/pon_fuzz/bench/*.pon'))
     part, of = map(int, part.split('/'))
     os.makedirs(folder, exist_ok=True)

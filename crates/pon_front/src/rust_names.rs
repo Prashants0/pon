@@ -34,12 +34,17 @@ fn lacking_help(path: &str) -> Option<&'static str> {
         p if p == "std::future" || p.starts_with("std::future::") || p == "std::task" || p.starts_with("std::task::") => {
             "Pon has no async runtime, so write ordinary synchronous functions instead"
         }
+        "std::mem::size_of" | "std::mem::size_of_val" | "std::mem::align_of" | "std::mem::align_of_val" => {
+            "type sizes and alignments are not exposed, so there is no replacement"
+        }
         "std::mem::ManuallyDrop" | "std::mem::MaybeUninit" | "std::mem::transmute" | "std::mem::transmute_copy" | "std::mem::zeroed" | "std::cell::UnsafeCell" => {
             "low-level memory operations are not supported, so there is no replacement"
         }
         p if p.starts_with("std::ptr::") => {
             "raw pointer operations are not supported (only `std::ptr::eq` is), so use references or `Option` instead"
         }
+        "std::any::Any" | "std::any::TypeId" => "dynamic downcasting is not supported, so use an `enum` or a `dyn` trait instead",
+        "std::any::type_name" | "std::any::type_name_of_val" => "runtime type names are not supported and have no replacement",
         "std::fmt::Pointer" => "addresses are not shown, so there is no replacement",
         p if p == "std::pin" || p.starts_with("std::pin::") => "Pon has no `Pin`, so there is no replacement",
         "std::ffi::CStr" | "std::ffi::CString" => "Pon has no C FFI; use `&[u8]` or `String` instead",
@@ -93,6 +98,9 @@ pub fn lacking(name: &str) -> Option<Cow<'static, str>> {
         });
     }
     if matches!(name, "f16" | "f128") { return Some(format!("type `{name}` is not supported; use f32 or f64").into()) }
+    if matches!(name, "size_of" | "size_of_val" | "align_of" | "align_of_val") {
+        return Some(format!("Pon has no `std::mem::{name}`; type sizes and alignments are not exposed, so there is no replacement").into());
+    }
     if !name.starts_with(|c: char| c.is_ascii_uppercase()) { return None }
     if crate::names::item_of(name).is_some() { return None }
     let module = NAMES.lines().filter(|l| l.starts_with("std")).find(|l| l.split(' ').skip(1).any(|n| n == name))?.split(' ').next()?;

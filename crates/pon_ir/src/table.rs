@@ -13,26 +13,18 @@ impl Tree {
     pub fn add(&mut self, i: usize) { self.from.push((i as u32, self.from[i].1 + 1)); }
     /// No table came of it, but a part of the tree may have one. This gives the tests that need no look of their own: more
     /// than half of the tree starts at each, so what was wrong is there too. Else a row of tests is looked at from each of them.
-    /// `sparse`: no part of the tests found has a table.
-    pub fn as_bad(&self, sparse: bool) -> impl Iterator<Item = usize> {
+    pub fn as_bad(&self) -> impl Iterator<Item = usize> {
         let mut size = vec![1u32; self.from.len()];
         for i in (1..size.len()).rev() { size[self.from[i].0 as usize] += size[i]; }
-        let all = sparse && size.len() < MAX_TESTS && self.from.iter().all(|f| f.1 < Self::MAX_DEPTH);
-        let most = if all { 0 } else { size.len() as u32 / 2 };
+        let most = size.len() as u32 / 2;
         size.into_iter().enumerate().skip(1).filter(move |s| s.1 > most).map(|s| s.0)
     }
 }
 
-const MAX_TESTS: usize = 1 << 14;
-const MAX_WIDTH: u64 = 1 << 14;
+const MAX_TESTS: usize = 600;
+const MAX_WIDTH: u64 = 2048;
 /// Is a table for so many numbers small enough, if so many parts lead somewhere?
 pub fn is_dense(width: u64, parts: usize) -> bool { width <= MAX_WIDTH && width <= 10 * parts as u64 }
-
-/// Are there nowhere `few` borders as near to each other as they are somewhere in every table? `borders` as `plan` leaves them.
-pub fn is_sparse(few: usize, bits: u32, borders: &[u64]) -> bool {
-    let n = borders.len();
-    n < few || (0..n).all(|i| borders[(i + few - 1) % n].wrapping_sub(borders[i]) & u64::MAX >> (64 - bits) > 20 * few as u64)
-}
 
 /// Whether the lowest `bits` of a number, with `add` added to it, are `op` to `c`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -128,24 +120,6 @@ mod tests {
         assert!(made > 1000, "only {made} have a plan");
     }
 
-    /// Where a table is, `few` borders are near to each other.
-    #[test]
-    fn no_plan_where_it_is_sparse() {
-        let (mut x, mut sparse, mut made) = (3u32, 0, 0);
-        let mut next = |n: u32| { x = x.wrapping_mul(1664525).wrapping_add(1013904223); (x >> 16) % n };
-        for _ in 0..4000 {
-            let (few, most) = (5 + next(12) as usize, 1 + next(100));
-            let mut n = next(1 << 16) as u64;
-            let mut borders: Vec<u64> = (0..few as u32 + next(40)).map(|_| { n = n + 1 + next(most) as u64 & 0xFFFF; n }).collect();
-            let all = { let mut b = borders.clone(); b.sort_unstable(); b.dedup(); b };
-            let go = |n: u64| all.partition_point(|b| *b <= n) % all.len();
-            let plan = plan(few, 16, &mut borders, go, |a, b| a == b);
-            if is_sparse(few, 16, &all) { sparse += 1; assert!(plan.is_none(), "{few}: {all:?}") }
-            made += plan.is_some() as u32;
-        }
-        assert!(sparse > 100 && made > 100, "{sparse} {made}");
-    }
-
     /// However long a row of tests is, and however deep a tree, each test is looked at a few times.
     #[test]
     fn long_rows_cost_little() {
@@ -162,7 +136,7 @@ mod tests {
                     i += 1;
                 }
                 looks += all.len();
-                for i in tree.as_bad(false) { as_bad[all[i]] = true }
+                for i in tree.as_bad() { as_bad[all[i]] = true }
             }
             assert!(looks < 20 * n, "{looks}");
         }

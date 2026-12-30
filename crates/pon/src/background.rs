@@ -30,7 +30,7 @@ pub fn ask(req: &Request, file: &File) -> Result<Done, String> {
         }
         Err(Cut::Asking) => Err("it did not understand the variables of the environment".into()),
         Ok(done) => Ok(done),
-        Err(Cut::Before) => Err("it gave no answer".into()),
+        Err(Cut::Before) => Err("it stopped before answering".into()),
         Err(Cut::Testing) => Ok(exec::tests_interrupted(req)),
         // The program may have printed already, so starting over could repeat its output.
         Err(Cut::Running(pid)) => {

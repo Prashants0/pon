@@ -28,7 +28,7 @@ type-mismatch | fn w<const N: i32>() {} fn main() { w::<3u8>(); }
 ok | struct S<const N: char>; type T = S<'a'>; trait K { fn k(); } impl K for S<'b'> { fn k() {} } fn main() { let a: T = S; }
 ok | fn map<T, U>(v: &[T], f: fn(&T) -> U) -> Vec<U> { let mut out = Vec::new(); for x in v { out.push(f(&x)); } out }\Nfn main() { println!("{:?}", map(&[1, 2, 3], |x| x * 2)); }
 ok | fn map<T, U>(v: &[T], f: impl Fn(&T) -> U) -> Vec<U> { let mut out = Vec::new(); for x in v { out.push(f(&x)); } out }\Nfn main() { println!("{:?}", map(&[1, 2, 3], |x| x * 2)); }
-ok | fn map<T>(v: &[T]) -> usize { let mut n = 0; for x in v { n += g(&x); } n } fn g<T>(x: &T) -> usize { std::mem::size_of::<i32>() }\Nfn main() { println!("{:?}", map(&[1, 2, 3])); }
+rust unsupported | fn map<T>(v: &[T]) -> usize { let mut n = 0; for x in v { n += g(&x); } n } fn g<T>(x: &T) -> usize { std::mem::size_of::<i32>() }\Nfn main() { println!("{:?}", map(&[1, 2, 3])); }
 ok | fn h<T>(x: &&T) -> usize { g::<T>(x) } fn g<T>(x: &T) -> usize { 3 }\Nfn main() { println!("{:?}", h(&&3)); }
 ok | fn h<T: Copy>(x: &&T) -> T { g::<T>(x) } fn g<T: Copy>(x: &T) -> T { *x }\Nfn main() { println!("{:?}", h(&&3)); println!("{:?}", h(&&"abc")); }
 wrong-closure | struct C<F: FnMut(i32) -> i32> { f: F } impl<F: Fn(i32) -> i32> C<F> { fn go(&self, x: i32) -> i32 { (self.f)(x) } } fn main() { let k = 7; let c = C { f: |x| x * k }; println!("{}", c.go(6)); }

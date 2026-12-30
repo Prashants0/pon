@@ -69,18 +69,6 @@ impl Stdio {
 }
 impl From<File> for Stdio { fn from(f: File) -> Self { Stdio { how: 3, file: Some(f) } } }
 
-#[derive(Clone)]
-pub struct CommandArgs<'a> { of: Iter<'a, OsString> }
-impl<'a> Iterator for CommandArgs<'a> { type Item = &'a OsStr; fn next(&mut self) -> Option<&'a OsStr> { match self.of.next() { Some(x) => Some(x.as_os_str()), None => None } } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }
-impl ExactSizeIterator for CommandArgs<'_> {}
-#[derive(Clone)]
-pub struct CommandEnvs<'a> { of: Iter<'a, (OsString, Option<OsString>)> }
-impl<'a> Iterator for CommandEnvs<'a> {
-    type Item = (&'a OsStr, Option<&'a OsStr>);
-    fn next(&mut self) -> Option<(&'a OsStr, Option<&'a OsStr>)> { match self.of.next() { Some((k, v)) => Some((k.as_os_str(), match v { Some(v) => Some(v.as_os_str()), None => None })), None => None } }
-    fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() }
-}
-impl ExactSizeIterator for CommandEnvs<'_> {}
 pub struct Command {
     program: OsString,
     arguments: Vec<OsString>,
@@ -137,8 +125,6 @@ impl Command {
         match &self.cwd { Some(p) => Some(p.as_path()), None => None }
     }
     pub fn get_program(&self) -> &OsStr { self.program.as_os_str() }
-    pub fn get_args(&self) -> CommandArgs<'_> { CommandArgs { of: self.arguments.iter() } }
-    pub fn get_envs(&self) -> CommandEnvs<'_> { CommandEnvs { of: self.changes.iter() } }
     pub fn stdin<T: Into<Stdio>>(&mut self, io: T) -> &mut Self { self.input = Some(io.into()); self }
     pub fn stdout<T: Into<Stdio>>(&mut self, io: T) -> &mut Self { self.output = Some(io.into()); self }
     pub fn stderr<T: Into<Stdio>>(&mut self, io: T) -> &mut Self { self.errors = Some(io.into()); self }

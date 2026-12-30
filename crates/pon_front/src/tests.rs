@@ -1,4 +1,4 @@
-use crate::{FnSig, Names, Prim, Sig, Sigs, Type, lex, lower_fn, marks, scan, suggest};
+use crate::{FnSig, Prim, Sig, Sigs, Type, lex, lower_fn, marks, scan, suggest};
 
 #[test]
 fn fast_body_skipping_agrees_with_the_simple_loop() {
@@ -80,20 +80,6 @@ fn names_spread_over_a_table() {
         let used = used.iter().filter(|u| **u).count();
         // By chance it would be about 2512.
         assert!(used > 2300, "{before}..{after}: 3000 names in {used} places");
-    }
-}
-
-#[test]
-fn the_quick_search_for_a_few_names_finds_the_same() {
-    let (parts, words) = (["a", "ab", "aba", "_", "b9", "›", " ", ";", "é", "aé", "‹", "mod", "\n"], ["a", "ab", "aba", "_", "b9", "é", "aéa", "mod"]);
-    let mut seed = 7u64;
-    let mut next = |n: usize| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 20) as usize % n };
-    for round in 0..400 {
-        let text: String = (0..round).map(|_| parts[next(parts.len())]).collect();
-        let names = Names::new((0..next(4) + 1).map(|_| words[next(words.len())]));
-        let mut slowly = vec![];
-        names.find(&text, |i, w| { slowly.push((i as u32, w)); false });
-        assert_eq!(names.places(&text), slowly, "{text:?}");
     }
 }
 

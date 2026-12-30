@@ -82,7 +82,7 @@ ambiguous | mod m { pub const X: i32 = 1; } mod n { pub const X: i32 = 2; } fn m
 ok | mod m { pub const X: i32 = 1; } mod n { pub use crate::m::X; } fn main() { use n::*; use m::*; println!("{X}"); }
 ambiguous | mod m { pub struct X; } mod n { pub struct X; } fn main() { use n::*; use m::*; let a = X; }
 ambiguous | mod m { pub struct X; } mod n { pub struct X; } fn main() { use n::*; use m::*; let a: X; }
-ok | mod m { pub struct X(pub i32); } mod n { pub struct X(pub u8); } fn main() { use n::X; use m::*; let a: X = X(3); println!("{}", a.0 as i32 + std::mem::size_of_val(&a.0) as i32); }
+rust unsupported | mod m { pub struct X(pub i32); } mod n { pub struct X(pub u8); } fn main() { use n::X; use m::*; let a: X = X(3); println!("{}", a.0 as i32 + std::mem::size_of_val(&a.0) as i32); }
 ok | mod m { pub struct X(pub i32); } mod n { pub struct X(pub u8); } fn main() { use m::*; use n::X; let a: X = X(3u8); println!("{}", a.0); }
 ok | mod m { pub struct X(pub i32); } mod n { pub struct X(pub u8); } fn main() { use n::X; use m::*; let a: X = X(3u8); println!("{}", a.0); }
 ok | mod m { pub struct X(pub i32); pub struct Y; } mod n { pub struct X(pub u8); } fn main() { use n::*; use m::*; let a: Y = Y; println!("y"); }

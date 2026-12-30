@@ -29,7 +29,7 @@ pub(super) struct Signature { pub params: Vec<u32>, pub ret: Vec<u32>, types: (T
 
 /// Types of the library that only let go what they have when they go away: Rust says `#[may_dangle]` of what is in them.
 /// Every other one with an `impl Drop` may look at it.
-const LETS_GO: [&str; 5] = ["HashMap", "Box", "Rc", "VecDeque", "BTreeMap"];
+const LETS_GO: [&str; 4] = ["Box", "Rc", "VecDeque", "BTreeMap"];
 /// Those that look at it in Rust, but have no `impl Drop` here.
 const LATE: [&str; 10] = ["BTreeSetIntoIter", "Drain", "DrainText", "DequeDrain", "HashDrain", "HashSetDrain", "ArrayIter", "BTreeIntoIter", "BTreeIntoKeys", "BTreeIntoValues"];
 
@@ -132,8 +132,7 @@ impl<'s> Flow<'_, '_, 's> {
     /// The bounds that can be relied on here, and what names mean in them.
     fn relied_on(&mut self) -> Vec<(&'s [Bound], Scope)> { std::iter::once((self.tt.frame.bounds, self.scope_here())).chain(self.promises.clone()).collect() }
     fn promised_by(&mut self, ty: &Type, by: &'s TraitRef, n: &Scope) {
-        // Of those of the library, only `Any` says something of this.
-        if self.tt.look_trait(&by.name, is_std(n.of)).is_none_or(|of| is_std(of) && self.tt.sigs.name(of) != "Any") { return }
+        if self.tt.look_trait(&by.name, is_std(n.of)).is_none_or(is_std) { return }
         let found = self.tt.inside(n.of, n.env.clone(), |tt| { let this = tt.resolve_unsized(ty).ok()?; tt.trait_ref(this, by).ok() });
         let Some((is, _)) = found else { return };
         let outer = self.declared_here.replace((false, vec![]));

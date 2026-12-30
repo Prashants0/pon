@@ -14,7 +14,7 @@ As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lo
 
 Every command takes milliseconds, so run it after each change. Add `--json` for errors as data. Many errors carry
 an exact replacement (`= fix:`): apply it. Errors come in stages (names and types first, then borrows), so new ones may
-appear after a fix. A program is a file and those that it names with `mod name;`: give the first one to `pon`.
+appear after a fix. A program is one file.
 
 ## Use freely
 
@@ -35,10 +35,8 @@ appear after a fix. A program is a file and those that it names with `mod name;`
 - Constants anywhere: `const N: usize = 4;`, tables, in traits and `impl` (`T::NAME`, `Self::MAX`), `static` for a table that is used in
   many places, `const _: () = assert!(N > 0);`. Their values can call `const fn`, with `while`, `if`, `match`, recursion and arrays; no `for`,
   `?`, closures or text that is made there, as in Rust. A constant can have no `String`, `Vec`, function or value with a `drop` in it.
-- Modules: `mod shapes { .. }` with `pub`, `pub(crate)`, `pub(super)`, `pub(in crate::a)`, `use` of them with `*`, `as`, `crate::`, `self::`, `super::`, also
-  in a function, and `#[cfg(test)] mod tests { use super::*; .. }`. What is private stays private, as in Rust.
-- Modules in files of their own: `mod shapes;` is the file `shapes.rs` or `shapes/mod.rs` beside the first one, and in `shapes.rs` `mod round;` is
-  `shapes/round.rs`, all as in Rust. The names can end in `.pon` too.
+- Modules in the file: `mod shapes { .. }` with `pub`, `pub(crate)`, `pub(super)`, `use` of them with `*`, `as`, `crate::`, `self::`, `super::`, also in a function, and
+  `#[cfg(test)] mod tests { use super::*; .. }`. What is private stays private, as in Rust.
 - Closures, `Fn`, `FnMut`, `FnOnce`, `Box<dyn Fn(i32) -> i32>`, function pointers.
 - All integer types (`i8..i128`, `u8..u128`, `isize`, `usize`), `f32`, `f64`, `bool`, `char`, `String`, `&str`, arrays, slices, tuples, `Vec`, `Option`, `Result`, `Box`,
   references anywhere, also in fields (`struct P<'a> { text: &'a str }`).
@@ -73,9 +71,8 @@ appear after a fix. A program is a file and those that it names with `mod name;`
 `file!`, `line!`, `column!`, `module_path!`, `concat!`, `stringify!`, `include_str!`, `include_bytes!`, `env!`, `option_env!`, `compile_error!`, `cfg!`, `dbg!`, `vec!`, `matches!`,
 `format_args!` and those for printing, asserting (`debug_assert!` too) and stopping are there, with `(..)`, `[..]` or `{..}` and also as
 `std::name!(..)`. Not there: `include!`, `thread_local!`. Macros of your own work as in Rust: all kinds of fragments, repetitions, macros in macros, names that do not
-mix with those of the caller, `#[macro_use]`, `#[macro_export]`, `$crate` and `use name;`, also from one file to another. Not there: rules
-for attributes, procedural macros, a macro that a `use m::*` brings (write `use m::name;`), a `mod name;` for a file that a macro makes, `crate::name!()` in a file that stands before the one that has the
-macro (put that `mod` first, or write `#[macro_use]` before it). What Pon cannot do surely right gives the error `unsupported` at the call.
+mix with those of the caller, `#[macro_use]`, `#[macro_export]`, `$crate` and `use name;`. Not there: `#[macro_use]` from other files, rules
+for attributes, procedural macros. What Pon cannot do surely right gives the error `unsupported` at the call.
 
 ## Not there yet, and what to write instead
 
@@ -87,13 +84,10 @@ or that a `use` is missing.
 | a constant of a type with an `impl Drop`, a `String`, a `Vec` or a function in it | a function that makes the value, or a `match` that calls the functions |
 | in a `fn`: an item or a `mod` after a comment in the same line, or in the value of a constant; in a file with modules, a `use` in such a place too | the comment above it; the item before the constant |
 | a `move` closure that takes a part of a value with an `impl Drop` by a pattern | `let` before the closure |
-| something of your own with the name `std` or `core`, `use std;` or `use core;` in any form: these names always mean the library | another name; the whole path `std::..`, which needs no `use` |
-| `#[cfg(test)] mod tests;` without the file `tests.rs`, also for `run` and `build`, where rustc does not look for it | the file, even if empty |
-| `#[path = ".."]` before a `mod`; other crates (`Cargo.toml`) | the file where `mod name;` looks for it; their code in a module |
+| `mod name;` for another file, `pub(in path)` | `mod name { .. }`, `pub(super)` |
 | in one module, one name for a type and something else that both stand there (a `use` may bring one of them), or a `pub fn` with a private type in it | two names; `pub` for the type |
 | calling a method of a trait when two `*` bring different traits of that name (`use a::*; use b::*;`): the error is `ambiguous`, where rustc takes one of them and warns | a `use` that writes out which one is meant: `use a::Shape;` or `use a::Shape as _;` |
 | `use E::*` where another `E` stands further out or comes with a `*`, if this one was itself brought by a `*` or has `#[derive(..)]`: `ambiguous`, as in rustc | `use self::E::*` or `use crate::E::*` |
-| a name that two `*` bring to a module `m` as different things, one of them with `#[derive(..)]`, is `ambiguous` wherever one of the two could be seen; for rustc it can be seen only where that is which comes first | a `use` in `m` that writes out which one is meant |
 | `use m::*` where `m` has a private type with `#[derive(..)]` and gets another of that name from a `*` | a `use` that writes out the names |
 | `use Option::Some as S`: the names `Some`, `None`, `Ok` and `Err` in a `use` | the names themselves; they are known everywhere |
 | `x as Name` where `Name` is another name of a reference, a `fn` pointer or a `Box`, and `x as T` where `T` is no number, `bool`, `char` or pointer but the type that `x` has, as a tuple | the type itself after `as`, or `let y: Name = x;` |

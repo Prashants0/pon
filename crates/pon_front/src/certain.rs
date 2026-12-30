@@ -345,7 +345,7 @@ impl Known<'_, '_, '_> {
         }
         if let Some(s) = tt.as_struct(t) {
             if tt.is_pointer(t) { return Some((8, 8)) }
-            let plain = !s.object && s.closure.is_none() && !is_std(s.sym) && matches!(tt.sigs.signature(s.sym), Some(Sig::Struct(d)) if d.repr == 0);
+            let plain = !s.object && s.closure.is_none() && !is_std(s.sym) && matches!(tt.sigs.signature(s.sym), Some(Sig::Struct(d)) if !d.repr);
             // Those of all variants together.
             return if plain { all(&mut tt.fields_of(s).iter().map(|f| f.ty), if s.variants.is_some() { TAG } else { (0, 1) }) } else { None }
         }

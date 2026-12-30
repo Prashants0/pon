@@ -62,19 +62,7 @@ fn values(op: Op) -> (i64, bool, f64, char, &'static str) {
     }
 }
 fn days(month: u32) -> Option<u32> { Some(match month { 1 | 3 | 5 | 7 | 8 | 10 | 12 => 31, 4 | 6 | 9 | 11 => 30, 2 => 28, _ => return None }) }
-/// Only constants come out, from a table without a jump.
-fn code(x: u8) -> u64 { match x { 0 => 7, 1 => 3, 2 => 99, 3 => 5, 4 => 1 << 40, _ => 0 } }
-fn ends(x: i8) -> i32 { match x { -128 => 7, -127 => -3, 125 => 5, 126 => i32::MIN, 127 => 4, _ => 1 } }
-fn big(x: i64) -> f64 { match x { 5_000_000_000 => 0.5, 5_000_000_001 => -0.0, 5_000_000_002 => 1e300, 5_000_000_004 => 2.5, 5_000_000_005 => 7.0, _ => 1.0 } }
-fn sign(c: char) -> char { match c { '(' => ')', '[' => ']', '{' => '}', '\'' | '"' => c, '<'..='>' => '=', _ => '?' } }
-fn week(x: usize) -> (u8, i16) { match x % 7 { 0 => (1, -1), 1 => (2, 300), 2 => (9, 5), 3 => (4, 0), 4 => (0, -300), 5 => (6, 6), _ => (7, 7) } }
-fn other(x: u32) -> u32 { let y = match x { 10 => 7, 11 => 3, 12 => 99, 13 => 5, 14 => 6, _ => return x.wrapping_mul(x) }; y + x }
 fn main() {
-    for x in 0..=255u8 { print!("{} {} ", code(x), ends(x as i8)) }
-    for x in (-3..9).chain(4_999_999_998..5_000_000_008) { print!("{:?} ", big(x)) }
-    for c in ('\0'..='\u{80}').chain(['\u{10FFFF}']) { print!("{} ", sign(c)) }
-    for x in 0..20 { print!("{:?} {} ", week(x as usize), other(x)) }
-    println!("{}", other(u32::MAX));
     for q in [0, 1, 3, 10, 1u64 << 33] {
         let mut all = vec![0u64; 7];
         for x in 0..=20 { dense_to(x, q, &mut all); guards_to(x as u16, q, &mut all) }

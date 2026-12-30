@@ -759,14 +759,9 @@ fn add_field(r: &mut Rng, p: &mut Prog, k: usize, at: usize, field: Field) {
     });
 }
 
-/// Write it to where it is run. The tree of modules has a folder for itself.
-fn put(file: &Path, s: &Shown) { if file.ends_with("main.pon") { write_program(file, &(s.text.clone(), s.files.clone())) } else { write(file, &s.text) } }
-
 struct Shown {
     label: String,
     text: String,
-    /// More files, for the tree of modules.
-    files: Vec<(String, String)>,
     /// Exit code and output of `run` and exit code of `test`, when known.
     expect: Option<(Vec<u8>, i32, i32)>,
 }
@@ -837,7 +832,7 @@ impl Session {
                 _ => None,
             }
         };
-        Shown { label, text: self.render(&self.good), expect, files: vec![] }
+        Shown { label, text: self.render(&self.good), expect }
     }
     /// An edit after which the program still ends in reasonable time. Without the last part of
     /// the result it is valid; with it, rustc refuses the program.
@@ -878,7 +873,7 @@ impl Session {
                 let (p, label, valid) = self.next_edit(t, r);
                 if !valid {
                     // The next save goes back to the version before.
-                    return Shown { label: format!("{label}, but it was needed"), text: self.render(&p), expect: Some((vec![], 1, 1)), files: vec![] };
+                    return Shown { label: format!("{label}, but it was needed"), text: self.render(&p), expect: Some((vec![], 1, 1)) };
                 }
                 self.old.push(std::mem::replace(&mut self.good, p));
                 self.show(label)
@@ -901,7 +896,7 @@ impl Session {
                 if valid {
                     self.old.push(std::mem::replace(&mut self.good, p));
                 }
-                Shown { label: format!("half of: {label}"), text, expect: None, files: vec![] }
+                Shown { label: format!("half of: {label}"), text, expect: None }
             }
             2 => {
                 // rustc skips tests in a normal build, so an error there would prove nothing.
@@ -939,7 +934,7 @@ impl Session {
                     1 => drop(b.drain(i..(i + 1 + r.below(30)).min(b.len()))),
                     _ => b.insert(i, *r.pick(b"{}();\"/*x1=")),
                 }
-                Shown { label: "damage the text".into(), text: String::from_utf8_lossy(&b).into_owned(), expect: None, files: vec![] }
+                Shown { label: "damage the text".into(), text: String::from_utf8_lossy(&b).into_owned(), expect: None }
             }
         }
     }
@@ -1118,7 +1113,7 @@ fn main() {
                 "toggle for loop".to_string()
             }
         };
-        Shown { label, text: self.render(), expect: None, files: vec![] }
+        Shown { label, text: self.render(), expect: None }
     }
 }
 
@@ -1161,50 +1156,30 @@ impl PlaceSession {
             label += &format!("place {i} has text {}; ", self.now[i]);
         }
         if r.chance(12) { self.turned = !self.turned; label += "all turned around" }
-        Shown { label, text: self.render(), expect: None, files: vec![] }
+        Shown { label, text: self.render(), expect: None }
     }
 }
 
-/// While somebody writes one of two programs into the folder again and again, in both ways, every answer is that for one of them,
-/// or for an empty file in between, if they differ in one file. Afterwards the answer is that for what stands there.
-fn beside_a_writer(t: &Tools, file: &Path, texts: [&Program; 2]) -> Option<String> {
-    let path = |p: &str| file.parent().unwrap().join(p);
-    let others = |a: usize| texts[a].1.iter().filter(move |f| !texts[1 - a].1.contains(f));
-    let (new, old) = (others(1).collect::<Vec<_>>(), others(0).collect::<Vec<_>>());
-    let changed: Vec<std::path::PathBuf> = (texts[0].0 != texts[1].0).then(|| file.to_path_buf()).into_iter().chain(new.iter().chain(&old).map(|f| path(&f.0))).collect();
-    // The same program twice: then its first file is what is written.
-    let changed = if changed.is_empty() { vec![file.to_path_buf()] } else { changed };
-    let sure = changed.iter().all(|c| *c == changed[0]);
+/// While somebody writes one of two programs into the file again and again, in both ways, every answer is that for one of them,
+/// or for the empty file in between. Afterwards the answer is that for what stands there.
+fn beside_a_writer(t: &Tools, file: &Path, texts: [&str; 2]) -> Option<String> {
     let run = |args: &[&str]| { let o = t.pon(args, file, 20); (o.code, o.stdout.clone(), o.err_text()) };
-    let right: Vec<_> = [None, Some(texts[0]), Some(texts[1])].iter().map(|p| {
-        write_program(file, p.unwrap_or(texts[0]));
-        if p.is_none() && let Some(c) = changed.first() { write(c, "") }
-        run(&["run", "--no-daemon"])
-    }).collect();
+    let right: Vec<_> = ["", texts[0], texts[1]].iter().map(|text| { write(file, text); run(&["run", "--no-daemon"]) }).collect();
     let over = std::sync::atomic::AtomicBool::new(false);
-    let other = file.parent().unwrap().join("text.new");
-    let place = |p: &Path, text: &str, rename: bool| if rename { write(&other, text); let _ = std::fs::rename(&other, p); } else { write(p, text) };
+    let other = file.with_extension("new");
     let bad = std::thread::scope(|s| {
         s.spawn(|| for i in 0usize.. {
             if over.load(std::sync::atomic::Ordering::Relaxed) { break }
-            let (now, rename) = (texts[i % 2], i / 2 % 2 == 1);
-            if sure {
-                let text = now.1.iter().find(|f| Some(&path(&f.0)) == changed.first()).map_or(&now.0, |f| &f.1);
-                place(changed.first().map_or(file, |c| c), text, rename);
-            } else {
-                if i % 8 == 7 { write_program(file, now) }
-                for (p, text) in &now.1 { place(&path(p), text, rename) }
-                place(file, &now.0, rename);
-            }
+            if i / 2 % 2 == 0 { write(file, texts[i % 2]) } else { write(&other, texts[i % 2]); let _ = std::fs::rename(&other, file); }
             std::thread::sleep(std::time::Duration::from_micros(200 + i as u64 % 7 * 300));
         });
-        let bad = (0..12).map(|_| run(&["run"])).find(|o| if sure { !right.contains(o) } else { o.0.is_none_or(|c| c == 2) });
+        let bad = (0..12).map(|_| run(&["run"])).find(|o| !right.contains(o));
         over.store(true, std::sync::atomic::Ordering::Relaxed);
         bad
     });
     if let Some(o) = bad { return Some(format!("beside a writer: an answer for no version of the file: {o:?}")) }
     for (i, text) in texts.iter().enumerate() {
-        write_program(file, text);
+        write(file, text);
         let o = run(&["run"]);
         if o != right[i + 1] { return Some(format!("after a writer: {o:?}
 and not {:?}", right[i + 1])) }
@@ -1271,11 +1246,9 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
         let mut trait_file = (TraitSession::new(), t.fresh("pon"), Vec::<Shown>::new());
         let mut place_file = (PlaceSession::new(i % PlaceSession::PROGRAMS), t.fresh("pon"), Vec::<Shown>::new());
         // A tree of modules, and the last one without errors.
-        let tree_folder = t.fresh("tree");
-        let tree_file = (tree_folder.join("main.pon"), &mut Vec::<Shown>::new());
-        let right = |text: &str| { write_program(&tree_file.0, &(text.into(), vec![])); t.pon(&["check", "--no-daemon"], &tree_file.0, 20).code == Some(0) };
+        let tree_file = (t.fresh("pon"), &mut Vec::<Shown>::new());
+        let right = |text: &str| { write(&tree_file.0, text); t.pon(&["check", "--no-daemon"], &tree_file.0, 20).code == Some(0) };
         let mut tree = Tree::new(&mut |n| r.below(n), 30, &mut |text| right(text));
-        if r.chance(75) { tree.place(&mut |n| r.below(n), true) }
         let mut good = tree.clone();
         for step in 0..o.edits {
             let pick = if step < 5 { step } else { r.weighted(&[5, 2, 3, 6, 8]) };
@@ -1283,13 +1256,13 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
                 let mut label = String::from("first tree of modules");
                 if !tree_file.1.is_empty() {
                     if right(&tree.text()) { good = tree.clone() } else if r.chance(75) { tree = good.clone() }
-                    label = (0..*r.pick(&[1, 1, 2, 4])).map(|_| if r.chance(20) { tree.place(&mut |n| r.below(n), false); "a module in another place; ".into() } else { tree.edit(&mut |n| r.below(n)) }).collect();
+                    label = (0..*r.pick(&[1, 1, 2, 4])).map(|_| tree.edit(&mut |n| r.below(n))).collect();
                 }
-                (&mut tree_file.0.clone(), &mut *tree_file.1, { let (text, files) = tree.files(); Shown { label, text, expect: None, files } })
+                (&mut tree_file.0.clone(), &mut *tree_file.1, Shown { label, text: tree.text(), expect: None })
             } else if pick == 2 {
                 let (ts, file, history) = &mut trait_file;
                 let shown = if history.is_empty() {
-                    Shown { label: "first trait/impl version".into(), text: ts.render(), expect: None, files: vec![] }
+                    Shown { label: "first trait/impl version".into(), text: ts.render(), expect: None }
                 } else {
                     ts.step(&mut r)
                 };
@@ -1297,7 +1270,7 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
             } else if pick == 3 {
                 let (ps, file, history) = &mut place_file;
                 let shown = if history.is_empty() {
-                    Shown { label: "first version of the places".into(), text: ps.render(), expect: None, files: vec![] }
+                    Shown { label: "first version of the places".into(), text: ps.render(), expect: None }
                 } else {
                     ps.step(&mut r, t.pon(&["check", "--no-daemon"], file, 20).code == Some(0))
                 };
@@ -1307,7 +1280,7 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
                 let shown = if history.is_empty() { s.show("first version".into()) } else { s.step(t, &mut r) };
                 (file, history, shown)
             };
-            put(file, &shown);
+            write(file, &shown.text);
             let kinds: Vec<&[&str]> = match r.below(10) {
                 0..3 => vec![ALL[0]],
                 3..5 => vec![ALL[1]],
@@ -1328,19 +1301,18 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
                 let _ = std::fs::remove_dir_all(&dir);
                 let mut log = String::new();
                 for (n, h) in history.iter().enumerate() {
-                    put(&dir.join(if h.files.is_empty() { format!("{n:03}.pon") } else { format!("{n:03}/main.pon") }), h);
+                    write(&dir.join(format!("{n:03}.pon")), &h.text);
                     log += &format!("{n:03} {}\n", h.label);
                 }
                 // Often the last two versions are enough to show the fault.
                 let short = history.len() > 1 && {
-                    let folder = t.fresh("tree");
-                    let file = folder.join("main.pon");
+                    let file = t.fresh("pon");
                     let ok = history[history.len() - 2..].iter().map(|h| {
-                        put(&file, h);
+                        write(&file, &h.text);
                         compare(t, &file, &ALL, &None).is_some()
                     });
                     let bad = ok.last() == Some(true);
-                    let _ = std::fs::remove_dir_all(&folder);
+                    let _ = std::fs::remove_file(&file);
                     bad
                 };
                 let text = format!("seed {seed}, edit {step}: {label}\nlast two versions alone show it: {short}\n{note}\nevery version: {}\n", dir.display());
@@ -1354,12 +1326,12 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
                 break;
             }
         }
-        if let Some(note) = beside_a_writer(t, &tree_file.0, [&good.files(), &tree.files()]) {
+        if let Some(note) = beside_a_writer(t, &tree_file.0, [&good.text(), &tree.text()]) {
             let path = t.failures.join(format!("incremental_writer_{seed}"));
-            for (n, p) in [good.files(), tree.files()].iter().enumerate() { write_program(&path.join(format!("{n}/main.pon")), p) }
+            for (n, text) in [good.text(), tree.text()].iter().enumerate() { write(&path.join(format!("{n}.pon")), text) }
             failures.lock().unwrap().push(format!("{note} {}", path.display()));
         }
-        let _ = std::fs::remove_dir_all(&tree_folder);
+        let _ = std::fs::remove_file(&tree_file.0);
         // rustc confirms that the model behind the expected results is right.
         for (s, file, history) in &files {
             if history.is_empty() {

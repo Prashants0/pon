@@ -11,12 +11,11 @@ use Kind::*;
 #[derive(Clone)]
 struct Part { kind: Kind, vis: &'static str, name: &'static str, text: String, is_use: bool }
 #[derive(Clone)]
-struct Mod { name: &'static str, up: usize, vis: &'static str, parts: Vec<Part>, gone: bool, /** 0: where it is declared, 1: in `name.rs`, 2: in `name/mod.rs`. */ place: usize }
+struct Mod { name: &'static str, up: usize, vis: &'static str, parts: Vec<Part>, gone: bool }
 #[derive(Clone)]
 pub struct Tree { mods: Vec<Mod>, main: String }
 
-/// `#1` is the path of the module around, and `#2` that of the one around that.
-const VIS: [&str; 10] = ["pub ", "pub ", "pub ", "pub ", "", "", "pub(crate) ", "pub(super) ", "pub(in #1) ", "pub(in #2) "];
+const VIS: [&str; 6] = ["pub ", "pub ", "pub ", "", "pub(crate) ", "pub(super) "];
 fn names(k: Kind) -> &'static [&'static str] {
     match k {
         // Many are names of types and of values, which are not the same thing.
@@ -32,7 +31,7 @@ fn pick<T: Copy>(r: Rnd, l: &[T]) -> T { l[r(l.len())] }
 impl Tree {
     /// A program without errors, as far as `right` can tell.
     pub fn new(r: Rnd, size: usize, right: &mut dyn FnMut(&str) -> bool) -> Tree {
-        let module = |name, up| Mod { name, up, vis: "pub ", parts: vec![], gone: false, place: 0 };
+        let module = |name, up| Mod { name, up, vis: "pub ", parts: vec![], gone: false };
         // Without modules, a file has no table of names.
         let flat = r(4) == 0;
         let mut t = Tree { mods: vec![Mod { vis: "", ..module("", 0) }, module("a", 0), module("b", 0), module("c", 1)], main: "0i32".into() };
@@ -82,54 +81,23 @@ impl Tree {
             _ => { self.main = self.sum(r, 0); "other `main`; ".into() }
         }
     }
-    /// All in one file.
-    pub fn text(&self) -> String { self.whole_text(&mut None) }
-    /// The first file, and the path and text of the others.
-    pub fn files(&self) -> (String, Vec<(String, String)>) {
-        let mut files = Some(vec![]);
-        (self.whole_text(&mut files), files.unwrap())
-    }
-    /// Give some of the modules another place. This does not change the program.
-    pub fn place(&mut self, r: Rnd, all: bool) {
-        let one = r(self.mods.len());
-        for m in 1..self.mods.len() { if all || m == one { self.mods[m].place = r(3) } }
-    }
-    /// Two modules with one name in the same place would have one file.
-    #[allow(dead_code)] // `pon_fuzz` asks rustc instead.
-    pub fn doubles(&self) -> bool {
-        let all: Vec<_> = self.mods.iter().skip(1).filter(|m| !m.gone).map(|m| (m.up, m.name)).collect();
-        all.iter().enumerate().any(|(i, m)| all[..i].contains(m))
-    }
-    fn whole_text(&self, files: &mut Option<Vec<(String, String)>>) -> String {
+    pub fn text(&self) -> String {
         let mut out = String::new();
-        self.write(0, 0, &mut out, "", files);
+        self.write(0, 0, &mut out);
         write!(out, "fn main() {{\n    let n = 3;\n    println!(\"{{}}\", {});\n}}\n#[test]\nfn works() {{ let n = 1; assert_eq!({}, 7); }}\n", self.main, self.main).unwrap();
         out
     }
-    fn write(&self, m: usize, deep: usize, out: &mut String, folder: &str, files: &mut Option<Vec<(String, String)>>) {
+    fn write(&self, m: usize, deep: usize, out: &mut String) {
         let tab = "    ".repeat(deep);
         for p in &self.mods[m].parts {
             let derive = match p.kind { _ if p.is_use => "", Type | Shape => "#[derive(Clone, Copy)] ", Choice => "#[derive(Clone, Copy)] #[repr(i32)] ", _ => "" };
-            writeln!(out, "{tab}{derive}{}{}", self.seen(m, if p.kind == Block { "" } else { p.vis }), self.seen(m, &p.text)).unwrap();
+            writeln!(out, "{tab}{derive}{}{}", if p.kind == Block { "" } else { p.vis }, p.text).unwrap();
         }
         for (i, s) in self.mods.iter().enumerate().skip(1).filter(|s| !s.1.gone && s.1.up == m) {
-            let inside = format!("{folder}{}/", s.name);
-            if s.place > 0 && files.is_some() {
-                writeln!(out, "{tab}{}mod {};", self.seen(m, s.vis), s.name).unwrap();
-                let mut text = String::new();
-                self.write(i, 0, &mut text, &inside, files);
-                files.as_mut().unwrap().push((if s.place == 1 { format!("{folder}{}.rs", s.name) } else { inside + "mod.rs" }, text));
-                continue
-            }
-            writeln!(out, "{tab}{}mod {} {{", self.seen(m, s.vis), s.name).unwrap();
-            self.write(i, deep + 1, out, &inside, files);
+            writeln!(out, "{tab}{}mod {} {{", s.vis, s.name).unwrap();
+            self.write(i, deep + 1, out);
             writeln!(out, "{tab}}}").unwrap();
         }
-    }
-    /// With the paths of the modules that `VIS` means in `m`.
-    fn seen(&self, m: usize, text: &str) -> String {
-        let up = self.mods[m].up;
-        if !text.contains('#') { text.into() } else { text.replace("#1", &self.whole(up)).replace("#2", &self.whole(self.mods[up].up)) }
     }
     fn any(&self, r: Rnd) -> usize { loop { let m = r(self.mods.len()); if !self.mods[m].gone { return m } } }
     fn remove(&mut self, m: usize) {
@@ -138,7 +106,7 @@ impl Tree {
     }
     fn add_module(&mut self, r: Rnd) {
         let up = self.any(r);
-        let m = Mod { name: pick(r, names(Module)), up, vis: pick(r, &VIS), parts: vec![], gone: false, place: 0 };
+        let m = Mod { name: pick(r, names(Module)), up, vis: pick(r, &VIS), parts: vec![], gone: false };
         // One name for two modules says nothing new.
         if !self.mods.iter().any(|o| !o.gone && o.up == up && o.name == m.name) { self.mods.push(m) }
     }
@@ -161,7 +129,7 @@ impl Tree {
     }
     fn add_use(&mut self, r: Rnd) {
         let m = self.any(r);
-        let vis = pick(r, &["", "", "pub ", "pub(crate) ", "pub(in #1) "]);
+        let vis = pick(r, &["", "", "pub ", "pub(crate) "]);
         let part = if r(3) == 0 {
             let of = self.any(r);
             Part { kind: All, vis, name: "", text: format!("use {}*;", self.around(r, m, of)), is_use: true }
@@ -235,7 +203,7 @@ impl Tree {
             Fixed => format!("const fn {name}(n: i32) -> i32 {{ if n <= 0 {{ {} }} else {{ {} }} }}", r(9), self.fixed(r, m, Some("n - 1"))),
             Number => format!("const {name}: i32 = {};", self.fixed(r, m, None)),
             Size => { let of = self.path(r, m, Size); match of { Some(p) if r(2) == 0 => format!("const {name}: usize = {p} % 5 + {};", r(3) + 1), _ => format!("const {name}: usize = ({}) as usize % 7 + 1;", self.fixed(r, m, None)) } }
-            Type => format!("struct {name}({}i32);", pick(r, &["pub ", "pub ", "pub ", "", "pub(crate) ", "pub(super) ", "pub(in #1) ", "pub(in #2) "])),
+            Type => format!("struct {name}({}i32);", pick(r, &["pub ", "pub ", "", "pub(crate) "])),
             Alias if r(5) == 0 && let Some(l) = self.length(r, m) => format!("type {name} = [i32; {l}];"),
             Alias => format!("type {name} = {};", self.path(r, m, Type).unwrap_or("i32".into())),
             Choice => format!("enum {name} {{ X = {}, Y }}", self.fixed(r, m, None)),

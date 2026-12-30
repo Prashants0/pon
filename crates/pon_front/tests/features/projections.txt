@@ -91,12 +91,12 @@ wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub st
 wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub trait S<'a, 'b, T: As<'a>> { fn g(x: <T as As<'static>>::O); }
 wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'a>> S<(&'a T, &'b T, <T as As<'static>>::O)> { pub fn g() {} }
 wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'a>> S<(&'a T, &'b T, <T as As<'b>>::O)> { pub fn g() {} }
-borrowed-too-short | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(x: &'a &'b str) { let s = std::mem::size_of::<<T as As<'a>>::O>(); }
+unsupported | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(x: &'a &'b str) { let s = std::mem::size_of::<<T as As<'a>>::O>(); }
 wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32) -> Option<<T as As<'b>>::O> { None }
 wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32) where <T as As<'a>>::O: Clone { }
 wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(x: Option<<T as As<'a>>::O>, y: &'a str, z: &'b str) -> &'b str { y }
 rust borrowed-too-short | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(x: &'a &'b str) { let c = |x: <T as As<'a>>::O| 1; }
-wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(x: &'a &'b str) { let s = std::mem::size_of::<<T as As<'b>>::O>(); }
+unsupported | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(x: &'a &'b str) { let s = std::mem::size_of::<<T as As<'b>>::O>(); }
 borrowed-too-short | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'static>> S<(&'a T, &'b T)> { pub const N: Option<<T as As<'b>>::O> = None; }
 wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub trait S<'a, 'b, T: As<'a>>: Bs<<T as As<'static>>::O> { }
 wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(p: &'a &'b i32, x: impl Fn(&'a <T as As<'a>>::O) -> i32) { }
@@ -115,7 +115,7 @@ wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub st
 borrowed-too-short | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'static>>(p: &'a &'b i32) { let x: Option<<T as As<'a>>::O> = None; }
 missing-trait | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T> S<(&'a T, &'b T)> { pub const N: Option<<T as As<'a>>::O> = None; pub fn g() where T: As<'static> {} }
 wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub struct S<X>(X); impl<'a, 'b, T: As<'static>> S<(&'a T, &'b T)> where <T as As<'b>>::O: 'static { pub fn g() {} }
-borrowed-too-short | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(x: &'a &'b str) { let s = std::mem::size_of::<<T as As<'static>>::O>(); }
+unsupported | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(x: &'a &'b str) { let s = std::mem::size_of::<<T as As<'static>>::O>(); }
 wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(p: &'a &'b i32, x: fn(<T as As<'b>>::O)) { }
 wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(x: Option<<T as As<'a>>::O>, y: &'a str, z: &'b str) -> &'b str { y }
 wrong-lifetime | pub trait As<'q> { type O; } pub trait Bs<X> { type O; } pub struct W<X>(X); pub fn f<'a, 'b, T: As<'a>>(p: &'a &'b i32, x: fn(<T as As<'static>>::O)) { }

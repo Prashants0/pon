@@ -31,7 +31,7 @@ missing-trait | trait S { fn a(&self) -> f64; } struct C(f64); impl S for C { fn
 ok | fn main() { let a = Box::new(3); let b = Box::new(4); println!("{} {} {:?} {}", a < b, a == b, a.cmp(&b), a.max(b)); }
 ok | fn main() { let mut v: Vec<Box<i32>> = vec![Box::new(3), Box::new(1), Box::new(2)]; v.sort(); println!("{v:?} {}", v.iter().map(|b| **b).sum::<i32>()); }
 ok | use std::collections::HashMap; fn main() { let mut m: HashMap<Box<String>, i32> = HashMap::new(); m.insert(Box::new("a".to_string()), 1); println!("{:?}", m.get(&Box::new("a".to_string()))); }
-ok | struct A { b: Box<A> } fn main() { println!("{}", std::mem::size_of::<i32>()); }
+rust unsupported | struct A { b: Box<A> } fn main() { println!("{}", std::mem::size_of::<i32>()); }
 recursive-type | #[derive(Debug)] struct A { v: i32, b: Option<A> } fn main() { let a = A { v: 1, b: None }; println!("{a:?}"); }
 ok | fn main() { let b: Box<i32> = Box::default(); let c: Box<i32> = 5.into(); let d = Box::from(7); println!("{b} {c} {d}"); }
 ok | struct N { v: i32, next: Option<Box<N>> } fn main() { let n = N { v: 1, next: Some(Box::new(N { v: 2, next: None })) }; let mut c = n.next.as_deref(); while let Some(x) = c { print!("{} ", x.v); c = x.next.as_deref(); } println!("{}", n.v); }

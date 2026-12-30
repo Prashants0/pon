@@ -12,7 +12,7 @@ use crate::{FnSig, Known, MethodSig, TraitSig, Type};
 use pon_ir::SymId;
 
 /// Traits of the library that work as `dyn`.
-const FROM_LIBRARY: [&str; 14] = ["Any", "ErrorKey", "Send", "Sync", "Read", "IoWrite", "BufRead", "Seek", "Debug", "Display", "Error", "ToString", "FmtWrite", "Iterator"];
+const FROM_LIBRARY: [&str; 12] = ["Send", "Sync", "Read", "IoWrite", "BufRead", "Seek", "Debug", "Display", "Error", "ToString", "FmtWrite", "Iterator"];
 
 impl<'s> Types<'s> {
     pub fn is_object(&self, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| s.object) }
@@ -66,8 +66,6 @@ impl<'s> Types<'s> {
         // What `impl .. for dyn Trait` adds.
         let (mut special, by_trait) = (0, known);
         if self.sigs.has_impls() && !is_std(sym) { special = self.written_traits(sym, &mut known, &mut [0; Known::NAMES.len()]).1 & !by_trait }
-        // The library says itself how it writes `dyn Any`.
-        if is_std(sym) && self.sigs.name(sym) == "Any" { (known, special) = (known | Known::Debug.bit(), special | Known::Debug.bit()) }
         self.new_object(sym, args, instance::calls(sym), known, special, markers)
     }
     /// The trait itself and all that it asks for, each once.

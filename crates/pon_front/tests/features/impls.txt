@@ -163,7 +163,7 @@ ok | struct B<T>(T); impl<T: PartialOrd> Clone for B<T> { fn clone(&self) -> Sel
 ok | trait Q {} impl Q for i32 {} struct B<T>(T); impl<T: Q> Clone for B<T> { fn clone(&self) -> Self { panic!() } } fn main() { let a: B<i32> = B(1); if false { let b = a.clone(); let c = vec![a].clone(); } }
 not-clone | trait Q {} impl Q for i32 {} struct B<T>(T); impl<T: Q> Clone for B<T> { fn clone(&self) -> Self { panic!() } } fn main() { let a: B<u8> = B(1); if false { let c = vec![a].clone(); } }
 ok | trait Q {} impl Q for i32 {} impl<T: Q> Q for Vec<T> {} struct B<T>(T); impl<T: Q> PartialEq for B<T> { fn eq(&self, o: &Self) -> bool { true } } fn main() { println!("{}", B(vec![vec![1i32]]) == B(vec![])); }
-ok | struct B<T>(T); impl PartialEq for B<i32> { fn eq(&self, o: &Self) -> bool { true } } fn main() { println!("{}", B(1) == B(2)); }
+rust bad-operator | struct B<T>(T); impl PartialEq for B<i32> { fn eq(&self, o: &Self) -> bool { true } } fn main() { println!("{}", B(1) == B(2)); }
 bad-operator | struct B<T>(T); impl PartialEq for B<i32> { fn eq(&self, o: &Self) -> bool { true } } fn main() { println!("{}", vec![B(1u8)] == vec![B(2)]); }
 ok | struct B<T>(T); impl PartialEq for B<i32> { fn eq(&self, o: &Self) -> bool { true } } impl PartialEq for B<u8> { fn eq(&self, o: &Self) -> bool { false } } fn main() { println!("{} {}", vec![B(1u8)] == vec![B(2)], B(1i32) == B(2)); }
 ok | fn f<T: Clone>(t: T) -> T { t.clone() } struct B<T>(T); impl<T: Copy> Clone for B<T> { fn clone(&self) -> Self { B(self.0) } } fn g<T: Copy>(t: T) -> T { f(B(t)).0 } fn main() { println!("{}", g(4)); }
@@ -219,37 +219,3 @@ ok | struct S; impl FromIterator<i32> for Box<S> { fn from_iter<I: IntoIterator<
 ok | struct S; impl std::iter::Sum<S> for i32 { fn sum<I: Iterator<Item = S>>(_i: I) -> i32 { 0 } }
 ok | struct S; impl std::iter::Sum<&'static S> for S { fn sum<I: Iterator<Item = &'static S>>(_i: I) -> S { S } }
 ok | struct S; impl std::str::FromStr for Box<S> { type Err = (); fn from_str(_: &str) -> Result<Self, ()> { Err(()) } }
-// What a `&` leads to cannot be changed, also not through a `&mut` of that `&`.
-immutable-reference | struct S(i32); impl S { fn bump(&mut self) -> &'static str { self.0 += 1; "own" } } fn main() { let x = S(5); let s = (&mut &x).bump(); println!("{s} {}", x.0); }
-immutable-reference | struct S(i32); impl S { fn bump(&mut self) -> i32 { self.0 += 1; 1 } } fn main() { let x = S(5); let s = (&mut &x).bump(); println!("{s} {}", x.0); }
-immutable-reference | struct S(i32); impl S { fn bump(&mut self) -> &i32 { self.0 += 1; &self.0 } } fn main() { let x = S(5); let s = (&mut &x).bump(); println!("{s}"); }
-ok | struct S(i32); impl S { fn bump(&mut self) -> &'static str { self.0 += 1; "own" } } fn main() { let mut x = S(5); let s = (&mut &mut x).bump(); println!("{s} {}", x.0); }
-immutable-reference | struct S(i32); impl S { fn bump(&mut self) -> &'static str { self.0 += 1; "own" } } fn main() { let mut x = S(5); let s = (&&mut x).bump(); println!("{s} {}", x.0); }
-ok | struct S(i32); impl S { fn look(&self) -> &i32 { &self.0 } } fn main() { let x = S(5); let s = (&mut &x).look(); println!("{s} {}", x.0); }
-immutable-reference | struct S(i32); impl S { fn bump(&mut self) -> &'static str { self.0 += 1; "own" } } fn g<'a>(x: &'a mut &'static S) -> &'a mut &'static S { x } fn main() { let mut x: &'static S = Box::leak(Box::new(S(1))); let s = g(&mut x).bump(); println!("{s}"); }
-ok | struct S(i32); impl S { fn bump(&mut self) -> &'static str { self.0 += 1; "own" } } fn g<'a, 'b>(x: &'a mut &'b mut S) -> &'a mut &'b mut S { x } fn main() { let mut y = S(1); let mut x = &mut y; let s = g(&mut x).bump(); println!("{s} {}", x.0); }
-immutable-reference | struct S(i32); fn main() { let x = S(5); (**(&mut &x)).0 = 1; }
-immutable-reference | struct S(i32); fn main() { let x = S(5); (*(&mut &x)).0 = 1; }
-ok | struct S(i32); fn main() { let mut x = S(5); (**(&mut &mut x)).0 = 1; println!("{}", x.0); }
-type-mismatch | fn g(v: &mut Vec<i32>) -> &str { v.push(1); "a" } fn main() { let v = vec![1]; let s = g(*(&mut &v)); println!("{s}"); }
-ok | fn main() { let v = vec![1]; let s = (&mut &v).iter(); println!("{}", s.count()); }
-immutable-reference | fn main() { let v = vec![1]; let s = (&mut &v).iter_mut(); println!("{}", s.count()); }
-borrowed-too-short | fn main() { let mut v = vec![1]; let s = (&mut &mut v).iter_mut(); println!("{}", s.count()); }
-immutable-reference | fn main() { let v = vec![1]; let s = (&mut &v).first_mut(); println!("{}", s.is_some()); }
-immutable-reference | fn main() { let v = vec![1]; let s = &mut (*(&mut &v))[0]; *s = 1; }
-ok | fn main() { let v = vec![1]; let s = &(*(&mut &v))[0]; println!("{s}"); }
-ok | fn g<'a>(x: &'a mut (&'static [i32], i32)) -> &'a mut (&'static [i32], i32) { x } fn main() { let mut p: (&'static [i32], i32) = (&[1], 2); let r = &mut g(&mut p).1; *r = 3; let q = &g(&mut p).0[0]; println!("{q}"); }
-immutable-reference | fn g<'a>(x: &'a mut (&'static [i32], i32)) -> &'a mut (&'static [i32], i32) { x } fn main() { let mut p: (&'static [i32], i32) = (&[1], 2); let r = &mut g(&mut p).0[0]; *r = 3; }
-ok | fn g<'a>(x: &'a mut (&'static [i32], i32)) -> &'a mut (&'static [i32], i32) { x } fn main() { let mut p: (&'static [i32], i32) = (&[1], 2); g(&mut p).0 = &[3]; println!("{p:?}"); }
-immutable-reference | struct S(i32); trait B { fn bump(&mut self) -> &str; } impl B for S { fn bump(&mut self) -> &str { self.0 += 1; "a" } } fn main() { let x = S(5); println!("{}", (&mut &x).bump()); }
-ok | struct S(i32); trait B { fn bump(&mut self) -> &str; } impl B for S { fn bump(&mut self) -> &str { self.0 += 1; "a" } } impl B for &S { fn bump(&mut self) -> &str { "ref" } } fn main() { let x = S(5); println!("{}", (&mut &x).bump()); }
-immutable-reference | struct S(i32); impl S { fn bump(&mut self) -> &'static str { self.0 += 1; "own" } } fn main() { let x = S(5); let b = &mut &x; println!("{}", b.bump()); }
-immutable-reference | struct S(i32); impl S { fn bump(&mut self) -> &'static str { self.0 += 1; "own" } } struct W<'a> { s: &'a S } fn g<'a, 'b>(w: &'a mut W<'b>) -> &'a mut W<'b> { w } fn main() { let x = S(5); let mut w = W { s: &x }; println!("{}", g(&mut w).s.bump()); }
-ok | struct S(i32); impl S { fn bump(&mut self) -> &'static str { self.0 += 1; "own" } } struct W<'a> { s: &'a mut S } fn g<'a, 'b>(w: &'a mut W<'b>) -> &'a mut W<'b> { w } fn main() { let mut x = S(5); let mut w = W { s: &mut x }; println!("{}", g(&mut w).s.bump()); }
-immutable-reference | struct S(i32); impl S { fn bump(&mut self) -> &'static str { self.0 += 1; "own" } } fn main() { let x = S(5); match &mut &x { r => println!("{}", r.bump()) } }
-immutable-reference | struct S(i32); fn main() { let x = S(5); match (&mut &x,) { (S(n),) => *n = 1 } }
-immutable-reference | struct S(i32); fn main() { let x = S(5); let S(n) = &mut &x; *n = 1; }
-ok | struct S(i32); fn main() { let mut x = S(5); let S(n) = &mut &mut x; *n = 1; println!("{}", x.0); }
-immutable-reference | struct S(i32); fn main() { let x = std::rc::Rc::new(S(5)); (&mut &*x).0 += 1; }
-immutable-reference | fn main() { let mut o = Some(&[1, 2][..]); let r = &mut o.as_mut().unwrap()[0]; *r = 2; }
-ok | fn main() { let mut o = Some(vec![1, 2]); let r = &mut o.as_mut().unwrap()[0]; *r = 2; println!("{o:?}"); }
