@@ -470,7 +470,7 @@ from a constant, while the Rust and C files start from the number of arguments);
 - **Heap:** the parts of a vector stay in registers through loops where aliasing rules allow it (`Promise` in
   `pon_ir`); the first turn of a loop may be split off so that checks and loads can leave it (`peel`).
 - **Memory:** slots whose address does not escape become scalars, after inlining (`promote`),
-  also where variants of an enum have whole numbers of different types at the same bytes (then those are one word; decimals and addresses stay),
+  also where variants of an enum have whole numbers of different types at the same bytes (then those are one word; of a decimal, its bits: `Op::Bits`),
   and a place that a loop reads and writes is kept in a register (`carry`). Loads are
   shared and stores forwarded within what `Op::writes` allows.
 - **Decimals:** never reassociated, fused or approximated: results are bit for bit those of rustc.

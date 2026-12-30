@@ -938,7 +938,7 @@ fn mixed_places_keep_their_order() {
 /// Whatever is written is found, and nothing stays in memory.
 #[test]
 fn lengths_and_numbers_in_one_cell() {
-    const TYPES: [Ty; 8] = [Ty::Bool, Ty::U8, Ty::U16, Ty::I32, Ty::U32, Ty::I64, Ty::U64, Ty::Usize];
+    const TYPES: [Ty; 10] = [Ty::F32, Ty::F64, Ty::Bool, Ty::U8, Ty::U16, Ty::I32, Ty::U32, Ty::I64, Ty::U64, Ty::Usize];
     let mut r = Rng(12);
     for seed in 0..300 {
         let mut f = Fun::new(0, &[Ty::Usize, Ty::U64], Ty::U64);
@@ -956,12 +956,13 @@ fn lengths_and_numbers_in_one_cell() {
                 0 => { let from = f.at(slots[1 - s]); f.copy(at, from, 16) }
                 1 => {
                     let v = if r.one_in(3) { f.c(Ty::U64, r.next()) } else { let l = r.pick(&[Local(1), sum]); f.get(l) };
-                    let v = if ty == Ty::Bool { bit(f, v) } else if ty == Ty::U64 { v } else { f.i(Inst::Cast { from: Ty::U64, to: ty, a: v }) };
+                    let v = if ty == Ty::Bool { bit(f, v) } else if ty.is_float() { let v = bit(f, v); let v = f.i(Inst::Cast { from: Ty::Bool, to: Ty::I32, a: v }); f.i(Inst::Cast { from: Ty::I32, to: ty, a: v }) } else if ty == Ty::U64 { v } else { f.i(Inst::Cast { from: Ty::U64, to: ty, a: v }) };
                     f.store(ty, at, off, v);
                 }
                 _ => {
                     // Only what was written as a bool is one.
                     if ty == Ty::Bool { let v = f.get(Local(1)); let v = bit(f, v); f.store(ty, at, off, v) }
+                    // The bits of a decimal are looked at as a comparison and as a number: also of what is none.
                     let v = f.load(ty, at, off);
                     let v = if ty == Ty::U64 { v } else { f.i(Inst::Cast { from: ty, to: Ty::U64, a: v }) };
                     let (old, k, pos) = (f.get(sum), f.c(Ty::U64, 31), f.pos());

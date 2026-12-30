@@ -399,6 +399,13 @@ impl Gen<'_> {
                 let loc = self.loc();
                 self.push(Op::Bin { op, a, b, trap, loc }, ty)
             }
+            9 if bits == 64 && self.r.one_in(3) => {
+                // Which bits a NaN has is not fixed, so there is none here.
+                let (a, one) = (self.operand(Ty::F64, d), self.push(Op::Const(1f64.to_bits()), Ty::F64));
+                let cond = self.push(Op::Cmp { op: CmpOp::Eq, a, b: a }, Ty::Bool);
+                let a = self.push(Op::Select { cond, a, b: one }, Ty::F64);
+                self.push(Op::Bits(a), ty)
+            }
             9 => { let a = self.operand(ty, d); self.push(Op::Not(a), ty) }
             10 if ty.is_signed() => { let (a, loc) = (self.operand(ty, d), self.loc()); self.push(Op::Neg { a, trap, loc }, ty) }
             10..13 => { let t = self.any(); let a = self.operand(t, d); self.push(Op::Cast(a), ty) }
@@ -422,6 +429,7 @@ impl Gen<'_> {
                 let a = self.operand(ty, d);
                 self.push(Op::Float { op, a }, ty)
             }
+            17 if self.r.one_in(2) => { let t = self.r.pick(&[Ty::I64, Ty::U64, Ty::Usize]); let a = self.operand(t, d); self.push(Op::Bits(a), ty) }
             17..20 => { let t = if self.r.one_in(12) { ty } else { self.r.pick(&INTS) }; let a = self.operand(t, d); self.push(Op::Cast(a), ty) }
             20 | 21 => { let (cond, a, b) = (self.operand(Ty::Bool, d), self.operand(ty, d), self.operand(ty, d)); self.push(Op::Select { cond, a, b }, ty) }
             22 if self.calls => {
