@@ -7,7 +7,7 @@
 //! the copy itself may be followed by reads. What was in the place before, nobody asks for.
 //!
 //! Copies of what was never written go away here too. They come from variants of an enum that a
-//! branch has ruled out.
+//! branch has ruled out. So do writes to such a slot that nothing reads.
 use crate::cfg::*;
 use crate::mem::Lent;
 use pon_ir::{BinOp, CFn, Pos, SlotId, Ty};
@@ -49,7 +49,7 @@ fn after(f: &Func, given: impl Iterator<Item = u32>) -> Vec<bool> {
 /// Returns whether anything changed.
 pub fn settle(f: &mut Func, lent: &[Lent]) -> bool {
     let slot = |v: Value| match f.node(v).op { Op::SlotAddr(_) => true, Op::Bin { a, .. } => matches!(f.node(a).op, Op::SlotAddr(_)), _ => false };
-    if f.slots.is_empty() || !f.blocks.iter().flat_map(|b| &b.nodes).any(|&v| matches!(f.node(v).op, Op::Copy { from, .. } if slot(from))) { return false }
+    if f.slots.is_empty() || !f.blocks.iter().flat_map(|b| &b.nodes).any(|&v| match f.node(v).op { Op::Copy { from, .. } => slot(from), Op::Store { addr, .. } => slot(addr), _ => false }) { return false }
     let count = f.slots.len() as u32;
     let result = f.promises.iter().find(|p| p.out).map(|p| (f.blocks[0].params[p.param as usize], p.size));
     // The object that each value points into, and where, if that is known.
@@ -101,6 +101,19 @@ pub fn settle(f: &mut Func, lent: &[Lent]) -> bool {
     // Copies that go away, and what became of each slot.
     let mut gone: Vec<Value> = vec![];
     let mut place: Vec<Option<(u32, i64)>> = vec![None; count as usize];
+    // Writes that nothing reads go away as well: what was moved out of a slot is marked as gone there, and
+    // what one variant of an enum has is not read where it is another.
+    let only_writes = |a: &Access| a.writes && matches!(f.node(a.node).op, Op::Store { .. } | Op::Copy { .. });
+    for a in uses.list.iter().filter(|a| a.of < count && uses.good[a.of as usize] && only_writes(a)) {
+        if !look() { break }
+        let reads = || uses.list.iter().filter(|r| r.of == a.of && !only_writes(r) && r.lo < a.hi && r.hi > a.lo);
+        if reads().any(|r| r.block == a.block && r.at > a.at) { continue }
+        if reads().next().is_some() {
+            let used = before(f, &preds, reads().map(|r| r.block));
+            if f.blocks[a.block as usize].term.edges().any(|e| used[e.to.0 as usize]) { continue }
+        }
+        gone.push(a.node);
+    }
     for m in &moves {
         if !uses.good[m.from as usize] { continue }
         if !look() { break }

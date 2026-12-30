@@ -1783,7 +1783,8 @@ impl<'a> Parser<'a> {
             op = match text(&self.lx) { b".." => range::OPEN, b"..=" => range::CLOSED, _ => return self.unexpected("`..` or `..=`") };
             self.lx.next();
             // One without an end is an iterator like others.
-            if self.lx.tok == T::LBrace && op == range::OPEN {
+            if self.lx.tok == T::LBrace {
+                if op == range::CLOSED { return self.unexpected("the end of the range") }
                 let up = self.up(0, &[from]);
                 let start = self.nodes[from as usize].start;
                 from = self.mk(K::Range, range::OPEN, start, self.lx.prev_end, [from, NONE, 0], up);

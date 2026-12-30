@@ -172,6 +172,9 @@ const FILES: &[(&str, &str)] = &[
     ("const_functions", include_str!("features/const_functions.txt")),
     ("lint_levels", include_str!("features/lint_levels.txt")),
     ("behind_parameters", include_str!("features/behind_parameters.txt")),
+    ("lint_scopes", include_str!("features/lint_scopes.txt")),
+    ("range_ends", include_str!("features/range_ends.txt")),
+    ("own_deref", include_str!("features/own_deref.txt")),
 ];
 
 #[test]

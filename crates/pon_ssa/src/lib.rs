@@ -191,6 +191,8 @@ pub struct Func {
     pub slots: Vec<Slot>,
     /// Those of the IR; `param` counts the parameters of block 0.
     pub promises: Vec<Promise>,
+    /// As in the IR, also for what was inlined.
+    pub mixes: bool,
     pub strs: Vec<String>,
     pub tables: Vec<Arc<Table>>,
 }

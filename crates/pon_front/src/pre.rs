@@ -355,7 +355,7 @@ codec_struct!(Slot { size, align });
 codec_struct!(Promise { param, size, unique, out });
 codec_struct!(Block { start, end, term, loop_depth });
 codec_struct!(Table { writable, bytes, links, funcs });
-codec_struct!(IrFn { sym, locals, param_count, ret, insts, blocks, slots, promises, strs, tables });
+codec_struct!(IrFn { sym, locals, param_count, ret, insts, blocks, slots, promises, mixes, strs, tables });
 codec_struct!(Lowered { ir, callees, uses });
 
 // ------------------------------------------------------------ Zero-copy fixed-width tables
@@ -919,7 +919,7 @@ mod tests {
             ir: IrFn {
                 sym: SymId(7), locals: vec![Ty::Usize, Ty::I32], param_count: 1, ret: Ty::I32, insts,
                 blocks: terms.into_iter().enumerate().map(|(i, term)| Block { start: 0, end: 0, term, loop_depth: i as u32 }).collect(),
-                slots: vec![Slot { size: 32, align: 8 }], promises: vec![Promise { param: 0, size: 8, unique: true, out: false }],
+                slots: vec![Slot { size: 32, align: 8 }], promises: vec![Promise { param: 0, size: 8, unique: true, out: false }], mixes: false,
                 strs: vec!["hello".into()], tables: vec![Arc::new(Table { writable: vec![], bytes: vec![1, 2, 3, 4], links: vec![0], funcs: vec![(8, SymId(2))] })],
             },
             callees: vec![SymId(5), SymId(6)], uses: vec![SymId(1)],

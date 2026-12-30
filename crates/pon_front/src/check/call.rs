@@ -960,7 +960,15 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// Has the type a method of this name from a trait of the standard library, which is not in Pon, for this receiver?
     fn shares(&mut self, t: Tv, name: &[u8], borrow: Option<Kind>) -> bool {
         let to = match (borrow, self.pointee(t)) { (None, Some((_, to))) => to, _ => t };
-        if !self.of_trait(to, name) || !self.builtin_receiver(t, name, borrow) { return false }
+        self.of_trait(to, name) && self.builtin_receiver(t, name, borrow) && self.has_trait_with(to, name)
+    }
+    /// Has the type itself a method of this name that the compiler knows how to do?
+    pub(super) fn applies(&mut self, t: Tv, name: &[u8]) -> bool {
+        if self.tt.as_struct(t).is_none_or(|s| is_std(s.sym)) { return builtin::find(name, self.groups(t)).is_some() || t >= STRUCT && self.lacks(t, name, false) }
+        self.of_trait(t, name) && self.has_trait_with(t, name)
+    }
+    /// Has a type the trait of the standard library that this method is of?
+    fn has_trait_with(&mut self, to: Tv, name: &[u8]) -> bool {
         let known = match name {
             b"clone" => Known::Clone,
             b"eq" | b"ne" => Known::PartialEq,
@@ -1109,7 +1117,8 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             if later.is_some() { continue }
             match self.pointee(u) {
                 Some((_, to)) => (u, stars) = (to, stars + 1),
-                None => match self.tt.boxed(u).or_else(|| self.shared_target(u)) { Some(to) => (u, stars, unbox) = (self.res(to), stars + 1, true), None => break },
+                None if self.tt.may_lead_on(u) && self.applies(u, name) => return None,
+                None => match self.led_to(u) { Some(to) => (u, stars, unbox) = (self.res(to), stars + 1, true), None => break },
             }
         }
         None

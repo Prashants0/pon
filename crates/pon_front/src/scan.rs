@@ -1286,24 +1286,90 @@ fn allowed_in<'a>(s: &[u8], open: u32, allows: u8, found: &[(usize, u32)], begin
 }
 /// Where the statement ends that begins with the current token.
 fn statement_end(lx: &mut Lexer) -> u32 {
-    let (block, mut depth) = (lx.tok != T::Let, 0u32);
+    // What follows a block in this way belongs to it.
+    if block_like(lx) && !matches!(lx.tok, T::Dot | T::Question) { return if matches!(lx.tok, T::Eof | T::Bad) { u32::MAX } else { lx.prev_end } }
     loop {
         match lx.tok {
             T::Eof | T::Bad => return u32::MAX,
-            T::Semi if depth == 0 => return lx.end,
-            T::LParen | T::LBracket | T::LBrace => depth += 1,
-            T::RParen | T::RBracket | T::RBrace if depth == 0 => return lx.start,
-            T::RParen | T::RBracket => depth -= 1,
-            T::RBrace => {
-                depth -= 1;
-                lx.next();
-                // Before the others stands a pattern, not the block.
-                if depth == 0 && block && !matches!(lx.tok, T::Else | T::Eq | T::In | T::Or) { return lx.prev_end }
-                continue;
-            }
-            _ => {}
+            T::Semi => return lx.end,
+            T::RParen | T::RBracket | T::RBrace => return lx.start,
+            T::LParen | T::LBracket | T::LBrace => item::skip_group(lx),
+            _ => lx.next(),
         }
+    }
+}
+/// Skip an expression that ends with a block, if one begins here.
+fn block_like(lx: &mut Lexer) -> bool {
+    if lx.tok == T::Lifetime { lx.next(); if lx.tok == T::Colon { lx.next() } }
+    match lx.tok {
+        T::LBrace => {}
+        T::Loop | T::Const => lx.next(),
+        T::OtherKw if item::text(lx) == b"unsafe" => lx.next(),
+        T::If | T::While | T::Match => { lx.next(); head(lx) }
+        T::For => {
+            while !matches!(lx.tok, T::In | T::Eof | T::Bad) { skip_one(lx) }
+            lx.next();
+            head(lx);
+        }
+        _ => return false,
+    }
+    item::skip_group(lx);
+    while lx.tok == T::Else {
         lx.next();
+        if lx.tok == T::If { lx.next(); head(lx) }
+        item::skip_group(lx);
+    }
+    true
+}
+/// Skip what stands between an `if`, `while`, `match` or `in` and the block that this is about. A block may stand in
+/// there too, but only where a value begins.
+fn head(lx: &mut Lexer) {
+    let mut begins = true;
+    loop {
+        match lx.tok {
+            T::Eof | T::Bad => return,
+            T::LBrace if !begins => return,
+            T::LBrace | T::If | T::While | T::Match | T::For | T::Loop | T::Const | T::OtherKw | T::Lifetime => {
+                let at = lx.start;
+                if !block_like(lx) && lx.start == at { lx.next() }
+                begins = false;
+            }
+            // A pattern.
+            T::Let => { while !matches!(lx.tok, T::Eq | T::Eof | T::Bad) { skip_one(lx) } begins = true; lx.next() }
+            // The parameters of a closure.
+            T::Or if begins => { lx.next(); while !matches!(lx.tok, T::Or | T::Eof | T::Bad) { skip_one(lx) } lx.next() }
+            T::Lt | T::Shl if begins => { skip_angles(lx); begins = false }
+            T::PathSep => { lx.next(); if matches!(lx.tok, T::Lt | T::Shl) { skip_angles(lx) } begins = false }
+            T::As => {
+                lx.next();
+                while matches!(lx.tok, T::And | T::AndAnd | T::Star | T::Const | T::Mut | T::Lifetime) { lx.next() }
+                skip_one(lx);
+                while lx.tok == T::PathSep { lx.next(); if lx.tok == T::Ident { lx.next() } }
+                if matches!(lx.tok, T::Lt | T::Shl) { skip_angles(lx) }
+                begins = false;
+            }
+            // `m!{ .. }`
+            T::Not if !begins => { lx.next(); skip_one(lx) }
+            T::AndAnd | T::OrOr | T::Not | T::Eq | T::Return | T::Mut => { begins = true; lx.next() }
+            t => { begins = (T::Plus..=T::ShrEq).contains(&t); skip_one(lx) }
+        }
+    }
+}
+/// Skip a token, or a whole group.
+fn skip_one(lx: &mut Lexer) {
+    match lx.tok {
+        T::LParen | T::LBracket | T::LBrace => item::skip_group(lx),
+        T::Open => { lx.next(); while !matches!(lx.tok, T::Close | T::Eof | T::Bad) { skip_one(lx) } lx.next() }
+        _ => lx.next(),
+    }
+}
+/// Skip `<..>`.
+fn skip_angles(lx: &mut Lexer) {
+    let mut depth = 0i32;
+    loop {
+        depth += match lx.tok { T::Lt => 1, T::Shl => 2, T::Gt => -1, T::Shr => -2, T::Eof | T::Bad => return, _ => 0 };
+        skip_one(lx);
+        if depth <= 0 { return }
     }
 }
 
