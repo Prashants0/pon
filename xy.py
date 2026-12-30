@@ -37,6 +37,15 @@ println!("{:?} {:?}",fs::metadata("a/b/to").unwrap().permissions().readonly(),fs
 'time':r'''use std::time::{Duration,UNIX_EPOCH};fn main(){println!("{:?}",(UNIX_EPOCH+Duration::from_nanos(1)).duration_since(UNIX_EPOCH));}''',
 }
 os.makedirs('out',exist_ok=True)
+tests={
+'instant':r'''use std::time::{Duration,Instant};fn main(){let t=Instant::now();println!("{:?}",t.checked_duration_since(t+Duration::from_nanos(1)));}''',
+'link':r'''use std::fs;fn main(){let a=fs::symlink_metadata("link").unwrap().file_type();let b=fs::symlink_metadata("junc").unwrap().file_type();println!("{} {:?} {:?}",a==b,a,b);println!("{:?} {}",fs::remove_dir_all("junc"),std::path::Path::new("real/test").exists());}''',
+'debug':r'''fn main(){let m=std::fs::metadata(".").unwrap();println!("{:?} {:?}",m.file_type(),m.permissions());}''',
+'copy':r'''use std::fs;fn main(){fs::write("a","abcdef").unwrap();fs::write("a:extra","b").unwrap();println!("{:?}",fs::copy("a:extra","b"));println!("{:?}",fs::copy("a","b:other"));println!("{:?}",fs::read("b:other"));}''',
+'errors':r'''fn main(){for n in 0..16000{let e=std::io::Error::from_raw_os_error(n);println!("{} {:?}",n,e.kind());}}''',
+'consolein':r'''fn main(){let mut s=String::new();println!("{:?}",std::io::stdin().read_line(&mut s)); println!("{} {}",s.contains("😀"),s.contains("�"));}''',
+'frame':tests['frame'],'stdin':tests['stdin']
+}
 for name,src in tests.items():
  f='out/'+name+'.rs'
  for mode in ['debug','release']:
@@ -50,6 +59,17 @@ for name,src in tests.items():
   sp.run(['rustc','--edition=2024',f,'-o','out/r.exe']+(['-O'] if mode=='release' else []),check=True)
   def run(x,args):
    opts=dict(stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.PIPE)
+   if name=='consolein':
+    import ctypes as c,msvcrt,struct
+    k=c.windll.kernel32
+    k.AllocConsole()
+    fi=open('CONIN$','rb')
+    h=c.c_void_p(msvcrt.get_osfhandle(fi.fileno()))
+    k.FlushConsoleInputBuffer(h)
+    events=b''.join(struct.pack('<HxxIHHHHI',1,1,1,13 if u==13 else 0,0,u,0) for u in [97]*1023+[0xd83d,0xde00,13])
+    n=c.c_ulong()
+    print('events',k.WriteConsoleInputW(h,events,len(events)//20,c.byref(n)),n.value)
+    opts['stdin']=fi
    import tempfile
    tmp=tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
    opts['cwd']=tmp.name
@@ -75,7 +95,8 @@ for name,src in tests.items():
     rd,wr=os.pipe();os.close(rd);opts['stdout']=wr
    p=sp.Popen('prog '+args,executable=os.path.abspath(x),env=dict(os.environ,BAD='a\ud800',XY='é🤖',EMPTY='',ü='漢'),**opts)
    if name=='pipe':os.close(wr)
-   out,err=p.communicate(b'a\x1ab\r\n',timeout=5)
+   try:out,err=p.communicate(None if name=="consolein" else b"a\x1ab\r\n",timeout=5)
+   except sp.TimeoutExpired:p.kill();return -1,b"timeout",b""
    if name=='console':
     buf=ctypes.create_unicode_buffer(3)
     n=ctypes.c_ulong()
