@@ -1549,7 +1549,8 @@ impl<'a> Parser<'a> {
         if self.lx.tok != T::LParen {
             let a = self.extra.len() as u32;
             self.extra.extend(name);
-            return self.mk(K::Long, 0, start, e, [a, 0, 0], leaf);
+            self.extra.extend(typed);
+            return if typed[1] > 0 { self.mk(K::Long, TYPED, start, self.lx.prev_end, [a, 0, 0], leaf) } else { self.mk(K::Long, 0, start, e, [a, 0, 0], leaf) };
         }
         let base = self.args();
         let mut up = leaf;
@@ -1939,11 +1940,12 @@ impl<'a> Parser<'a> {
                 self.lx.next();
                 let inside = self.lx.end;
                 skip_group(&mut self.lx);
-                if name == b"cfg" && self.src(inside, self.lx.prev_end.max(inside + 1) - 1).trim_ascii() == b"debug_assertions" {
+                if name == b"cfg" && is_debug_assertions(self.src(inside, self.lx.prev_end.max(inside + 1) - 1)) {
                     return self.mk(K::Bool, IS_DEBUG, start, self.lx.prev_end, [1, 0, 0], Up { flags: 0, depth: 0 });
                 }
                 let m = match name {
-                    b"format_args" => "macro `format_args!` is not supported; use `format!`, `write!` or `writeln!` instead".into(),
+                    // Without `std::` it is no macro of the parser.
+                    b"format_args" => "macro `format_args!` is only supported without a path before it".into(),
                     b"include_str" => "macro `include_str!` is not supported; use a string literal or `std::fs::read_to_string` instead".into(),
                     b"include_bytes" => "macro `include_bytes!` is not supported; use a byte string literal `b\"..\"` or `std::fs::read` instead".into(),
                     b"cfg" => "macro `cfg!` is only supported as `cfg!(debug_assertions)`; for the rest there is `#[cfg(test)]` on items".into(),
@@ -2604,4 +2606,13 @@ pub(crate) fn fragment(text: &str, start: u32, kind: Option<marks::Group>, choic
     // The `;` after a `let` is not of the fragment.
     if kind == Some(Group::Statement) && p.lx.prev_end > start + 1 && text.as_bytes()[p.lx.prev_end as usize - 1] == b';' { return Ok(p.lx.prev_end - 1) }
     Ok(p.lx.start)
+}
+/// Is this, between the brackets of `cfg!(..)`, only `debug_assertions`? A comma may follow, and comments may stand around.
+fn is_debug_assertions(src: &[u8]) -> bool {
+    let mut lx = Lexer::new(std::str::from_utf8(src).unwrap_or(""), false);
+    lx.next();
+    if lx.tok != T::Ident || &src[lx.start as usize..lx.end as usize] != b"debug_assertions" { return false }
+    lx.next();
+    if lx.tok == T::Comma { lx.next() }
+    lx.tok == T::Eof
 }

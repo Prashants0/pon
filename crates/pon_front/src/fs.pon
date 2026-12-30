@@ -262,6 +262,12 @@ impl Path {
         let name = self.file_name()?.as_encoded_bytes();
         Some(os_bytes(&name[..extension_at(name)]))
     }
+    pub fn file_prefix(&self) -> Option<&OsStr> {
+        let name = self.file_name()?.as_encoded_bytes();
+        let mut i = 1;
+        while i < name.len() && name[i] != 46 { i += 1 }
+        Some(os_bytes(&name[..i]))
+    }
     pub fn with_file_name<S: AsRef<OsStr>>(&self, s: S) -> PathBuf {
         let mut path = self.to_path_buf();
         path.set_file_name(s);
@@ -364,6 +370,7 @@ impl PathBuf {
     fn file_name(&self) -> Option<&OsStr> { self.as_path().file_name() }
     fn extension(&self) -> Option<&OsStr> { self.as_path().extension() }
     fn file_stem(&self) -> Option<&OsStr> { self.as_path().file_stem() }
+    fn file_prefix(&self) -> Option<&OsStr> { self.as_path().file_prefix() }
     fn with_file_name<S: AsRef<OsStr>>(&self, s: S) -> PathBuf { self.as_path().with_file_name(s) }
     fn with_extension<S: AsRef<OsStr>>(&self, s: S) -> PathBuf { self.as_path().with_extension(s) }
     fn with_added_extension<S: AsRef<OsStr>>(&self, s: S) -> PathBuf { self.as_path().with_added_extension(s) }

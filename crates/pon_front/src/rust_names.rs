@@ -45,12 +45,7 @@ fn lacking_help(path: &str) -> Option<&'static str> {
         }
         "std::any::Any" | "std::any::TypeId" => "dynamic downcasting is not supported, so use an `enum` or a `dyn` trait instead",
         "std::any::type_name" | "std::any::type_name_of_val" => "runtime type names are not supported and have no replacement",
-        p if p == "std::collections::LinkedList" || p.starts_with("std::collections::linked_list") => {
-            "use `std::collections::VecDeque` or `Vec` instead"
-        }
-        "std::fmt::LowerHex" | "std::fmt::UpperHex" | "std::fmt::LowerExp" | "std::fmt::UpperExp" | "std::fmt::Octal" | "std::fmt::Binary" | "std::fmt::Pointer" => {
-            "use a concrete type instead (Pon formats numbers and pointers with `{:x}`/`{:e}`/`{:p}` directly)"
-        }
+        "std::fmt::Pointer" => "addresses are not shown, so there is no replacement",
         p if p == "std::pin" || p.starts_with("std::pin::") => "Pon has no `Pin`, so there is no replacement",
         "std::ffi::CStr" | "std::ffi::CString" => "Pon has no C FFI; use `&[u8]` or `String` instead",
         "std::panic::catch_unwind" | "std::panic::set_hook" | "std::panic::take_hook" => {
@@ -68,7 +63,6 @@ fn lacking_help(path: &str) -> Option<&'static str> {
 pub fn method_help(owner: &str, name: &str) -> Option<&'static str> {
     Some(match name {
         "capacity" | "shrink_to_fit" | "shrink_to" => "it is about how memory is managed, so leave it out",
-        "leak" => "leaking allocations for `'static` references is not supported and has no replacement",
         "reserve_exact" => {
             if owner.starts_with("PathBuf") || owner.starts_with("OsString") {
                 "leave it out"
@@ -76,15 +70,11 @@ pub fn method_help(owner: &str, name: &str) -> Option<&'static str> {
                 "use `.reserve(..)` instead, or leave it out"
             }
         }
-        "try_reserve" | "try_reserve_exact" => "fallible reservation is not supported (`.reserve(..)` panics instead of returning `Result`)",
         "as_ptr" | "as_mut_ptr" | "as_ptr_range" | "as_mut_ptr_range" | "into_raw" | "from_raw" => {
             "raw pointers are not supported; use references or indices instead"
         }
         "get_unchecked" | "get_unchecked_mut" => "Pon has no unsafe code; use `.get(..)` or indexing instead",
         "unwrap_unchecked" => "Pon has no unsafe code; use `.unwrap()` instead",
-        "make_ascii_uppercase" | "make_ascii_lowercase" if owner == "str" => {
-            "use `.to_ascii_uppercase()` or `.to_ascii_lowercase()` on `&str` or `String` instead"
-        }
         _ => return None,
     })
 }

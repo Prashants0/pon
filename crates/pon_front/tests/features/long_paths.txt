@@ -151,7 +151,7 @@ ok | trait B { type T; fn n(); } impl B for u8 { type T = Box<i32>; fn n() { pri
 ok | trait B { type T; fn n(); } impl B for u8 { type T = Box<i32>; fn n() { println!("{:?}", Self::T::default()); } } fn main() { u8::n() }
 rust unsupported | trait B { type T; fn n(); } impl B for u8 { type T = char; fn n() { println!("{:?}", Self::T::from_u32(65)); } } fn main() { u8::n() }
 ok | trait B { type T; fn n(); } impl B for u8 { type T = char; fn n() { println!("{:?}", Self::T::is_ascii_digit(&'1')); } } fn main() { u8::n() }
-rust unsupported | trait B { type T; fn n(); } impl B for u8 { type T = char; fn n() { println!("{:?}", Self::T::MAX as u32); } } fn main() { u8::n() }
+ok | trait B { type T; fn n(); } impl B for u8 { type T = char; fn n() { println!("{:?}", Self::T::MAX as u32); } } fn main() { u8::n() }
 ok | fn main() { println!("{} {} {}", <i32>::MAX, <u8>::BITS, <f64>::EPSILON); }
 ok | trait A { const MAX: i32; } impl A for i32 { const MAX: i32 = 1; } fn main() { println!("{} {}", i32::MAX, <i32 as A>::MAX); }
 ok | trait A { const MAX: i32; } impl A for i32 { const MAX: i32 = 1; } fn main() { println!("{} {}", <i32>::MAX, <i32 as A>::MAX); }

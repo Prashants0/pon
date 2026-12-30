@@ -50,7 +50,7 @@ pub struct Header<'a> {
 
 /// What the attributes before an item say.
 #[derive(Default, Clone, Copy)]
-pub struct Attrs { pub test: bool, pub inline: bool, pub derive: Option<(u32, u32)>, pub clone_at: Option<(u32, u32)>, pub traits: u16, pub open: Open, pub testing: bool, pub repr: Repr,
+pub struct Attrs { pub test: bool, pub inline: bool, pub derive: Option<(u32, u32)>, pub clone_at: Option<(u32, u32)>, pub traits: u16, /** `Clone` is derived after `Copy`, or together with it. */ pub copied: bool, pub open: Open, pub testing: bool, pub repr: Repr,
     /// `#[ignore]`: a test that runs only when asked for.
     pub ignored: bool,
     /// `#[should_panic]`, and the text that the message must have in it, or an empty place.
@@ -173,6 +173,7 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
         lx.next();
         ok = lx.tok == T::LParen;
         if ok { lx.next() }
+        let before = attrs.traits;
         while ok && lx.tok != T::RParen {
             let bit = Known::NAMES[..Known::Display as usize].iter().position(|n| n.as_bytes() == text(lx)).map_or(0, |i| 1 << i);
             if bit == 0 {
@@ -191,6 +192,8 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
             if ok { lx.next() }
             if lx.tok == T::Comma { lx.next() } else if lx.tok != T::RParen { ok = false }
         }
+        // rustc only knows of the `Copy` in this attribute and those before it.
+        attrs.copied |= attrs.traits & !before & Known::Clone.bit() != 0 && attrs.traits & Known::Copy.bit() != 0;
         if ok { lx.next() }
     }
     if ok && lx.tok == T::RBracket {
@@ -449,13 +452,14 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
         T::LBrace => Form::Named,
         _ => { diags.push(unexpected(lx, "`{`")); return None }
     };
-    let mut sig = StructSig { fields: vec![], variants: None, form, derives: if attrs.traits == 0 && attrs.derive.is_some() { crate::NOTHING_DERIVED } else { attrs.traits }, numbers: attrs.repr.number.unwrap_or(Prim::Isize), generics: None, clone_at: (0, 0) };
+    let mut sig = StructSig { fields: vec![], variants: None, form, derives: if attrs.traits == 0 && attrs.derive.is_some() { crate::NOTHING_DERIVED } else { attrs.traits | if attrs.copied { crate::CLONE_COPIES } else { 0 } }, numbers: attrs.repr.number.unwrap_or(Prim::Isize), generics: None, clone_at: (0, 0) };
     if let (Some((s, e)), Err(m)) = (attrs.repr.at, attrs.repr.fits(choice)) { diags.push(diag("bad-attribute", s, e, m.into())) }
     if !choice {
         if form != Form::Plain { sig.fields = fields(lx, diags, &mut scope, if form == Form::Tuple { T::RParen } else { T::RBrace }, at)? }
         if form == Form::Tuple && !where_clauses(lx, diags, &mut scope) { return None }
         if form != Form::Named { if lx.tok != T::Semi { diags.push(unexpected(lx, "`;`")); return None } lx.next() }
-        if !scope.gen_.is_empty() { sig.generics = Some(Arc::new(scope.gen_)) }
+        if scope.gen_.types.len() > scope.gen_.numbers.len() { sig.derives &= !crate::CLONE_COPIES }
+    if !scope.gen_.is_empty() { sig.generics = Some(Arc::new(scope.gen_)) }
         return Some(sig);
     }
     lx.next();
@@ -511,6 +515,7 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
     if variants.is_empty() { diags.push(diag("unsupported", name.0, name.1, "an enum without variants is not supported, since it can have no value; there is no direct replacement".into())) }
     lx.next();
     sig.variants = Some(variants);
+    if scope.gen_.types.len() > scope.gen_.numbers.len() { sig.derives &= !crate::CLONE_COPIES }
     if !scope.gen_.is_empty() { sig.generics = Some(Arc::new(scope.gen_)) }
     Some(sig)
 }

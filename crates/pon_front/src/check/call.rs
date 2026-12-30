@@ -333,7 +333,10 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             whole = rest.map_or(to.clone(), |r| format!("{to}::{r}"));
             break;
         }
-        let real = self.here(&whole, s, space);
+        let mut real = self.here(&whole, s, space);
+        // Beside a module like `std::f64`, which `use` brings, its name still means the type for all that the module has not.
+        if let Some(rest) = real.strip_prefix("std::") && (prim(q).is_some() || q == b"str") && rest.strip_prefix(&*String::from_utf8_lossy(q)).and_then(|r| r.strip_prefix("::")).is_some_and(|r| r.as_bytes() == name)
+            && crate::names::find(&real).is_none() { real = rest.to_string().into() }
         let (q, name) = real.rsplit_once("::").unwrap_or(("", &real));
         (q.as_bytes().to_vec().into(), name.as_bytes().to_vec().into())
     }
@@ -661,6 +664,11 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let full = format!("{}{}::{}", if is_std(of) { "::" } else { "" }, self.sigs.name(of), std::str::from_utf8(name).ok()?);
         match self.sigs.look(&full, false) { Some((sym, Sig::Fn(f))) => Some((sym, f)), _ => None }
     }
+    /// The path of a `use` that may begin with what another one of the file brings: `use std::fmt; use fmt::Write;`.
+    fn whole_path<'n>(&self, path: &'n str) -> std::borrow::Cow<'n, str> {
+        if path.starts_with("std::") || !path.contains("::") { return path.into() }
+        self.sigs.real(path, |used| self.tt.used_indirectly(used))
+    }
     /// Can the functions of a trait be called as methods at `at`? Those that not every file sees must be
     /// brought in by `use`, of the file or of a block around that place.
     fn in_scope(&self, of: SymId, at: u32) -> bool { self.surely(of, at).is_some() }
@@ -670,7 +678,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let home = self.home(at);
         if !is_std(of) && home.is_none() { return Some(true) }
         let name = self.sigs.name(of);
-        let is = |path: &str| if is_std(of) { crate::names::find(path) == Some(name) } else { *path == *name };
+        let is = |path: &str| if is_std(of) { crate::names::find(&self.whole_path(path)) == Some(name) } else { *path == *name };
         // In its own `impl`, a trait is always there.
         if let Some(i) = self.p.scope.owner.filter(|o| o.starts_with('<')).and_then(|o| self.sigs.find(o.as_bytes(), crate::lex::hash(o.as_bytes()))) && let Some(i) = self.tt.impl_sig(i) && self.tt.look_trait(&i.of.name, false) == Some(of) { return Some(true) }
         if is_std(of) && crate::names::is_prelude(name) { return Some(true) }
@@ -701,7 +709,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     pub(super) fn traits_with(&self, name: &[u8], given: bool, at: u32) -> Vec<(SymId, SymId, &'s FnSig)> {
         let name = std::str::from_utf8(name).unwrap_or("");
         if matches!(name, "write" | "write_all" | "write_fmt" | "flush") && !self.tt.frame.std
-            && (self.home(at).is_some_and(|(m, home)| m.brings(home, |p| p == "std::io::Write")) || self.tt.uses_of(|p| p == "std::io::Write") || self.p.uses.iter().any(|u| &*u.is.path == "std::io::Write")) { instance::std_item("IoWrite"); }
+            && (self.home(at).is_some_and(|(m, home)| m.brings(home, |p| p == "std::io::Write")) || self.tt.uses_of(|p| self.whole_path(p) == "std::io::Write") || self.p.uses.iter().any(|u| self.whole_path(&u.is.path) == "std::io::Write")) { instance::std_item("IoWrite"); }
         self.sigs.traits_with(name, self.tt.tests).filter(|t| given && self.tt.givens.iter().any(|g| g.of == *t) || self.in_scope(*t, at)).filter_map(|t| self.trait_method(t, name.as_bytes()).map(|(s, f)| (t, s, f))).collect()
     }
 
