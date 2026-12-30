@@ -61,10 +61,13 @@ fn panic_cleanup() {
     let dir = std::env::temp_dir().join(format!("pon-unwind-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("main.rs"), CASES).unwrap();
-    let guard = dir.join("guard.dylib");
+    let linux = cfg!(target_os = "linux");
+    let guard = dir.join(if linux { "guard.so" } else { "guard.dylib" });
     let note = dir.join("blocks");
     fs::write(dir.join("guard.c"), include_str!("../../pon_fuzz/src/guard.c")).unwrap();
-    let build = Command::new("clang").current_dir(&dir).args(["-O2", "-dynamiclib", "guard.c", "-o"]).arg(&guard).output().unwrap();
+    let build = Command::new("clang").current_dir(&dir).arg("-O2")
+        .args(if linux { &["-shared", "-fPIC"][..] } else { &["-dynamiclib"][..] })
+        .args(["guard.c", "-o"]).arg(&guard).output().unwrap();
     assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
     for release in [false, true] {
         let mut rust = Command::new("rustc");
@@ -96,7 +99,7 @@ fn panic_cleanup() {
                 assert_eq!(recursive.stdout, a.stdout);
             }
             let watched = Command::new(dir.join("pon")).arg(i.to_string())
-                .env("PON_SYSTEM_MALLOC", "1").env("DYLD_INSERT_LIBRARIES", &guard).env("PON_GUARD", &note).output().unwrap();
+                .env("PON_SYSTEM_MALLOC", "1").env(if linux { "LD_PRELOAD" } else { "DYLD_INSERT_LIBRARIES" }, &guard).env("PON_GUARD", &note).output().unwrap();
             assert_eq!(watched.status, b.status, "{release} {i}: {}", String::from_utf8_lossy(&watched.stderr));
             assert_eq!(watched.stdout, b.stdout, "{release} {i}");
             // abort skips process exit handlers, including the guard report.

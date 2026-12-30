@@ -439,7 +439,7 @@ impl Flow<'_, '_, '_> {
     /// What one field adds to that.
     fn learn(&mut self, t: &Type, way: Way, std: bool, new: &mut Facts) {
         let t = &*crate::instance::expand_alias(self.tt.sigs, std, t);
-        let mark = |new: &mut Facts, l: Lt, way: Way| if (FIRST..LINK).contains(&l) { way.mark(&mut new.lives, (l - FIRST) as usize) };
+        let mark = |new: &mut Facts, l: Lt, way: Way| if (FIRST..ALWAYS_SO).contains(&l) { way.mark(&mut new.lives, (l - FIRST) as usize) };
         match t {
             Type::Ref(l, inner) | Type::RefMut(l, inner) => {
                 mark(new, *l, if matches!((t, &**inner), (Type::RefMut(..), Type::Dyn(of)) if of.1 == LINK) { Way::Both } else { way });
