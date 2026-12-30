@@ -94,8 +94,8 @@ impl Default for Options { fn default() -> Self { Options { overflow_checks: tru
 fn hoist_budget(platform: Platform) -> ([u32; 2], [u32; 2]) {
     match platform {
         Platform::MacArm64 | Platform::LinuxArm64 => ([20, 20], [8, 8]),
-        Platform::MacX64 | Platform::LinuxX64 => ([10, 14], [4, 0]),
-        Platform::WinX64 => ([10, 14], [6, 8]),
+        // Pon's own convention on Windows is that of the others.
+        Platform::MacX64 | Platform::LinuxX64 | Platform::WinX64 => ([10, 14], [4, 0]),
     }
 }
 

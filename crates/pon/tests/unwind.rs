@@ -61,10 +61,13 @@ fn panic_cleanup() {
     let dir = std::env::temp_dir().join(format!("pon-unwind-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("main.rs"), CASES).unwrap();
-    let guard = dir.join("guard.dylib");
+    let linux = cfg!(target_os = "linux");
+    let guard = dir.join(if linux { "guard.so" } else { "guard.dylib" });
     let note = dir.join("blocks");
     fs::write(dir.join("guard.c"), include_str!("../../pon_fuzz/src/guard.c")).unwrap();
-    let build = Command::new("clang").current_dir(&dir).args(["-O2", "-dynamiclib", "guard.c", "-o"]).arg(&guard).output().unwrap();
+    let build = Command::new("clang").current_dir(&dir).arg("-O2")
+        .args(if linux { &["-shared", "-fPIC"][..] } else { &["-dynamiclib"][..] })
+        .args(["guard.c", "-o"]).arg(&guard).output().unwrap();
     assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
     for release in [false, true] {
         let mut rust = Command::new("rustc");
@@ -96,7 +99,7 @@ fn panic_cleanup() {
                 assert_eq!(recursive.stdout, a.stdout);
             }
             let watched = Command::new(dir.join("pon")).arg(i.to_string())
-                .env("PON_SYSTEM_MALLOC", "1").env("DYLD_INSERT_LIBRARIES", &guard).env("PON_GUARD", &note).output().unwrap();
+                .env("PON_SYSTEM_MALLOC", "1").env(if linux { "LD_PRELOAD" } else { "DYLD_INSERT_LIBRARIES" }, &guard).env("PON_GUARD", &note).output().unwrap();
             assert_eq!(watched.status, b.status, "{release} {i}: {}", String::from_utf8_lossy(&watched.stderr));
             assert_eq!(watched.stdout, b.stdout, "{release} {i}");
             // abort skips process exit handlers, including the guard report.
@@ -139,6 +142,81 @@ fn automatic_cleanup_uses_expanded_impls() {
                 assert_eq!(out.stdout, b"dropped\n");
             }
         }
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn thread_boundaries() {
+    let dir = std::env::temp_dir().join(format!("pon-thread-boundaries-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    for (src, expected) in [
+        (r#"
+use std::panic::{catch_unwind, panic_any, resume_unwind, AssertUnwindSafe};
+fn main() {
+    let mut i = 0;
+    let failure = catch_unwind(AssertUnwindSafe(|| { i = 21; panic_any(42u32); }));
+    println!("{} {:?}", i, failure.unwrap_err().downcast_ref::<u32>());
+    let failure = catch_unwind(|| {
+        let payload = catch_unwind(|| panic!("message")).unwrap_err();
+        resume_unwind(payload);
+    });
+    println!("{:?}", failure.unwrap_err().downcast_ref::<&str>());
+}
+"#, "21 Some(42)\nSome(\"message\")\n"),
+        (r#"
+fn main() {
+    let data = vec![1, 2, 3];
+    let mut out = 0;
+    std::thread::scope(|s| {
+        let h = s.spawn(|| data[1]);
+        s.spawn(|| { out = 9; });
+        println!("{}", h.join().unwrap());
+    });
+    println!("{}", out);
+}
+"#, "2\n9\n"),
+        (r#"
+use std::cell::Cell;
+struct Mark(i32);
+impl Drop for Mark { fn drop(&mut self) { println!("drop {}", self.0); } }
+thread_local! {
+    static X: Cell<u32> = const { Cell::new(5) };
+    static A: Mark = Mark(1);
+    static B: Mark = Mark(2);
+}
+fn main() {
+    A.with(|_| ());
+    X.set(8);
+    std::thread::spawn(|| {
+        println!("{} {}", X.replace(10), X.take());
+        A.with(|_| ());
+        B.with(|_| ());
+    }).join().unwrap();
+    println!("{}", X.get());
+}
+"#, "5 10\ndrop 2\ndrop 1\n8\ndrop 1\n"),
+    ] {
+        fs::write(dir.join("main.rs"), src).unwrap();
+        for release in [false, true] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_pon"));
+            cmd.current_dir(&dir).args(["run", "--no-daemon"]);
+            if release { cmd.arg("--release"); }
+            let r = cmd.arg("main.rs").output().unwrap();
+            assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+            assert_eq!(String::from_utf8_lossy(&r.stdout), expected);
+        }
+    }
+    for src in [
+        r#"fn main() { let mut x = 0; let _ = std::panic::catch_unwind(|| x += 1); }"#,
+        r#"fn main() { let mut x = 0; std::thread::scope(|s| { s.spawn(|| x += 1); s.spawn(|| x += 1); }); }"#,
+        r#"fn main() { std::thread::scope(|s| { let x = String::from("hi"); s.spawn(|| println!("{}", x)); }); }"#,
+        r#"fn main() { let h = std::thread::scope(|s| s.spawn(|| 4)); println!("{:?}", h.join()); }"#,
+    ] {
+        fs::write(dir.join("main.rs"), src).unwrap();
+        let r = Command::new(env!("CARGO_BIN_EXE_pon")).current_dir(&dir)
+            .args(["check", "--no-daemon", "main.rs"]).output().unwrap();
+        assert!(!r.status.success() && String::from_utf8_lossy(&r.stderr).contains("error["), "{src}");
     }
     fs::remove_dir_all(dir).unwrap();
 }

@@ -1,0 +1,25 @@
+// A trait of the program that asks for Fn
+ok | pub trait F2: Fn(&str) -> &str {} impl<F: Fn(&str) -> &str> F2 for F {} pub fn c<F: F2>(f: F) -> usize { let s = String::from("hello"); f(&s).len() }
+borrowed-too-short | pub trait F2: Fn(&str) -> &str {} pub fn c<F: F2>(f: F) -> usize { let r; { let s = String::from("hello"); r = f(&s); } r.len() }
+ok | pub trait F2<'a>: Fn(&'a str) -> &'a str {} pub fn c<'a, F: F2<'a>>(f: F, s: &'a str) -> &'a str { f(s) }
+borrowed-too-short | pub trait F2<'a>: Fn(&'a str) -> &'a str {} pub fn c<'a, F: F2<'a>>(f: F) -> usize { let s = String::new(); f(&s).len() }
+ok | pub trait F2<T>: Fn(T) -> T {} pub fn c<'a, F: F2<&'a str>>(f: F, s: &'a str) -> &'a str { f(s) }
+wrong-lifetime | pub trait F2<T>: Fn(T) -> T {} pub fn c<'a, F: F2<&'a str>>(f: F, s: &str) -> usize { f(s).len() }
+ok | pub trait F2: Fn(&str) -> &str {} pub trait F3: F2 {} pub fn c<F: F3>(f: F) -> usize { let s = String::from("hello"); f(&s).len() }
+ok | pub trait F2: FnMut(&mut Vec<u8>) {} pub fn c(mut f: impl F2) { let mut v = vec![]; f(&mut v); f(&mut v); v.push(1); }
+ok | pub trait F2: Fn(&str) -> &str {} pub fn c<'a, F: F2>(f: &F, s: &'a str, t: &str) -> &'a str { f(t); f(s) }
+wrong-lifetime | pub trait F2: Fn(&str) -> &str {} pub fn c<'a, F: F2>(f: &F, s: &'a str, t: &str) -> &'a str { f(s); f(t) }
+ok | pub trait F2: Fn(&str) -> &str {} pub fn c<F: F2>(f: F) -> usize { ["a", "b"].iter().map(|s| f(s).len()).sum() }
+ok | pub trait F2: Fn(&str) -> &str {} pub fn d<F: Fn(&str) -> &str>(f: F) -> usize { f("a").len() } pub fn c<F: F2>(f: F) -> usize { d(f) }
+borrowed-too-short | pub trait F2: Fn(&'static str) {} pub fn c<F: F2>(f: F, s: &str) { f(s) }
+rust unsupported | pub trait F2: Fn(&str) + Send {} pub fn c(f: Box<dyn F2>) { f("a") }
+ok | pub trait F2: Fn(&str) -> &str {} impl<F: Fn(&str) -> &str> F2 for F {} pub fn c<F: F2>(f: F) -> usize { f("a").len() } pub fn m() { c(|s: &str| s); c(|s| s); c(|s| { let _: &str = s; "a" }); }
+ok | pub trait F2: Fn(&str) -> &str {} impl<F: Fn(&str) -> &str> F2 for F {} pub trait F3: F2 {} impl<F: F2> F3 for F {} pub fn c<F: F3>(f: F) -> usize { f("a").len() } pub fn m() { c(|s: &str| s); c(|s| s); }
+ok | pub trait F2<T>: Fn(T) -> T {} impl<T, F: Fn(T) -> T> F2<T> for F {} pub fn c<'a, F: F2<&'a str>>(f: F, s: &'a str) -> &'a str { f(s) } pub fn m(s: &str) -> &str { c(|s| s, s) }
+borrowed-too-short | pub trait F2: Fn(&str) -> &str {} impl<F: Fn(&str) -> &str> F2 for F {} pub fn c<F: F2>(f: F) -> usize { f("a").len() } pub fn m(t: &str) { c(|_| t); }
+wrong-closure | pub trait F2: Fn(&str) -> &str {} impl<F: Fn(&str) -> &str> F2 for F {} pub fn c(f: impl F2) -> usize { f("a").len() } pub fn m() { let mut k = ""; c(|s| { k = s; s }); }
+ok | pub trait F2: FnMut(&str) {} impl<F: FnMut(&str)> F2 for F {} pub fn c(mut f: impl F2) { f("a") } pub fn m() { let mut k = String::new(); c(|s| k.push_str(s)); let _ = k.len(); }
+wrong-lifetime | pub trait F2: FnMut(&str) {} impl<F: FnMut(&str)> F2 for F {} pub fn c(mut f: impl F2) { f("a") } pub fn m() { let mut k = vec![]; c(|s| k.push(s)); }
+rust unsupported | pub trait F2: FnOnce(String) -> usize {} impl<F: FnOnce(String) -> usize> F2 for F {} pub fn c(f: impl F2) { f(String::new()); } pub fn m() { let v = vec![1]; c(|s| { drop(v); s.len() }); c(|s| s.capacity()); }
+ok | pub trait F2: Fn(u8) -> u8 { fn twice(&self, x: u8) -> u8 { self(self(x)) } } impl<F: Fn(u8) -> u8> F2 for F {} pub fn m() -> u8 { let f = |x| x + 1; f.twice(3) }
+ok | pub trait F2: Fn(&[u8]) -> &[u8] {} impl<F: Fn(&[u8]) -> &[u8]> F2 for F {} pub struct P<F: F2>(F); impl<F: F2> P<F> { pub fn go<'a>(&self, x: &'a [u8]) -> &'a [u8] { (self.0)(x) } } pub fn m() { let p = P(|x: &[u8]| &x[1..]); p.go(&[1, 2]); }

@@ -4,7 +4,8 @@ wrong-lifetime | fn a<'a>(x: &'a i32, _y: &i32) -> &'a i32 { x }\Nfn b<'a>(_x: &
 wrong-lifetime | fn a<'a>(x: &'a i32, _y: &i32) -> &'a i32 { x }\Nfn b<'a>(_x: &i32, y: &'a i32) -> &'a i32 { y }\Nfn main() { let f = match 1 { 1 => a, _ => b }; let (x, y) = (1, 2); println!("{}", f(&x, &y)); }
 wrong-lifetime | fn a<'a>(x: &'a i32, _y: &i32) -> &'a i32 { x }\Nfn b<'a>(_x: &i32, y: &'a i32) -> &'a i32 { y }\Nfn main() { let fs = [a, b]; let f = fs[1]; let (x, y) = (1, 2); println!("{}", f(&x, &y)); }
 wrong-lifetime | fn a<'a>(x: &'a i32, _y: &i32) -> &'a i32 { x }\Nfn b<'a>(_x: &i32, y: &'a i32) -> &'a i32 { y }\Nfn main() { let fs = vec![a, b]; let f = fs[1]; let (x, y) = (1, 2); println!("{}", f(&x, &y)); }
-type-mismatch | fn a<'a>(x: &'a i32, _y: &i32) -> &'a i32 { x }\Nfn b<'a>(_x: &i32, y: &'a i32) -> &'a i32 { y }\Nfn main() { let f = match 1 { 1 => a, 2 => a, _ => b }; let (x, y) = (1, 2); println!("{}", f(&x, &y)); }
+wrong-lifetime | fn a<'a>(x: &'a i32, _y: &i32) -> &'a i32 { x }\Nfn b<'a>(_x: &i32, y: &'a i32) -> &'a i32 { y }\Nfn main() { let f = match 1 { 1 => a, 2 => a, _ => b }; let (x, y) = (1, 2); println!("{}", f(&x, &y)); }
+type-mismatch | fn a<'a>(x: &'a i32, _y: &i32) -> &'a i32 { x }\Nfn b<'a>(_x: &i32, y: &'a i32) -> &'a i32 { y }\Nfn main() { let f = match 1 { 1 => a, 2 => b, _ => b }; let (x, y) = (1, 2); println!("{}", f(&x, &y)); }
 wrong-lifetime | fn a<'a>(x: &'a i32, _y: &i32) -> &'a i32 { x }\Nfn b<'a>(_x: &i32, y: &'a i32) -> &'a i32 { y }\Nfn e<'a>(x: &'a i32, _y: &'a i32) -> &'a i32 { x }\Nfn main() { let f = if false { a } else { e }; let (x, y) = (1, 2); println!("{}", f(&x, &y)); }
 ok | fn a<'a>(x: &'a i32, _y: &i32) -> &'a i32 { x }\Nfn b<'a>(_x: &i32, y: &'a i32) -> &'a i32 { y }\Nfn e<'a>(x: &'a i32, _y: &'a i32) -> &'a i32 { x }\Nfn main() { let f = if false { e } else { a }; let (x, y) = (1, 2); println!("{}", f(&x, &y)); }
 wrong-lifetime | fn a<'a>(x: &'a i32, _y: &i32) -> &'a i32 { x }\Nfn b<'a>(_x: &i32, y: &'a i32) -> &'a i32 { y }\Nfn main() { let f = if false { a } else { |x, _y| x }; let (x, y) = (1, 2); println!("{}", f(&x, &y)); }
@@ -70,3 +71,59 @@ rust unsized-value | type S = str;\Ntype L = Vec<S>;\Nfn main() { println!(); }
 rust unsized-value | struct A { s: Name }\Ntype Name = [u8];\Nfn main() { println!(); }
 // The closures of the library have variables of their own.
 ok | use std::process::Command;\Nuse std::time::{Duration, SystemTime};\Nfn all() { println!("{:?}", Command::new("").spawn().map(|_| ()).unwrap_err().kind()); println!("{:?}", SystemTime::now() + Duration::MAX); }\Nfn main() { println!("not called"); }
+// The same function by its name is of one type, also where nothing makes a pointer of it. A closure is not.
+ok | fn id(a: &str) -> &str { a }\Nfn st(_a: &str) -> &'static str { "zz" }\Nfn main() { let n = "x".len(); let f = match n { 0 => id, 1 => id, _ => st }; println!("{}", f("a")); }
+ok | fn id(a: &str) -> &str { a }\Nfn tr(a: &str) -> &str { &a[1..] }\Nfn main() { let n = "x".len(); let f = match n { 0 => id, 1 => tr, 2 => id, _ => tr }; println!("{}", f("ab")); }
+ok | fn id(a: &str) -> &str { a }\Nfn st(_a: &str) -> &'static str { "zz" }\Nfn main() { let f = [id, id, st]; println!("{}", f[2]("a")); }
+ok | fn id(a: &str) -> &str { a }\Nfn tr(a: &str) -> &str { &a[1..] }\Nfn main() { let f = [id, id, tr]; println!("{}", f[2]("ab")); }
+ok | fn id(a: &str) -> &str { a }\Nfn tr(a: &str) -> &str { &a[1..] }\Nfn main() { let f = [id, tr, id]; println!("{}", f[2]("ab")); }
+ok | fn id(a: &str) -> &str { a }\Nfn main() { let f = [{ id }, { id }]; println!("{}", f[1]("ab")); }
+type-mismatch | fn id(a: &str) -> &str { a }\Nfn tr(a: &str) -> &str { &a[1..] }\Nfn main() { let f = [{ id }, { tr }]; println!("{}", f[1]("ab")); }
+ok | fn id(a: &str) -> &str { a }\Nfn tr(a: &str) -> &str { &a[1..] }\Nfn main() { let f = [panic!("no"), id, tr]; let _: fn(&str) -> &str = f[1]; }
+ok | fn id(a: &str) -> &str { a }\Nfn main() { let f = [panic!("no"), id, id]; println!("{}", f[1]("ab")); }
+wrong-lifetime | fn lens(a: &'static str) -> usize { a.len() + 100 }\Nfn main() { let n = "x".len(); let f = if n > 5 { |a: &str| -> usize { a.len() } } else if n == 1 { lens } else { lens }; println!("{}", f("ab")); }
+ok | fn lens(a: &'static str) -> usize { a.len() + 100 }\Nfn lens2(a: &'static str) -> usize { a.len() + 200 }\Nfn main() { let n = "x".len(); let f = if n > 5 { |a: &str| -> usize { a.len() } } else if n == 1 { lens } else { lens2 }; println!("{}", f("ab")); }
+wrong-lifetime | fn lens(a: &'static str) -> usize { a.len() + 100 }\Nfn main() { let n = "x".len(); let f = if n > 5 { |a: &str| -> usize { a.len() } } else { lens }; println!("{}", f("ab")); }
+ok | fn lens(a: &'static str) -> usize { a.len() + 100 }\Nfn main() { let n = "x".len(); let f = if n > 5 { lens } else if n == 1 { lens } else { |a: &str| -> usize { a.len() } }; println!("{}", f("ab")); }
+ok | fn lens(a: &'static str) -> usize { a.len() + 100 }\Nfn main() { let n = "x".len(); let f = match n { 1 => lens, 2 => lens, _ => |a: &str| -> usize { a.len() } }; println!("{}", f("ab")); }
+type-mismatch | fn lens(a: &'static str) -> usize { a.len() + 100 }\Nfn main() { let n = "x".len(); let f = match n { 1 => |a: &str| -> usize { a.len() }, 2 => lens, _ => lens }; println!("{}", f("ab")); }
+wrong-lifetime | fn lens(a: &'static str) -> usize { a.len() + 100 }\Nfn ln(a: &str) -> usize { a.len() }\Nfn main() { let n = "x".len(); let f = match n { 1 => ln, 2 => ln, _ => lens }; println!("{}", f("ab")); }
+ok | fn lens(a: &'static str) -> usize { a.len() + 100 }\Nfn ln(a: &str) -> usize { a.len() }\Nfn main() { let n = "x".len(); let f = match n { 1 => lens, 2 => lens, _ => ln }; println!("{}", f("ab")); }
+ok | fn id(a: &str) -> &str { a }\Nfn main() { let n = "x".len(); let f = loop { if n > 5 { break id } break id }; println!("{}", f("ab")); }
+type-mismatch | fn id(a: &str) -> &str { a }\Nfn tr(a: &str) -> &str { &a[1..] }\Nfn main() { let n = "x".len(); let f = loop { if n > 5 { break id } break tr }; println!("{}", f("ab")); }
+ok | fn id(a: &str) -> &str { a }\Nfn main() { let mut f = id; f = id; println!("{}", f("ab")); }
+type-mismatch | fn id(a: &str) -> &str { a }\Nfn tr(a: &str) -> &str { &a[1..] }\Nfn main() { let mut f = id; f = tr; println!("{}", f("ab")); }
+ok | fn id(a: &str) -> &str { a }\Nfn main() { let f = [Some(id), Some(id)]; println!("{}", f[1].unwrap()("ab")); }
+type-mismatch | fn id(a: &str) -> &str { a }\Nfn tr(a: &str) -> &str { &a[1..] }\Nfn main() { let f = [Some(id), Some(tr)]; println!("{}", f[1].unwrap()("ab")); }
+ok | fn id(a: &str) -> &str { a }\Nfn t<T>(a: T, b: T) -> [T; 2] { [a, b] }\Nfn main() { let f = t(id, id); println!("{}", f[1]("ab")); }
+type-mismatch | fn id(a: &str) -> &str { a }\Nfn tr(a: &str) -> &str { &a[1..] }\Nfn t<T>(a: T, b: T) -> [T; 2] { [a, b] }\Nfn main() { let f = t(id, tr); println!("{}", f[1]("ab")); }
+type-mismatch | fn t<T>(a: T, b: T) -> [T; 2] { [a, b] }\N#[derive(Debug)] enum E { A(i32), B(i32) }\Nfn main() { let f = t(E::A, E::B); println!("{:?}", f[1](1)); }
+ok | #[derive(Debug)] enum E { A(i32), B(i32) }\Nfn main() { let f = [E::A, E::B]; println!("{:?} {:?}", f[1](1), f[0](1)); }
+ok | fn t<T>(a: T, b: T) -> [T; 2] { [a, b] }\N#[derive(Debug)] enum E { A(i32), B(i32) }\Nfn main() { let f = t(E::A, E::A); println!("{:?}", f[1](1)); }
+type-mismatch | fn g<A>(a: A) -> A { a }\Nfn t<T>(a: T, b: T) -> [T; 2] { [a, b] }\Nfn main() { let f = t(g::<i32>, g::<i64>); println!("{:?}", f[1](1)); }
+ok | fn g<A>(a: A) -> A { a }\Nfn t<T>(a: T, b: T) -> [T; 2] { [a, b] }\Nfn main() { let f = t(g::<i32>, g::<i32>); println!("{:?}", f[1](1)); }
+type-mismatch | fn g<A>(a: A) -> A { a }\Nfn main() { let f = [g::<i32>, g::<i64>]; println!("{:?}", f[1](1)); }
+type-mismatch | fn t<T>(a: T, b: T) -> [T; 2] { [a, b] }\Ntrait Tr { fn m(&self) -> i32; } impl Tr for i32 { fn m(&self) -> i32 { *self } } impl Tr for i64 { fn m(&self) -> i32 { 9 } }\Nfn main() { let f = t(<i32 as Tr>::m, <i64 as Tr>::m); println!("{:?}", f[1](&1)); }
+ok | fn t<T>(a: T, b: T) -> [T; 2] { [a, b] }\Ntrait Tr { fn m(&self) -> i32; } impl Tr for i32 { fn m(&self) -> i32 { *self } } impl Tr for i64 { fn m(&self) -> i32 { 9 } }\Nfn main() { let f = t(<i32 as Tr>::m, Tr::m); println!("{:?}", f[1](&1)); }
+ok | fn d<A: Default>() -> A { A::default() }\Nfn t<T>(a: T, b: T) -> [T; 2] { [a, b] }\Nfn main() { let f = t(d::<i32>, d); println!("{:?}", f[1]()); }
+ok | fn d<A: Default>() -> A { A::default() }\Nfn main() { let f = [d::<i32>, d, d]; println!("{:?}", f[1]()); }
+ok | fn id(a: &str) -> &str { a }\Nfn t<T>(a: T, b: T) -> [T; 2] { [a, b] }\Nfn mk() -> impl Fn(&str) -> &str { id }\Nfn main() { let f = t(mk(), mk()); println!("{:?}", f[1]("a")); }
+ok | fn main() { let c = |a: i32| a + 1; let f = [c, c]; println!("{:?}", f[1](2)); }
+ok | fn main() { let f = [|a: i32| a + 1, |a: i32| a + 1]; println!("{:?}", f[1](2)); }
+ok | fn e<'a: 'a>(a: &'a str) -> &'a str { a }\Nfn main() { let s = String::from("abc"); let mut f = e; f = e; println!("{:?}", f(&s)); }
+borrowed-too-short | fn id(a: &str) -> &str { a }\Nfn main() { let r; { let s = String::from("abc"); let f = [id, id]; r = f[1](&s); } println!("{r}"); }
+borrowed-too-short | fn e<'a: 'a>(a: &'a str) -> &'a str { a }\Nfn main() { let r; { let s = String::from("abc"); let mut f = e; let k = e; f = k; r = f(&s); } println!("{r}"); }
+borrowed-too-short | fn g<A>(a: A) -> A { a }\Nfn main() { let r; { let s = String::from("abc"); let mut f = g; let k = g; f = k; r = f(&s[..]); } println!("{r}"); }
+borrowed-too-short | fn g<A>(a: A) -> A { a }\Nfn main() { let r; let s = String::from("abc"); { let k = String::from("q"); let mut f = g; let h = g; h(&k[..]); f = h; r = f(&s[..]); } println!("{r}"); }
+borrowed-too-short | fn g<A>(a: A) -> A { a }\Nfn main() { let mut f = g; f = g::<&'static str>; let s = String::from("abc"); println!("{}", f(&s[..])); }
+borrowed-too-short | fn g<A>(a: A) -> A { a }\Nfn main() { let mut f = g::<&'static str>; let h = g; let s = String::from("abc"); println!("{}", h(&s[..])); f = h; f("a"); }
+borrowed-too-short | fn g<A>(a: A) -> A { a }\Nfn main() { let h = g; let s = String::from("abc"); println!("{}", h(&s[..])); let v: Vec<&'static str> = [g::<&'static str>, h].iter().map(|f| f("a")).collect(); println!("{v:?}"); }
+ok | fn id(a: &str) -> &str { a }\Nfn main() { let mut v = vec![]; v.push(id); v.push(id); println!("{}", v[1]("t")); }
+type-mismatch | fn id(a: &str) -> &str { a }\Nfn tr(a: &str) -> &str { &a[1..] }\Nfn main() { let mut v = vec![]; v.push(id); v.push(tr); println!("{}", v[1]("tt")); }
+ok | fn g<A>(a: A) -> A { a }\Nfn main() { let mut v = std::collections::HashMap::new(); v.insert(1, g); v.insert(2, g); println!("{}", v[&2](5)); }
+ok | fn id(a: &str) -> &str { a }\Nfn main() { let n = "x".len(); let a = Box::new(id); let b = Box::new(id); let c = if n > 1 { a } else { b }; println!("{}", c("ab")); }
+ok | fn id(a: &str) -> &str { a }\Nfn tr(a: &str) -> &str { &a[1..] }\Nfn main() { let a = (id, tr); let mut b = (id, id); b.1 = a.0; println!("{}", b.1("ab")); }
+ok | fn id(a: &str) -> &str { a }\Nfn main() { let n = "x".len(); let f = if n > 1 { Some(id) } else if n > 0 { Some(id) } else { None }; println!("{}", f.unwrap()("ab")); }
+ok | fn g<A>(a: A) -> A { a }\Nfn main() { let n = "x".len(); let f = if n > 1 { g } else { g }; println!("{}", f("ab")); }
+type-mismatch | fn ln(a: &str) -> usize { a.len() }\Nfn g<A>(a: A) -> A { a }\Nfn main() { let n = "x".len(); let f = match n { 7 => g, 8 => g, _ => ln }; println!("{}", f("ab")); }
+ok | fn g<A>(a: A) -> A { a }\Nfn main() { let n = "x".len(); let f = match n { 7 => g::<i32>, 8 => g, _ => |x| x + 1 }; println!("{}", f(3)); }

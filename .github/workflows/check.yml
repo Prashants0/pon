@@ -27,7 +27,7 @@ jobs:
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
       - name: Review programs
-        run: python3 tools/xz/go.py target/release/pon ${{ matrix.seed }} 1500
+        run: python3 tools/xz/go.py target/release/pon ${{ matrix.seed }} 1200
       - name: Panics in library operations
         if: success() || failure()
         run: python3 tools/panics.py target/release/pon

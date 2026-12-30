@@ -569,6 +569,13 @@ impl Lower<'_, '_, '_> {
                 self.expr_into(a, place, t);
                 self.finish(NO_VALUE, unit(to))
             }
+            special::RESUME => {
+                let addr = self.expr(arg(self, 0), To::Value);
+                let len = self.constant(Ty::Usize, u64::MAX);
+                self.emit(Inst::PanicBytes { addr, len, pos: Pos::LIBRARY });
+                self.end(Term::Unreachable);
+                NO_VALUE
+            }
             special::FORGET => {
                 let a = arg(self, 0);
                 let t = self.c.ty(a);

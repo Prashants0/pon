@@ -152,6 +152,8 @@ struct Flow<'p, 'a, 's> {
     order: Vec<u32>,
     dead: bool,
     borrows: Vec<Borrow>,
+    /// A scoped thread keeps its captures even after its handle is dropped.
+    scoped: Vec<(Val, (u32, u32))>,
     loops: Vec<Turn>,
     /// Every move: the variable, where it stands, and whether it could be cloned.
     moves: Vec<(u32, (u32, u32), bool)>,
@@ -256,7 +258,7 @@ fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (
     let sure = if is_constant(tt, sym) { p.nodes.iter().filter_map(|n| divides(p, n)).min().unwrap_or(u32::MAX) } else { 0 };
     Flow {
         p, c, body, tt, diags: vec![], paths: vec![], path_of: vec![], events: vec![], blocks: vec![], order: vec![],
-        dead: true, borrows: vec![], loops: vec![], told: vec![], moves: vec![],
+        dead: true, borrows: vec![], scoped: vec![], loops: vec![], told: vec![], moves: vec![],
         full, clash: false, l: Loans::default(), held: vec![], sym, lives: vec![], rigid: vec![], ret: (NO, ret), hides: vec![], in_body: false, early: vec![], only_kept: false, strict: false, only_ever: false, promises: vec![], left_out: None, known: vec![], each: 0, declared_here: None, within,
         checked_bounds: HashSet::new(),
         projections: HashMap::new(),
@@ -352,6 +354,12 @@ impl Flow<'_, '_, '_> {
     }
     fn end(&mut self, to: [u32; 2]) {
         if self.dead { return }
+        if to == [NONE; 2] {
+            for i in 0..self.scoped.len() {
+                let (v, at) = self.scoped[i];
+                self.uses(v, at);
+            }
+        }
         for t in to { if t != NONE { self.blocks[t as usize].used = true } }
         if let Some(&b) = self.order.last() {
             let b = &mut self.blocks[b as usize];
@@ -664,7 +672,7 @@ impl Flow<'_, '_, '_> {
 
     fn node(&self, id: u32) -> Node { self.p.nodes[id as usize] }
     fn span(&self, id: u32) -> (u32, u32) { let n = &self.p.nodes[id as usize]; (n.start, n.end) }
-    fn text(&self, (s, e): (u32, u32)) -> String { String::from_utf8_lossy(self.p.src(s, e)).into_owned() }
+    fn text(&self, (s, e): (u32, u32)) -> String { String::from_utf8_lossy(&self.p.piece(s, e)).into_owned() }
     fn is_place(&self, id: u32) -> bool { matches!(self.node(id).kind, K::Path | K::Field | K::Index | K::Deref) }
     fn is_ref(&self, id: u32) -> bool { self.tt.is_ref(self.c.ty(id)) }
     /// Is it a reference that a method made from its receiver, or the like?
@@ -747,7 +755,7 @@ impl Flow<'_, '_, '_> {
         let simple = simple(n.b) && (n.kind != K::Part || simple(n.c));
         // The quick walk does not see the reference in `(&a)[i]`.
         self.clash |= !self.full && !simple && (p.frozen || p.exclusive);
-        if p.called.is_none() && !p.steps.contains(&INDEX) { return }
+        if p.called.is_none() && (!p.steps.contains(&INDEX) || !p.steps.contains(&DEREF)) { return }
         let kind = if p.called.is_some() && (change || p.exclusive) { Kind::Mut } else { Kind::Shared };
         let at = self.span(n.a);
         self.access(if kind == Kind::Mut { Access::Borrow } else { Access::Read }, p, at);
@@ -1694,6 +1702,11 @@ impl Flow<'_, '_, '_> {
     /// The arguments from `base` on become the parameters of a function. Gives its result.
     fn called(&mut self, id: u32, sym: SymId, env: &[Tv], base: usize, at: (u32, u32)) -> Val {
         let Some(Sig::Fn(f)) = self.tt.sigs.signature(sym) else { self.unknown(at); return NO };
+        if crate::is_std(sym) && matches!(self.tt.sigs.name(sym), "Scope::spawn" | "Builder::spawn_scoped")
+            && let Some(b) = self.borrows.get(base + f.params.len() - 1) && b.val != NO
+        {
+            self.scoped.push((b.val, at));
+        }
         let g = f.generics.as_deref();
         let named: Vec<u32> = (0..g.map_or(0, |g| g.lives.len())).map(|_| self.l.region(NONE)).collect();
         let types: Vec<Vec<u32>> = env.iter().map(|t| self.new_run(*t)).collect();
@@ -1774,10 +1787,11 @@ impl Flow<'_, '_, '_> {
         if n.flags & WILD != 0 {
             // `_` takes nothing, so a place is only named: it may have been moved, but what
             // its variable has borrowed must still be there.
-            if n.op == NO_TY && self.is_place(n.b) { let p = self.find(n.b, false); self.touch(&p, self.span(n.b)); } else {
-                let v = self.value(n.b);
-                if n.op == BIG_TY { self.typed(self.p.extra[n.a as usize + 3], self.c.ty(n.b), v, self.span(n.b)); }
-            }
+            // Where a reference is written as its type, it is a new one, and so is a `Box<dyn ..>`.
+            let t = self.c.ty(n.b);
+            let new = t == REF_STR || self.tt.is_ref(t) || self.tt.owner(t).is_some_and(|o| self.tt.is_object(o.1));
+            let v = if self.is_place(n.b) && (n.op == NO_TY || !new) { let p = self.find(n.b, false); self.touch(&p, self.span(n.b)); p.val } else { self.value(n.b) };
+            if n.op == BIG_TY { self.typed(self.p.extra[n.a as usize + 3], t, v, self.span(n.b)); }
             self.keep_lasting(base);
             return;
         }

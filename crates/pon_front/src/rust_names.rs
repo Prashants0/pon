@@ -21,13 +21,6 @@ fn exists(path: &str) -> bool { path.starts_with("std") && (of(path).is_some() |
 #[cold]
 fn lacking_help(path: &str) -> Option<&'static str> {
     Some(match path {
-        "std::sync::RwLock" | "std::sync::RwLockReadGuard" | "std::sync::RwLockWriteGuard" => "use `std::sync::Mutex` instead",
-        "std::sync::OnceLock" | "std::sync::LazyLock" => {
-            "compute the value in a function, or store an `Option` inside `std::cell::RefCell` instead"
-        }
-        "std::sync::Barrier" | "std::sync::Condvar" | "std::sync::Once" => "wait with a channel (`std::sync::mpsc::channel`) or with `join` instead",
-        "std::thread::scope" | "std::thread::Builder" => "use `std::thread::spawn` with `std::sync::Arc` instead",
-        "std::sync::mpsc::sync_channel" => "use `std::sync::mpsc::channel`, which has no limit, instead",
         p if p == "std::future" || p.starts_with("std::future::") || p == "std::task" || p.starts_with("std::task::") => {
             "Pon has no async runtime, so write ordinary synchronous functions instead"
         }
@@ -45,8 +38,8 @@ fn lacking_help(path: &str) -> Option<&'static str> {
         }
         p if p == "std::pin" || p.starts_with("std::pin::") => "Pon has no `Pin`, so there is no replacement",
         "std::ffi::CStr" | "std::ffi::CString" => "Pon has no C FFI; use `&[u8]` or `String` instead",
-        "std::panic::catch_unwind" | "std::panic::set_hook" | "std::panic::take_hook" => {
-            "catching panics is not supported; return a `Result` or `Option` instead"
+        "std::panic::set_hook" | "std::panic::take_hook" => {
+            "custom panic hooks are not supported"
         }
         "std::env::set_var" | "std::env::remove_var" => {
             "mutating process environment variables is unsafe in Rust 2024; pass overrides to child processes with `Command::env` instead"

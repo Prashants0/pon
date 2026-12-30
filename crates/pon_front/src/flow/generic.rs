@@ -202,8 +202,8 @@ impl<'s> Flow<'_, '_, 's> {
             if s.marked() { return true }
             seen.push(t);
             let name = if is_std(s.sym) { self.tt.sigs.name(s.sym) } else { "" };
-            // In Rust this one has nothing.
-            if name == "Empty" { return false }
+            // In Rust the one has nothing, and the other only counts that it goes away.
+            if matches!(name, "Empty" | "Weak") { return false }
             // Some of the library have only an address of what is theirs: then the type arguments say what that is.
             self.looks(s) || self.tt.fields_of(s).iter().any(|f| self.uses_late(f.ty, seen))
                 || !name.is_empty() && s.lives == 0 && s.args.iter().any(|a| self.uses_late(*a, seen))
@@ -855,6 +855,27 @@ impl<'s> Flow<'_, '_, 's> {
             let Some((this, true)) = self.tt.inside(n.of, n.env.clone(), |tt| Some((tt.resolve(&b.ty, "", At::Fn).ok()?, tt.look(&b.of.name).is_some_and(|f| instance::calls(f.0).is_some())))) else { continue };
             if self.tt.same(this, t) { return Some(self.written_call(&b.of, n.names((0, 0)))) }
         } }
+        // Or a trait of the program asks for it.
+        for (list, n) in self.relied_on() { for b in list {
+            if self.tt.look_trait(&b.of.name, is_std(n.of)).is_none_or(is_std) { continue }
+            let found = self.tt.inside(n.of, n.env.clone(), |tt| { let this = tt.resolve_unsized(&b.ty).ok()?; tt.trait_ref(this, &b.of).ok() });
+            let Some((is, _)) = found.filter(|f| self.tt.same(f.0.args[0], t)) else { continue };
+            let runs = self.runs_of(run.to_vec(), Some(&b.of), &is, n.names((0, 0)));
+            if let Some(s) = self.asked_call(&is, runs, 0) { return Some(s) }
+        } }
+        None
+    }
+    /// The `Fn(A) -> B` that a trait asks for.
+    fn asked_call(&mut self, is: &Trait, mut runs: Vec<Vec<u32>>, depth: u32) -> Option<Signature> {
+        let sig = self.tt.trait_sig(is.of).filter(|_| depth < MAX_DEPTH)?;
+        let named = runs.split_off(is.args.len()).concat();
+        let n = Names { of: is.of, env: &is.args, named: &named, types: &runs, calls: false, own: false, anon: Anon::New, sound: false, at: (0, 0), hidden: None };
+        for s in &sig.supers {
+            if self.tt.look_trait(&s.name, is_std(is.of)).is_some_and(|f| instance::calls(f).is_some()) { return Some(self.written_call(s, n)) }
+            let Ok((up, _)) = self.tt.inside(is.of, is.args.clone(), |tt| tt.trait_ref(is.args[0], s)) else { continue };
+            let next = self.runs_of(runs[0].clone(), Some(s), &up, n);
+            if let Some(s) = self.asked_call(&up, next, depth + 1) { return Some(s) }
+        }
         None
     }
     /// The same for `Fn(A) -> B`, where names mean what `n` says.
