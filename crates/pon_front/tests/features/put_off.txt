@@ -53,7 +53,7 @@ ok | fn n(x: &mut [bool]) -> usize { x.len() } fn main() { let mut v = Vec::new(
 ok | fn main() { let mut v = Vec::new(); if v == vec!["x".to_string()] { println!("s"); } v.push("x".to_string()); if v == vec!["x".to_string()] { println!("t"); } }
 unknown-type | fn main() { let v = Vec::new(); println!("{}", v == vec![1u8]); }
 ok | fn main() { let mut v = Vec::new(); let mut w = Vec::new(); println!("{}", v == w); v.push(1u8); w.push(2); }
-rust type-mismatch | fn main() { let mut v = Vec::new(); let mut w = Vec::new(); println!("{}", v == w); v.push("a"); w.push(String::from("a")); }
+ok | fn main() { let mut v = Vec::new(); let mut w = Vec::new(); println!("{}", v == w); v.push("a"); w.push(String::from("a")); }
 unknown-type | fn main() { let mut v = vec![]; let c = [vec![1u8]]; println!("{}", v == c); v.push(vec![]); }
 ok | fn main() { let mut v = vec![vec![]]; let c = [vec![1u8]]; println!("{}", v == c); v[0].push(1); println!("{}", v == c); }
 no-value | fn f() -> Option<i32> { let y = None?; let z = y; Some(5 + z) } fn main() { println!("{:?}", f()); }

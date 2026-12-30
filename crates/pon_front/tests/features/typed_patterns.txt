@@ -1,0 +1,195 @@
+// The types of an enum, a variant or a struct written in a pattern.
+ok | enum E<T>{A(T),B,C{x:T}} fn main(){for e in [E::A(1),E::B,E::C{x:3}]{match e{E::<i32>::A(x)=>println!("{x}"),E::<i32>::B=>println!("b"),E::<i32>::C{x}=>println!("c{x}")}}}
+syntax | enum E<T>{A(T),B,C{x:T}} fn main(){for e in [E::A(1),E::B,E::C{x:3}]{match e{E::A::<i32>(x)=>println!("{x}"),E::B::<i32>=>println!("b"),E::C::<i32>{x}=>println!("c{x}")}}}
+wrong-count | enum E<T>{A(T),B} type F<T>=E<T>; fn main(){match E::A(1){F::A::<i32>(_)=>{},_=>{}}}
+ok | enum E<T>{A(T),B} type F<T>=E<T>; fn main(){match E::A(1){F::<i32>::A(x)=>println!("{x}"),F::<i32>::B=>{}}}
+wrong-count | enum E<T>{A(T),B} fn main(){match E::A(1){E::<i32>::A::<i32>(_)=>{},_=>{}}}
+type-mismatch | enum E<T>{A(T),B} fn main(){match E::A(1u8){E::<i32>::A(_)=>{},_=>{}}}
+ok | enum E<T>{A(T),B} fn main(){match E::A(1){E::<u8>::A(x)=>println!("{}",x.count_zeros()),_=>{}}}
+ok | enum E<T>{A(T),B} fn main(){match E::A(1){E::<_>::A(x)=>println!("{x}"),_=>{}}}
+wrong-count | enum E<T>{A(T),B} fn main(){match E::A(1){E::<i32,u8>::A(x)=>println!("{x}"),_=>{}}}
+wrong-count | enum E{A(i32),B} fn main(){match E::A(1){E::<i32>::A(x)=>println!("{x}"),_=>{}}}
+ok | fn main(){let x=Some(1);match x{Option::<i32>::Some(y)=>println!("{y}"),Option::<i32>::None=>{}}}
+syntax | fn main(){let x=Some(1);match x{Some::<i32>(y)=>println!("{y}"),None::<i32>=>{}}}
+ok | fn main(){let x:Result<i32,String>=Ok(1);match x{Ok::<i32,String>(y)=>println!("{y}"),Err::<i32,String>(e)=>println!("{e}")}}
+ok | fn main(){let x:Result<i32,String>=Ok(1);match x{Result::<i32,String>::Ok(y)=>println!("{y}"),Result::<_,_>::Err(e)=>println!("{e}")}}
+ok | fn main(){let x=Some(1);match x{std::option::Option::<i32>::Some(y)=>println!("{y}"),_=>{}}}
+ok | struct S<T>(T); fn main(){let S::<i32>(x)=S(4);println!("{x}");}
+ok | struct S<T>{x:T} fn main(){let S::<i32>{x}=S{x:4};println!("{x}");}
+ok | struct S<T>{x:T} fn main(){let S::<u8>{x}=S{x:4};println!("{}",x.count_zeros());}
+ok | struct S<T>(T); impl<T> S<T>{fn f(self)->T{let Self(x)=self;x}} fn g<T>(s:S<T>)->T{let S::<T>(x)=s;x} fn main(){println!("{}{}",S(4).f(),g(S(3)));}
+ok | trait T{const N:i32;} impl T for u8{const N:i32=4;} fn main(){match 4{<u8 as T>::N=>println!("a"),_=>println!("b")}}
+ok | struct S; impl S{const A:i32=3;} fn main(){match 3{<S>::A=>println!("a"),_=>println!("b")}}
+ok | fn main(){match 255u8{<u8>::MAX=>println!("a"),_=>println!("b")}match 5u8{<u8>::MIN..=7=>println!("a"),_=>println!("b")}match 5u8{0..<u8>::MAX=>println!("a"),_=>println!("b")}}
+unsupported | enum E<T>{A(T),B} fn main(){match E::A(1){<E<i32>>::A(x)=>println!("{x}"),<E<i32>>::B=>{}}}
+unsupported | enum E{A(i32),B} impl E{fn f(self)->i32{match self{<Self>::A(x)=>x,<Self>::B=>0}}} fn main(){println!("{}",E::A(3).f());}
+ok | struct S<T>(T); trait N{const N:i32;} impl N for i32{const N:i32=1;} impl<T:N> S<T>{const K:i32=T::N;} fn main(){match 1{S::<i32>::K=>println!("a"),_=>println!("b")}}
+rust unsupported | struct S<T>(T); trait N{const N:i32;} impl<T> N for S<T>{const N:i32=1;} fn f<T>(){match 1{<S<T> as N>::N=>println!("a"),_=>println!("b")}} fn main(){f::<u8>();}
+ok | fn main(){if let Option::<i32>::Some(x)=Some(2){println!("{x}")}while let Option::<i32>::Some(_)=None{}let Option::<i32>::Some(y)=Some(1) else{return};println!("{y}");}
+rust unsupported | enum E<'a>{A(&'a str)} fn main(){match E::A("x"){E::<'_>::A(x)=>println!("{x}")}}
+syntax | mod m{pub enum E<T>{A(T),B}} fn main(){match m::E::A(1){m::E::<i32>::A(x)=>println!("{x}"),m::E::B::<i32>=>{}}}
+syntax | mod m{pub enum E<T>{A(T),B}} use m::E::*; fn main(){match A(1){A::<i32>(x)=>println!("{x}"),B::<i32>=>{}}}
+ok | fn f(E::<i32>::A(x):E<i32>)->i32{x} enum E<T>{A(T)} fn main(){println!("{}",f(E::A(2)));let c=|E::<i32>::A(x)|x;println!("{}",c(E::A(3)));}
+ok | enum E<T>{A(T),B,C{x:T}} fn main(){for e in [E::A(1),E::B,E::C{x:3}]{match e{E::A::<i32>(x)=>println!("{x}"),E::B::<i32> =>println!("b"),E::C::<i32>{x}=>println!("c{x}")}}}
+ok | fn main(){let x=Some(1);match x{Some::<i32>(y)=>println!("{y}"),None::<i32> =>{}}}
+ok | mod m{pub enum E<T>{A(T),B}} fn main(){match m::E::A(1){m::E::<i32>::A(x)=>println!("{x}"),m::E::B::<i32> =>{}}}
+ok | mod m{pub enum E<T>{A(T),B}} use m::E::*; fn main(){match A(1){A::<i32>(x)=>println!("{x}"),B::<i32> =>{}}}
+ok | enum E<T>{A(T),B} fn main(){match E::A(1){E::A::<u8>(x)=>println!("{}",x.count_zeros()),E::B=>{}}}
+type-mismatch | enum E<T>{A(T),B} fn main(){match E::A(1i32){E::A::<u8>(_)=>{},E::B=>{}}}
+wrong-count | enum E<T>{A(T),B} fn main(){match E::A(1){E::A::<i32,i32>(_)=>{},E::B=>{}}}
+wrong-count | enum E{A(i32),B} fn main(){match E::A(1){E::A::<i32>(_)=>{},E::B=>{}}}
+wrong-count | enum E<T>{A(T),B} impl<T> E<T>{fn f(&self)->i32{match self{Self::A::<T>(_)=>1,Self::B=>2}}} fn main(){println!("{}",E::A(1).f());}
+ok | enum E<T>{A(T),B} impl<T> E<T>{fn f(&self)->i32{match self{E::<T>::A(_)=>1,E::B::<T> =>2}}} fn main(){println!("{}{}",E::A(1).f(),E::<u8>::B.f());}
+unknown-variant | const K:i32=3; fn main(){match 3{K::<i32> =>{},_=>{}}}
+wrong-count | mod m{pub const K:i32=3;} fn main(){match 3{m::K::<i32> =>{},_=>{}}}
+wrong-count | mod m{pub const K:i32=3;} fn main(){println!("{}",m::K::<i32>);}
+wrong-count | struct S; impl S{const K:i32=3;} fn main(){match 3{S::K::<i32> =>{},_=>{}}}
+wrong-count | struct N; fn main(){match N{N::<i32> =>{}}}
+unknown-variant | fn main(){let x::<i32> =3;}
+unknown-variant | fn main(){match 3{x::<i32> =>{},_=>{}}}
+ok | trait N{const N:i32;const M:i32;} struct S<T>(T); impl N for S<u8>{const N:i32=1;const M:i32=5;} fn main(){for i in [0,1,3,5,6]{println!("{}",match i{S::<u8>::N..=S::<u8>::M=>"in",..=<S<u8>>::N=>"below",_=>"over"});}}
+ok | use std::marker::PhantomData as P; struct S<T>(P<T>); fn main(){match S::<i32>(P){S::<i32>(P)=>println!("a")}}
+ok | struct S<const N:usize>([i32;N]); fn main(){let S::<2>(a)=S([1,2]);println!("{a:?}");let S::<{1+1}>(a)=S([3,2]);println!("{a:?}");}
+ok | enum E<const N:usize>{A([u8;N]),B} fn main(){match E::A([1,2]){E::<2>::A([a,b])=>println!("{a}{b}"),E::B::<2> =>{}}}
+type-mismatch | enum E<const N:usize>{A([u8;N]),B} fn main(){match E::A([1,2]){E::<3>::A(_)=>{},_=>{}}}
+ok | struct S<T,U=i32>(T,U); fn main(){let S::<u8>(a,b)=S(1,2);println!("{a}{b}");}
+rust unsupported | struct S<T>{x:T} type A<T>=S<T>; fn main(){let A::<i32>{x}=S{x:1};println!("{x}");}
+wrong-count | enum E<T>{A{x:T}} type F<T>=E<T>; fn main(){let F::<i32>::A{x}=E::A{x:1};println!("{x}");let F::A::<i32>{x}=E::A{x:1};}
+ok | enum E<T>{A{x:T}} fn main(){let E::A::<i32>{x}=E::A{x:1};println!("{x}");let E::<i32>::A{..}=E::A{x:1};if let E::A::<i32>{x:2|3}=(E::A{x:3}){println!("y")}}
+ok | enum E<T>{A(T),B} fn main(){let v=[E::A(1),E::B];for e in &v{match e{E::<i32>::A(x)=>println!("{}",x+1),E::<i32>::B=>println!("b")}}}
+unknown-variant | enum E<T>{A(T),B} fn main(){match E::A(1){E::<i32>::C(_)=>{},_=>{}}}
+wrong-variant | enum E<T>{A(T),B} fn main(){match E::A(1){E::<i32>::A=>{},_=>{}}}
+wrong-variant | enum E<T>{A(T),B} fn main(){match E::A(1){E::<i32>::B(_)=>{},_=>{}}}
+ok | fn main(){let v=vec![Some(1),None];println!("{}",v.iter().filter(|x|matches!(x,Option::<i32>::Some(_))).count());println!("{}",v.iter().filter(|x|matches!(x,Some::<i32>(1)|None::<i32>)).count());}
+ok | macro_rules! m{($p:path)=>{match Some(1){$p=>println!("n"),_=>println!("s")}};} fn main(){m!(Option::<i32>::None);m!(None::<i32>);}
+ok | macro_rules! m{($p:pat)=>{match Some(1){$p=>println!("n"),_=>println!("s")}};} fn main(){m!(Option::<i32>::None);m!(Some::<i32>(1));m!(Option::Some::<i32>(2));}
+ok | enum E<'a,T>{A(&'a T)} fn f<'a>(e:E<'a,i32>)->&'a i32{match e{E::<i32>::A(x)=>x}} fn main(){println!("{}",f(E::A(&3)));}
+borrowed-too-short | enum E<T>{A(T)} fn main(){let s=String::from("a");let r;{let t=String::from("b");let E::<&str>::A(x)=E::A(&t[..]);r=x;}println!("{r}{s}");}
+borrowed-too-short | enum E<T>{A(T)} fn f(x:E<&str>)->usize{match x{E::<&'static str>::A(x)=>x.len()}} fn main(){println!("{}",f(E::A("a")));}
+borrowed-too-short | enum E<T>{A(T)} fn f(x:E<&str>)->usize{match x{E::A::<&'static str>(x)=>x.len()}} fn main(){println!("{}",f(E::A("a")));}
+borrowed-too-short | struct S<T>{x:T} fn f(x:S<&str>)->usize{let S::<&'static str>{x}=x;x.len()} fn main(){println!("{}",f(S{x:"a"}));}
+ok | struct S<T>(T); fn main(){for S::<i32>(x) in [S(1),S(2)]{println!("{x}")}let (S::<i32>(a),S::<u8>(b))=(S(1),S(2));println!("{a}{b}");}
+unknown-variant | fn main(){if let Vec::<i32>::Some(_)=Some(1){}}
+wrong-count | fn main(){match Some(1){Option::<i32,i32>::Some(_)=>{},_=>{}}}
+wrong-count | fn main(){match Some(1){Some::<i32,i32>(_)=>{},_=>{}}}
+ok | fn main(){match Some(1){Some::<>(x)=>println!("{x}"),Option::<>::None=>{}}}
+unsupported | struct S<T>(T); impl<T> S<T>{const N:i32=2;} fn main(){match 2{S::<String>::N=>println!("a"),_=>{}}match 2{S::<_>::N=>println!("a"),_=>{}}}
+ok | enum E<T>{A(T)} fn main(){let E::<i32>::A(mut x)=E::A(1);x+=1;println!("{x}");let E::<_>::A(ref y)=E::A(1);println!("{y}");let mut z=E::A(4);let E::A::<i32>(ref mut q)=z;*q=5;let E::A(w)=z;println!("{w}");}
+unsupported | struct S; impl S{fn g()->i32{Self::h!()}} fn main(){}
+unknown-variant | fn main(){match 3{x::<> =>{},}}
+ok | fn main(){let x=3;println!("{}",x::<>);}
+not-a-value | const K:i32=3; fn main(){println!("{}",K::<i32>);}
+wrong-count | struct S; impl S{const K:i32=3;} fn main(){println!("{}",S::K::<i32>);}
+wrong-count | trait T{const K:i32=3;} impl T for i32{} fn main(){println!("{}",<i32 as T>::K::<i32>);}
+wrong-count | fn main(){println!("{}",i32::MAX::<i32>);}
+ok | const K:i32=3; fn main(){match 3{K::<> =>println!("a"),_=>{}}match 5{0..=K::<> =>{},_=>println!("b")}}
+ok | fn main(){let v=Vec::<>::from([1u8]);let o=Option::<>::Some(2);let r:Result<u8,u8>=Result::<>::Ok(3);println!("{v:?}{o:?}{r:?}");}
+wrong-count | fn main(){let r=Result::<u8>::Ok(3);}
+unknown-type | fn main(){let v=Vec::<>::new();}
+ok | enum E<T>{A(T),B} fn main(){match E::A(1){E::<>::A(x)=>println!("{x}"),E::B::<> =>{}}}
+ok | type R<T>=Result<T,String>;fn main(){match R::Ok(1){R::<i32>::Ok(x)=>println!("{x}"),R::Err(e)=>println!("{e}")}}
+wrong-count | type R<T>=Result<T,String>;fn main(){match R::Ok(1){R::Ok::<i32,String>(x)=>println!("{x}"),R::Err(e)=>println!("{e}")}}
+unknown-variant | fn main(){match Some(1){Option::<i32>::Ok(x)=>{},_=>{}}}
+type-mismatch | fn main(){match Some(1u8){Option::<i32>::Some(x)=>{},_=>{}}}
+wrong-count | fn main(){match Some(1){Option::<i32>::Some::<i32>(x)=>{},_=>{}}}
+borrowed-too-short | fn f<'a>(o:Option<&'a str>)->&'static str{match o{Option::<&'static str>::Some(x)=>x,_=>""}}fn main(){println!("{}",f(None));}
+ok | fn main(){let mut o=Some(String::from("a"));match &mut o{Option::<String>::Some(s)=>s.push('b'),Option::<String>::None=>{}}println!("{o:?}");if let Option::<String>::Some(s)=o{println!("{s}")}}
+ok | struct S<T>(T);impl<T:Default> S<T>{fn new()->S<T>{S(T::default())}}struct N;impl N{fn new()->u8{4}}fn main(){let s:S<u8>=S::<>::new();println!("{}{}",s.0,N::<>::new());}
+missing-type | struct S<T>(T);impl<T:Default> S<T>{fn new()->S<T>{S(T::default())}}fn main(){let s:S<u8>=<S<>>::new();}
+unknown-type | struct S<T>(T);impl<T:Default> S<T>{fn new()->S<T>{S(T::default())}}fn main(){let s=S::<>::new();}
+wrong-count | struct S<T>(T); impl<T> S<T>{fn f(self)->T{let Self::<T>(x)=self;x}} fn main(){println!("{}",S(1).f());}
+wrong-count | struct S<T>(T); impl<T> S<T>{fn f(self)->T{match self{Self::<T>(x)=>x}}} fn main(){println!("{}",S(1).f());}
+wrong-count | struct S<T>(T); impl S<u8>{fn f(self)->u8{let Self::<u8>(x)=self;x}} fn main(){println!("{}",S(1).f());}
+wrong-count | struct S<T>(T); impl S<u8>{fn f(self)->u8{let Self::<i64>(x)=self;x}} fn main(){println!("{}",S(1).f());}
+wrong-count | struct S<T>{x:T} impl<T> S<T>{fn f(self)->T{let Self::<T>{x}=self;x}} fn main(){println!("{}",S{x:1}.f());}
+wrong-count | struct S<T>(T); impl<T> S<T>{fn f(x:T)->Self{Self::<T>(x)}} fn main(){println!("{}",S::f(1).0);}
+wrong-count | struct S<T>{x:T} impl<T> S<T>{fn f(x:T)->Self{Self::<T>{x}}} fn main(){println!("{}",S::f(1).x);}
+wrong-count | struct S<T>(T); impl<T> S<T>{fn f(x:Option<T>)->Option<Self>{x.map(Self::<T>)}} fn main(){println!("{}",S::f(Some(1)).unwrap().0);}
+wrong-count | struct S<T>(T); impl<T> S<T>{fn n(x:T)->Self{S(x)} fn f(x:T)->Self{Self::<T>::n(x)}} fn main(){println!("{}",S::f(1).0);}
+wrong-count | enum S<T>{A(T)} impl<T> S<T>{fn f(self)->T{let Self::<T>::A(x)=self;x}} fn main(){println!("{}",S::A(1).f());}
+wrong-count | enum S<T>{A(T)} impl<T> S<T>{fn f(self)->T{let Self::A::<T>(x)=self;x}} fn main(){println!("{}",S::A(1).f());}
+wrong-count | enum S<T>{A(T)} impl<T> S<T>{fn f(x:T)->Self{Self::<T>::A(x)}} fn main(){let S::A(x)=S::f(1);println!("{x}");}
+ok | struct S; impl S{fn f(self)->i32{let Self::<>=self;1}} fn main(){println!("{}",S.f());}
+ok | struct S<T>(T); impl<T> S<T>{fn f(self)->T{let Self::<>(x)=self;x}} fn main(){println!("{}",S(1).f());}
+wrong-count | struct S<T>(T); impl<T> S<T>{const N:i32=1;fn f(self)->i32{match 1{Self::<T>::N=>1,_=>2}}} fn main(){println!("{}",S(1).f());}
+wrong-count | struct S<T>(T); impl<T> S<T>{fn f(self)->T{(|Self::<T>(x):Self|x)(self)}} fn main(){println!("{}",S(1).f());}
+wrong-count | struct S<T>(T); impl<T> S<T>{fn f(self)->T{if let Some(Self::<T>(x))=Some(self){x}else{panic!()}}} fn main(){println!("{}",S(1).f());}
+unknown-variant | struct S<T>(T); type A<T>=S<T>; fn main(){let A::<i32>(x)=S(1);println!("{x}");}
+ok | struct S<T>(T); fn main(){let S::<i32>(x)=S(1);println!("{x}");}
+wrong-count | use std::marker::PhantomData as P; struct U<T>(P<T>); impl<T> U<T>{fn f(self)->i32{let Self::<T>(P::<T>)=self;1}} fn main(){println!("{}",U::<u8>(P).f());}
+ok | enum S<T>{A(T),B} impl<T> S<T>{fn f(self)->i32{match self{Self::<>::B=>1,Self::<>::A(_)=>2}} fn g()->Self{Self::<>::B}} fn main(){println!("{}",S::<u8>::g().f());}
+rust unsupported | struct S<T>(T); impl<T> S<T>{const N:i32=4;fn n(x:T)->Self{S(x)} fn f(x:T)->Self{Self::<>::n(x)} fn g()->i32{match 4{Self::<>::N=>Self::<>::N,_=>0}}} fn main(){println!("{} {}",S::f(1).0,S::<u8>::g());}
+ok | trait W{type T;fn f()->Self;} impl W for u8{type T=Option<u8>;fn f()->Self{Self::<>::T::Some(3).unwrap()}} fn main(){println!("{}",u8::f());}
+wrong-count | enum S{A} impl S{fn f(self)->i32{match self{Self::<u8>::A=>1}}} fn main(){println!("{}",S::A.f());}
+wrong-count | struct S; impl S{fn f(self)->i32{let Self::<u8>=self;1}} fn main(){println!("{}",S.f());}
+missing-trait | struct S<T:Copy>{t:T} fn main(){if false{let S::<String>{..}=panic!();} println!("x");}
+missing-trait | struct S<T:Copy>(T); fn main(){if false{let S::<String>(_)=panic!();} println!("x");}
+missing-trait | enum E<T:Copy>{A(T),B} fn main(){if false{let E::<String>::B=panic!() else{return};} println!("x");}
+missing-trait | enum E<T:Copy>{A(T),B} fn main(){if false{match panic!(){E::<String>::B=>{},_=>{}}} println!("x");}
+missing-trait | enum E<T:Copy>{A(T),B} fn main(){if false{match panic!(){E::<String>::A(_)=>{},_=>{}}} println!("x");}
+missing-trait | struct S<T:Copy>{t:T} fn g<X>()->X{panic!()} fn main(){if false{let S::<String>{..}=g();} println!("x");}
+missing-trait | struct S<T:Copy>{t:T} fn g<X>()->X{panic!()} fn main(){if false{let S{t}=g();let _:String=t;} println!("x");}
+missing-trait | struct S<T:Copy>(T); fn g<X>()->X{panic!()} fn main(){if false{let S(t)=g();let _:String=t;} println!("x");}
+missing-trait | struct S<T:Copy>{t:T} fn main(){if false{let S::<Vec<u8>>{t}=panic!();} println!("x");}
+missing-trait | struct S<T:Copy>(T); fn main(){if false{let Some(S::<String>(_))=panic!() else{return};} println!("x");}
+ok | struct S<T:Copy>(T); fn main(){let S::<i32>(x)=S(3);println!("{x}");}
+missing-trait | enum E<T:Copy>{A(T),B} fn main(){let x=E::<String>::B;println!("x");}
+missing-trait | enum E<T:Copy>{A(T),B} fn main(){let x=E::B::<String>;println!("x");}
+missing-trait | struct S<T:Copy>(T); fn main(){let x=S::<String>;println!("x");}
+ok | struct S<T:Copy>(T); fn f<T:Copy>(s:S<T>)->T{let S::<T>(x)=s;x} fn main(){println!("{}",f(S(4)));}
+ok | struct S<T>(T) where T:Copy; fn f<T:Copy>(s:S<T>)->T{let S(x)=s;x} fn main(){println!("{}",f(S(4)));}
+ok | struct S<F:Fn(i32)->i32>{f:F} fn main(){let S{f}=S{f:|x|x+1};println!("{}",f(1));}
+ok | struct S<F:Fn(i32)->i32>(F); fn m<F:Fn(i32)->i32>(s:S<F>)->i32{let S::<F>(f)=s;f(2)} fn main(){println!("{}",m(S(|x|x*2)));}
+ok | trait Q{type T;} impl Q for i32{type T=u8;} struct S<A:Q>(A::T); fn main(){let S::<i32>(x)=S(3);println!("{x}");}
+missing-trait | trait Q{type T;} impl Q for i32{type T=u8;} struct S<A:Q>(A::T); fn main(){if false{let S::<String>(x)=panic!();} println!("x");}
+ok | struct S<const N:usize>([u8;N]); fn main(){let S::<2>(x)=S([1,2]);println!("{x:?}");}
+ok | struct S<T:Copy>(T); impl<T:Copy> S<T>{fn f(self)->T{let Self(x)=self;x}} fn main(){println!("{}",S(5).f());}
+ok | struct S<T:Copy>(T); fn main(){let c=|S::<i32>(x)|x+1;println!("{}",c(S(1)));for S::<_>(x) in vec![S(1),S(2)]{println!("{x}");}}
+missing-trait | struct S<T:Copy>{t:T} impl<T:Copy> S<T>{const N:i32=1;} fn main(){match 1{S::<String>::N=>println!("a"),_=>println!("b")}}
+borrowed-too-short | trait W{type T;fn f(self)->i32;} struct S; impl W for S{type T=Option<&'static str>;fn f(self)->i32{let s=String::from("x");let x=Self::T::Some(&s);0}} fn main(){println!("{}",S.f());}
+borrowed-too-short | trait W{type T;fn f(self)->i32;} struct S; impl W for S{type T=Option<&'static str>;fn f(self)->i32{let s=String::from("x");match Some(&s[..]){Self::T::Some(_)=>1,Self::T::None=>0}}} fn main(){println!("{}",S.f());}
+borrowed-too-short | #[derive(Clone)]enum E<'a>{A(&'a str),B} trait W{type T;fn f(self)->i32;} struct S; impl W for S{type T=E<'static>;fn f(self)->i32{let s=String::from("x");let x=Self::T::A(&s);0}} fn main(){println!("{}",S.f());}
+borrowed-too-short | enum E<'a>{A(&'a str),B} trait W{type T;fn f(self)->i32;} struct S; impl W for S{type T=E<'static>;fn f(self)->i32{let s=String::from("x");match E::A(&s){Self::T::A(_)=>1,Self::T::B=>0}}} fn main(){println!("{}",S.f());}
+borrowed-too-short | struct P<'a>{x:&'a str} trait W{type T;fn f(self)->i32;} struct S; impl W for S{type T=P<'static>;fn f(self)->i32{let s=String::from("x");let x=Self::T{x:&s};0}} fn main(){println!("{}",S.f());}
+borrowed-too-short | struct P<'a>{x:&'a str} trait W{type T;fn f(self)->i32;} struct S; impl W for S{type T=P<'static>;fn f(self)->i32{let s=String::from("x");let Self::T{x}=P{x:&s};0}} fn main(){println!("{}",S.f());}
+borrowed-too-short | struct P<'a>{x:&'a str} impl<'a> P<'a>{fn new(x:&'a str)->Self{P{x}}} trait W{type T;fn f(self)->i32;} struct S; impl W for S{type T=P<'static>;fn f(self)->i32{let s=String::from("x");let x=Self::T::new(&s);0}} fn main(){println!("{}",S.f());}
+borrowed-too-short | trait W{type T;fn f(self)->i32;} struct S; type O=Option<&'static str>; impl W for S{type T=O;fn f(self)->i32{let s=String::from("x");let x=Self::T::Some(&s);0}} fn main(){println!("{}",S.f());}
+borrowed-too-short | trait W{type T;fn f(self)->i32;} struct S<'a>(&'a str); impl<'a> W for S<'a>{type T=Option<&'a str>;fn f(self)->i32{let s=String::from("x");let x=Self::T::Some(&s);0}} fn main(){println!("{}",S("a").f());}
+ok | trait W{type T;fn f(self)->i32;} struct S<'a>(&'a str); impl<'a> W for S<'a>{type T=Option<&'a str>;fn f(self)->i32{let x=Self::T::Some(self.0);let y=Self::T::Some("b");match x{Self::T::Some(v)=>v.len() as i32,Self::T::None=>0}}} fn main(){println!("{}",S("a").f());}
+ok | trait W{type T;fn f(self)->i32;} struct S; impl W for S{type T=Option<&'static str>;fn f(self)->i32{let x=Self::T::Some("abc");match x{Self::T::Some(v)=>v.len() as i32,Self::T::None=>0}}} fn main(){println!("{}",S.f());}
+ok | trait W{type T;fn f(self)->Option<&'static str>;} struct S; impl W for S{type T=Option<&'static str>;fn f(self)->Option<&'static str>{let x=Self::T::Some("abc");x}} fn main(){println!("{:?}",S.f());}
+borrowed-too-short | trait W{type T;type U;fn f(self)->i32;} struct S; impl W for S{type U=&'static str;type T=Option<Self::U>;fn f(self)->i32{let s=String::from("x");let x=Self::T::Some(&s);0}} fn main(){println!("{}",S.f());}
+borrowed-too-short | trait W{type T;} struct S; impl W for S{type T=Option<&'static str>;} impl S{fn f(self)->i32{let s=String::from("x");let x=<Self as W>::T::Some(&s);0}} fn main(){println!("{}",S.f());}
+borrowed-too-short | trait W{type T;} struct S; impl W for S{type T=Option<&'static str>;} fn main(){let s=String::from("x");let x=<S as W>::T::Some(&s);println!("a");}
+rust unsupported | trait W{type T;fn f(self)->i32;} struct S; impl W for S{type T=Vec<&'static str>;fn f(self)->i32{let s=String::from("x");let mut x=Self::T::new();x.push(&s);0}} fn main(){println!("{}",S.f());}
+rust unsupported | trait W{type T;fn f(self)->i32;} struct S; impl W for S{type T=Vec<&'static str>;fn f(self)->i32{let s=String::from("x");let x:Vec<&str>=Self::T::new();0}} fn main(){println!("{}",S.f());}
+ok | struct P<'a>{x:&'a str} trait W{type T;fn f(self)->i32;} struct S; impl W for S{type T=P<'static>;fn f(self)->i32{let x=Self::T{x:"abc"};let Self::T{x:y}=x;y.len() as i32}} fn main(){println!("{}",S.f());}
+ok | struct P<'a>{x:&'a str} trait W{type T;fn f(&self)->i32;} struct S<'a>(&'a str); impl<'a> W for S<'a>{type T=P<'a>;fn f(&self)->i32{let x=Self::T{x:self.0};let Self::T{x:y}=x;y.len() as i32}} fn main(){let s=String::from("abc");println!("{}",S(&s).f());}
+ok | struct P<A>{x:A} trait W{type T;fn f(self)->i32;} impl<A:Clone> W for Vec<A>{type T=P<A>;fn f(self)->i32{let x=Self::T{x:self[0].clone()};let y:P<A>=x;self.len() as i32}} fn main(){println!("{}",vec![1].f());}
+borrowed-too-short | trait W{type T;} struct S; impl W for S{type T=Option<&'static str>;} type O=<S as W>::T; fn main(){let s=String::from("x");let x=O::Some(&s);println!("a");}
+borrowed-too-short | trait W{type T;} struct S; impl W for S{type T=Option<&'static str>;} type O=<S as W>::T; fn main(){let s=String::from("x");let y=match Some(&s[..]){O::Some(_)=>1,O::None=>0};println!("{y}");}
+borrowed-too-short | trait W{type T;} impl W for u8{type T=&'static str;} fn main(){let s=String::from("x");let x=Option::<<u8 as W>::T>::Some(&s);println!("a");}
+borrowed-too-short | trait W{type T;} impl W for u8{type T=&'static str;} fn main(){let s=String::from("x");let x=Some::<<u8 as W>::T>(&s);println!("a");}
+borrowed-too-short | trait W{type T;} impl W for u8{type T=&'static str;} fn main(){let s=String::from("x");let y=match Some(&s[..]){Option::<<u8 as W>::T>::Some(_)=>1,_=>2};println!("{y}");}
+borrowed-too-short | trait W{type T;} impl W for u8{type T=&'static str;} struct P<A>{x:A} fn main(){let s=String::from("x");let P::<<u8 as W>::T>{x}=P{x:&s[..]};println!("a");}
+ok | trait W{type T;} impl W for u8{type T=&'static str;} fn main(){let s=String::from("x");let mut v=Vec::<<u8 as W>::T>::new();v.push(&s);println!("a");}
+borrowed-too-short | trait W{type T;} impl W for u8{type T=&'static str;} fn id<A>(a:A)->A{a} fn main(){let s=String::from("x");let v=id::<<u8 as W>::T>(&s);println!("a");}
+borrowed-too-short | trait W{type T;} impl W for u8{type T=&'static str;} fn main(){let s=String::from("x");let v="a,b".split(',').map(|_|&s[..]).collect::<Vec<<u8 as W>::T>>();println!("a");}
+borrowed-too-short | trait W{type T;} impl W for u8{type T=&'static str;} type A<B>=Option<<B as W>::T>; fn main(){let s=String::from("x");let v=A::<u8>::Some(&s);println!("a");}
+ok | fn f<I:Iterator>(i:I)->Vec<I::Item>{let mut v=Vec::<I::Item>::new();for x in i{v.push(x)}v} fn main(){let s=String::from("a b");println!("{:?}",f(s.split(' ')));}
+ok | fn f<I:Iterator>(mut i:I)->Option<I::Item>{let x=Option::<I::Item>::None;x.or_else(||i.next())} fn main(){let s=String::from("a b");println!("{:?}",f(s.split(' ')));}
+ok | fn f<I:Iterator>(i:I)->usize where I::Item:PartialEq{let v=i.collect::<Vec<I::Item>>();v.iter().filter(|x|**x==v[0]).count()} fn main(){let s=String::from("a b a");println!("{:?}",f(s.split(' ')));}
+ok | trait Tr{type K;fn mk()->Self::K;fn two()->(Self::K,Self::K){let a=Some::<Self::K>(Self::mk());(a.unwrap(),Self::mk())}} impl Tr for u8{type K=String;fn mk()->String{"q".into()}} fn main(){println!("{:?}",u8::two());}
+ok | trait Tr<'a>{type K;fn mk(&'a self)->Option<Self::K>;} impl<'a> Tr<'a> for String{type K=&'a str;fn mk(&'a self)->Option<Self::K>{let x=Some::<Self::K>(&self[1..]);x}} fn main(){println!("{:?}","abc".to_string().mk());}
+ok | struct I<'a>(&'a [u8]); impl<'a> Iterator for I<'a>{type Item=&'a u8;fn next(&mut self)->Option<Self::Item>{let (a,b)=self.0.split_first()?;self.0=b;let r=Option::<Self::Item>::Some(a);r}} fn main(){println!("{:?}",I(&[1,2]).collect::<Vec<_>>());}
+borrowed-too-short | struct I<'a>(&'a [u8]); impl<'a> Iterator for I<'a>{type Item=&'a u8;fn next(&mut self)->Option<Self::Item>{let q=3u8;let r=Option::<Self::Item>::Some(&q);None}} fn main(){println!("{:?}",I(&[1,2]).collect::<Vec<_>>());}
+borrowed-too-short | fn f<I:Iterator<Item=&'static str>>(i:I){let s=String::from("x");let x=Some::<I::Item>(&s);} fn main(){f(vec!["a"].into_iter());println!("a");}
+ok | trait W{type T;} struct S; impl W for S{type T=(u8,Option<&'static str>);} fn main(){let s=String::from("x");let v=vec![(1,Some(&s[..]))];let mut w=Vec::<<S as W>::T>::new();w.extend(v);println!("a");}
+rust unsupported | struct S(i32); fn main(){let S{0:x}=S(1);println!("{x}");}
+rust unsupported | struct S(i32); fn main(){let s=S{0:4};println!("{}",s.0);}
+rust unsupported | fn main(){match Some(1){Some{0:x}=>println!("{x}"),None{}=>{}}}
+rust unsupported | fn main(){match Some(1){Some::<i32>{0:x}=>println!("{x}"),None::<i32>{}=>{}}}
+rust unsupported | enum E<T>{A(T),B} fn main(){match E::A(7){E::<u8>::A{0:x}=>println!("{}",!x),E::B::<u8>{}=>{}}}
+ok | use std::option::Option as Q; fn main(){match Some(4){Q::Some(y)=>println!("{y}"),Q::None=>{}}}
+ok | fn main(){let x=std::option::Option::<u8>::Some(4);println!("{x:?}");}
+ok | mod m{pub use std::option::Option as Q;} fn main(){let x=m::Q::<u8>::Some(4);println!("{x:?}");}

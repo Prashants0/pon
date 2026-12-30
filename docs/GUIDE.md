@@ -9,7 +9,7 @@ As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lo
     pon check FILE.pon            # errors only
     pon run FILE.pon              # compile in memory and run
     pon run --release FILE.pon    # optimized
-    pon test FILE.pon             # run the #[test] functions
+    pon test FILE.pon             # run the #[test] functions; with --release as `cargo test --release`
     pon build FILE.pon -o OUT     # an executable
 
 Every command takes milliseconds, so run it after each change. Add `--json` for errors as data. Many errors carry

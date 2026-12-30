@@ -56,7 +56,7 @@ wrong-lifetime | fn main() { let f: Box<dyn Fn(&str) -> &str>; let g = |s| s; f 
 ambiguous-method | trait A { fn a(&self) {} } trait B { fn a(&self) {} } trait C: A + B {} fn f(c: &dyn C) { c.a() } fn main() {}
 ambiguous-method | trait A { fn a(&self) {} } trait B: A { fn a(&self) {} } fn f(c: &dyn B) { c.a() } fn main() {}
 ok | trait T { fn a(&self) -> i32; } impl PartialEq for dyn T { fn eq(&self, o: &dyn T) -> bool { self.a() == o.a() } } fn main() {}
-rust syntax | trait T { fn a(&self) -> i32; } impl dyn T { fn b(&self) -> i32 { self.a() } } fn main() {}
+rust unsupported | trait T { fn a(&self) -> i32; } impl dyn T { fn b(&self) -> i32 { self.a() } } fn main() {}
 bad-derive | trait T { fn a(&self) -> i32; } #[derive(Debug)] struct S { x: Box<dyn T> } fn main() {}
 ok | trait T { fn a(&self) -> i32; } trait U: T { } fn f(x: Box<dyn U>) -> Box<dyn T> { x } fn main() {}
 missing-trait | trait T { fn a(&self) -> i32; } fn f(x: &impl T) { g(x) } fn g(x: &dyn T) {} fn h<X: T + ?Sized>(x: &X) { g(x) } fn main() {}

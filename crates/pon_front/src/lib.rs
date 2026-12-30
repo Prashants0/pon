@@ -44,6 +44,7 @@ mod type_text;
 mod types;
 mod written;
 pub use instance::set_target;
+pub use library::{in_release, stays_alone};
 pub use parse::{clearer, stripped, stripped_made};
 use instance::is_std;
 pub use modules::{path as item_path, short as item_short};
@@ -168,8 +169,9 @@ pub enum Form { Plain, Tuple, Named }
 /// `open`: how many modules further out it is seen than its struct stands, or `OPEN`.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct FieldSig { pub name: Box<str>, pub ty: Type, pub open: u8, pub plain_prim: bool }
-/// Of a field that can be seen everywhere.
+/// Of a field that can be seen everywhere, and of one that its whole crate sees: no module is as deep as that.
 pub const OPEN: u8 = u8::MAX;
+pub const IN_CRATE: u8 = OPEN - 1;
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct ConstSig {
@@ -865,7 +867,7 @@ impl TraitSig {
 /// Reports duplicate names, anything at top level that is not supported, and
 /// unbalanced braces.
 pub fn scan(src: &str) -> Result<Vec<Item>, Vec<Diag>> { scan::scan(src, false) }
-pub use scan::kept::Kept;
+pub use scan::{changed_body, kept::Kept};
 /// The same for the text of several files, or one. `kept`: what is known since the last time.
 pub fn scan_files(src: &str, parts: &files::Parts, kept: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> {
     if parts.list.is_empty() { *kept = Kept::default(); scan::scan_made(src, false, !parts.made.is_empty()) } else { scan::kept::scan(src, parts, kept) }
@@ -976,7 +978,7 @@ pub fn unmade(sym: SymId, sigs: &Sigs) -> (Option<&str>, Diag) {
     let name = of.map(|s| sigs.name(s));
     if let Some(made) = sigs.made_from(sym) && let instance::Made::Copy { of, args } = &*made
         && let Some(Err(found)) = copied(sym, *of, args, sigs) && let Some(mut d) = found.into_iter().next()
-        && matches!(d.code, "constant-overflow" | "recursive-constant" | "unsupported" | "too-deep")
+        && matches!(d.code, "constant-overflow" | "recursive-constant" | "unsupported" | "too-deep" | "unknown-type")
         && let mut tt = types::Types::new(sigs) && !(d.code == "too-deep" && args.iter().any(|a| { let t = tt.known(a); tt.is_large(t) })) {
         if let Some(name) = name {
             let with: Vec<String> = args.iter().map(|a| { let t = tt.known(a); format!("`{}`", tt.show(&types::Vars::default(), t)) }).collect();
@@ -1178,9 +1180,14 @@ fn copied(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Result<Lo
 fn copied_once(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Result<Lowered, Vec<Diag>>> {
     let sig = sigs.signature(of)?;
     let Sig::Fn(f @ FnSig { body: Some(body), .. }) = sig else { return None };
-    let plan = sigs.plan(of)?;
     let name = if is_std(of) { format!("::{}", sigs.name(of)) } else { sigs.name(of).to_string() };
-    let built = body.text.strip_suffix(';').filter(|_| is_std(of) && !f.is_constant()).map(|head| format!("{head}{}", instance::built(sigs.name(of))));
+    let (built, plan) = if is_std(of) && let Some(text) = instance::forwarded(sigs.name(of), args, &body.text) {
+        // The calls recorded for the default body do not occur in the forwarder.
+        (Some(text), Arc::default())
+    } else {
+        let built = body.text.strip_suffix(';').filter(|_| is_std(of) && !f.is_constant()).map(|head| format!("{head}{}", instance::built(sigs.name(of))));
+        (built, sigs.plan(of)?)
+    };
     let prepared = if is_std(of) && built.is_none() { pre::get().and_then(|pre| pre.header(of)) } else { None };
     let (p, line) = if let Some(header) = prepared {
         header.begin(&body.text, &name, sigs.marked)

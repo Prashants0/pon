@@ -54,7 +54,8 @@ struct First {
     apart: bool,
 }
 #[derive(Default)]
-struct Second { items: Vec<Item>, named_at: Vec<(u32, u32)>, seen: Vec<u16>, impls: Vec<((u32, u32), [usize; 2], String, bool)>, hiding: Vec<(Box<str>, (u32, u32))>, more: More }
+/// `aliased`: it was read again because of an `impl` block for an alias; see `Aliases`.
+struct Second { items: Vec<Item>, named_at: Vec<(u32, u32)>, seen: Vec<u16>, impls: Vec<((u32, u32), [usize; 2], String, bool)>, hiding: Vec<(Box<str>, (u32, u32))>, more: More, aliased: bool }
 
 struct File {
     text: Box<str>,
@@ -119,11 +120,11 @@ impl First {
     }
 }
 impl Second {
-    fn read(text: &str, around: Around, (testing, allows, apart, made): (bool, u16, bool, bool), mods: &Modules) -> Result<Second, Vec<Diag>> {
+    fn read(text: &str, around: Around, (testing, allows, apart, made): (bool, u16, bool, bool), mods: &Modules, aliases: &Aliases) -> Result<Second, Vec<Diag>> {
         modules::ASKED.with_borrow_mut(Vec::clear);
         let (base, blocks) = (around.base, mods.blocks + around.before);
         let clashes = Clashes::default();
-        let mut s = Scanner::new(text, (false, made), Some(mods), true, (&clashes.0, &clashes.1), apart);
+        let mut s = Scanner::new(text, (false, made), Some(mods), true, (&clashes.0, aliases), apart);
         s.draft.modules.push((around.path.into(), 0, PUBLIC, String::new()));
         (s.file, s.testing, s.allows) = (Some(around), testing, allows);
         s.items(None, false);
@@ -131,7 +132,7 @@ impl Second {
         let mut asked = modules::ASKED.take();
         for a in &mut asked { a.0 = if a.0 >= mods.blocks { a.0 - blocks + BLOCKS } else { a.0 - base } }
         let more = More { homes: s.homes, hidden: s.hidden, inside: s.stands, blocks: s.blocks, asked };
-        Ok(Second { items: s.items, named_at: s.named_at, seen: s.seen, impls: s.impls, hiding: s.hiding, more })
+        Ok(Second { items: s.items, named_at: s.named_at, seen: s.seen, impls: s.impls, hiding: s.hiding, more, aliased: !aliases.borrow().is_empty() })
     }
 }
 
@@ -269,54 +270,61 @@ fn read(src: &str, parts: &Parts, old: &mut Map<String, File>, files: &mut Vec<(
     let table = table.as_mut().unwrap();
     let mods = table.names.clone();
 
-    for ((at, f), n) in files.iter_mut().zip(&numbers) {
-        if f.second.is_some() || diags.len() >= crate::MAX_DIAGS { continue }
-        let asked: Vec<u32> = f.first.children.iter().map(|c| c.at).collect();
-        match Second::read(&f.text, Around { path: &f.path, wrong: &[], asked: &asked, base: n.base, before: n.before }, (f.testing, f.allows, f.first.apart, f.made), &mods) {
-            Ok(s) => f.second = Some(s),
-            Err(ds) => diags.extend(ds.iter().map(|d| moved(d, *at))),
+    // What an alias stands for may have changed in another file.
+    let aliases = Aliases::default();
+    for (_, f) in files.iter_mut() { if f.second.as_ref().is_some_and(|s| s.aliased) { f.second = None } }
+    let clashes = std::cell::Cell::new(false);
+    let (s, more) = loop {
+        for ((at, f), n) in files.iter_mut().zip(&numbers) {
+            if f.second.is_some() || diags.len() >= crate::MAX_DIAGS { continue }
+            let asked: Vec<u32> = f.first.children.iter().map(|c| c.at).collect();
+            match Second::read(&f.text, Around { path: &f.path, wrong: &[], asked: &asked, base: n.base, before: n.before }, (f.testing, f.allows, f.first.apart, f.made), &mods, &aliases) {
+                Ok(s) => f.second = Some(s),
+                Err(ds) => diags.extend(ds.iter().map(|d| moved(d, *at))),
+            }
         }
-    }
-    if !diags.is_empty() { return Err(explain(diags)) }
+        if !diags.is_empty() { return Err(explain(diags)) }
 
-    // All together, as if one scanner had read them.
-    let clashes = Clashes::default();
-    let mut s = Scanner::new("", (false, false), Some(&mods), true, (&clashes.0, &clashes.1), false);
-    let count = files.iter().map(|f| f.1.second.as_ref().map_or(0, |s| s.items.len())).sum();
-    (s.names, s.items) = (Names::new(count), Vec::with_capacity(count + 1));
-    let mut more = More::default();
-    for ((base, f), n) in files.iter().zip(&numbers) {
-        let (Some(of), base) = (&f.second, *base) else { continue };
-        let own = s.items.len();
-        // An `impl S<u8>` may have what an `impl S<i32>` in a file before it has; see `Scanner::numbered`.
-        let mut others: Vec<(&str, String)> = vec![];
-        for (i, at) in of.items.iter().zip(&of.named_at) {
-            let mut i = std::borrow::Cow::Borrowed(i);
-            if own > 0 && i.within.is_none() && i.name.contains("::") && crate::block_of(&i.sig).is_some_and(|a| a.of.is_none()) && let name = modules::first_twin(&i.name) && s.names.find(&s.items, name.as_bytes(), lex::hash(name.as_bytes())).is_ok() {
-                let name = s.numbered(name.into(), &i.sig).0;
-                if *name != *i.name { if let Some(was) = of.items.iter().find(|o| o.name == i.name) { others.push((&was.name, name.clone())) } i.to_mut().name = name.into() }
+        // All together, as if one scanner had read them.
+        let mut s = Scanner::new("", (false, false), Some(&mods), true, (&clashes, &aliases), false);
+        let count = files.iter().map(|f| f.1.second.as_ref().map_or(0, |s| s.items.len())).sum();
+        (s.names, s.items) = (Names::new(count), Vec::with_capacity(count + 1));
+        let mut more = More::default();
+        for ((base, f), n) in files.iter().zip(&numbers) {
+            let (Some(of), base) = (&f.second, *base) else { continue };
+            let own = s.items.len();
+            // An `impl S<u8>` may have what an `impl S<i32>` in a file before it has; see `Scanner::numbered`.
+            let mut others: Vec<(&str, String)> = vec![];
+            for (i, at) in of.items.iter().zip(&of.named_at) {
+                let mut i = std::borrow::Cow::Borrowed(i);
+                if own > 0 && i.within.is_none() && i.name.contains("::") && crate::block_of(&i.sig).is_some_and(|a| a.of.is_none()) && let name = modules::first_twin(&i.name) && s.names.find(&s.items, name.as_bytes(), lex::hash(name.as_bytes())).is_ok() {
+                    let name = s.numbered(name.into(), &i.sig).0;
+                    if *name != *i.name { if let Some(was) = of.items.iter().find(|o| o.name == i.name) { others.push((&was.name, name.clone())) } i.to_mut().name = name.into() }
+                }
+                if let Some(old) = s.names.insert(&s.items, i.name.as_bytes(), lex::hash(i.name.as_bytes())).filter(|&o| o < own) {
+                    s.diags.push(clash(&s.items[old], i.within.as_ref().map(|w| (w[0].0 + base, w[0].1 + base)), &i.name, &i.sig, (at.0 + base, at.1 + base)));
+                }
+                let mut i = i.into_owned();
+                (i.start, i.end) = (i.start + base, i.end + base);
+                for w in i.within.iter_mut().flat_map(|w| w.iter_mut()) { *w = (w.0 + base, w.1 + base) }
+                s.items.push(i);
             }
-            if let Some(old) = s.names.insert(&s.items, i.name.as_bytes(), lex::hash(i.name.as_bytes())).filter(|&o| o < own) {
-                s.diags.push(clash(&s.items[old], i.within.as_ref().map(|w| (w[0].0 + base, w[0].1 + base)), &i.name, &i.sig, (at.0 + base, at.1 + base)));
-            }
-            let mut i = i.into_owned();
-            (i.start, i.end) = (i.start + base, i.end + base);
-            for w in i.within.iter_mut().flat_map(|w| w.iter_mut()) { *w = (w.0 + base, w.1 + base) }
-            s.items.push(i);
+            s.seen.extend(of.seen.iter().map(|&a| n.of(a)));
+            s.impls.extend(of.impls.iter().map(|i| ((i.0.0 + base, i.0.1 + base), i.1, i.2.clone(), i.3)));
+            s.hiding.extend(of.hiding.iter().map(|h| (h.0.clone(), (h.1.0 + base, h.1.1 + base))));
+            let m = &of.more;
+            let now = |name: &Box<str>| others.iter().find(|o| *o.0 == **name).map_or_else(|| name.clone(), |o| o.1.as_str().into());
+            more.homes.extend(m.homes.iter().map(|h| (now(&h.0), n.of(h.1))));
+            more.hidden.extend(m.hidden.iter().map(|h| (now(&h.0), n.of(h.1))));
+            more.inside.extend(m.inside.iter().map(|h| (h.0.clone(), n.of(h.1))));
+            more.blocks.extend(m.blocks.iter().cloned());
+            let global = |a: u16| { let a = n.of(a); if a >= BLOCKS { a - BLOCKS + mods.blocks } else { a } };
+            more.asked.extend(m.asked.iter().map(|a| (global(a.0), a.1.clone(), (a.2.0 + base, a.2.1 + base))));
         }
-        s.seen.extend(of.seen.iter().map(|&a| n.of(a)));
-        s.impls.extend(of.impls.iter().map(|i| ((i.0.0 + base, i.0.1 + base), i.1, i.2.clone(), i.3)));
-        s.hiding.extend(of.hiding.iter().map(|h| (h.0.clone(), (h.1.0 + base, h.1.1 + base))));
-        let m = &of.more;
-        let now = |name: &Box<str>| others.iter().find(|o| *o.0 == **name).map_or_else(|| name.clone(), |o| o.1.as_str().into());
-        more.homes.extend(m.homes.iter().map(|h| (now(&h.0), n.of(h.1))));
-        more.hidden.extend(m.hidden.iter().map(|h| (now(&h.0), n.of(h.1))));
-        more.inside.extend(m.inside.iter().map(|h| (h.0.clone(), n.of(h.1))));
-        more.blocks.extend(m.blocks.iter().cloned());
-        let global = |a: u16| { let a = n.of(a); if a >= BLOCKS { a - BLOCKS + mods.blocks } else { a } };
-        more.asked.extend(m.asked.iter().map(|a| (global(a.0), a.1.clone(), (a.2.0 + base, a.2.1 + base))));
-    }
-    s.look_at_all(true);
+        if !s.look_at_all() { break (s, more) }
+        // There are `impl` blocks for aliases.
+        for (_, f) in files.iter_mut() { if f.second.as_ref().is_some_and(|s| s.impls.iter().any(|i| aliases.borrow().iter().any(|a| a.0 == i.2))) { f.second = None } }
+    };
     if !s.diags.is_empty() { return Err(explain(s.diags)) }
     let mut items = s.items;
     let whole = more.add_to((*mods).clone(), &mut items)?;

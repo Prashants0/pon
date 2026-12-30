@@ -67,7 +67,7 @@ ok | enum Tok { Num(f64), Op(fn(f64, f64) -> f64) }\Nfn main() { let e = vec![To
 ok | fn get(op: &str) -> Option<fn(i64, i64) -> i64> { match op { "+" => Some(|a, b| a + b), "-" => Some(|a, b| a - b), "max" => Some(i64::max), _ => None } }\Nfn main() { for o in ["+", "-", "max", "x"] { match get(o) { Some(f) => println!("{o} {}", f(7, 5)), None => println!("{o} ?") } } }
 ok | fn get(op: char) -> Result<fn(i64, i64) -> i64, String> { let f: fn(i64, i64) -> i64 = match op { '+' => |a, b| a + b, '-' => |a, b| a - b, c => return Err(format!("bad {c}")) }; Ok(f) }\Nfn main() { println!("{}", get('+').unwrap()(1, 2)); println!("{:?}", get('?').map(|f| f(1, 1))); }
 ok | fn a() {}\Nfn b() {}\Nfn main() { let c = std::env::args().count() > 5; let f = if c { a } else { b }; f(); println!("x"); }
-rust type-mismatch | fn a() {}\Nfn main() { let f: fn() = a; println!("{:?}", f == a); }
+ok | fn a() {}\Nfn main() { let f: fn() = a; println!("{:?}", f == a); }
 ok | #[derive(Debug, Clone)]\Nstruct S { f: fn() }\Nfn main() {}
 ok | #[derive(Clone)]\Nstruct S { n: i32, f: fn(i32) -> i32 }\Nfn main() { let s = S { n: 1, f: |x| x }; let t = s.clone(); println!("{}", (t.f)(t.n) + (s.f)(1)); }
 unknown-method | struct S { f: fn(i32) -> i32 }\Nfn main() { let s = S { f: |x| x }; println!("{}", s.f(1)); }
@@ -150,3 +150,10 @@ ok | struct P; impl From<fn(i32)> for P { fn from(f: fn(i32)) -> P { f(5); P } }
 ok | struct P; impl<A: Default> std::ops::Add<fn(A)> for P { type Output = P; fn add(self, f: fn(A)) -> P { f(A::default()); self } } fn a(x: i32) { println!("{x}"); } fn main() { let q = P + (a as fn(i32)); }
 ok | trait T { fn g(&self); } impl T for fn(fn(i32)) { fn g(&self) { self(|x| println!("{x}")) } } impl T for fn(fn(u32)) { fn g(&self) { self(|x| println!("u{x}")) } } fn a(f: fn(i32)) { f(1) } fn b(f: fn(u32)) { f(2) } fn main() { (a as fn(fn(i32))).g(); (b as fn(fn(u32))).g(); }
 ok | trait T { fn g(&self); } impl T for fn(&mut Vec<i32>) { fn g(&self) { let mut v = vec![]; self(&mut v); println!("{v:?}"); } } fn a(v: &mut Vec<i32>) { v.push(1) } fn main() { let f: fn(&mut Vec<i32>) = a; f.g(); let h: &dyn T = &f; h.g(); }
+ok | fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", format!("{:?}", g).len() > 2); }
+ok | fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", format!("{:?}", vec![(1, Some(g))]).len() > 2); }
+ok | #[derive(Debug)] struct W<T>(T); fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", format!("{:?}", W(g)).len() > 2); }
+ok | fn main() { println!("{}", format!("{:?}", Option::<u8>::Some as fn(u8) -> Option<u8>).len() > 2); }
+not-printable | struct N; fn f() {} fn main() { println!("{:?}", (N, f as fn())); }
+not-printable | fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", g); }
+not-printable | fn main() { let g = |x: u8| x; println!("{:?}", Some(g)); }

@@ -113,7 +113,7 @@ impl Types<'_> {
                     a.bounds.iter().find_map(|b| {
                         let (b, assoc) = self.inside(is.of, is.args.clone(), |tt| tt.trait_ref(this, b)).ok()?;
                         let count = self.wants.len();
-                        let answer = self.satisfy(&Want { is: b.clone(), assoc, at: self.at, by: None }, 0);
+                        let answer = self.satisfy(&Want { is: b.clone(), assoc, at: self.at, by: None, open: None }, 0);
                         self.wants.truncate(count);
                         matches!(answer, Answer::No).then(|| self.lacks(&b))
                     })
@@ -133,7 +133,7 @@ impl Types<'_> {
         let wrong = self.inside(sym, env.to_vec(), |tt| bounds.iter().find_map(|b| {
             let this = tt.resolve_unsized(&b.ty).ok()?;
             let (is, assoc) = tt.trait_ref(this, &b.of).ok()?;
-            let want = Want { is, assoc, at: tt.at, by: None };
+            let want = Want { is, assoc, at: tt.at, by: None, open: None };
             if let Answer::No = tt.satisfy(&want, 0) { Some(want) } else { None }
         }));
         self.wants.truncate(count);
@@ -273,7 +273,7 @@ impl Types<'_> {
             if of.assoc.iter().any(|a| is_open(&a.1)) { assoc.clear() }
             if let Answer::Yes(_) = answer && !assoc.is_empty() {
                 wrong = Some(format!("the associated types of `{}` for `{}` are not these", self.show_trait(&is), self.show(&self.vars, this)));
-                answer = self.satisfy(&Want { is: is.clone(), assoc, at: self.at, by: None }, 0);
+                answer = self.satisfy(&Want { is: is.clone(), assoc, at: self.at, by: None, open: None }, 0);
             }
             (self.givens, self.equal, _) = (given, equal, self.wants.truncate(count));
             if let Answer::No = answer { return Some(wrong.unwrap_or_else(|| self.lacks(&is))) }

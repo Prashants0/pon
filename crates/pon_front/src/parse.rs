@@ -1500,13 +1500,14 @@ impl<'a> Parser<'a> {
         let own = self.scope.has_own_result(&name);
         let name = self.scope.type_name(name);
         let holds = match &*name { _ if own => 0, "Vec" | "Option" => 1, "Result" => 2, _ => 0 };
-        if holds != 0 && args.len() != holds {
+        if holds != 0 && !args.is_empty() && args.len() != holds {
             self.soft("wrong-count", at.0, self.lx.prev_end, format!("`{name}` takes {holds} type{}", if holds == 1 { "" } else { "s" }), None);
             return None;
         }
-        let last = if holds > 0 { args.pop()? } else { Type::Open };
+        // `Vec::<>` leaves them open.
+        let last = if holds > 0 { args.pop().unwrap_or(Type::Open) } else { Type::Open };
         Some(match &*name {
-            "Vec" => Type::Vec(Box::new(last)), "Option" => Type::Option(Box::new(last)), "Result" if !own => Type::Result(Box::new((args.pop()?, last))),
+            "Vec" => Type::Vec(Box::new(last)), "Option" => Type::Option(Box::new(last)), "Result" if !own => Type::Result(Box::new((args.pop().unwrap_or(Type::Open), last))),
             _ => Type::Of(Box::new(crate::Of { name, lives: vec![], args })),
         })
     }
@@ -1557,16 +1558,11 @@ impl<'a> Parser<'a> {
         self.lx.next();
     }
 
-    /// `::std::println!(..)` or `::std::mem::swap`. No other name can begin with `std` or `core`, so the `::` says nothing.
+    /// `::std::mem::take(..)`
     #[cold]
     fn absolute(&mut self, start: u32) -> u32 {
-        let mut ahead = self.lx.clone();
-        ahead.next();
-        let inside = ahead.clone();
-        if ahead.tok != T::Ident || !matches!(self.src(ahead.start, ahead.end), b"std" | b"core") { return self.unexpected("an expression") }
-        ahead.next();
-        if ahead.tok != T::PathSep { return self.unexpected("an expression") }
-        self.lx = inside;
+        crate::written::from_root(&mut self.lx);
+        if self.lx.tok != T::Ident { return self.unexpected("an expression") }
         let id = self.name();
         if let Some(n) = self.nodes.get_mut(id as usize) { n.start = start }
         id
@@ -1726,28 +1722,43 @@ impl<'a> Parser<'a> {
     /// `<T as Trait>::name`. Apart, because `primary` is on the stack once for each level of what stands in each other.
     #[inline(never)]
     fn qualified(&mut self, start: u32, end: u32, leaf: Up) -> u32 {
+        let Some((name, typed)) = self.qualified_name(start) else { return self.err(start, end) };
+        if self.lx.tok != T::LParen {
+            let a = self.extra.len() as u32;
+            self.extra.extend(name);
+            self.extra.extend(typed);
+            return if typed[1] > 0 { self.mk(K::Long, TYPED, start, self.lx.prev_end, [a, 0, 0], leaf) } else { self.mk(K::Long, 0, start, name[3], [a, 0, 0], leaf) };
+        }
+        let base = self.args();
+        let mut up = leaf;
+        let (a, n) = self.named(name, base, &mut up);
+        if typed[1] > 0 { self.extra.extend(typed) }
+        self.mk(K::Call, if typed[1] > 0 { TYPED } else { 0 }, start, self.lx.prev_end, [start, a, n], up)
+    }
+    /// All of it before a `(`, and where the types in `::<..>` after the name are. None after an error.
+    pub(super) fn qualified_name(&mut self, start: u32) -> Option<([u32; NAME], [u32; 2])> {
         self.lx.at_angle();
         self.lx.next();
-        let Some(t) = self.whole_ty(true) else { return self.err(start, end) };
+        let t = self.whole_ty(true)?;
         let of = if self.lx.tok == T::As {
             self.lx.next();
-            if self.made.checking { self.a_path(); None } else { match crate::written::trait_ref(&mut self.lx, &mut self.diags, &mut self.scope, 0) { Some(of) => Some(of), None => { self.fatal = true; return self.err(start, end) } } }
+            if self.made.checking { self.a_path(); None } else { match crate::written::trait_ref(&mut self.lx, &mut self.diags, &mut self.scope, 0) { Some(of) => Some(of), None => { self.fatal = true; return None } } }
         } else { None };
-        if !self.lx.close_angle() { return self.unexpected("`>`") }
+        if !self.lx.close_angle() { self.unexpected("`>`"); return None }
         let at = (start, self.lx.prev_end);
-        if self.lx.tok != T::PathSep { return self.unexpected("`::`") }
+        if self.lx.tok != T::PathSep { self.unexpected("`::`"); return None }
         self.lx.next();
         let (mut s, mut e, mut hash) = (self.lx.start, self.lx.end, self.lx.hash);
-        if self.lx.tok != T::Ident { return self.unexpected("a name") }
+        if self.lx.tok != T::Ident { self.unexpected("a name"); return None }
         self.lx.next();
         let (mut t, mut of, mut at, mut typed) = (t, of, at, [0; 2]);
         let mut listed = false;
         while self.lx.tok == T::PathSep && typed[1] == 0 {
             self.lx.next();
-            if self.lx.tok == T::Ident { listed = false } else if std::mem::replace(&mut listed, true) { return self.unexpected("a name") }
-            if self.lx.tok != T::Ident { typed = self.angles(); if self.fatal { return self.err(start, end) } continue }
+            if self.lx.tok == T::Ident { listed = false } else if std::mem::replace(&mut listed, true) { self.unexpected("a name"); return None }
+            if self.lx.tok != T::Ident { typed = self.angles(); if self.fatal { return None } continue }
             let name = String::from_utf8_lossy(self.src(s, e)).into();
-            t = if of.is_some() { Type::Assoc(Box::new((t, of.take(), name))) } else if self.made.checking { t } else if let Some(t) = self.type_in(t, (start, s, e)) { t } else { return self.err(start, end) };
+            t = if of.is_some() { Type::Assoc(Box::new((t, of.take(), name))) } else if self.made.checking { t } else if let Some(t) = self.type_in(t, (start, s, e)) { t } else { return None };
             at.1 = e;
             (s, e, hash) = (self.lx.start, self.lx.end, self.lx.hash);
             self.lx.next();
@@ -1756,17 +1767,7 @@ impl<'a> Parser<'a> {
         let t = if let Some(of) = of { Type::Assoc(Box::new((t, Some(of), "".into()))) } else { t };
         self.types.push((t, at));
         let name = [self.types.len() as u32 - 1, IN_TYPES, s, e, hash];
-        if self.lx.tok != T::LParen {
-            let a = self.extra.len() as u32;
-            self.extra.extend(name);
-            self.extra.extend(typed);
-            return if typed[1] > 0 { self.mk(K::Long, TYPED, start, self.lx.prev_end, [a, 0, 0], leaf) } else { self.mk(K::Long, 0, start, e, [a, 0, 0], leaf) };
-        }
-        let base = self.args();
-        let mut up = leaf;
-        let (a, n) = self.named(name, base, &mut up);
-        if typed[1] > 0 { self.extra.extend(typed) }
-        self.mk(K::Call, if typed[1] > 0 { TYPED } else { 0 }, start, self.lx.prev_end, [start, a, n], up)
+        Some((name, typed))
     }
 
     pub fn lit_value(&self, n: Node) -> u128 {
@@ -1992,46 +1993,12 @@ impl<'a> Parser<'a> {
         self.rest_of_name(whole, first, start, end, hash)
     }
 
-    fn rest_of_name(&mut self, whole: bool, first: T, start: u32, mut end: u32, mut hash: u32) -> u32 {
-        let mut name = [0, 0, start, end, hash];
-        let mut typed = [0; 2];
+    fn rest_of_name(&mut self, whole: bool, first: T, start: u32, mut end: u32, hash: u32) -> u32 {
+        let (mut name, mut typed) = ([0, 0, start, end, hash], [0; 2]);
         if self.lx.tok == T::PathSep {
-            // A path from a type that is more than a name.
-            let param = self.scope.gen_.types.iter().position(|t| t.as_bytes() == self.src(start, end));
-            let mut of = if first == T::SelfType { self.scope.this.clone() } else { param.map(|i| Type::Param(i as u8)) };
-            // Is the last part of the path a name that stands after `of`?
-            let (mut inner, mut listed) = (false, false);
-            while self.lx.tok == T::PathSep {
-                let before = name[1];
-                name[1] = end;
-                self.lx.next();
-                if !std::mem::take(&mut listed) && self.lx.at_angle() {
-                    let list = self.angles();
-                    listed = true;
-                    if self.fatal { return self.err(start, end) }
-                                if self.lx.tok != T::PathSep { (typed, name[1]) = (list, before); break }
-                    if self.made.checking { continue }
-                    // `Name::<T>::..`
-                    let args: Vec<Type> = self.types.drain(list[0] as usize..).map(|t| t.0).collect();
-                    of = self.holder((start, end), args);
-                    if of.is_none() { return self.err(start, end) }
-                    inner = false;
-                    continue;
-                }
-                if inner && let Some(t) = of.take() {
-                    let Some(t) = self.type_in(t, (start, name[2], end)) else { return self.err(start, end) };
-                    of = Some(t);
-                }
-                inner = true;
-                if self.lx.tok != T::Ident && !crate::written::goes_up(&self.lx, &crate::written::path(&self.piece(start, end))) { return self.stop_unsupported("this kind of path is not supported") }
-                (end, hash) = (self.lx.end, self.lx.hash);
-                name[2] = self.lx.start;
-                self.lx.next();
-                    }
-            if let Some(t) = of && name[1] != 0 {
-                self.types.push((t, (start, name[1])));
-                name = [self.types.len() as u32 - 1, IN_TYPES, name[2], end, hash];
-            } else if name[1] != 0 { name = [start, name[1], name[2], end, hash] }
+            let Some(path) = self.path_after(first, start, end, hash) else { return self.err(start, end) };
+            (name, typed) = path;
+            end = name[3];
             if self.lx.tok == T::Not {
                 if self.strips() { return self.passed_over(start, start) }
                 let of: Vec<u8> = self.piece(start, name[1]).iter().copied().filter(|c| !c.is_ascii_whitespace()).collect();
@@ -2070,6 +2037,56 @@ impl<'a> Parser<'a> {
             _ if first == T::Up => self.unexpected("`::`"),
             _ => self.mk(K::Path, 0, start, end, [start, end, hash], Up { flags: 0, depth: 0 }),
         }
+    }
+
+    /// The path that goes on with the `::` after its first name, and where the types in `::<..>` at its end are. None after an error.
+    fn path_after(&mut self, first: T, start: u32, mut end: u32, mut hash: u32) -> Option<([u32; NAME], [u32; 2])> {
+        let mut name = [start, 0, start, end, hash];
+        let mut typed = [0; 2];
+        // A path from a type that is more than a name.
+        let param = self.scope.gen_.types.iter().position(|t| t.as_bytes() == self.src(start, end));
+        let mut of = if first == T::SelfType { self.scope.this.clone() } else { param.map(|i| Type::Param(i as u8)) };
+        // Is the last part of the path a name that stands after `of`?
+        let (mut inner, mut listed) = (false, false);
+        while self.lx.tok == T::PathSep {
+            let before = name[1];
+            name[1] = end;
+            self.lx.next();
+            if !std::mem::take(&mut listed) && self.lx.at_angle() {
+                let list = self.angles();
+                listed = true;
+                if self.fatal { return None }
+                if self.lx.tok != T::PathSep { (typed, name[1]) = (list, before); break }
+                if self.made.checking { continue }
+                // `Name::<T>::..`
+                let args: Vec<Type> = self.types.drain(list[0] as usize..).map(|t| t.0).collect();
+                // `Self::<>` is `Self`.
+                if first == T::SelfType && name[2] == start { if !args.is_empty() { self.types_of_self(start) } } else { of = Some(self.holder((start, end), args)?) }
+                inner = false;
+                continue;
+            }
+            if inner && let Some(t) = of.take() { of = Some(self.type_in(t, (start, name[2], end))?) }
+            inner = true;
+            if self.lx.tok != T::Ident && !crate::written::goes_up(&self.lx, &crate::written::path(&self.piece(start, end))) { self.stop_unsupported("this kind of path is not supported"); return None }
+            (name[2], end, hash) = (self.lx.start, self.lx.end, self.lx.hash);
+            self.lx.next();
+        }
+        // Only types stand after the name.
+        if name[1] == 0 {
+            if first == T::SelfType && typed[1] > 0 { self.types_of_self(start) }
+            return Some(([0, 0, start, end, hash], typed));
+        }
+        if let Some(t) = of {
+            self.types.push((t, (start, name[1])));
+            (name[0], name[1]) = (self.types.len() as u32 - 1, IN_TYPES);
+        }
+        (name[3], name[4]) = (end, hash);
+        Some((name, typed))
+    }
+
+    #[cold]
+    fn types_of_self(&mut self, start: u32) {
+        self.soft("wrong-count", start, self.lx.prev_end, "type arguments are not allowed after `Self`, which has its own already; write only `Self`".into(), None);
     }
 
     /// `Self::T` or `X::T` before another `::`, where the first part is `t`: the type that a trait calls `T`.
@@ -2752,6 +2769,28 @@ pub fn unquoted(src: &[u8], (start, end): (u32, u32)) -> Result<String, Vec<Diag
     let mut p = Parser::new(text_of(src), None);
     let s = p.unquote(start, end);
     if p.diags.is_empty() { Ok(s) } else { Err(p.diags) }
+}
+
+/// What rustc says of the literal `lx` is at as soon as it reads the file, even where nothing uses it. It asks for a suffix
+/// that means something, or a value that fits, only of those that are used.
+pub(crate) fn unreadable(lx: &Lexer) -> Option<Diag> {
+    let (start, end) = (lx.start, lx.end);
+    let s = &lx.src[start as usize..end as usize];
+    match lx.tok {
+        T::Int | T::Float => lex::bad_number(s, &lx.src[end as usize..]).map(|m| diag("bad-literal", start, end, m.into())),
+        T::Str | T::Char => {
+            let char = lx.tok == T::Char;
+            // Nearly all have nothing to look at.
+            if s.iter().all(|&c| c != b'\\' && c != b'\r' && c < 0x80 && !(char && matches!(c, b'\n' | b'\t'))) { return None }
+            if lex::has_bidi(s) { return Some(diag("bidi-character", start, end, "string contains a character that changes text direction".into())) }
+            let byte = s[0] == b'b';
+            let (mut p, n) = (Parser::new(text_of(s), None), end - start);
+            if char { p.character(byte as u32, n, byte); } else if byte { p.byte_string(0, n); } else { p.unquote(0, n); }
+            // rustc has nothing against a NUL.
+            p.diags.into_iter().find(|d| s.get(d.start as usize) != Some(&0)).map(|d| Diag { start: start + d.start, end: start + d.end, ..d })
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn unescape(s: &[u8]) -> Result<(Option<char>, usize), usize> {

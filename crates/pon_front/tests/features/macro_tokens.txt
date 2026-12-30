@@ -856,7 +856,7 @@ syntax | fn main() { let v: Vec::<i32>::<i32> = Vec::new(); println!("{}", v.len
 syntax | fn main() { let v: Vec<i32><i32> = Vec::new(); println!("{}", v.len()); }
 unsupported | fn main() { println!("{}", Some::<i32>::<i32>(1).unwrap()); }
 wrong-count | fn main() { println!("{}", Option::<i32>::Some::<i32>(1).unwrap()); }
-rust unsupported | enum E<T> { A(T) } fn main() { match E::<i32>::A(1) { E::<i32>::A(x) => println!("{x}") } }
+ok | enum E<T> { A(T) } fn main() { match E::<i32>::A(1) { E::<i32>::A(x) => println!("{x}") } }
 unsupported | enum E<T> { A(T) } fn main() { match E::A(1) { E::<i32>::<i32>::A(x) => println!("{x}") } }
 unsupported | enum E<T> { A(T) } fn main() { let x = E::<i32>::<i32>::A(1); match x { E::A(x) => println!("{x}") } }
 syntax | fn main() { println!("{}", "1".parse::<i32>::<i32>().unwrap()); }

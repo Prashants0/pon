@@ -1,0 +1,25 @@
+// Types after names in patterns, with parameters left out, and operators that wait for a number
+ok | struct P<T=u8,U=i32>(T,U);fn main(){let p=P(1u8,2);match p{P::<u8>(a,b)=>println!("{a}{b}")}}
+type-mismatch | struct P<T=u8,U=i32>(T,U);fn main(){let p=P(1u8,2u8);match p{P::<u8>(a,b)=>println!("{a}{b}")}}
+ok | struct P<T=u8,U=i32>{a:T,b:U}fn main(){let p=P::<u16>{a:1,b:2};let P::<u16>{a,b}=p;println!("{a}{b}")}
+ok | enum E<T,U=T>{A(T,U),B}fn main(){let e=E::A::<i64>(1,2);match e{E::A::<i64>(x,y)=>println!("{x}{y}"),E::<i64>::B=>{}}}
+ok | type R<T>=Result<T,String>;fn f()->R<u8>{Ok(1)}fn main(){match f(){R::<u8>::Ok(x)=>println!("{x}"),R::Err(e)=>println!("{e}")}}
+ok | type R<T>=Result<T,String>;fn f(n:i32)->R<u8>{if n>1{return R::Err("no".into())}R::Ok(1)}fn main(){println!("{:?}{:?}",f(1),f(2))}
+rust unsupported | type A=Pair<i32>;struct Pair<T>(T,T);impl A{fn s(&self)->i32{self.0+self.1}}fn main(){let A{0:x,1:y}=Pair(1,2);println!("{}{x}{y}",Pair(3,4).s())}
+type-mismatch | use std::ops::Mul;#[derive(Clone,Copy,Debug)]struct V(i32);impl Mul<i32> for V{type Output=V;fn mul(self,o:i32)->V{V(self.0*o)}}impl Mul<u8> for V{type Output=u8;fn mul(self,o:u8)->u8{self.0 as u8*o}}fn main(){let k=3;println!("{:?}",V(2)*k);let n:u8=V(2)*7;println!("{n}");let j=4;let w=V(1)*j;let _:u8=j;println!("{w}")}
+ok | use std::ops::AddAssign;struct V(i32);impl AddAssign<i32> for V{fn add_assign(&mut self,o:i32){self.0+=o}}impl AddAssign<u8> for V{fn add_assign(&mut self,o:u8){self.0-=o as i32}}fn main(){let mut v=V(9);let k=2;v+=k;let n:u8=k;println!("{}{n}",v.0);v+=3;println!("{}",v.0)}
+ok | fn h<T:Fn(i32)->i32>(t:T)->i32{(t)(1)}fn g(x:i32)->i32{x+1}fn main(){println!("{} {}",h(g),(g)(4));println!("{}",(Some)(3).unwrap());println!("{:?}",(Vec::<u8>::new)())}
+ok | fn main(){let v:Vec::<_>=vec![1,2];let w:Vec<i32>=Vec::<>::new();let o=Option::<>::Some(3);println!("{v:?}{w:?}{o:?}")}
+ok | #[derive(Debug)]struct F(fn(i32)->i32);fn g(x:i32)->i32{x}fn main(){let f=F(g);println!("{}",(f.0)(2))}
+ok | use std::fmt::Debug;fn p<T:Debug>(t:T){println!("{t:?}")}enum E<T>{A(T)}impl<T:Debug> Debug for E<T>{fn fmt(&self,f:&mut std::fmt::Formatter)->std::fmt::Result{let E::<T>::A(x)=self;write!(f,"E{x:?}")}}fn main(){p(E::A(vec![1]))}
+ok | struct W<T=i32>{v:Vec<T>}impl W{const N:i32=5;}fn main(){let w=W{v:vec![1,2]};match w.v[0]+4{W::<i32>::N=>println!("five"),_=>println!("no")}}
+unsupported | trait T{type O;fn o()->Self::O;}enum E<X>{A(X),B}struct S;impl T for S{type O=E<u8>;fn o()->E<u8>{Self::O::A(3)}}fn main(){match S::o(){<S as T>::O::A(x)=>println!("{x}"),E::B=>{}}}
+ok | use std::ops::Index;struct M;impl Index<i32> for M{type Output=str;fn index(&self,_:i32)->&str{"i"}}impl Index<u8> for M{type Output=str;fn index(&self,_:u8)->&str{"u"}}fn main(){println!("{}{}",&M[1i32],&M[2u8])}
+ok | struct S<'a,T=&'a str>(T,&'a u8);fn main(){let n=1;let s=S("a",&n);let S::<&str>(a,b)=s;println!("{a}{b}")}
+ok | enum L<T>{C(T,Box<L<T>>),N}impl<T:Copy+std::ops::Add<Output=T>+Default> L<T>{fn s(&self)->T{match self{Self::C(a,b)=>*a+b.s(),L::<T>::N=>T::default()}}}fn main(){println!("{}",L::C(1,Box::new(L::C(2,Box::new(L::N)))).s())}
+ok | fn f<'a>(x:Option<&'a u8>)->&'a u8{match x{Option::<&'a u8>::Some(y)=>y,None::<&u8> =>&0}}fn main(){println!("{}{}",f(Some(&3)),f(None))}
+ok | use std::ops::Mul;#[derive(Clone,Copy,Debug)]struct V(i32);impl Mul<i32> for V{type Output=V;fn mul(self,o:i32)->V{V(self.0*o)}}impl Mul<u8> for V{type Output=u8;fn mul(self,o:u8)->u8{self.0 as u8*o}}fn main(){let k=3;println!("{:?}",V(2)*k);let n:u8=V(2)*7u8;println!("{n}");let j=4;let w=V(1)*j;let _:u8=j;println!("{w}")}
+type-mismatch | struct P<T=u8,U=i32>{a:T,b:U}fn f(p:P<u16,u8>){let P::<u16>{a,b}=p;}fn main(){}
+type-mismatch | enum E<T,U=T>{A(T,U),B}fn main(){let e=E::A(1i64,2u8);match e{E::A::<i64>(x,y)=>println!("{x}{y}"),E::B=>{}}}
+ok | enum E<T,U=T>{A(T,U),B}fn main(){let e=E::A(1,2);match e{E::A::<i64>(x,y)=>{let z:i64=y;println!("{x}{z}")}E::B=>{}}}
+ok | struct P<T,U=Vec<T>>(T,U);fn main(){let p=P(1,vec![2]);let P::<i32>(a,b)=&p;println!("{a}{b:?}");let P::<_>(c,d)=p;println!("{c}{d:?}")}

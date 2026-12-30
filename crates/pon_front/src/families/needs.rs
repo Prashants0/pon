@@ -85,6 +85,7 @@ impl<'s> Facts<'s> {
             }
             Type::Dyn(of) => {
                 if of.1 != LINK { let l = self.life(of.1); self.note(Part::Life(l), over, parts) }
+                for l in &of.0.lives { let l = self.life(*l); self.note(Part::Life(l), over, parts) }
                 for t in of.0.parts() { self.read(t, over, parts) }
             }
             // Something may follow from what stands in it.

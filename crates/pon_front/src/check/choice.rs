@@ -156,6 +156,7 @@ impl<'s> Checker<'_, '_, 's> {
             return Some(Way { ty: ERR, way: 0, form: Form::Plain, first: 0, count: 0 });
         }
         let form = sig.variants.as_ref()?[way].form;
+        self.tt.at = (s, e);
         // What the context wants tells the arguments.
         let wanted = match exp { Exp::Has(t) if sig.generics.is_some() => Some(self.res(t)).filter(|t| self.tt.as_struct(*t).is_some_and(|s| s.sym == sym && !s.args.is_empty())), _ => None };
         let ty = self.qualified_in([qs, qe, s, e, 0], space).unwrap_or(ERR);
@@ -195,7 +196,9 @@ impl<'s> Checker<'_, '_, 's> {
         if sig.variants.is_some() || sig.form == Form::Named || sig.fields.iter().any(|f| !self.tt.sees_field(sym, f.open)) { return None }
         let wanted = match exp { Exp::Has(t) => Some(self.res(t)).filter(|t| self.tt.as_struct(*t).is_some_and(|s| s.sym == sym && !s.args.is_empty())), _ => None };
         let at = (full[2], full[3]);
+        let before = std::mem::replace(&mut self.tt.at, at);
         let ty = if name == b"Self" { self.qualifier(at) } else { self.tt.named(&of).map_err(|t| self.trouble(at, t)).ok() }.unwrap_or(ERR);
+        self.tt.at = before;
         let ty = match wanted { Some(w) if self.unify(ty, w) => w, _ => ty };
         Some(Way { ty, way: NONE, form: sig.form, first: 0, count: sig.fields.len() as u32 })
     }
@@ -285,7 +288,11 @@ impl<'s> Checker<'_, '_, 's> {
             self.typed_args(id, sym.into(), &args[..count], typed);
             for i in count..args.len() {
                 let Some((_, d)) = g.defaults.iter().find(|d| d.0 as usize == i) else { continue };
-                match self.tt.inside(sym, args.clone(), |tt| tt.loose_argument(d, g.type_of(i), "", At::Fn)) { Ok(t) => { self.unify(args[i], t); } Err(e) => self.trouble(at, e) }
+                match self.tt.inside(sym, args.clone(), |tt| tt.loose_argument(d, g.type_of(i), "", At::Fn)) { 
+                    // In a pattern the types may be known already.
+                    Ok(t) => if !self.unify(args[i], t) { let m = format!("`{}` leaves out a type parameter, which is `{}` by default, but here it is `{}`; write it", self.text(at), self.show(t), self.show(args[i])); self.report("type-mismatch", at, m, None) },
+                    Err(e) => self.trouble(at, e),
+                }
             }
             return;
         }
@@ -316,15 +323,12 @@ impl<'s> Checker<'_, '_, 's> {
     }
     /// `Type::Name`, if that is a variant.
     pub(super) fn variant_name(&mut self, id: u32, n: Node, name: [u32; NAME], typed: [u32; 2], exp: Exp) -> Option<Tv> {
-        let vars = self.tt.vars.0.len();
+        let wants = self.tt.wants.len();
         let w = self.way(name, exp)?;
         if w.ty == ERR { return Some(ERR) }
         let misses = w.form == Form::Tuple && matches!(exp, Exp::Has(t) if self.tt.same(t, w.ty));
-        if w.form == Form::Tuple && !misses {
-            // The call in it finds the type once more, and nothing says what this one is.
-            self.forget(vars);
-            return Some(self.function_value(id, n, name, typed, w.count as usize, exp));
-        }
+        // Its call makes the type anew, and nobody would ever say more about this one.
+        if w.form == Form::Tuple && !misses { self.tt.wants.truncate(wants); return Some(self.function_value(id, n, name, typed, w.count as usize, exp)) }
         self.typed_way(id, w.ty, typed, name);
         self.say_type(id, name, w.way == NONE, w.ty);
         if w.form != Form::Plain {
@@ -348,6 +352,24 @@ impl<'s> Checker<'_, '_, 's> {
         (node.op, node.kind, node.a, node.b, node.c) = (0, if w.way == NONE { K::Struct } else { K::Variant }, at, parts.len() as u32, w.way);
     }
 
+    /// The types after the name of a pattern stand in `extra[at]`.
+    fn pattern_types(&mut self, id: u32, p: Pat, at: u32, t: Tv, name: [u32; NAME]) {
+        if p.flags & TYPES != 0 { self.typed_way(says::PATTERN | id, t, [self.p.extra[at as usize], self.p.extra[at as usize + 1]], name) }
+        self.type_bounds(t, (name[2], name[3]));
+    }
+    /// The same in `Name::<i32> { .. }`.
+    pub(super) fn typed_braces(&mut self, id: u32, t: Tv, way: u32, typed: [u32; 2], name: [u32; NAME]) {
+        if way == NONE && let (of, short) = self.real_in(name, Space::Type) && of.is_empty() && matches!(self.sigs.lookup(&crate::written::path(&short)), Some((_, Sig::Alias(_)))) {
+            return self.report("unsupported", (name[2], name[3]), "type arguments of a `type` name are not supported before braces; name the struct itself".into(), None);
+        }
+        self.typed_way(id, t, typed, name)
+    }
+    /// `Self::T` before `{ .. }`, where the trait calls a struct `T`.
+    pub(super) fn own_item(&self, name: [u32; NAME]) -> Option<crate::Type> {
+        let at = self.before(name).0;
+        if name[1] == 0 || self.p.src(at, at + 4) != b"Self" || name[1] == IN_TYPES && Some(&self.p.types[name[0] as usize].0) != self.p.scope.this.as_ref() { return None }
+        Some(crate::Type::Assoc(Box::new((self.p.scope.this.clone()?, Some(self.p.scope.of.clone()?), self.text((name[2], name[3])).into()))))
+    }
     /// The type that a literal or pattern with braces names, its variant or NONE, and the range
     /// of its fields.
     pub(super) fn braces_of(&mut self, name: [u32; NAME], exp: Exp) -> (Tv, u32, u32, u32) {
@@ -358,9 +380,7 @@ impl<'s> Checker<'_, '_, 's> {
         if (name[1] != 0 && !item || !path.0.is_empty()) && library.is_none() {
             if let Some(w) = self.way_in(name, exp, Space::Type) { return (w.ty, w.way, w.first, w.count) }
             let at = (self.before(name).0, name[3]);
-            // `Self::T { .. }`, where the trait calls a struct `T`.
-            if self.p.src(at.0, at.0 + 4) == b"Self" && (name[1] != IN_TYPES || Some(&self.p.types[name[0] as usize].0) == self.p.scope.this.as_ref()) && let (Some(this), Some(of)) = (self.p.scope.this.clone(), self.p.scope.of.clone())
-                && let Ok(t) = self.tt.resolve(&crate::Type::Assoc(Box::new((this, Some(of), self.text((name[2], name[3])).into()))), "", At::Fn)
+            if let Some(of) = self.own_item(name) && let Ok(t) = self.tt.resolve(&of, "", At::Fn)
                 && let Some(s) = self.tt.as_struct(t).filter(|s| s.closure.is_none() && s.variants.is_none()) { return (t, NONE, 0, s.count) }
             if let Some(t) = self.qualified_in(name, Space::Type) { self.no_variant(t, (name[2], name[3]), at) }
             return (ERR, NONE, 0, 0);
@@ -409,10 +429,13 @@ impl<'s> Checker<'_, '_, 's> {
         if p.kind == P::Path {
             let name = self.name_before(p.a);
             match self.way(name, Exp::Has(self.innermost(t))) {
-                Some(w) => { self.say_type(says::PATTERN | id, name, w.way == NONE, w.ty); return self.variant_pattern(id, p, w, t, mode, names) }
-                None if name[1] != 0 || !self.real(name).0.is_empty() => value = self.constant_node(K::Long, at, [p.a - NAME as u32, 0, 0]),
+                Some(w) => { self.pattern_types(id, p, p.a, w.ty, name); self.say_type(says::PATTERN | id, name, w.way == NONE, w.ty); return self.variant_pattern(id, p, w, t, mode, names) }
+                None if name[1] != 0 || !self.real(name).0.is_empty() => {
+                    value = self.constant_node(K::Long, at, [p.a - NAME as u32, 0, 0]);
+                    if p.flags & TYPES != 0 { self.p.nodes[value as usize].op = TYPED }
+                }
                 // A path that a macro got is never a variable.
-                None if let Some((_, Sig::Const(c))) = self.global(name) && !c.place => {
+                None if p.flags & TYPES == 0 && let Some((_, Sig::Const(c))) = self.global(name) && !c.place => {
                     let scope = std::mem::take(&mut self.scope);
                     let node = self.constant_node(K::Path, at, [name[2], name[3], name[4]]);
                     let q = &mut self.p.pats[id as usize];
@@ -581,6 +604,7 @@ impl<'s> Checker<'_, '_, 's> {
                     for q in list { self.pat(q, ERR, mode, names) }
                     return self.no_pattern(id);
                 };
+                self.pattern_types(id, p, p.a + p.b, w.ty, name);
                 self.say_type(says::PATTERN | id, name, w.way == NONE, w.ty);
                 self.variant_pattern(id, p, w, t, mode, names)
             }
@@ -588,6 +612,8 @@ impl<'s> Checker<'_, '_, 's> {
                 let refs = self.look_through(&mut t, &mut mode);
                 let name = self.name_before(p.a);
                 let (ty, way, first, count) = self.braces_of(name, Exp::Has(t));
+                if p.flags & TYPES != 0 { let at = (p.a + p.b * 4) as usize; self.typed_braces(says::PATTERN | id, ty, way, [self.p.extra[at], self.p.extra[at + 1]], name) }
+                self.type_bounds(ty, (name[2], name[3]));
                 if ty != ERR && !self.unify(ty, t) { self.pattern_mismatch(at, ty, t) }
                 self.say_type(says::PATTERN | id, name, way == NONE, ty);
                 self.p.pats[id as usize].c = way;
@@ -1115,7 +1141,7 @@ impl<'s> Checker<'_, '_, 's> {
     fn comes_from(&mut self, at: (u32, u32), t: Tv, want: Tv) {
         if self.is_open(want) { return }
         let Some((of, _)) = crate::instance::std_item("From") else { return };
-        let _ = self.tt.satisfy(&crate::traits::Want { is: crate::traits::Trait { of, args: vec![want, t] }, assoc: vec![], at, by: None }, 0);
+        let _ = self.tt.satisfy(&crate::traits::Want { is: crate::traits::Trait { of, args: vec![want, t] }, assoc: vec![], at, by: None, open: None }, 0);
     }
     /// The error of a `?` must be that of the function around it, or become it by `From`.
     pub(super) fn same_error(&mut self, id: u32, at: (u32, u32), t: Tv, want: Tv) {

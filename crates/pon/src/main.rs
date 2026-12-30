@@ -37,7 +37,7 @@ USAGE
 
 OPTIONS
   --json             results on stdout, one JSON object per line
-  --release          build and run only: optimize for speed; arithmetic wraps on overflow instead of
+  --release          not for check: optimize for speed; arithmetic wraps on overflow instead of
                      panicking, as with `rustc -O`
   --target TRIPLE    build only: target triple (default: host)
   --time             print how long each phase took to stderr
@@ -208,7 +208,7 @@ fn parse(args: &[OsString]) -> Parsed {
             "--json" => json = true,
             "--time" => time = true,
             "--no-daemon" => no_daemon = true,
-            "--release" if !matches!(cmd, Cmd::Build | Cmd::Run) => return Err("--release works only with `pon build` and `pon run`".into()),
+            "--release" if cmd == Cmd::Check => return Err("--release works only with `pon build`, `pon run` and `pon test`".into()),
             "--release" => release = true,
             "-o" if cmd != Cmd::Build => return Err("-o works only with `pon build`".into()),
             "-o" => out = Some(filled().ok_or("-o needs a file name")?.into()),
@@ -313,11 +313,11 @@ mod tests {
         let o = p("build --json a.pon -o x --time --no-daemon").ok().unwrap();
         assert!(o.req.json && o.req.time && o.no_daemon && o.req.cmd == Cmd::Build && o.req.file == "a.pon");
         assert_eq!(o.out, Some("x".into()));
-        assert!(!o.req.release && p("run a.pon --release").ok().unwrap().req.release);
+        assert!(!o.req.release && p("run a.pon --release").ok().unwrap().req.release && p("test a.pon --release").ok().unwrap().req.release);
         assert_eq!(p("test a.pon --timeout 0.5").ok().unwrap().req.limit, Duration::from_millis(500));
         assert_eq!(p("build a.pon --target x86_64-apple-darwin").ok().unwrap().req.target, Platform::MacX64);
         for bad in ["run", "run a b", "run -x a", "build a -o", "run a -o x", "fly a", "test a --timeout", "test a --timeout 0",
-            "test a --timeout NaN", "test a --timeout inf", "run a --timeout 1", "test a --release", "check a --release", "stop now",
+            "test a --timeout NaN", "test a --timeout inf", "run a --timeout 1", "check a --release", "stop now",
             "build a --target", "build a --target bogus", "run a --target aarch64-apple-darwin"] {
             assert!(p(bad).is_err(), "{bad}");
         }

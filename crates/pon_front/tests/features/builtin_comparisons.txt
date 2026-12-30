@@ -1,0 +1,7 @@
+// rustc sees all impls in one batch, including those in other modules.
+// Keep these cases apart from own_first's extra comparisons on i32, Option and Result.
+ok | fn main(){println!("{}",vec![Some(1)]==vec![]);}
+ok | fn main(){println!("{}",vec![Ok::<i32, i32>(1)]==vec![]);}
+ok | fn main(){let a=5i32; let b=7i32; println!("{:?}", (&&a).lt(&&&b));}
+bad-operator | #[derive(Debug)] struct N; fn main(){let mut v=vec![]; assert_eq!(v,vec![]); v.push(N);}
+type-mismatch | fn main(){let a=&&1; let b=&1; println!("{:?}",a.partial_cmp(b));}

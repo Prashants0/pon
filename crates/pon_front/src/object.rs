@@ -1,7 +1,8 @@
 //! `dyn Trait`: something of which only a trait is known.
 //!
 //! Its type is a `Struct` with the number of the trait. The arguments are those of the trait and then
-//! its associated types; `dyn Fn(A) -> B` has those of `fn(A) -> B`. Its only lifetime is that of `dyn Trait + 'a`.
+//! its associated types; `dyn Fn(A) -> B` has those of `fn(A) -> B`. Its lifetimes are that of `dyn Trait + 'a` and then those
+//! that the trait is given.
 //! It has no size, so a reference to it consists of an address and that of a table. In this come first
 //! the function that drops the value, or 0, and then those of the trait and of the ones that it asks for. Behind that
 //! stand the same for each of the latter alone.
@@ -103,7 +104,8 @@ impl<'s> Types<'s> {
             if g.bounds.iter().skip(1).any(|b| matches!(b.ty, Type::Param(0)) && !sig.supers.contains(&b.of)) {
                 return Some(format!("{} has a `where` bound on `Self`, which is not supported in one", what()));
             }
-            if !g.lives.is_empty() || sig.supers.iter().any(|s| !s.lives.is_empty()) { return Some(format!("{} has lifetime parameters, which are not supported in one", what())) }
+            // As in rustc: nobody could say which types these are.
+            if !sig.families.is_empty() { return Some(format!("{} has a type with lifetimes of its own", what())) }
             if !g.lasting.is_empty() || !g.outlives.is_empty() { return Some(format!("{} says how long something lasts, which is not supported in one", what())) }
             // One that is not written is `Self`.
             let own = |s: &TraitRef| s.parts().any(names_self) || self.look(&s.name).is_some_and(|f| if let crate::Sig::Trait(t) = f.1 { is_std(f.0) && t.around.gen_.types.len() > 1 + s.args.len() } else { false });

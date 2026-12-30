@@ -89,7 +89,12 @@ impl Checked {
             let n = p.nodes[c.node as usize];
             let Some(sym) = tt.chosen(c.sym, &c.env) else {
                 if !tt.is_over() && tt.is_deep(c.sym, &c.env) { tt.goes_on(crate::types::Over::Type) }
-                if !tt.blocked && !tt.is_over() { p.diags.push(crate::diag("unknown-type", n.start, n.end, "the types here are too large, or not known".into())) }
+                if !tt.blocked && !tt.is_over() {
+                    // A copy already has its type arguments. Let unmade()
+                    // report a growing chain of calls, not an inference error.
+                    let code = if tt.copying.is_some() { "endless-types" } else { "unknown-type" };
+                    p.diags.push(crate::diag(code, n.start, n.end, "the types here are too large, or not known".into()));
+                }
                 continue;
             };
             p.nodes[c.node as usize].a = sym.0;
@@ -106,10 +111,17 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
     pub(super) fn select(&mut self) {
         while !(self.tt.wants.is_empty() && self.open.is_empty()) && self.tt.changes.get() != self.seen {
             self.seen = self.tt.changes.get();
-            for w in std::mem::take(&mut self.tt.wants) {
+            // Most often nothing new is known for the first ones, which may be many.
+            let same = self.tt.wants.iter().take_while(|w| self.tt.still_waits(w)).count();
+            for mut w in self.tt.wants.split_off(same) {
+                if self.tt.still_waits(&w) { self.tt.wants.push(w); continue }
+                let before = self.tt.changes.get();
                 match self.tt.satisfy(&w, 0) {
                     Answer::Yes(_) => {}
-                    Answer::Wait => self.tt.wants.push(w),
+                    Answer::Wait => {
+                        w.open = if self.tt.changes.get() == before { self.tt.open_in(&w.is) } else { None };
+                        self.tt.wants.push(w)
+                    }
                     Answer::No => self.not_satisfied(&w),
                 }
             }
@@ -158,17 +170,22 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
         self.select_all();
         if !self.cast_wants.is_empty() { self.tt.wants.append(&mut self.cast_wants) }
         if self.tt.wants.is_empty() && self.open.is_empty() { return }
-        for i in 0..self.tt.vars.0.len() {
+        let asked: Vec<std::cell::Cell<bool>> = self.tt.vars.0.iter().map(|_| false.into()).collect();
+        // Too much to look through all of it counts as if they were in there.
+        let many = self.tt.wants.iter().flat_map(|w| &w.is.args).fold(false, |many, a| self.tt.any(&self.tt.vars, *a, &|t| { if is_var(t) { asked[(t - VAR) as usize].set(true) } false }) || many);
+        for (i, asked) in asked.iter().enumerate() {
             let t = match self.tt.vars.0[i].get() { INT => I32, FLOAT => F64, _ => continue };
             // What nothing is asked of keeps its state, as before.
-            let v = VAR + i as u32;
-            if self.tt.wants.iter().any(|w| w.is.args.iter().any(|a| self.tt.any(&self.tt.vars, *a, &|t| t == v))) { self.tt.vars.set(VAR + i as u32, t) }
+            if many || asked.get() { self.tt.vars.set(VAR + i as u32, t) }
         }
         for i in 0..self.joins.len() { if let Some((v, t)) = self.number_in(self.joins[i].1) { self.tt.vars.set(v, t) } }
+        // All at once, also those within what an operator stands beside, as in `P(2) * 3`.
+        let open = std::cell::RefCell::new(vec![]);
         for i in 0..self.open.len() {
             let n = self.node(self.open[i].0);
-            for id in [n.a, n.b] { if let Some((v, t)) = self.number_in(self.c.tys[id as usize]) { self.tt.vars.set(v, t) } }
+            for id in [n.a, n.b] { self.tt.any(&self.tt.vars, self.c.tys[id as usize], &|t| { if self.number_in(t).is_some_and(|n| n.0 == t) { open.borrow_mut().push(t) } false }); }
         }
+        for v in open.into_inner() { if let Some((v, t)) = self.number_in(v) { self.tt.vars.set(v, t) } }
         self.tt.changes.set(self.tt.changes.get() + 1);
         self.select_all();
         if !self.p.diags.is_empty() || self.tt.blocked { return self.tt.wants.clear() }
@@ -247,7 +264,7 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
                 match self.tt.trait_ref(self.tt.hiding[i], b) {
                     Ok((is, assoc)) => {
                         let by = instance::calls(is.of).map(|_| Rc::new((sym, BY_RESULT + (i << 8) + k, env.clone())));
-                        self.tt.wants.push(Want { is, assoc, at, by });
+                        self.tt.wants.push(Want { is, assoc, at, by, open: None });
                     }
                     Err(e) => self.trouble(at, e),
                 }
@@ -268,7 +285,7 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
                 if tt.is_usual_hasher(tt.vars.find(this)) && is_std(sym) && &*b.of.name == "BuildHasher" && b.of.assoc.is_empty() { continue }
                 let (is, assoc) = tt.trait_ref(this, &b.of)?;
                 let by = instance::calls(is.of).map(|_| Rc::new((sym, i, env.to_vec())));
-                tt.wants.push(Want { is, assoc, at, by });
+                tt.wants.push(Want { is, assoc, at, by, open: None });
             }
             Ok(())
         });
@@ -279,8 +296,10 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
     /// The same for a struct or enum of which a value is made.
     pub(super) fn type_bounds(&mut self, t: Tv, at: (u32, u32)) {
         let Some(s) = self.tt.as_struct(t).filter(|s| !s.args.is_empty() && s.closure.is_none()) else { return };
+        let bounds = self.tt.bounds_of(s.sym);
+        if bounds.is_empty() { return }
         let (sym, args) = (s.sym, s.args.clone());
-        self.want_bounds(sym, self.tt.bounds_of(sym), &args, at);
+        self.want_bounds(sym, bounds, &args, at);
     }
 
     // -------------------------------------------- Functions by name
@@ -414,6 +433,11 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
             if of != "Self" { return self.tt.named(&of).map_err(|t| self.trouble((if qe == 0 { s } else { qs }, e), t)).ok() }
         }
         if qe != IN_TYPES { return self.qualifier((qs, qe)) }
+        // `Name::<>::..` leaves the types open, but `<Name<>>::..` does not.
+        if let Type::Of(of) = &self.p.types[qs as usize].0 && of.args.is_empty() && of.lives.is_empty() && let at = self.p.types[qs as usize].1 && self.p.src(at.0, at.0 + 1) != b"<" {
+            let of = of.name.clone();
+            return self.tt.named(&of).map_err(|t| self.trouble(at, t)).ok();
+        }
         let t = &self.p.types[qs as usize];
         // `<T as Trait>` is about `T`.
         let t = (if let Type::Assoc(a) = &t.0 && a.2.is_empty() { a.0.clone() } else { t.0.clone() }, t.1);
@@ -860,6 +884,7 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
     /// The type `t` that stands before the last `::` of a name, or is it all if it is `alone`, if that names lifetimes.
     pub(super) fn named_type(&mut self, name: [u32; NAME], alone: bool, t: Tv) -> Option<u32> {
         if t < STRUCT || self.plan.is_some() || !self.tt.holds(&self.tt.vars, t) { return None }
+        if alone && let Some(t) = self.own_item(name) { return self.said_type(t, (self.before(name).0, name[3])) }
         if name[1] == IN_TYPES { return self.says(name[0]).then_some(name[0]) }
         let (q, short) = self.real(name);
         let of = match (alone, q.is_empty()) { (false, _) => q, (true, true) => short, _ => [&*q, b"::", &*short].concat().into() };

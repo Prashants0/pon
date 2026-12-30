@@ -229,8 +229,7 @@ impl Flow<'_, '_, '_> {
         if s.object {
             // Of what it is about nothing can be another.
             let all = s.closure.map_or(args, |c| { let c = &self.tt.closures[c as usize]; vec![c.params, c.ret] });
-            f(self, *i, way);
-            *i += 1;
+            for k in 0..lives { f(self, *i, if k == 0 { way } else { Way::Both }); *i += 1 }
             for t in all { self.each_slot(t, i, Way::Both, f) }
             return;
         }
@@ -379,6 +378,8 @@ impl Flow<'_, '_, '_> {
     /// The same for `dyn of`, whose own lifetime is `r`.
     fn object_run(&mut self, of: &TraitRef, r: u32, as_: Tv, n: Names, out: &mut Vec<u32>) {
         out.push(r);
+        let lives = self.tt.look_trait(&of.name, is_std(n.of)).map_or(0, |t| self.lives_of(t));
+        for i in 0..lives { let l = self.named(of.lives.get(i).copied().unwrap_or(ANON), n); out.push(l) }
         let from = out.len();
         let n = if of.is_call() { Names { calls: false, own: true, anon: Anon::Own, ..n } } else { n };
         for (i, p) in self.tt.object_parts(of).into_iter().enumerate() {
@@ -542,7 +543,7 @@ impl Flow<'_, '_, '_> {
             Type::Dyn(of) => {
                 for p in of.0.parts() { self.learn(p, Way::Both, std, new); p.walk(&mut |t| if let Type::Param(i) = t { Way::Both.mark(&mut new.types, *i as usize) }) }
                 if of.1 != LINK { mark(new, of.1, way) }
-                for l in of.0.parts().flat_map(Type::lifetimes) { mark(new, l, Way::Both) }
+                for l in of.0.parts().flat_map(Type::lifetimes).chain(of.0.lives.iter().copied()) { mark(new, l, Way::Both) }
             }
             Type::Of(of) => {
                 let Some((sym, sig)) = self.tt.sigs.look(&of.name, std) else { return };

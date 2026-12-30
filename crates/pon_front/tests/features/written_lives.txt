@@ -162,7 +162,7 @@ borrowed-too-short | trait G{fn g(&self)->i32;} impl G for i32{fn g(&self)->i32{
 ok | trait G{fn g(&self)->i32;} impl G for i32{fn g(&self)->i32{*self}} fn k(x:&(dyn G+'static))->i32{x.g()} fn main(){ let h=5; println!("{}",k(&h as &dyn G)); let v:Vec<&dyn G>=vec![&h]; println!("{}",k(v[0])); }
 ok | trait G{fn g(&self)->i32;} impl G for i32{fn g(&self)->i32{*self}} fn k(x:&mut (dyn G+'static))->i32{x.g()} fn main(){ let mut h=5; let d:&mut dyn G=&mut h; println!("{}",k(d)); }
 borrowed-too-short | fn main(){ let r; { let s=String::from("a"); let d:&dyn std::fmt::Display=&s; r=d; } println!("{r}"); }
-unsupported | trait G<'x>{fn g(&self)->&'x str;} impl<'x> G<'x> for &'x str{fn g(&self)->&'x str{self}} fn main(){ let r; { let s=String::from("a"); let t=s.as_str(); let d:&dyn G=&t; r=d.g(); } println!("{r}"); }
+borrowed-too-short | trait G<'x>{fn g(&self)->&'x str;} impl<'x> G<'x> for &'x str{fn g(&self)->&'x str{self}} fn main(){ let r; { let s=String::from("a"); let t=s.as_str(); let d:&dyn G=&t; r=d.g(); } println!("{r}"); }
 ok | fn f(s:&str)->&str{s} fn main(){ let x:fn(&'_ str)->&'_ str=f; println!("{}",x("a")); let y:&dyn Fn(&'_ str)->&'_ str=&f; println!("{}",y("b")); }
 borrowed-too-short | fn f(s:&str)->&str{s} fn main(){ let x=f as fn(&'_ str)->&'_ str; let r; { let s=String::from("a"); r=x(&s); } println!("{r}"); }
 unknown-type | fn main(){ let s:String=Into::<String>::into("a"); println!("{s}"); println!("{}",From::<u8>::from(5u8)+1u32); }
