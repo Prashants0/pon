@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn main(){ let m=Mutex::new(vec![1,2]); let n=m.lock().unwrap().len(); m.lock().unwrap().push(n as i32); if let Some(x)=m.lock().unwrap().pop() { println!("{x} {}",m.try_lock().is_ok()); } match m.lock().unwrap().first() { Some(x)=>println!("{x} {}",m.try_lock().is_err()), None=>{} } println!("{}",m.try_lock().is_ok()); }

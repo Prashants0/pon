@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn main(){ let l=RwLock::new(0); thread::scope(|s|{ for _ in 0..4 { s.spawn(||for _ in 0..500 { let a=*l.read().unwrap(); assert!(a>=0); }); } for _ in 0..3 { s.spawn(||for _ in 0..300 { *l.write().unwrap()+=1; }); } s.spawn(||for _ in 0..500 { if let Ok(g)=l.try_read() { assert!(*g>=0); } if let Ok(mut g)=l.try_write() { *g+=0; } }); }); println!("{}",l.into_inner().unwrap()); }

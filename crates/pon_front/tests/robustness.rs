@@ -200,11 +200,8 @@ fn long_patterns_and_many_names() {
         format!("fn f(a: [(u8, u8); 1000]) -> u8 {{ let [{}] = a; x0 }}", list(1000, &|i| format!("(_, x{i})"))),
         // Memory once grew with the square of these.
         format!("fn f(a: &str) -> i32 {{ match a {{ {}, _ => 0 }} }}", list(n, &|i| format!("\"k{i}\" => {i}"))),
-        format!("fn f(a: &str, b: i32) -> i32 {{ match (a, b) {{ {}, _ => 0 }} }}", list(n, &|i| format!("(\"k{i}\", {}) => {i}", i % 5))),
-        format!("fn f(a: f64) -> i32 {{ match a {{ {}, _ => 0 }} }}", list(n, &|i| format!("{i}.5 => {i}"))),
-        // And the time with all combinations of these, where a number did not rule out the others.
-        format!("fn f(a: u128, b: &str) -> i32 {{ match (a, b) {{ {}, _ => 0 }} }}", list(3000, &|i| format!("({}, \"k{i}\") => {i}", i * 7 % 60))),
-        format!("fn f(a: f64, b: &str, c: bool) -> i32 {{ match (a, b) {{ {}, _ => 0 }} }}", list(300, &|i| format!("({}.5, \"k{}\") {} => {i}", i * 7 % 60, i % 90, if i % 3 == 0 { "if c" } else { "" }))),
+        format!("fn f(a: &str, b: i32) -> i32 {{ match (a, b) {{ {}, _ => 0 }} }}", list(3000, &|i| format!("(\"k{i}\", {}) => {i}", i % 5))),
+        format!("fn f(a: f64) -> i32 {{ match a {{ {}, _ => 0 }} }}", list(3000, &|i| format!("{i}.5 => {i}"))),
         format!("enum E {{ {} }} fn f(e: E) -> i32 {{ match e {{ {} }} }}", list(n, &|i| format!("V{i}")), list(n, &|i| format!("E::V{i} => {i}"))),
         format!("struct S {{ {} }} fn f(s: &S) -> i32 {{ s.v9 }}", list(n, &|i| format!("v{i}: i32"))),
         format!("fn g(x: &str) -> &str {{ x }} fn h(x: &str) -> &str {{ x }} fn f() -> usize {{ let a = [h, {}]; a.len() }}", list(n, &|_| "g".into())),

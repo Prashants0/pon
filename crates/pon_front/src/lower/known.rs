@@ -293,7 +293,7 @@ impl Lower<'_, '_, '_> {
         let t = self.c.vars.settle(t);
         if let Some(s) = self.tt.as_struct(t) {
             if !is_std(s.sym) { return self.has_own(t, k) }
-            return (self.is_std_type(t, "Box") || self.is_std_type(t, "Rc") || self.is_std_type(t, "Reverse") && k == Known::PartialOrd)
+            return (self.is_std_type(t, "Box") || self.is_std_type(t, "Rc") || self.is_std_type(t, "Arc") || self.is_std_type(t, "Reverse") && k == Known::PartialOrd)
                 && s.args.first().is_some_and(|t| self.forwards_operator(*t, k));
         }
         if self.tt.is_ref(t) { return self.forwards_operator(self.elem(t), k) }
@@ -393,7 +393,7 @@ impl Lower<'_, '_, '_> {
         let parts = if self.tt.as_struct(t).is_some() || self.tt.kind(t) == Some(Kind::Tuple) { self.shape(t).parts.len() as u32 } else { 0 };
         if parts > 0 || self.tt.as_struct(t).is_some_and(|s| s.marked()) {
             let shape = self.shape(t);
-            self.set_mark(p, &shape, 1);
+            self.set_mark(p, &shape);
             for i in 0..parts { let (p, t) = self.field(p, t, i); self.default_value(p, t) }
             return;
         }
@@ -470,14 +470,42 @@ impl Lower<'_, '_, '_> {
                 let v = self.constant(Ty::Usize, self.tt.width_of(self.c.ty(n.a)));
                 self.finish(v, to)
             }
+            special::LOUD..=special::IN_PLACE => {
+                let v = self.constant(Ty::Bool, self.known_now(n) as u64);
+                self.finish(v, to)
+            }
             special::KIND_OF => {
                 let v = self.constant(Ty::Usize, self.tt.kind_of(&self.c.vars, self.c.ty(n.a)));
+                self.finish(v, to)
+            }
+            special::SIZE | special::ALIGN => {
+                let t = self.c.ty(n.a);
+                let l = self.layout(t);
+                // What says that a value is there has an alignment only here.
+                let bare = l.size > 0 && self.tt.is_weightless(&self.c.vars, t);
+                let v = self.constant(Ty::Usize, if n.op == special::SIZE { l.size } else if bare { 1 } else { l.align as u64 });
+                self.finish(v, to)
+            }
+            special::NUMBER => {
+                let mut name = String::new();
+                self.tt.write(self.c.ty(n.a)).write(&mut name);
+                // FNV-1a, and then every bit depends on every other one.
+                let mut h = name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+                h = (h ^ h >> 32).wrapping_mul(0xd6e8_feb8_6659_fd93);
+                let v = self.constant(Ty::Usize, h ^ h >> 32);
                 self.finish(v, to)
             }
             special::STEP => {
                 let size = self.layout(self.c.ty(n.a)).size.max(1);
                 let v = self.constant(Ty::Usize, size);
                 self.finish(v, to)
+            }
+            special::ON_PANIC => {
+                if self.cleanup && !self.dead {
+                    let list = self.p.extra[n.b as usize..][..n.c as usize].to_vec();
+                    self.on_panic(&list);
+                }
+                self.finish(NO_VALUE, unit(to))
             }
             special::COPY => {
                 let t = self.c.ty(n.a);
@@ -487,18 +515,21 @@ impl Lower<'_, '_, '_> {
                 self.copy(Place::Val(from, 0), Place::Val(at, 0), t);
                 self.finish(NO_VALUE, unit(to))
             }
-            special::BLANK | special::ZEROED => {
+            special::BLANK | special::ZEROED | special::THERE => {
                 let t = self.c.ty(id);
+                // Of a number, there is nothing to say.
+                if n.op == special::THERE && is_single(t) { let v = if t == UNIT { NO_VALUE } else { self.constant(machine(t), 0) }; return self.finish(v, if t == UNIT { unit(to) } else { to }) }
                 let p = self.target(to, t);
-                if n.op == special::ZEROED && !matches!(p, Place::Locals(_) | Place::Zero) {
+                let fill = (n.op == special::THERE) as u64;
+                if n.op != special::BLANK && !matches!(p, Place::Locals(_) | Place::Zero) {
                     let p = self.stable(p, 0);
-                    let zero = self.constant(Ty::I32, 0);
-                    self.memset(p, zero, self.layout(t).size);
+                    let byte = self.constant(Ty::I32, fill);
+                    self.memset(p, byte, self.layout(t).size);
                 }
                 if let Place::Locals(_) = p {
-                    for (i, (ty, off)) in self.scalars(t).into_iter().enumerate() { let zero = self.constant(ty, 0); self.store(Self::part(p, off, i as u32), ty, zero) }
+                    for (i, (ty, off)) in self.scalars(t).into_iter().enumerate() { let v = self.constant(ty, fill); self.store(Self::part(p, off, i as u32), ty, v) }
                 }
-                self.forget_parts(p, t);
+                if n.op != special::THERE { self.forget_parts(p, t); }
                 self.landed(p, t, to);
                 NO_VALUE
             }
@@ -523,11 +554,11 @@ impl Lower<'_, '_, '_> {
                 if let Some(len) = len { self.set_word(p, 1, len) }
                 self.hand(p, t, to, true)
             }
-            special::READ => {
+            special::READ | special::PEEK => {
                 let t = self.c.ty(id);
                 let at = self.number(arg(self, 0), 0);
                 let at = self.take(at);
-                self.hand(Place::Val(at, 0), t, to, true)
+                self.hand(Place::Val(at, 0), t, to, n.op == special::READ)
             }
             special::WRITE => {
                 let (at, a) = (arg(self, 0), arg(self, 1));
@@ -537,6 +568,13 @@ impl Lower<'_, '_, '_> {
                 let place = self.stable(Place::Val(at, 0), CF);
                 self.expr_into(a, place, t);
                 self.finish(NO_VALUE, unit(to))
+            }
+            special::RESUME => {
+                let addr = self.expr(arg(self, 0), To::Value);
+                let len = self.constant(Ty::Usize, u64::MAX);
+                self.emit(Inst::PanicBytes { addr, len, pos: Pos::LIBRARY });
+                self.end(Term::Unreachable);
+                NO_VALUE
             }
             special::FORGET => {
                 let a = arg(self, 0);
@@ -581,4 +619,7 @@ impl Lower<'_, '_, '_> {
             }
         }
     }
+
+    /// What the library asks while code is made: `special::LOUD` and what follows it.
+    pub(super) fn known_now(&self, n: Node) -> bool { self.tt.answer(&self.c.vars, n.op, self.c.vars.settle(self.c.ty(n.a))) }
 }

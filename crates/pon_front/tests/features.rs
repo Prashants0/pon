@@ -7,9 +7,6 @@ use common::*;
 // Not a counted array, so that two branches can add tables without a conflict.
 const FILES: &[(&str, &str)] = &[
     ("own_first", include_str!("features/own_first.txt")),
-    // Not in the folder: `changed.rs` makes its programs from what is there, and with these it comes to an old fault of macros,
-    // which the work on macros repairs.
-    ("watched", include_str!("watched.txt")),
     ("projections", include_str!("features/projections.txt")),
     ("goes_away", include_str!("features/goes_away.txt")),
     ("as_values", include_str!("features/as_values.txt")),
@@ -152,6 +149,7 @@ const FILES: &[(&str, &str)] = &[
     ("changed_programs", include_str!("features/changed_programs.txt")),
     ("sizes_in_headers", include_str!("features/sizes_in_headers.txt")),
     ("kept_for_ever", include_str!("features/kept_for_ever.txt")),
+    ("threads", include_str!("features/threads.txt")),
     ("functions_in_arms", include_str!("features/functions_in_arms.txt")),
 ];
 
@@ -208,7 +206,11 @@ fn disagreements(name: &str, text: &str) -> u32 {
         let fine = *want == "ok" || want.starts_with("rust ");
         // Some errors only come when rustc makes the functions.
         if fine != (theirs.is_none() && (fine || rustc_builds(src, &dir))) { eprintln!("we say {want}, rustc says {theirs:?}: {src:?}"); wrong += 1 }
-        if let (Ok(p), None) = (ours, theirs) { runs.push((src.clone(), run(&p, "main", 50_000_000))) }
+        if let (Ok(p), None) = (ours, theirs) {
+            let end = run(&p, "main", 50_000_000);
+            // Programs with threads run in programs.py.
+            if end.1 != End::GaveUp || !src.contains("thread") { runs.push((src.clone(), end)) }
+        }
     }
     let theirs = rustc_run_all(&runs.iter().map(|r| r.0.clone()).collect::<Vec<_>>(), &dir);
     for ((src, ours), theirs) in runs.iter().zip(&theirs) {

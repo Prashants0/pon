@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn f(x:Option<i32>)->i32{ let Some(v)=x else { resume_unwind(Box::new("no")) }; v } fn main(){ println!("{}",f(Some(1))); println!("{:?}",catch_unwind(||f(None)).unwrap_err().downcast_ref::<&str>()); let g=|b:bool|->u8 { if b { panic_any("z") } else { 3 } }; println!("{} {}",g(false),catch_unwind(||g(true)).is_err()); }

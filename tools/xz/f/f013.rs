@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn main(){ let stop=AtomicBool::new(false); let n=AtomicU32::new(0); thread::scope(|s|{ s.spawn(||while !stop.load(Ordering::Acquire){ n.fetch_add(1,Ordering::Relaxed); thread::yield_now(); }); while n.load(Ordering::Relaxed)<3 { thread::yield_now(); } stop.store(true,Ordering::Release); }); println!("{}",n.load(Ordering::Relaxed)>=3); }

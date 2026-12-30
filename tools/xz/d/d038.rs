@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn main(){ for k in 0..6 { let r=catch_unwind(||{ let z=k-k; match k { 0=>{ let a=[1,2,3]; println!("{}",a[(k+7) as usize]); } 1=>println!("{}",5/z), 2=>unreachable!("u{k}"), 3=>assert_eq!(1,k), 4=>todo!(), _=>{ let c=RefCell::new(1); let _g=c.borrow_mut(); let _h=c.borrow_mut(); } } }); let e=r.unwrap_err(); println!("{:?} {:?}",e.downcast_ref::<String>(),e.downcast_ref::<&str>()); } }

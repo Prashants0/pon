@@ -33,6 +33,7 @@ fn kind(f: &Func, v: Value) -> Kind {
             Op::Const(c) if c != 0 && wide(n.ty, c) != -1 => Kind::Free,
             _ => Kind::First,
         },
+        op if op.has_effect(n.ty) && pon_ir::cleanup() => Kind::Stay,
         op if op.has_effect(n.ty) => Kind::First,
         // A condition usually costs nothing next to its branch.
         _ if n.ty == Ty::Bool => Kind::Stay,

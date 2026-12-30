@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn main(){ let v:Vec<u64>=(0..1000).collect(); let t:u64=thread::scope(|s|{ let hs:Vec<_>=v.chunks(100).map(|c|s.spawn(move||c.iter().sum::<u64>())).collect(); hs.into_iter().map(|h|h.join().unwrap()).sum() }); println!("{t}"); }

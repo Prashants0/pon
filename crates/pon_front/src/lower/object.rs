@@ -55,7 +55,10 @@ pub fn entry(sym: SymId, t: Tv, once: bool, mut tt: Types) -> Option<Lowered> {
 pub(super) fn alone(tt: &mut Types, make: impl FnOnce(Lower) -> Option<Lowered>) -> Option<Lowered> {
     let mut p = Parser::new("", None);
     let mut checked = Checked { turned: NONE, ..Checked::default() };
-    make(Lower::new(&mut p, &mut checked, tt, (0, 0), &mut Ground::default()))
+    let mut ground = Ground::default();
+    let mut l = Lower::new(&mut p, &mut checked, tt, (0, 0), &mut ground);
+    l.flags.none = true;
+    make(l)
 }
 
 impl Lower<'_, '_, '_> {

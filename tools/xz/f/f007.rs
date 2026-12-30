@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn main(){ let m=Mutex::new(vec![0;4]); let c=Condvar::new(); thread::scope(|s|{ for i in 0..4 { let (m,c)=(&m,&c); s.spawn(move||{ let mut g=m.lock().unwrap(); g[i]=i*2; c.notify_all(); }); } let g=c.wait_while(m.lock().unwrap(),|g|g.iter().sum::<usize>()<12).unwrap(); println!("{g:?}"); }); }

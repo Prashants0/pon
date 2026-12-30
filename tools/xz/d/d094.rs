@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn main(){ let h=thread::Builder::new().name("w".into()).stack_size(1<<20).spawn(||{ fn r(n:u64)->u64{ let a=[n;8]; if n==0 {0} else { a[(n%8) as usize]+r(n-1) } } (r(2000),thread::current().name().map(|s|s.to_string())) }).unwrap(); println!("{:?}",h.thread().name()); println!("{:?}",h.join().unwrap()); }

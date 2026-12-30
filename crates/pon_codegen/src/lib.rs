@@ -227,7 +227,10 @@ pub fn compile_fn_for(f: &IrFn, platform: Platform) -> CompiledFn {
 pub fn runtime() -> Vec<(Runtime, CompiledFn)> {
     runtime_with(Platform::host(), None)
 }
-/// The same for tests: a panic also writes its message, and a line feed, to the descriptor `fd`. So
+/// What a panic writes after its message in a report. Others can come before the one that ends a test: some that it
+/// catches, and those of other threads.
+pub const END_OF_REPORT: &str = "\n\x1e\x1d\n";
+/// The same for tests: a panic also writes its message, and `END_OF_REPORT`, to the descriptor `fd`. So
 /// it differs from anything that a program can print and from any code that it can exit with.
 pub fn runtime_reporting(fd: u32) -> Vec<(Runtime, CompiledFn)> {
     runtime_with(Platform::host(), Some(fd))

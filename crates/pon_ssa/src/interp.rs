@@ -272,7 +272,7 @@ impl State {
 
     /// `Inst::PanicBytes`.
     pub fn panic_bytes(&self, at: u64, len: u64, loc: Loc) -> Stop {
-        match self.mem.read(at, len) { Ok(b) => Stop::Panic(String::from_utf8_lossy(b).into(), loc), Err(e) => Stop::Broken(e) }
+        match self.mem.read(at, len & !pon_ir::LASTS) { Ok(b) => Stop::Panic(String::from_utf8_lossy(b).into(), loc), Err(e) => Stop::Broken(e) }
     }
 
     pub fn print_bytes(&mut self, at: u64, len: u64) -> Result<(), Stop> {
@@ -315,7 +315,7 @@ impl State {
                 return self.mem.constant(&argv.to_le_bytes()).ok_or(Stop::Limit);
             }
             CFn::Fwrite => { self.print_bytes(a[0], a[1] * a[2])?; return Ok(a[2]) }
-            CFn::Signal | CFn::Strerror => return Ok(0),
+            CFn::Signal | CFn::StrerrorR | CFn::Flock | CFn::Funlock => return Ok(0),
             CFn::Stdout => {
                 // The interpreter prints immediately. Equal current and base
                 // pointers in the FILE struct (Darwin + Linux glibc) indicate no pending bytes.
@@ -323,7 +323,7 @@ impl State {
                 return self.mem.constant(&file.to_le_bytes()).ok_or(Stop::Limit);
             }
             CFn::PosixGetline => return Ok(u64::MAX), // Its -1: the end.
-            CFn::Errno | CFn::Stdin => return self.mem.constant(&[0; 8]).ok_or(Stop::Limit),
+            CFn::Stderr | CFn::Errno | CFn::Stdin => return self.mem.constant(&[0; 8]).ok_or(Stop::Limit),
             CFn::Getenv | CFn::GetLine | CFn::Fsync | CFn::Readlink | CFn::Syscall
             | CFn::PosixSpawn | CFn::Fork | CFn::Dup2 | CFn::Execve | CFn::RawExit
             | CFn::ActionsCwdPtr | CFn::Pipe2 | CFn::Flush | CFn::Ferror | CFn::Isatty => return Ok(0),
@@ -366,6 +366,8 @@ impl State {
                 }
                 return text.parse::<f32>().map(|x| x.to_bits() as u64).map_err(|e| broken(e.to_string()));
             }
+            // There is only one thread here.
+            CFn::Block | CFn::Attempt | CFn::ThreadCreate | CFn::KeyCreate | CFn::KeySet | CFn::KeyGet | CFn::Yield | CFn::WaitOn | CFn::WakeOn | CFn::Sysconf => return Err(Stop::Limit),
             _ => return pure(f, a).ok_or_else(|| Stop::Broken(format!("{f:?} without arguments"))),
         }.map_err(broken)?;
         Ok(0)

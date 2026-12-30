@@ -1,0 +1,2 @@
+use std::sync::*; use std::sync::mpsc::*; use std::sync::atomic::*; use std::thread; use std::rc::Rc; use std::cell::*; use std::time::Duration; use std::panic::*; use std::collections::*;
+fn main(){ let o=Once::new(); println!("{}",catch_unwind(||o.call_once(||panic!("a"))).is_err()); println!("{}",catch_unwind(||o.call_once(||())).is_err()); o.call_once_force(|s| println!("{}",s.is_poisoned())); o.call_once(||println!("never")); println!("{}",o.is_completed()); }
