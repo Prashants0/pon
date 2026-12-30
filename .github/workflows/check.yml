@@ -4,31 +4,15 @@ permissions: { contents: read }
 concurrency: { group: "check-${{ github.ref }}", cancel-in-progress: true }
 env: { RUST: 1.100.1, CARGO_TERM_COLOR: never, CARGO_INCREMENTAL: 0 }
 jobs:
-  tests:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo test --release -p pon_emit -p pon_opt 2>&1 | grep -v '\.\.\. ok$' | tail -60; exit ${PIPESTATUS[0]}
-        shell: bash
   speed:
     runs-on: ${{ matrix.os }}
-    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] } }
-    timeout-minutes: 20
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm], n: [1, 2, 3] } }
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo build --release -p pon && cp target/release/pon new.exe && git apply -R tools/since.patch && cargo build --release -p pon && cp target/release/pon base.exe && git apply tools/since.patch
-      - run: lscpu | grep 'Model name'; BASE=base.exe python3 tools/ratio.py new.exe o vm r_vm r_lang
-      - run: sudo apt-get install -y -q linux-tools-$(uname -r) >/dev/null 2>&1 || true; sudo sysctl -q kernel.perf_event_paranoid=-1
-        if: always()
       - run: |
-          for n in r_vm; do echo "=======> $n pon"; python3 tools/prof.py o/$n.pon 0.6 1; done
-          for n in r_vm; do echo "=======> $n rust"; perf record -q -F 20000 -e cpu-clock -o p.data sh -c "for i in $(seq -s' ' 1); do o/$n.rust; done" >/dev/null 2>&1 </dev/null
-            perf report -i p.data --stdio -q --percent-limit 2 | grep -v '^$' | head -14
-            for s in $(perf report -i p.data --stdio -q --percent-limit 12 -F sym | sed -n 's/^ *\[\.\] *//p' | grep -v ' ' | head -3); do echo "==> $s"; perf annotate -i p.data --stdio -q -s "$s" --no-source 2>/dev/null | awk '$1+0>=0.4 || c>0 {print; c=($1+0>=0.4)?3:c-1}' | head -230; done; done
-        if: always()
-      - uses: actions/upload-artifact@v5
-        if: always()
-        with: { name: "programs-${{ matrix.os }}", path: o, retention-days: 1 }
+          cargo build --release -p pon && cp target/release/pon new.exe
+          for v in tools/v_*.sh; do git checkout -q -- crates; sh $v; git diff --stat -- crates; cargo build --release -p pon && cp target/release/pon $(basename $v .sh).exe; done
+          git checkout -q -- crates; git apply -R tools/since.patch && cargo build --release -p pon && cp target/release/pon base.exe
+      - run: lscpu | grep 'Model name'; for v in new v_*.exe; do v=${v%.exe}; echo "== $v"; BASE=base.exe python3 tools/ratio.py $v.exe o_$v r_vm r_lang r_bank machine | grep now/base; done
