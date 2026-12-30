@@ -14,10 +14,11 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 pub trait Stages: Sync {
     type Sigs: Sync;
     fn new_sigs(&self) -> Self::Sigs;
+    fn writer_modes(&self, _sigs: &Self::Sigs) -> [bool; 2] { [false; 2] }
     fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId;
     fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>);
     /// `made`: the text is what macros made.
-    fn made(&self, _sigs: &mut Self::Sigs, _made: bool) {}
+    fn made(&self, _sigs: &mut Self::Sigs, _made: bool, _file: &str) {}
     fn set_marks(&self, _sigs: &mut Self::Sigs, _sym: SymId, _item: &Item) {}
     /// Record an item's source position order in the current file.
     fn set_order(&self, _sigs: &mut Self::Sigs, _sym: SymId, _order: u32) {}
@@ -78,6 +79,7 @@ impl Real {
 }
 impl Stages for Real {
     type Sigs = pon_front::Sigs;
+    fn writer_modes(&self, sigs: &Self::Sigs) -> [bool; 2] { sigs.writer_modes() }
     fn new_sigs(&self) -> Self::Sigs {
         crate::install_pre();
         pon_front::set_target(self.platform);
@@ -85,7 +87,7 @@ impl Stages for Real {
     }
     fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId { sigs.intern(name) }
     fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>) { sigs.set(sym, sig) }
-    fn made(&self, sigs: &mut Self::Sigs, made: bool) { sigs.marked = made }
+    fn made(&self, sigs: &mut Self::Sigs, made: bool, file: &str) { sigs.marked = made; sigs.name_program(file) }
     fn set_marks(&self, sigs: &mut Self::Sigs, sym: SymId, item: &Item) { sigs.set_marks(sym, item) }
     fn set_order(&self, sigs: &mut Self::Sigs, sym: SymId, order: u32) { sigs.set_order(sym, order) }
     fn scan(&self, src: &str, parts: &Parts, kept: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> { pon_front::scan_files(src, parts, kept) }
@@ -95,7 +97,7 @@ impl Stages for Real {
     fn compile(&self, f: &IrFn) -> CompiledFn { pon_codegen::compile_fn_for(f, self.platform) }
     fn is_provided(&self, sym: SymId, sigs: &Self::Sigs) -> bool { pon_front::is_provided(sym, sigs) }
     fn provide(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Provided> {
-        let make = || pon_front::provide(sym, sigs).map(|low| Provided { ir: Arc::new(low.ir), callees: low.callees, uses: low.uses });
+        let make = || pon_front::provide_for_driver(sym, sigs).map(|low| Provided { ir: Arc::new(low.ir), callees: low.callees, uses: low.uses });
         if self.platform != Platform::host() { return make(); }
         // The library is the same for every program, so this and its code are made once per process.
         static LIBRARY: [OnceLock<Option<Provided>>; pon_front::LIBRARY as usize] = [const { OnceLock::new() }; pon_front::LIBRARY as usize];
@@ -573,8 +575,9 @@ impl<S: Stages> Engine<S> {
         for &o in &changed_old { redo_all |= self.stages.affects(&self.sigs, &old_items[o], &mut old_words, &mut extra_syms); }
         let old_words: Vec<(String, Option<(SymId, String)>)> = old_words.into_iter().map(|(w, of)| (w.into(), of.map(|(s, n)| (s, n.into())))).collect();
 
+        let writers = (!old_items.is_empty()).then(|| self.stages.writer_modes(&self.sigs));
         // Update signatures, noting every name that was added, removed or changed.
-        self.stages.made(&mut self.sigs, map.is_some());
+        self.stages.made(&mut self.sigs, map.is_some(), place.file);
         let mut changed_sigs: HashSet<SymId, Fast> = HashSet::default();
         let mut changed_new: Vec<usize> = vec![];
         let mut redo = vec![];
@@ -664,6 +667,11 @@ impl<S: Stages> Engine<S> {
         redo.sort_unstable();
         redo.dedup();
         for &i in &changed_new { redo_all |= self.stages.affects(&self.sigs, &items[i], &mut words, &mut extra_syms); }
+        // Compare after names and imports have settled on each side of the edit.
+        redo_all |= writers.is_some_and(|old| old != self.stages.writer_modes(&self.sigs));
+        let trait_edit = || changed_old.iter().any(|&i| matches!(old_items[i].sig, Sig::Trait(_)))
+            || changed_new.iter().any(|&i| matches!(items[i].sig, Sig::Trait(_)));
+        let redo_provided = redo_all || !old_extras.is_empty() && trait_edit() && pon_front::library_methods_changed(&old_items, &items);
         changed_sigs.extend(extra_syms);
         let changed: Vec<SymId> = changed_sigs.iter().copied().collect();
         changed_sigs.extend(self.stages.leading(&self.sigs, &items, &src, &changed).into_iter().map(|i| fns[i].sym));
@@ -737,7 +745,7 @@ impl<S: Stages> Engine<S> {
             for &i in &redo {
                 if !self.items[i].is_fn() { changed_sigs.insert(fns[i].sym); }
             }
-            self.add_provided(&mut fns, old_extras, (redo_all, &changed_sigs), (&redone, map.is_some() || old_map.is_some()), compile_debug);
+            self.add_provided(&mut fns, old_extras, (redo_provided, &changed_sigs), (&redone, map.is_some() || old_map.is_some()), compile_debug);
         }
         self.fns = fns;
         let redone = redo.iter().filter(|&&i| self.items[i].is_fn()).count();
@@ -1044,12 +1052,33 @@ impl<S: Stages> Engine<S> {
         if out.is_empty() && let Some(f) = self.fns[self.items.len()..].iter().find(|f| !f.done) {
             if let Some(why) = self.stages.lost(&self.sigs) { return internal(&why) }
             let (name, mut d) = self.stages.unmade(f.sym, &self.sigs);
-            let at = self.items.iter().find(|i| Some(&*i.name) == name).map_or((0, 0), |i| (i.start, i.end));
+            let mut at = self.items.iter().find(|i| Some(&*i.name) == name).map_or((0, 0), |i| (i.start, i.end));
+            // For one of the library, the place in it says nothing: what counts is where the program calls it.
+            if name.is_none() && d.end != 0 && let Some(called) = self.calls_it(f.sym) { (at, d.start, d.end) = (called, 0, 0) }
             (d.start, d.end, d.fix) = (at.0 + d.start, if d.end == 0 { at.1 } else { at.0 + d.end }, None);
             out.push(d);
         }
         out.sort_by_key(|d| (d.start, d.end));
         out
+    }
+
+    /// Where the program calls a function that is not its own: its name there, else the item that needs it.
+    fn calls_it(&self, sym: SymId) -> Option<(u32, u32)> {
+        let (mut all, mut i) = (vec![sym], 0);
+        while i < all.len() {
+            let needs = |f: &&FnState| f.callees.iter().chain(&f.uses).any(|s| *s == all[i]);
+            let found: Vec<SymId> = self.fns.iter().filter(needs).map(|f| self.stages.origin(f.sym, &self.sigs).unwrap_or(f.sym)).collect();
+            if let Some(item) = found.iter().find_map(|s| self.items.get(*self.index.get(s)? as usize)) {
+                let text = self.src.as_ref()?.text.get(item.start as usize..item.end as usize)?;
+                let name = self.stages.label(all[i], &self.sigs);
+                let word = |i: &usize| !text[..*i].ends_with(|c: char| c.is_alphanumeric() || c == '_') && !text[*i + name.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_');
+                let at = text.match_indices(&*name).map(|m| m.0).find(word).filter(|_| !name.is_empty());
+                return Some(at.map_or((item.start, item.end), |i| (item.start + i as u32, item.start + (i + name.len()) as u32)));
+            }
+            for s in found { if !all.contains(&s) { all.push(s) } }
+            i += 1;
+        }
+        None
     }
 
     /// Items for tests are known only to tests.

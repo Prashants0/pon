@@ -596,6 +596,10 @@ pub struct Types<'s> {
     pub tried: Cell<u32>,
     /// The copy of a generic type for some arguments was too big, which nothing says at its declaration.
     huge: bool,
+    /// How many times one of these was made to answer what another one asks.
+    pub asked: u32,
+    /// Nothing more will be known of the types: a number that is still open is an `i32` or `f64`.
+    pub last: bool,
 }
 
 impl<'s> Types<'s> {
@@ -603,7 +607,7 @@ impl<'s> Types<'s> {
         Types {
             sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), found_index: RefCell::default(), named: Vec::new(), named_index: RefCell::default(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, first_custom_object: None, first_special: None, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), shapes: RefCell::default(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), plain: Cell::new(0), index: RefCell::default(), filled: Vec::new(), has_cells: false, fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Distinct::default(), tests: true, indirect_uses: RefCell::default(),
             later: Vec::new(), lazy: !AT_ONCE.get(), unmet: false, behind: 0, open: Vec::new(), in_vec: 0,
-            blocked: false, cycle: None, chain: 0, too_deep: false, apart: 0, nest: 0, over: Cell::new(None), loose: Cell::new(0), steps: Cell::new(0), tried: Cell::new(0), huge: false,
+            blocked: false, cycle: None, chain: 0, too_deep: false, apart: 0, nest: 0, over: Cell::new(None), loose: Cell::new(0), steps: Cell::new(0), tried: Cell::new(0), huge: false, asked: 0, last: false,
         }
     }
 
@@ -932,7 +936,7 @@ impl<'s> Types<'s> {
     /// 256: it can change behind a `&`, so nobody may be given the address of a copy. 512: something happens when it goes
     /// away. The four bits after that: the number type that says which variant of an enum it is. 16384: the program can see
     /// when it goes away. 32768: the program says how its order is. 65536: Rust's library copies it instead of calling `clone`.
-    /// 131072: the hasher that a map has if the program chooses none.
+    /// 131072: the hasher that a map has if the program chooses none. 262144: it has no size of its own.
     pub fn kind_of(&self, vars: &Vars, t: Tv) -> u64 {
         let t = vars.settle(t);
         // The bits from 1024 up encode the integer used by Discriminant::hash.
@@ -948,8 +952,26 @@ impl<'s> Types<'s> {
         place | self.iterator_kind(t) | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.is_counted(vars, t) { 128 } else { 0 } | if self.tells(vars, t, false) { 16 } else { 0 } | if self.tells(vars, t, true) { 32 } else { 0 } | if self.holds_cell(vars, t) { 256 } else { 0 }
             | if self.needs_drop(vars, t) { 512 } else { 0 } | repr << 10
             | if self.is_loud(vars, t) { 16384 } else { 0 } | if self.custom(vars, t, Known::Ord) { 32768 } else { 0 }
-            | if self.is_trivial(vars, t) { 65536 } else { 0 }
-            | if self.as_struct(t).is_some_and(|s| is_std(s.sym) && self.sigs.name(s.sym) == "RandomState") { 131072 } else { 0 }
+            | if self.is_trivial(vars, t) { 65536 } else { 0 } | if self.is_unsized(t) { 262144 } else { 0 }
+            | if self.is_usual_hasher(t) { 131072 } else { 0 }
+    }
+    /// Is it the hasher of a map for which the program chose none?
+    pub fn is_usual_hasher(&self, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| is_std(s.sym) && self.sigs.name(s.sym) == "RandomState") }
+    /// The arguments of `t`, a type of the library, if `this` is that type with its `n` parameters in their order, and nothing else.
+    /// `slice`: or if it is that of the slice of a list `t`.
+    pub fn args_as(&self, this: &Type, n: usize, t: Tv, slice: bool) -> Option<Vec<Tv>> {
+        let first = |p: &Type| n == 1 && *p == Type::Param(0);
+        match (this, self.get(t)) {
+            (Type::Of(o), None) => {
+                let s = self.as_struct(t).filter(|s| s.closure.is_none() && !s.object && s.args.len() == n && o.args.len() == n)?;
+                (self.sigs.name(s.sym) == &*o.name && o.args.iter().enumerate().all(|(i, a)| *a == Type::Param(i as u8))).then(|| s.args.clone())
+            }
+            (Type::Option(p), Some(d)) if d.kind == Kind::Option && first(p) => Some(self.parts_of(d).to_vec()),
+            (Type::Result(both), Some(d)) if d.kind == Kind::Result && n == 2 && both.0 == Type::Param(0) && both.1 == Type::Param(1) => Some(self.parts_of(d).to_vec()),
+            (Type::Vec(p), Some(d)) if d.kind == Kind::Vec && first(p) => Some(vec![d.elem]),
+            (Type::Slice(p), Some(d)) if (d.kind == Kind::Slice || slice && matches!(d.kind, Kind::Vec | Kind::Array)) && first(p) => Some(vec![d.elem]),
+            _ => None,
+        }
     }
     /// Only what says that a value with a `drop` is still there takes room in it.
     fn is_weightless(&self, vars: &Vars, t: Tv) -> bool {
@@ -1104,6 +1126,8 @@ impl<'s> Types<'s> {
         if is_param(t) { return self.param(t).known & k.bit() != 0 }
         !(k == Known::Display && t == UNIT || matches!(k, Known::Eq | Known::Ord | Known::Hash) && (is_float_ty(t) || is_var(t) && vars.state(t) == FLOAT))
     }
+    /// Is there a type of which only its `impl` can say whether it has some trait?
+    pub fn has_special(&self) -> bool { self.structs.iter().any(|s| s.special != 0 && !is_std(s.sym)) }
     pub fn param(&self, t: Tv) -> &Param { &self.params[(t - PARAM) as usize] }
     /// Is it copied when used?
     pub fn is_copy(&self, vars: &Vars, t: Tv) -> bool { t < PRIMS || self.has(vars, t, Known::Copy) }
@@ -1302,7 +1326,7 @@ impl<'s> Types<'s> {
             }
             if s.args.is_empty() { return name.into() }
             // As in Rust, a map does not say that its hasher is the usual one.
-            let usual = is_std(s.sym) && s.args.len() > 1 && s.args.last().and_then(|a| self.as_struct(vars.find(*a))).is_some_and(|h| is_std(h.sym) && self.sigs.name(h.sym) == "RandomState");
+            let usual = is_std(s.sym) && s.args.len() > 1 && s.args.last().is_some_and(|a| self.is_usual_hasher(vars.find(*a)));
             return format!("{name}<{}>", s.args[..s.args.len() - usual as usize].iter().map(|a| self.show(vars, *a)).collect::<Vec<_>>().join(", "));
         }
         if is_param(t) { return self.param(t).name.clone() }
@@ -2290,6 +2314,8 @@ impl<'s> Types<'s> {
             if self.lazy && s.variants.is_some() { variants = Some((0, 0)) }
             (known, lives) = (s.derives & !(crate::NOTHING_DERIVED | crate::CLONE_COPIES), s.generics.as_ref().map_or(0, |g| g.lives.len() as u32));
             if self.sigs.has_impls() || is_std(sym) { (custom, special) = self.written_traits(sym, &mut known, &mut needs) }
+            // Its `drop` is for the order of the entries, which nobody can know with the usual hasher: then the fields say it all.
+            if custom & Known::Drop.bit() != 0 && args.len() == 3 && is_std(sym) && self.sigs.name(sym) == "HashMap" && self.is_usual_hasher(args[2]) { custom &= !Known::Drop.bit() }
             self.customs |= custom != 0;
         }
         self.has_cells |= instance::is_cell(sym, self.sigs);
@@ -2880,7 +2906,7 @@ impl Types<'_> {
                     "Copied" | "Cow" | "Cycle" | "DefaultHasher" | "DequeDrain" | "DequeIntoIter" | "DequeIter" |
                     "DequeIterMut" | "Drain" | "DrainText" | "Enumerate" | "EscapeAscii" | "ExtractIf" | "Filter" | "FilterMap" | "FlatMap" |
                     "Flatten" | "FmtError" | "FpCategory" | "FromFn" | "FromUtf8Error" | "FromUtf16Error" | "FromUtf16ErrorKind" | "DecodeUtf16" | "DecodeUtf16Error" | "EncodeUtf16" | "EscapeByte" | "Fuse" | "HashDifference" | "HashDrain" |
-                    "HashEntry" | "HashExtractIf" | "HashIndex" | "HashIter" | "HashSetExtractIf" | "HashTable" | "RandomState" | "HashIntersection" | "HashMap" | "HashOccupied" | "HashSet" |
+                    "HashEntry" | "HashExtractIf" | "HashIndex" | "HashIter" | "HashSetExtractIf" | "RandomState" | "HashIntersection" | "HashMap" | "HashOccupied" | "HashSet" |
                     "HashSetDrain" | "HashSymmetricDifference" | "HashUnion" | "HashVacant" | "HeapIntoIter" | "HeapIter" | "HeapDrain" | "Infallible" | "Inspect" | "IntErrorKind" |
                     "IntoIter" | "LinkedList" | "LinkedIter" | "LinkedIterMut" | "LinkedIntoIter" | "IoError" | "IoLines" | "Iter" | "IterMut" | "LazyState" | "LineWriter" | "Lines" | "Map" | "MapWhile" |
                     "MatchIndices" | "Matches" | "NonZero" |
@@ -2889,7 +2915,7 @@ impl Types<'_> {
                     "RangeInclusive" | "RangeTo" | "RangeToInclusive" | "Repeat" | "RepeatN" | "RepeatWith" | "Rev" |
                     "Reverse" | "Saturating" | "Scan" | "Skip" | "SkipWhile" | "SliceRSplit" | "SliceRSplitMut" | "SliceRSplitN" | "SliceRSplitNMut" | "SliceSplit" | "SliceSplitInclusive" | "SliceSplitInclusiveMut" | "SliceSplitMut" | "SliceSplitN" | "SliceSplitNMut" | "Splice" | "Split" | "SplitTerminator" | "SplitInclusive" | "SplitAsciiWhitespace" | "SplitN" | "SplitWhitespace" | "Stdin" |
                     "Stdout" | "StepBy" | "StrEscapeDebug" | "StrEscapeDefault" | "StrEscapeUnicode" | "Successors" | "Take" | "TakeWhile" | "TextError" | "ToLowercase" |
-                    "ToUppercase" | "TryFromCharError" | "TryFromIntError" | "TryFromSliceError" | "Utf8Error" |
+                    "ToUppercase" | "TryFromCharError" | "TypeId" | "TryFromIntError" | "TryFromSliceError" | "Utf8Error" |
                     "Utf8Chunk" | "Utf8Chunks" | "VarError" | "VecDeque" | "Walk" | "Windows" | "Wrapping" | "Zip" => {}
                     _ => return No,
                 }

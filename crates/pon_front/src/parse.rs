@@ -230,6 +230,14 @@ pub mod special {
     pub const ARRAY_LENGTH: u8 = 219;
     /// `Types::iterator_kind`.
     pub const KIND_OF: u8 = 220;
+    /// A number that only this type has; address and length of the name that Rust gives it. See `type_text`.
+    pub const TYPE_KEY: u8 = 197;
+    /// What rustc says of how large a type is and how it is aligned, and the size as far as it is known. See `sizes`.
+    pub const SIZE_OF: u8 = 194;
+    pub const ALIGN_OF: u8 = 195;
+    pub const ROOM_OF: u8 = 196;
+    pub const TYPE_NAME: u8 = 198;
+    pub const TYPE_NAME_LEN: u8 = 199;
     /// Consume a value without running its destructor.
     pub const FORGET: u8 = 221;
     /// Read the discriminant value of an enum reference, or 0 for non-enums.
@@ -406,6 +414,37 @@ pub struct Parser<'a> {
     around: Vec<(u32, u32, bool)>,
     /// What only text from macros needs.
     made: group::Made,
+}
+
+/// Syntax shared by copies of the same library function. The checker
+/// writes to the nodes and patterns, so every use needs fresh arrays.
+pub(crate) struct Body {
+    root: u32, nodes: Vec<Node>, extra: Vec<u32>, pats: Vec<Pat>, lines: Vec<u32>,
+    types: Vec<(Type, (u32, u32))>, risky: bool,
+}
+impl Body {
+    pub(crate) fn save(p: &Parser, root: u32) -> Option<Box<Self>> {
+        if !p.diags.is_empty() || p.fatal || !p.strs.is_empty() || !p.trees.is_empty() || !p.big.is_empty()
+            || !p.specs.is_empty() || !p.uses.is_empty() || !p.homes.is_empty() || !p.allowed.is_empty()
+            || !p.blocks.is_empty() || !p.holes.is_empty() { return None }
+        Some(Box::new(Self {
+            root, nodes: p.nodes.to_vec(), extra: p.extra.to_vec(), pats: p.pats.clone(),
+            lines: p.lx.lines.to_vec(), types: p.types.clone(), risky: p.risky,
+        }))
+    }
+    pub(crate) fn load(&self, p: &mut Parser) -> u32 {
+        p.nodes.extend_from_slice(&self.nodes);
+        p.extra.extend_from_slice(&self.extra);
+        p.pats.clone_from(&self.pats);
+        p.types.clone_from(&self.types);
+        p.risky = self.risky;
+        p.lx.lines.clear();
+        p.lx.lines.extend_from_slice(&self.lines);
+        p.lx.nl = self.lines.len() as u32;
+        p.lx.pos = p.lx.src.len();
+        p.lx.next();
+        self.root
+    }
 }
 
 /// Something from a `use` in a block, and where that begins and ends. `spaces`: whether it is known as a type and as a
@@ -2537,7 +2576,7 @@ impl<'a> Parser<'a> {
             },
             b'\r' if s.get(at + 1) == Some(&b'\n') => at + 1,
             c => {
-                let m = if c == 0 { "NUL characters are not supported in strings" } else { "bare carriage return in a string; write `\\r`" };
+                let m = if c == 0 { "a NUL character in a string is not supported; write `\\0`" } else { "bare carriage return in a string; write `\\r`" };
                 self.soft("syntax", off(at), off(at + 1), m.into(), None);
                 at + 1
             }

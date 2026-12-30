@@ -23,10 +23,14 @@ jobs:
       BIN: target/x86_64-apple-darwin/release
       CARGO_BUILD_JOBS: 2
       RUST_TEST_THREADS: 2
+      PON_PRE_HASHES: "1"
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release --target $TRIPLE -p pon -p pon_fuzz
+      - run: $BIN/pon __pre_hashes > pre-hashes.txt
+      - uses: actions/upload-artifact@v5
+        with: { name: pre-mac-x64, path: pre-hashes.txt, if-no-files-found: error, retention-days: 1 }
       # The daemon tests need a clean descriptor table. Inherited descriptors
       # deliberately move execution to the client instead of the daemon.
       - run: python3 tools/suites.py 1/1 1 -p pon --release --target $TRIPLE --bin pon --test e2e --test x64_edges
@@ -55,10 +59,15 @@ jobs:
     name: programs
     runs-on: macos-15
     timeout-minutes: 90
+    env:
+      PON_PRE_HASHES: "1"
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
+      - run: target/release/pon __pre_hashes > pre-hashes.txt
+      - uses: actions/upload-artifact@v5
+        with: { name: pre-mac-arm64, path: pre-hashes.txt, if-no-files-found: error, retention-days: 1 }
       - run: python3 tools/programs.py target/release/pon
       - name: Programs that grow without an end
         if: success() || failure()
@@ -138,10 +147,15 @@ jobs:
     name: Linux ARM64 old glibc containers
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
+    env:
+      PON_PRE_HASHES: "1"
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
+      - run: target/release/pon __pre_hashes > pre-hashes.txt
+      - uses: actions/upload-artifact@v5
+        with: { name: pre-linux-arm64, path: pre-hashes.txt, if-no-files-found: error, retention-days: 1 }
       - name: Build five programs and run them in old glibc containers
         run: |
           mkdir -p /tmp/compat
@@ -258,10 +272,15 @@ jobs:
     name: Linux x86-64 old glibc containers
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      PON_PRE_HASHES: "1"
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
+      - run: target/release/pon __pre_hashes > pre-hashes.txt
+      - uses: actions/upload-artifact@v5
+        with: { name: pre-linux-x64, path: pre-hashes.txt, if-no-files-found: error, retention-days: 1 }
       - name: Build five programs and run them in old glibc containers
         run: |
           mkdir -p /tmp/compat
@@ -355,12 +374,38 @@ jobs:
     timeout-minutes: 60
     defaults:
       run: { shell: bash }
+    env:
+      PON_PRE_HASHES: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v5
         with: { name: windows, path: out }
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build --release -p pon
+      - run: target/release/pon.exe __pre_hashes > pre-hashes.txt
+      - uses: actions/upload-artifact@v5
+        with: { name: pre-windows-x64, path: pre-hashes.txt, if-no-files-found: error, retention-days: 1 }
       - run: cargo test --release -p pon --bins --test on_windows
       - run: python tools/windows.py native target/release/pon.exe out
         if: always()
+
+  prepared-libraries:
+    name: Same prepared libraries on every host
+    needs: [intel, programs, linux-compat, linux-x64-compat, windows-pon]
+    # The Intel job only runs on main and selected work branches.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v5
+        with: { pattern: pre-*, path: hashes }
+      - name: Compare all five targets with the ARM Mac
+        run: |
+          cd hashes
+          base=pre-mac-arm64/pre-hashes.txt
+          cat "$base"
+          test "$(wc -l < "$base")" -eq 5
+          hosts="linux-arm64 linux-x64 windows-x64"
+          if [ '${{ needs.intel.result }}' != skipped ]; then hosts="$hosts mac-x64"; fi
+          for host in $hosts; do
+            diff -u "$base" "pre-$host/pre-hashes.txt"
+          done

@@ -915,11 +915,8 @@ impl<'s> Checker<'_, '_, 's> {
         let (some, ok) = (self.tt.parts(t, Kind::Option).first().copied(), self.tt.parts(t, Kind::Result).to_vec());
         let Some(value) = some.or(ok.first().copied()) else {
             let is_cf = self.tt.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.sigs.name(s.sym) == "ControlFlow");
-            if is_cf {
-                self.report("unsupported", (n.start, n.end), "`?` on `ControlFlow` is not supported; use `match` instead".into(), None);
-            } else {
-                self.report("bad-operator", (n.start, n.end), format!("`?` needs an `Option` or a `Result`, but this is a `{}`", self.show(t)), None);
-            }
+            if is_cf { return self.attempt_flow(id, n) }
+            self.report("bad-operator", (n.start, n.end), format!("`?` needs an `Option` or a `Result`, but this is a `{}`", self.show(t)), None);
             return ERR;
         };
         let mut ret = self.res(self.ret);
@@ -948,6 +945,35 @@ impl<'s> Checker<'_, '_, 's> {
         let open = self.res(value);
         if is_var(open) && self.tt.vars.state(open) == ANY { self.tt.vars.set(open, ANY_NEVER) }
         self.keep(id, t);
+        value
+    }
+    /// `x?` for a `ControlFlow` is that of a `Result` whose error leaves the function as a `Break`.
+    fn attempt_flow(&mut self, id: u32, n: Node) -> Tv {
+        let ret = self.res(self.ret);
+        if ret == ERR { return ERR }
+        if !self.is_unknown(ret) && !self.tt.as_struct(ret).is_some_and(|s| crate::is_std(s.sym) && self.sigs.name(s.sym) == "ControlFlow") {
+            let m = format!("`?` returns `Break(..)` from the function, but this one returns `{}`, not a `ControlFlow`", self.show(ret));
+            self.report("bad-try", (n.start, n.end), m, None);
+            return ERR;
+        }
+        self.set_aside(n.a);
+        let parts = self.call_known("flow_parts", n.a, (id, iterate::NEXT));
+        let both = self.expr(parts, Exp::None);
+        let both = self.res(both);
+        let &[value, left] = self.tt.parts(both, Kind::Result) else { return ERR };
+        self.p.nodes[id as usize].a = parts;
+        self.p.nodes[id as usize].c = self.c.decls.len() as u32;
+        self.c.decls.push(Decl { start: n.start, end: n.end, hash: HIDDEN, ty: left, mutable: false, init: true, mem: false, fixed: false });
+        let error = self.add(Node { kind: K::Path, op: 0, a: n.start, b: n.end, c: self.node(id).c, flags: 0, start: n.start, end: n.end, depth: 1 });
+        self.c.tys[error as usize] = left;
+        self.set_aside(error);
+        let back = self.call_known("flow_break", error, (id, iterate::HEAD));
+        let made = self.expr(back, Exp::Has(ret));
+        self.coerce(back, made, ret);
+        self.p.nodes[id as usize].b = back;
+        let open = self.res(value);
+        if is_var(open) && self.tt.vars.state(open) == ANY { self.tt.vars.set(open, ANY_NEVER) }
+        self.keep(id, both);
         value
     }
     /// The error of a `?` must be that of the function around it, or become it by `From`.

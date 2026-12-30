@@ -486,7 +486,7 @@ impl<'a> Scanner<'a> {
             (at, left) = (self.draft.modules[at as usize].1, left - 1);
             while at >= BLOCKS { at = self.draft.blocks[(at - BLOCKS) as usize] }
         }
-        match &self.file { Some(f) if left > 0 => kept::ROOT - f.depth().saturating_sub(left as u16), _ => at }
+        match &self.file { Some(f) if left > 0 && f.depth() > 0 => kept::ROOT - f.depth().saturating_sub(left as u16), _ => at }
     }
     /// Is a module around it, or are there others, so that names need more than themselves?
     fn is_split(&self) -> bool { self.draft.modules.len() > 1 || self.file.is_some() }
@@ -1264,6 +1264,7 @@ fn kind_name(t: &Type) -> String {
     match t {
         Type::Slice(_) => "[]".into(), Type::Array(_) => "[;]".into(), Type::Vec(_) => "Vec".into(), Type::Option(_) => "Option".into(), Type::Result(_) => "Result".into(),
         Type::Of(of) => of.name.to_string(),
+        Type::Dyn(of) => std::iter::once(&*of.0.name).chain(of.2.iter().map(|m| &**m)).collect::<Vec<_>>().join("+"),
         t => { let mut s = String::new(); t.write(&mut s); s }
     }
 }

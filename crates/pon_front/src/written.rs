@@ -412,7 +412,11 @@ fn absolute(s: &str, (mods, home): (&Modules, u16), this: Option<&str>, at: (u32
                 let spaces = if typed { [Space::Type, Space::Value] } else { [Space::Value, Space::Type] };
                 // A name can be both, one of them private, and where this is read nothing is. Only one that is nothing here is the other.
                 let is = match (mods.find(home, &name, spaces[0]), lx.tok) {
-                    (Err(e @ (Wrong::Unknown | Wrong::Later)), _) => mods.find(home, &name, spaces[1]).map_err(|_| e),
+                    (Err(e @ (Wrong::Unknown | Wrong::Later)), after) => match mods.find(home, &name, spaces[1]) {
+                        // Under its whole name there may be one of the first kind too, which only that module has. It would be taken there.
+                        Ok(Is::Item(is)) if after != T::LBrace && !is.starts_with("std::") && !matches!(mods.find(NOWHERE, &mods.everywhere(&is), spaces[0]), Err(Wrong::Unknown)) => return Err(("", name.into())),
+                        is => is.map_err(|_| e),
+                    },
                     // `Name { .. }` can be a value of the type, or a block after a value.
                     (Ok(_), T::LBrace) if let Err(e @ (Wrong::Private(_) | Wrong::Vague(_))) = mods.find(home, &name, spaces[1]) => Err(e),
                     (is, _) => is,
@@ -706,6 +710,8 @@ fn object(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, l
         if lx.tok != T::Plus || link == Link::Near { break }
     }
     let Some(of) = found else { diags.push(diag("syntax", start, lx.prev_end, "`dyn` needs the name of a trait".into())); return None };
+    // `Any` is for what lasts for ever, so in Rust its `dyn` does if nothing else is written.
+    if last(&of.name) == "Any" && life.is_none() { life = Some(STATIC) }
     // In a body the compiler finds out how long what is in a `Box` lasts.
     Some(Type::Dyn(Box::new((of, life.unwrap_or(if link == Link::No && lx.open && !scope.signature { ANON } else { LINK }), markers))))
 }

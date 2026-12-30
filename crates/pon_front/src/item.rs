@@ -74,18 +74,23 @@ impl Attrs {
 #[derive(Default, Clone, Copy)]
 pub struct Repr { pub at: Option<(u32, u32)>, number: Option<Prim>, hints: u8 }
 impl Repr {
+    /// For `StructSig::repr`.
+    fn said(&self) -> u8 { if self.at.is_none() { 0 } else { SAID | self.hints | if self.number.is_some() { NUMBER } else { 0 } } }
     pub(crate) fn is_transparent(&self) -> bool { self.hints & CLEAR != 0 }
 }
 /// The hints of `Repr`: `C`, `Rust`, `transparent` and `align(..)`.
 const HINTS: [&[u8]; 4] = [b"C", b"Rust", b"transparent", b"align"];
-const C: u8 = 1;
+pub(crate) const C: u8 = 1;
 const RUST: u8 = 2;
 const CLEAR: u8 = 4;
+pub(crate) const ALIGN: u8 = 8;
+pub(crate) const NUMBER: u8 = 16;
+const SAID: u8 = 32;
 /// From where something can be seen: only its own module, everywhere, everywhere in the program, or so many modules further out.
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
 pub enum Open { #[default] No, All, File, Up(u8) }
 impl Open {
-    pub fn up(self) -> u8 { match self { Open::No => 0, Open::Up(n) => n, Open::All | Open::File => crate::OPEN } }
+    pub fn up(self) -> u8 { match self { Open::No => 0, Open::Up(n) => n, Open::File => crate::IN_CRATE, Open::All => crate::OPEN } }
 }
 
 #[inline(always)]
@@ -521,7 +526,7 @@ pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attr
         T::LBrace => Form::Named,
         _ => { diags.push(unexpected(lx, "`{`")); return None }
     };
-    let mut sig = StructSig { fields: vec![], variants: None, form, derives: if attrs.traits == 0 && attrs.derive.is_some() { crate::NOTHING_DERIVED } else { attrs.traits | if attrs.copied { crate::CLONE_COPIES } else { 0 } }, numbers: attrs.repr.number.unwrap_or(Prim::Isize), repr: attrs.repr.at.is_some(), generics: None, clone_at: (0, 0) };
+    let mut sig = StructSig { fields: vec![], variants: None, form, derives: if attrs.traits == 0 && attrs.derive.is_some() { crate::NOTHING_DERIVED } else { attrs.traits | if attrs.copied { crate::CLONE_COPIES } else { 0 } }, numbers: attrs.repr.number.unwrap_or(Prim::Isize), repr: attrs.repr.said(), generics: None, clone_at: (0, 0) };
     if let (Some((s, e)), Err(m)) = (attrs.repr.at, attrs.repr.fits(choice)) { diags.push(diag("bad-attribute", s, e, m.into())) }
     if !choice {
         if form != Form::Plain { sig.fields = fields(lx, diags, &mut scope, if form == Form::Tuple { T::RParen } else { T::RBrace }, at, Some(module))? }
