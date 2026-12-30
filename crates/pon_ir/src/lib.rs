@@ -254,7 +254,7 @@ pub struct IrFn {
     /// on the last store or copy to those bytes, of whatever type that is: the function handles enums in which the variants
     /// have different things at one place. It says no more than that, as passes make other types of loads and stores.
     pub mixes: bool,
-    /// UTF-8 without NUL bytes; no terminator included.
+    /// UTF-8, no terminator included. Only those of `Inst::StrAddr` may contain NUL.
     pub strs: Vec<String>,
     pub tables: Vec<Arc<Table>>,
 }

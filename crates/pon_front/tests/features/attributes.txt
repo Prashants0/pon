@@ -33,7 +33,18 @@ unsupported | #[deprecated(foo = "x")] fn f() {} fn main() { f(); println!("m");
 ok | #[rustfmt::skip] fn f() {} fn main() { f(); println!("m"); }
 ok | #[rustfmt::skip] const X: [i32; 2] = [1,2]; fn main() { println!("{}", X[0]); }
 ok | #[clippy::cognitive_complexity = "100"] fn f() {} fn main() { println!("m"); }
-rust unsupported | #[track_caller] fn f() {} fn main() { f(); println!("m"); }
+ok | #[track_caller] fn f() {} fn main() { f(); println!("m"); }
+ok | struct A(i32); impl A { #[track_caller] pub fn f(&self) -> i32 { self.0 } #[track_caller] const fn n(x: i32) -> A { A(x) } } fn main() { println!("{}", A::n(2).f()); }
+ok | mod m { #[track_caller] pub fn main() {} } fn main() { #[track_caller] fn g<T: Copy>(x: T) -> T { x } m::main(); println!("{}", g(1)); }
+rust unsupported | #[track_caller] fn f(x: i32) -> i32 { x } fn main() { println!("{:?}", Some(1).map(f)); }
+rust unsupported | #[track_caller] fn f(x: i32) -> i32 { x } fn main() { let g: fn(i32) -> i32 = f; println!("{}", g(1)); }
+rust unsupported | struct A; impl A { #[track_caller] fn f(x: i32) -> i32 { x } } fn main() { println!("{:?}", Some(1).map(A::f)); }
+rust unsupported | trait T { #[track_caller] fn f(&self) {} } impl T for i32 {} fn main() { 1.f(); }
+rust unsupported | trait T { fn f(&self); } impl T for i32 { #[track_caller] fn f(&self) {} } fn main() { 1.f(); }
+bad-main | #[track_caller] fn main() { println!("m"); }
+bad-attribute | #[track_caller] struct S; fn main() { println!("m"); }
+bad-attribute | struct S; #[track_caller] impl S { fn f() {} } fn main() { S::f(); }
+bad-attribute | #[track_caller] const N: i32 = 1; fn main() { println!("{}", N); }
 ok | #[automatically_derived] impl Clone for S { fn clone(&self) -> S { S } } struct S; fn main() { let _ = S.clone(); println!("m"); }
 unsupported | #[no_mangle] fn f() {} fn main() { println!("m"); }
 rust unsupported | #[unsafe(no_mangle)] fn f() {} fn main() { println!("m"); }
@@ -41,12 +52,12 @@ bad-attribute | #[inline] struct S; fn main() { println!("m"); }
 bad-attribute | #[inline] const X: i32 = 3; fn main() { println!("m"); }
 ok | struct S { #[allow(dead_code)] a: i32, #[doc = "x"] b: i32, #[doc(hidden)] c: i32 } fn main() { println!("m"); }
 ok | enum E { #[allow(dead_code)] A, #[doc = "x"] B(#[allow(unused)] i32) } fn main() { println!("m"); }
-rust unsupported | fn f(#[allow(unused)] a: i32) {} fn main() { f(1); println!("m"); }
+ok | fn f(#[allow(unused)] a: i32) {} fn main() { f(1); println!("m"); }
 ok | struct S; impl S { #[must_use] fn f(&self) -> i32 { 1 } #[cold] fn g(&self) {} #[allow(dead_code)] const X: i32 = 1; } fn main() { S.f(); println!("m"); }
 ok | trait T { #[must_use] fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { 1.f(); println!("m"); }
 ok | fn main() { #[allow(unused_variables)] let x = 1; #[rustfmt::skip] let y = 2; #[warn(unused)] { println!("m"); } }
 ok | fn main() { #[expect(unused_variables)] let x = 1; #[cold] fn f() {} f(); println!("m"); }
-rust unsupported | fn main() { let x = match 1 { #[allow(unreachable_patterns)] 1 => 2, #[rustfmt::skip] _ => 3 }; println!("{x}"); }
+ok | fn main() { let x = match 1 { #[allow(unreachable_patterns)] 1 => 2, #[rustfmt::skip] _ => 3 }; println!("{x}"); }
 ok | #[allow(dead_code)] mod m { pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); }
 ok | #[allow(unused_imports)] use std::collections::HashMap; fn main() { println!("m"); }
 rust unsupported | #[doc(foo)] fn f() {} fn main() { println!("m"); }
@@ -138,7 +149,7 @@ ok | fn main() { #[doc(hidden)] let x = 3; println!("{x}"); }
 bad-attribute | #[non_exhaustive] trait T {} fn main() {}
 bad-attribute | #[non_exhaustive] const A: i32 = 3; fn main() {}
 bad-attribute | #[non_exhaustive] mod m {} fn main() {}
-rust unsupported | enum E { #[non_exhaustive] A, B } fn main() { println!("m"); }
+ok | enum E { #[non_exhaustive] A, B } fn main() { println!("m"); }
 ok | #[non_exhaustive] #[non_exhaustive] struct S; fn main() {}
 ok | #[non_exhaustive] struct S { a: i32, b: i32 } fn main() { let s = S { a: 1, b: 2 }; let t = S { a: 3, ..s }; println!("{} {}", t.a, t.b); }
 ok | #[deprecated] struct S; fn main() { S; }
@@ -198,23 +209,23 @@ ok | fn main() { #[allow(unused)] match 3 { 3 => println!("3"), _ => {} } }
 ok | fn main() { #[allow(unused)] if true { println!("3"); } }
 ok | fn main() { #[allow(unused)] if true { println!("3"); } else { println!("4"); } println!("5"); }
 unsupported | fn main() { let mut x = 1; #[allow(unused)] x = 3; println!("{x}"); }
-rust unsupported | fn f() {} fn main() { #[allow(unused)] f(); println!("x"); }
-rust unsupported | fn main() { #[allow(unused)] println!("x"); }
-rust unsupported | fn f() -> i32 { #[allow(unused)] 3 } fn main() { println!("{}", f()); }
+ok | fn f() {} fn main() { #[allow(unused)] f(); println!("x"); }
+ok | fn main() { #[allow(unused)] println!("x"); }
+ok | fn f() -> i32 { #[allow(unused)] 3 } fn main() { println!("{}", f()); }
 ok | fn f() -> i32 { #[allow(unused)] match 3 { x => x } } fn main() { println!("{}", f()); }
 ok | fn f() -> i32 { #[allow(unused)] { 4 } } fn main() { println!("{}", f()); }
-rust unsupported | fn f() -> i32 { #[allow(unused)] return 3; } fn main() { println!("{}", f()); }
-rust unsupported | fn main() { #[allow(unused)] 'a: for i in 0..2 { println!("{i}"); } }
+ok | fn f() -> i32 { #[allow(unused)] return 3; } fn main() { println!("{}", f()); }
+ok | fn main() { #[allow(unused)] 'a: for i in 0..2 { println!("{i}"); } }
 unsupported | fn main() { let x = #[allow(unused)] 3; println!("{x}"); }
 unsupported | fn main() { let x = #[allow(unused)] { 3 }; println!("{x}"); }
 unsupported | fn main() { #[inline] let x = 3; println!("{x}"); }
 unsupported | fn main() { #[non_exhaustive] let x = 3; println!("{x}"); }
-rust unsupported | fn main() { #[should_panic] let x = 3; println!("{x}"); }
-rust unsupported | fn main() { #[ignore] let x = 3; println!("{x}"); }
+ok | fn main() { #[should_panic] let x = 3; println!("{x}"); }
+ok | fn main() { #[ignore] let x = 3; println!("{x}"); }
 ok | struct S { #[deprecated] a: i32 } fn main() { println!("{}", S { a: 1 }.a); }
-rust unsupported | struct S { #[non_exhaustive] a: i32 } fn main() { }
-rust unsupported | struct S { #[inline] a: i32 } fn main() { }
-rust unsupported | struct S { #[cold] a: i32, #[should_panic] b: i32, #[ignore] c: i32, #[automatically_derived] d: i32, #[clippy::x] e: i32 } fn main() { println!("m"); }
+ok | struct S { #[non_exhaustive] a: i32 } fn main() { }
+ok | struct S { #[inline] a: i32 } fn main() { }
+ok | struct S { #[cold] a: i32, #[should_panic] b: i32, #[ignore] c: i32, #[automatically_derived] d: i32, #[clippy::x] e: i32 } fn main() { println!("m"); }
 unsupported | struct S { #[derive(Debug)] a: i32 } fn main() { }
 ok | struct S(#[allow(dead_code)] i32, #[must_use] pub i32); fn main() { println!("{}", S(1, 2).1); }
 ok | enum E { #[deprecated] A, #[must_use] #[cold] B, #[doc(hidden)] C } fn main() { println!("m"); }

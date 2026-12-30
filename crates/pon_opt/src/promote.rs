@@ -27,6 +27,8 @@ const MAX_CELLS: usize = 64;
 const MAX_ALL: usize = 1 << 14;
 /// Blocks times variables, which bounds the work.
 const MAX_WORK: usize = 1 << 24;
+/// Values with a decimal and a number at one place that are in registers at once.
+const MAX_BITS: usize = 16;
 
 struct Cell { slot: u32, off: u32, ty: Ty, good: bool, var: u32 }
 impl Cell { fn end(&self) -> u32 { self.off + self.ty.size() } }
@@ -54,9 +56,9 @@ struct Cells {
     odd: Vec<(u32, u32, Ty)>,
 }
 
-/// A cell that covers all uses of its bytes. `apart`: they cannot be of one number.
+/// A cell that covers all uses of its bytes. `apart`: they cannot be of one number, or are left in memory. `bits`: some are of a decimal, some not.
 #[derive(Clone, Copy)]
-struct Word { off: u32, ty: Ty, apart: bool }
+struct Word { off: u32, ty: Ty, apart: bool, bits: bool }
 impl Word { fn has(&self, off: u32, ty: Ty) -> bool { self.off <= off && off + ty.size() <= self.off + self.ty.size() } }
 /// The type of a cell for two uses, of which the larger one has this size.
 fn number(size: u32, a: Ty, b: Ty) -> Ty { match size { 1 => Ty::U8, 2 => Ty::U16, 4 => Ty::U32, _ if a == Ty::Usize || b == Ty::Usize => Ty::Usize, _ => Ty::U64 } }
@@ -72,17 +74,19 @@ impl Words {
             w.apart |= !is_part((off, ty), (w.off, w.ty));
             if w.apart { return None }
             let all = number(w.ty.size(), w.ty, ty);
+            w.bits |= w.ty.is_float() || ty.is_float();
             self.1 |= all == Ty::Usize;
             if w.ty == all { return None }
             w.ty = all;
             return Some((w.off, all));
         }
         // Types are aligned to their size, so what overlaps with this one is inside.
-        let mut new = Word { off, ty, apart: false };
+        let mut new = Word { off, ty, apart: false, bits: false };
         list.retain(|w| {
             if w.off + w.ty.size() <= off || off + ty.size() <= w.off { return true }
             new.apart |= w.apart || !is_part((w.off, w.ty), (off, ty));
             new.ty = number(ty.size(), ty, w.ty);
+            new.bits |= w.bits || w.ty.is_float() || ty.is_float();
             self.1 |= new.ty == Ty::Usize;
             false
         });
@@ -105,6 +109,28 @@ impl Words {
             }
         }
         words
+    }
+    /// Values with a decimal and a number at one place want both kinds of registers. If more than `MAX_BITS` are needed at once, from
+    /// their first to their last use, all of those stay in memory: each would be written there and read again anyway. All, so that
+    /// the next time the answer is the same.
+    fn limit(&mut self, f: &Func, slots: &Slots) {
+        let bits = |list: &[Word]| list.iter().any(|w| w.bits && !w.apart);
+        if self.0.iter().filter(|w| bits(w)).count() <= MAX_BITS { return }
+        let mut span = vec![(NONE, 0); self.0.len()];
+        let mut starts = vec![];
+        for (now, &v) in f.blocks.iter().flat_map(|b| &b.nodes).enumerate() {
+            let sides = match f.node(v).op { Op::Load { addr, .. } | Op::Store { addr, .. } => [Some(addr), None], Op::Copy { to, from, .. } => [Some(to), Some(from)], _ => continue };
+            for s in sides.into_iter().flatten().map(|a| slots.of[a.0 as usize]).filter(|&s| s != NONE && bits(&self.0[s as usize])) {
+                if span[s as usize].0 == NONE { span[s as usize].0 = now as u32; starts.push(s) }
+                span[s as usize].1 = now as u32;
+            }
+        }
+        let mut open: Vec<u32> = vec![];
+        for s in starts {
+            open.retain(|&o| span[o as usize].1 >= span[s as usize].0);
+            open.push(s);
+            if open.len() > MAX_BITS { for &o in &open { for w in &mut self.0[o as usize] { w.apart |= w.bits } } }
+        }
     }
 }
 /// The number that a decimal is by its bits.
@@ -218,7 +244,11 @@ fn promote_as(f: &mut Func, words: Option<Words>) -> Result<bool, Words> {
         }
     }
     if c.lost.iter().all(|&l| l) { return Ok(false) }
-    if c.words.is_none() && c.is_worth_it() { return Err(Words::new(&c, &moves)) }
+    if c.words.is_none() && c.is_worth_it() {
+        let mut words = Words::new(&c, &moves);
+        words.limit(f, &slots);
+        return Err(words)
+    }
 
     // Both sides of a copy have the same cells.
     let mut next = 0;

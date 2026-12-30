@@ -414,7 +414,8 @@ impl<'t> Arguments<'t> {
         Ok(i > from && !only || match text(i) {
             "fn" | "struct" | "enum" | "impl" | "trait" | "mod" | "use" | "type" | "static" => true,
             "const" => text(i + 1) != "{",
-            "unsafe" if text(i + 1) == "{" => false,
+            "unsafe" | "async" if matches!(text(i + 1), "fn" | "impl" | "trait" | "extern" | "unsafe") => true,
+            "extern" if matches!(text(i + 1), "crate" | "fn") || text(i + 2) == "fn" => true,
             "extern" | "async" | "unsafe" | "union" | "auto" | "macro" | "safe" => return Err("unsupported: this item in a macro".into()),
             _ => false,
         })

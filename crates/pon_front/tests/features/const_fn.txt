@@ -240,7 +240,7 @@ unsupported | const fn f() { let c = |x: i32| x + 1; c(1); } fn main() { f(); }
 not-constant | const fn f() { let v = vec![1]; } fn main() { f(); }
 not-constant | const fn f() { let x = Box::new(1); } fn main() { f(); }
 not-constant | const fn f() { let mut s = 0; for i in 0..3 { s += i; } } fn main() { f(); }
-unsupported | const fn f() { let s = std::format!("a"); } fn main() { f(); }
+not-constant | const fn f() { let s = std::format!("a"); } fn main() { f(); }
 not-constant | const fn f() { std::process::exit(1); } fn main() { f(); }
 not-constant | const fn f() { let x = std::cell::Cell::new(1); x.set(2); } fn main() { f(); }
 unsupported | const fn f() { let x = String::new(); } fn main() { f(); }
