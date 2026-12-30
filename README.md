@@ -107,8 +107,8 @@ An error with the code `unsupported` means that Rust has it but Pon does not yet
 | structs, enums, `match`, generics, traits, `dyn`, closures, iterators | macros of your own (`macro_rules!`) |
 | ownership, borrowing and lifetimes, checked as in Rust | threads, `async`, `unsafe` |
 | `Vec`, `String`, `HashMap`, `BTreeMap`, `VecDeque`, `BinaryHeap`, `Rc`, `RefCell` | several files, packages |
-| all number types, formatting, `Result` and `?`, constants, modules in the file | networking |
-| files and folders, time, other programs, arguments, standard input and output, tests | Windows, Macs with Intel chips, the web |
+| all number types, formatting, `Result` and `?`, constants, modules in the file | Windows, Macs with Intel chips |
+| files and folders, time, networking (TCP and UDP), other programs, arguments, standard input and output, tests | the web |
 
 Everything on the right is planned. A few things differ from Rust on purpose, for example that a panic runs no
 `drop`. [docs/GUIDE.md](docs/GUIDE.md) lists them, and what to write instead of what is missing.

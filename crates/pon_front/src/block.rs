@@ -10,7 +10,7 @@ use crate::types::*;
 use crate::written::{ANON, BOUND, FIRST, Generics, LINK, Lt, STATIC};
 use crate::{flow, AliasSig, FnSig, ImplSig, Known, Prim, Sig, Sigs, StructSig, TraitSig, Type, diag, lex};
 use pon_ir::SymId;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Check the item `sym`, whose header the lexer has reached.
 pub fn check(p: &mut Parser, tt: &mut Types, sym: SymId, text: &str) {
@@ -35,16 +35,30 @@ pub fn check(p: &mut Parser, tt: &mut Types, sym: SymId, text: &str) {
     }
     p.diags.extend(wrong.into_iter().map(|(code, m)| diag(code, at.0, at.1, m)));
 }
-/// Do the names of types in this one lead in a circle, and is it in that itself?
+/// The aliases in this one.
+fn inside<'s>(tt: &Types<'s>, a: &'s AliasSig) -> Vec<(SymId, &'s AliasSig)> {
+    let mut found = vec![];
+    a.ty.walk(&mut |t| {
+        let name = match t { Type::Named(n) => n, Type::Of(of) => &of.name, _ => return };
+        if let Some((sym, Sig::Alias(a))) = tt.look(name) { found.push((sym, a)) }
+    });
+    found
+}
+/// Do the names of types in this one lead back to it? Not farther than types may go: for each alias of a long chain
+/// that would be all of the others.
+fn in_itself<'s>(tt: &Types<'s>, sym: SymId, a: &'s AliasSig) -> bool {
+    let (mut now, mut met) = (inside(tt, a), HashSet::new());
+    for _ in 0..crate::MAX_LEVELS {
+        let mut next = vec![];
+        for (s, a) in now { if s == sym { return true } if met.insert(s) { next.extend(inside(tt, a)) } }
+        if next.is_empty() { break }
+        now = next;
+    }
+    false
+}
+/// Do they lead in any circle, and is it in that itself?
 fn circle<'s>(tt: &Types<'s>, sym: SymId, a: &'s AliasSig) -> Option<bool> {
-    let inside = |a: &'s AliasSig| {
-        let mut found = vec![];
-        a.ty.walk(&mut |t| {
-            let name = match t { Type::Named(n) => n, Type::Of(of) => &of.name, _ => return };
-            if let Some((sym, Sig::Alias(a))) = tt.look(name) { found.push((sym, a)) }
-        });
-        found
-    };
+    let inside = |a| inside(tt, a);
     // The way to where it looks now, and whether it is done with one.
     let (mut way, mut done, mut any) = (vec![(sym, inside(a))], HashMap::from([(sym, false)]), None);
     while let Some((at, rest)) = way.last_mut() {
@@ -122,7 +136,7 @@ impl<'s> Block<'_, 's> {
 
     fn is_alias(&mut self, sym: SymId, a: &AliasSig) -> Result<(), Trouble> {
         // With arguments, it could grow until that is what is wrong.
-        if circle(self.tt, sym, a) == Some(true) { return Err(Trouble::Cycle(sym)) }
+        if in_itself(self.tt, sym, a) { return Err(Trouble::Cycle(sym)) }
         if !self.tt.frame.std && let Some(t) = self.tt.leaves(&a.ty, false) { return Err(t) }
         self.tt.resolve_unsized(&a.ty)?;
         // Whoever uses the name is one level further away.
@@ -178,6 +192,9 @@ impl<'s> Block<'_, 's> {
         if !is_std(sym) && let Some(t) = self.tt.leaves(&s.around.this, true) { return Err(t) }
         let trait_ = self.tt.sigs.name(is.of);
         let Some(t) = self.tt.trait_sig(is.of) else { return Ok(()) };
+        if !is_std(sym) && is_std(is.of) && trait_ == "IsTerminal" {
+            return Err(Trouble::Report("unsupported", "IsTerminal cannot be implemented outside std".into(), None));
+        }
         if instance::calls(is.of).is_some() { return Err(Trouble::Report("unsupported", format!("`{trait_}` cannot be implemented; use a method, or a closure"), None)) }
         self.may_implement(&is)?;
         self.is_by_name(sym, &is, s)?;
