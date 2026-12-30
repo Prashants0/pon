@@ -229,7 +229,7 @@ fn sums_side_by_side() {
         // Two ways out, right into the next loop, which calls something: the lanes are taken out before it.
         for f in arrays_of(ty, &format!("let mut x = 0.0{ty}; let mut y = 0.0{ty}; let mut z = 1.0{ty}; let mut n = 0.0{ty}; let mut j = 0usize;
             loop {{ x += a[j]; y += a[j + 1]; j += 1; if j > 9 {{ n = 1.0; break; }} z = z * 0.5 + a[j]; if z > t {{ n = z; break; }} }}
-            j = 0; while j < 5 {{ n = n * 0.5 + bits(b[j]) as {ty} * x - y; j += 1; }} n")) {
+            j = 0; loop {{ n = n * 0.5 + bits(b[j]) as {ty} * x - y; j += 1; if j >= i {{ break; }} }} n")) {
             assert!(stays(&f));
             for b in &f.blocks { assert!(b.loop_depth == 0 || !b.nodes.iter().any(|v| matches!(f.node(*v).op, Op::Half { .. })), "{}", pon_opt::print(&f)) }
         }
@@ -285,7 +285,7 @@ fn random_sums() {
             body += "} ";
             if r.one_in(2) { body += &each(&|g, k| format!("c[(i + {}) % 16] = s{g}{k}; ", g * 4 + k)) }
             if r.one_in(3) { body += &format!("b[5] = bits(b[6]) as {ty}; ") }
-            if r.one_in(3) { body += "t = t + (s00 + s01) * 0.5; " }
+            if r.one_in(3) { body += "let t = t + (s00 + s01) * 0.5; " }
         }
         if outer { body += "k += 1; } " }
         body += &each(&|g, k| format!("c[{}] += s{g}{k}; ", g * 4 + k));
