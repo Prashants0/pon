@@ -95,6 +95,8 @@ const FILES: &[(&str, &str)] = &[
     ("never_ends", include_str!("features/never_ends.txt")),
     ("guard_bindings", include_str!("features/guard_bindings.txt")),
     ("guard_places", include_str!("features/guard_places.txt")),
+    ("right_sides", include_str!("features/right_sides.txt")),
+    ("index_for_all", include_str!("features/index_for_all.txt")),
     ("trait_lives", include_str!("features/trait_lives.txt")),
     ("dyn_lives", include_str!("features/dyn_lives.txt")),
     ("names", include_str!("features/names.txt")),
