@@ -586,7 +586,9 @@ its own takes no other way than before: a search for `!` after certain words dec
 
 - **Reading.** The file becomes trees, in which a bracket holds what is in it. Bodies of functions without a `!` are left out.
 - **Matching** (`macros/rules.rs`) follows rustc's `macro_parser`: all ways through a pattern at once, and a fragment only when
-  no other way is left; more than one is an error. The real parser says where a fragment ends (`parse::fragment`). If
+  no other way is left; more than one is an error. The real parser says where a fragment ends (`parse::fragment`).
+  Items, types and paths have a small grammar of their own for this (`parse/grammar.rs`), also those in the blocks of other
+  fragments: it knows what rustc knows before names have a meaning, so what a macro throws away is read completely too. If
   a token can begin a fragment and what follows is none, that is an error and no reason to try the next rule. What
   Pon's parser does not know is `unsupported`, for the same reason.
 - **Output** goes into the text of the file in place of the call, as tokens with marks between them (`marks.rs`): groups

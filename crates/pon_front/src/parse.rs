@@ -11,6 +11,7 @@ use crate::consts::Tree;
 use std::sync::Arc;
 use pon_ir::{Diag, Fix};
 
+mod grammar;
 mod group;
 mod pattern;
 pub use pattern::*;
@@ -520,6 +521,7 @@ impl<'a> Parser<'a> {
             std::mem::replace(&mut self.scope.mods, inside)
         });
         loop {
+            if self.made.checking && matches!(self.lx.tok, T::OuterDoc | T::Hash | T::Fn | T::Struct | T::Const | T::Impl | T::Pub | T::ItemKw) && self.item_in_block() { continue }
             if self.lx.tok == T::Hash && self.skip_allow() { continue }
             if self.in_function && matches!(self.lx.tok, T::OuterDoc | T::Hash | T::Fn | T::Struct | T::Const | T::Impl | T::Pub | T::ItemKw) && self.skip_item(start) { items = true; continue }
             match self.lx.tok {
@@ -829,6 +831,7 @@ impl<'a> Parser<'a> {
         }
     }
     fn whole_ty(&mut self, generic: bool) -> Option<Type> {
+        if self.made.checking { self.a_type(false); return (!self.fatal).then_some(Type::Open) }
         let n = self.diags.len();
         self.lx.open = generic;
         let t = crate::written::ty(&mut self.lx, &mut self.diags, generic, &mut self.scope, 0);
@@ -1230,6 +1233,7 @@ impl<'a> Parser<'a> {
     }
     /// `<A, B>` after `::`: the index of the first one in `types`, and how many there are.
     fn angles(&mut self) -> [u32; 2] {
+        if self.made.checking { self.arguments(); return [0; 2] }
         if !self.lx.at_angle() { self.unexpected("`<`"); return [0; 2] }
         let start = self.types.len() as u32;
         loop {
@@ -1512,7 +1516,7 @@ impl<'a> Parser<'a> {
         let Some(t) = self.whole_ty(true) else { return self.err(start, end) };
         let of = if self.lx.tok == T::As {
             self.lx.next();
-            match crate::written::trait_ref(&mut self.lx, &mut self.diags, &mut self.scope, 0) { Some(of) => Some(of), None => { self.fatal = true; return self.err(start, end) } }
+            if self.made.checking { self.a_path(); None } else { match crate::written::trait_ref(&mut self.lx, &mut self.diags, &mut self.scope, 0) { Some(of) => Some(of), None => { self.fatal = true; return self.err(start, end) } } }
         } else { None };
         if !self.lx.close_angle() { return self.unexpected("`>`") }
         let at = (start, self.lx.prev_end);
@@ -1763,6 +1767,7 @@ impl<'a> Parser<'a> {
                     let list = self.angles();
                     if self.fatal { return self.err(start, end) }
                                 if self.lx.tok != T::PathSep { (typed, name[1]) = (list, before); break }
+                    if self.made.checking { continue }
                     // `Name::<T>::..`
                     let args: Vec<Type> = self.types.drain(list[0] as usize..).map(|t| t.0).collect();
                     of = self.holder((start, end), args);
@@ -2535,28 +2540,36 @@ pub(crate) fn stringify(src: &[u8]) -> String {
 }
 
 /// Where the fragment ends that begins at `start`: where the next token begins. Calls in the text are
-/// groups. An error, perhaps with its message, if this is none or none that is known here.
-pub(crate) fn fragment(text: &str, start: u32, kind: marks::Group, choice: bool) -> Result<u32, Option<String>> {
+/// groups. An error, perhaps with its message, if this is none or none that is known here. Without a `kind` it is an item.
+pub(crate) fn fragment(text: &str, start: u32, kind: Option<marks::Group>, choice: bool) -> Result<u32, Option<String>> {
     use marks::Group;
     let mut p = Parser::new("", None);
     p.lx = Lexer::new(text, false);
     p.lx.pos = start as usize;
     p.lx.next();
+    p.made.checking = true;
     match kind {
-        Group::Type => { if p.whole_ty(true).is_none() { return Err(None) } }
-        Group::Pattern => { p.pattern(choice); }
-        Group::Block => { p.block(false); }
-        Group::Statement => p.one_statement(),
+        None => p.an_item(),
+        Some(Group::Type) => { p.a_type(true); }
+        Some(Group::Path) => { p.a_path(); }
+        Some(Group::Pattern) => { p.pattern(choice); }
+        Some(Group::Block) => { p.block(false); }
+        Some(Group::Statement) => p.one_statement(),
         _ => { let e = p.expr(0); p.only_conditions(e, false); }
     }
     // What a name means, or whether there is a loop around it, does not matter yet.
-    let bad = |d: &&Diag| matches!(d.code, "syntax" | "unsupported" | "missing-semicolon" | "chained-comparison" | "cast-before-less-than" | "no-step-operator"
-        | "misplaced-let" | "too-deep" | "unclosed-brace" | "doc-comment" | "missing-type");
-    if let Some(d) = p.diags.iter().find(bad) { return Err(Some(d.message.clone())) }
-    // The parser of types leaves these to others.
-    let more = kind == Group::Type && matches!(p.lx.tok, T::LParen | T::Plus | T::PathSep) || kind == Group::Pattern && (p.lx.tok == T::DotDot || matches!(crate::parse::text(&p.lx), b"..=" | b"..."));
+    let later = |d: &Diag| matches!(d.code, "unknown-name" | "unknown-type" | "unknown-path" | "unknown-lifetime" | "missing-lifetime" | "duplicate-name" | "ambiguous-type" | "wrong-count"
+        | "wrong-argument-count" | "type-mismatch" | "unknown-label" | "jump-needs-label" | "continue-block" | "invalid-assignment" | "reserved-name");
+    if let Some(d) = p.diags.iter().find(|d| !later(d)) { return Err(Some(d.message.clone())) }
+    // To rustc, these would still belong to it, or begin with a `<` that does. Then this must not look like a rule that does not fit.
+    let tok = p.lx.tok;
+    let before = &text.as_bytes()[..p.lx.prev_end as usize];
+    let value = matches!(kind, Some(Group::Expr | Group::Literal)) || kind == Some(Group::Statement) && !matches!(before.trim_ascii_end().last(), Some(b'}' | b';'));
+    let named = before.last().is_some_and(|c| lex::is_ident(*c) || *c == b'>');
+    // The parser of types leaves `+` to others.
+    let more = matches!(tok, T::LArrow | T::Le | T::ShlEq) || value && (matches!(tok, T::Dot | T::DotDot | T::Question | T::LParen | T::LBracket | T::As | T::Eq | T::AndAnd | T::OrOr | T::PathSep) || (T::Plus..=T::ShrEq).contains(&tok) || tok == T::LBrace && named) || kind == Some(Group::Type) && p.lx.tok == T::Plus || kind == Some(Group::Pattern) && (p.lx.tok == T::DotDot || matches!(crate::parse::text(&p.lx), b"..=" | b"..."));
     if p.fatal || p.lx.tok == T::Bad || more { return Err(None) }
     // The `;` after a `let` is not of the fragment.
-    if kind == Group::Statement && p.lx.prev_end > start + 1 && text.as_bytes()[p.lx.prev_end as usize - 1] == b';' { return Ok(p.lx.prev_end - 1) }
+    if kind == Some(Group::Statement) && p.lx.prev_end > start + 1 && text.as_bytes()[p.lx.prev_end as usize - 1] == b';' { return Ok(p.lx.prev_end - 1) }
     Ok(p.lx.start)
 }

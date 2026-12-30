@@ -586,3 +586,36 @@ ok | macro_rules! m { ($t:ty) => { fn w<T>(x: T) -> T where $t: , T: Clone { x }
 unknown-type | macro_rules! m { ($t:ty) => { fn w<T>(x: T) -> T where $t: , T: Clone { x } } } m!(Bogus); fn main() { println!("{}", w(3)); }
 ok | macro_rules! m { ($t:ident) => { fn w<$t>(x: $t) -> $t where $t: ?Sized + Clone { x } } } m!(T); fn main() { println!("{}", w(3)); }
 ok | macro_rules! m { ($l:lifetime) => { fn w<$l>(x: &$l str) -> &$l str where Vec<&$l str>: $l { x } } } m!('a); fn main() { println!("{}", w("q")); }
+# What a macro gets must be a whole fragment, even if it is thrown away
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(fn broken(,) {})); }
+unsupported | macro_rules! m { ($a:stmt) => { 7 } } fn main() { println!("{}", m!(fn broken(,) {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(fn f() { let x = ; })); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(fn f() { fn g(,) {} })); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(struct S { a i32 })); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(impl S { let x = 1; })); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(mod a { fn f() -> {} })); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(#[a b] fn f() {})); }
+unsupported | macro_rules! m { ($a:path) => { 7 } } fn main() { println!("{}", m!(Vec<i32 i32>)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(Vec<i32 i32>)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(Self::A<,>)); }
+unsupported | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(const { let x = ; })); }
+unsupported | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(unsafe { let x = ; })); }
+unsupported | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!({ let x: Vec<i32 i32> = f(); })); }
+unsupported | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(f::<i32 i32>())); }
+unsupported | macro_rules! m { ($a:vis S) => { 7 } } fn main() { println!("{}", m!(pub(in a b) S)); }
+ok | macro_rules! m { ($a:vis S) => { 7 } } fn main() { println!("{}", m!(pub(in bad) S)); println!("{}", m!(pub(in ::a::b) S)); println!("{}", m!(pub(crate) S)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(impl<'a, T: 'a> A<T> for B<'a, T> where T: C { type D = Vec<Vec<T>>; fn e(&'a self, (f, _): (i32, u8)) -> <T as C>::G { fn h() {} self.i } })); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(pub(in a) enum B<T = i32> { #[x] C, D(T), E { f: fn(a: i32, u8) -> u8 } })); println!("{}", m!(use a::{b as c, d::*, self};)); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(A<'a, 3, { 1 + 2 }, B = C, D: E + F>)); println!("{}", m!(Box<dyn for<'a> Fn(&'a i32) -> *const u8 + Send>)); }
+ok | macro_rules! m { ($a:path) => { 7 } } fn main() { println!("{}", m!(::a::b::<[i32; 3], &str>::c)); }
+ok | macro_rules! m { ($a:expr) => { $a } } fn main() { println!("{}", m!({ fn f(a: i32) -> i32 { a + 1 } const N: i32 = 3; f(N) })); }
+# Calls in it would mean the macros of the file itself
+rust unsupported | #[macro_export] macro_rules! helper { () => { 1 } } #[macro_export(local_inner_macros)] macro_rules! outer { () => { helper!() } } fn main() { macro_rules! helper { () => { 2 } } println!("{}", outer!()); }
+# Deep in brackets, and then nothing
+rust too-deep | macro_rules! m { () => { }; ($x:tt $($t:tt)*) => {{{ m!($($t)*); }}}; } fn main() { m!(x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x ); }
+rust unsupported | macro_rules! m { ($a:ty) => { 1 }; ($($a:tt)*) => { 2 } } fn main() { println!("{}", m!(Option<-1>)); }
+ok | macro_rules! m { ($a:expr) => { $a } } fn main() { println!("{}", m!(Vec::<Vec<i32>>::new().len() + Vec::<i32>::with_capacity(3).len())); }
+rust unsupported | macro_rules! m { ($a:expr) => { 1 }; ($($a:tt)*) => { 2 } } fn main() { println!("{}", m!(return .3)); }
+ok | macro_rules! m { ($a:expr) => { 1 }; ($a:expr; $($t:tt)*) => { 2 }; ($a:ident $b:ident) => { 3 }; ($($a:tt)*) => { 4 } } fn main() { println!("{}{}{}{}{}", m!(1 + 2), m!(a; b c), m!(a b), m!(a b c), m!(1 2)); }
+macro | macro_rules! m { ($a:item) => { 1 } } fn main() { println!("{}", m!(#[x] a)); }
+macro | macro_rules! m { ($a:item) => { 1 } } fn main() { println!("{}", m!(#[x])); }

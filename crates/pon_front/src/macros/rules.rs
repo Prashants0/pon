@@ -341,7 +341,11 @@ impl<'t> Arguments<'t> {
             if &*t.text != "pub" { return Ok(i) }
             let Some(p) = self.tree(i + 1).filter(|p| p.kind == T::LParen) else { return Ok(i + 1) };
             let inside = |n: usize| p.kids.get(n).map_or("", |t| &*t.text);
-            if inside(0) == "in" { return Err(unknown()) }
+            if inside(0) == "in" {
+                let names = &p.kids[1 + (inside(1) == "::") as usize..];
+                let fits = names.len() % 2 == 1 && names.iter().enumerate().all(|(i, t)| if i % 2 == 0 { matches!(t.kind, T::Ident | T::Up | T::SelfValue) } else { t.kind == T::PathSep });
+                return if fits { Ok(self.all[i + 1].after) } else { Err(unknown()) };
+            }
             return Ok(if matches!(inside(0), "crate" | "self" | "super") && p.kids.len() == 1 { self.all[i + 1].after } else { i + 1 });
         }
         let Some(t) = self.tree(i) else { return Err(unknown()) };
@@ -378,21 +382,16 @@ impl<'t> Arguments<'t> {
             Kind::Expr | Kind::OldExpr if matches!(t.kind, T::Ident | T::Int | T::Str | T::Float | T::Char | T::True | T::False) && self.tree(after).is_none_or(|n| matches!(&*n.text, "," | ";" | "=>")) => return Ok(after),
             _ => {}
         }
-        if matches!(k, Kind::Item | Kind::Statement) && let Some(n) = self.item(i, k == Kind::Item)? { return Ok(n) }
-        if k == Kind::Item { return Err("expected an item".into()) }
+        let item = matches!(k, Kind::Item | Kind::Statement) && self.begins_item(i, k == Kind::Item)?;
+        if k == Kind::Item && !item { return Err("expected an item".into()) }
         // `_`, and blocks with a word before them that are not known here, stand alone.
         let ends = |i: usize| self.tree(i).is_none_or(|n| matches!(&*n.text, "," | ";" | "=>"));
         if matches!(k, Kind::Expr | Kind::OldExpr) && t.kind == T::Underscore && ends(after) { return Ok(after) }
-        if matches!(k, Kind::Expr | Kind::OldExpr | Kind::Statement) && matches!(&*t.text, "const" | "unsafe") && self.tree(after).is_some_and(|b| b.kind == T::LBrace) && ends(self.all[after].after) { return Ok(self.all[after].after) }
-        if k == Kind::Path { return self.path(i).ok_or_else(unknown) }
+        let worded = matches!(k, Kind::Expr | Kind::OldExpr | Kind::Statement) && matches!(&*t.text, "const" | "unsafe") && self.tree(after).is_some_and(|b| b.kind == T::LBrace) && ends(self.all[after].after);
         let (text, starts) = self.printed();
-        let group = k.group().ok_or_else(unknown)?;
-        let end = match crate::parse::fragment(text, starts[i], group, k != Kind::OnePattern) {
-            Ok(end) => end,
-            // A type that is known only later, as `Self::A`.
-            Err(_) if k == Kind::Type && let Some(end) = self.path(i) && self.tree(end).is_none_or(|t| &*t.text != "+") => return Ok(end),
-            Err(m) => return Err(m.map_or_else(unknown, |m| format!("unsupported: this is no `{}` fragment that is known here: {m}", k.name()))),
-        };
+        let (from, group) = if worded { (after, Some(Group::Block)) } else { (i, if item { None } else { Some(k.group().ok_or_else(unknown)?) }) };
+        let end = crate::parse::fragment(text, starts[from], group, k != Kind::OnePattern)
+            .map_err(|m| m.map_or_else(unknown, |m| format!("unsupported: this is no `{}` fragment that is known here: {m}", k.name())))?;
         // What has no mark of its own may begin and end at the same place.
         let j = starts.partition_point(|s| *s < end);
         if starts[j] != end { return Err("unsupported: a fragment ends in the middle of a token such as `>>`".into()) }
@@ -400,69 +399,25 @@ impl<'t> Arguments<'t> {
         while n < j { n = self.all[n].after }
         Ok(n)
     }
-    /// The end of the path that begins at `i`, as it stands in a type; None if it is none that is known here.
-    fn path(&self, i: usize) -> Option<usize> {
+    /// Does an item begin at `i`? `only`: nothing else may stand there, and it may have attributes.
+    fn begins_item(&self, mut i: usize, only: bool) -> Res<bool> {
         let text = |i: usize| self.tree(i).map_or("", |t| &*t.text);
-        let mut j = i + (text(i) == "::") as usize;
-        loop {
-            if !matches!(self.tree(j)?.kind, T::Ident | T::Up | T::SelfValue | T::SelfType) { return None }
-            j += 1;
-            if text(j) == "::" && matches!(text(j + 1), "<" | "<<") { j += 1 }
-            let mut depth = 0;
-            while depth > 0 || matches!(text(j), "<" | "<<") {
-                let t = self.tree(j)?;
-                match &*t.text {
-                    "<" => depth += 1,
-                    "<<" => depth += 2,
-                    ">" => depth -= 1,
-                    ">>" if depth > 1 => depth -= 2,
-                    "::" | "," | "&" | "&&" | "*" | "=" | "+" | "-" | "->" | "!" | "?" | ":" | "(" | "[" | "{" => {}
-                    _ if word(t) || plain_literal(t) || matches!(t.kind, T::Open | T::Lifetime | T::Underscore) => {}
-                    _ => return None,
-                }
-                j = self.all[j].after;
-                if depth == 0 { break }
-            }
-            match text(j) { "(" => return None, "::" => j += 1, _ => return Some(j) }
-        }
-    }
-    /// The end of the item that begins at `i`, or None if none does.
-    fn item(&self, mut i: usize, attributes: bool) -> Res<Option<usize>> {
-        let text = |i: usize| self.tree(i).map_or("", |t| &*t.text);
-        let from = i;
+        if text(i) == "#" && !only { return Err("unsupported: an attribute before a statement in a macro".into()) }
         while text(i) == "#" && text(i + 1) == "[" { i = self.all[i + 1].after }
-        if i > from && !attributes { return Err("unsupported: an attribute before a statement in a macro".into()) }
-        let f = self.all[i.min(self.all.len() - 1)];
-        if self.tree(i).is_some() && let Some((n, _)) = call_at(self.slices[f.slice], f.at) {
-            if !attributes { return Ok(None) }
-            for _ in 0..n { i = self.all[i].after }
-            let braces = self.slices[f.slice][f.at + n - 1].kind == T::LBrace;
-            return if braces { Ok(Some(i)) } else if text(i) == ";" { Ok(Some(i + 1)) } else { Err("a macro that gives items is called with braces, or with a `;` after it".into()) };
+        let Some(f) = self.all.get(i) else { return Ok(false) };
+        if let Some((_, kind)) = call_at(self.slices[f.slice], f.at) {
+            if only && kind == Group::Call { return Err("a macro that gives items is called with braces, or with a `;` after it".into()) }
+            return Ok(only);
         }
+        let from = i;
         i = self.fragment(Kind::Visibility, i)?;
-        let block = text(i + 1) == "{";
-        let word = text(i);
-        match word {
-            "fn" | "struct" | "enum" | "impl" | "trait" | "mod" => {}
-            "const" if block && !attributes => return Ok(None),
-            "use" | "type" | "static" | "const" if !block => {}
-            "unsafe" if block && !attributes => return Ok(None),
+        Ok(i > from && !only || match text(i) {
+            "fn" | "struct" | "enum" | "impl" | "trait" | "mod" | "use" | "type" | "static" => true,
+            "const" => text(i + 1) != "{",
+            "unsafe" if text(i + 1) == "{" => false,
             "extern" | "async" | "unsafe" | "union" | "auto" | "macro" | "safe" => return Err("unsupported: this item in a macro".into()),
-            _ if !attributes && i == from => return Ok(None),
-            _ => return Err("expected an item".into()),
-        }
-        let only = matches!(word, "use" | "type" | "static") || word == "const" && text(i + 1) != "fn";
-        while let Some(t) = self.tree(i) {
-            let next = self.all[i].after;
-            if t.kind == T::Semi { return Ok(Some(next)) }
-            if t.kind == T::LBrace && !only {
-                if matches!(text(next), ">" | "," | ">>") { return Err("unsupported: a value in braces as an argument of a type, in a macro".into()) }
-                return Ok(Some(next));
-            }
-            if t.frag == Some(Kind::Block) && !only { return Ok(Some(next)) }
-            i = next;
-        }
-        Err("expected `;` or a body at the end of this item".into())
+            _ => false,
+        })
     }
 }
 

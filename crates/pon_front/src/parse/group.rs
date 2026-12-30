@@ -29,9 +29,11 @@ pub struct Made {
     defined: Vec<(u32, u32, u32)>,
     /// Look for the end of a statement only.
     matching: bool,
+    /// Only see whether this is a fragment, and where it ends: names have no meaning yet.
+    pub checking: bool,
 }
 impl Default for Made {
-    fn default() -> Self { Made { group: (NONE, 0), right: NONE, outer: false, through: false, places: Default::default(), wholes: Default::default(), ends: false, open: vec![], braces: 0, texts: vec![], defined: vec![], matching: false } }
+    fn default() -> Self { Made { group: (NONE, 0), right: NONE, outer: false, through: false, places: Default::default(), wholes: Default::default(), ends: false, open: vec![], braces: 0, texts: vec![], defined: vec![], matching: false, checking: false } }
 }
 
 impl Parser<'_> {

@@ -204,8 +204,8 @@ impl Attribute<'_> {
         // A comment has none.
         all.is_empty() || matches!(self.name, "allow" | "warn" | "expect" | "doc" | "rustfmt" | "clippy" | "deprecated" | "must_use") && crate::item::is_harmless(&(all + "]"))
     }
-    /// `#[macro_export]`, with the one word that it may have.
-    fn is_export(&self) -> bool { self.name == "macro_export" && match self.ts { [_] => true, [_, a] => &*a.text == "(" && matches!(&*a.kids, [t] if &*t.text == "local_inner_macros"), _ => false } }
+    /// `#[macro_export]`. With `local_inner_macros`, calls in the macro would mean others than they say.
+    fn is_export(&self) -> bool { self.name == "macro_export" && self.ts.len() == 1 }
 }
 /// These were made from a doc comment that stands there.
 fn stand_at(ts: &mut [Tree], start: u32, end: u32) {
@@ -251,7 +251,7 @@ impl Expander<'_> {
     /// All between two brackets, or what a call became. `made`: how many calls this is in, which are not in
     /// the file any more. `test`: each item gets a `#[cfg(test)]`, which stood before the call.
     fn scope(&mut self, ts: &[Tree], place: Place, made: u32, nest: u32, test: bool) -> Result<(), Diag> {
-        if nest > 256 { let t = &ts[0]; return Err(diag("too-deep", t.at, t.end, "this code is nested too deeply".into())) }
+        if nest > 256 && let Some(t) = ts.first() { return Err(diag("too-deep", t.at, t.end, "this code is nested too deeply".into())) }
         let testing = self.testing;
         let whole = std::mem::take(&mut self.whole);
         // The first word that says what item this is.
@@ -401,6 +401,7 @@ impl Expander<'_> {
         let mut exported = false;
         for a in attrs {
             exported |= a.is_export();
+            if a.name == "macro_export" && !a.is_export() { return Err(wrong(self, "unsupported: `#[macro_export]` with something in parentheses; name the macros in it with `$crate::`")) }
             if !a.is_test() && !a.is_idle() && !a.is_export() { return Err(wrong(self, &format!("unsupported: `#[{}]` before a macro", a.name))) }
         }
         let list = Rc::new(rules::definition(&rules.kids).map_err(|m| wrong(self, &m))?);
