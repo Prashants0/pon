@@ -2,6 +2,7 @@
 use super::*;
 pub(super) const NAMES: &[&str] = &[
     "macro_rules",
+    "thread_local",
     "line",
     "column",
     "file",
@@ -39,6 +40,7 @@ impl Expander<'_> {
         depth: usize,
         nest: usize,
     ) -> Res<Vec<Tree>> {
+        if name == "thread_local" { return local_keys(group, self.site, self.file) }
         if name == "dbg" {
             return self.debug_values(&group.children);
         }
@@ -300,4 +302,60 @@ impl Expander<'_> {
         );
         Ok(result)
     }
+}
+
+/// Until a static can hold a function pointer, generate a zero-sized key
+/// whose methods construct the real LocalKey with the initializer at use.
+fn local_keys(group: &Tree, site: u32, file: &str) -> Res<Vec<Tree>> {
+    use std::fmt::Write;
+    let mut text = String::new();
+    for part in group.children.split(|t| t.s == ";") {
+        if part.is_empty() { continue }
+        let (vis, p) = if token(part, 0) == "pub" { ("pub ", &part[1..]) } else { ("", part) };
+        let Some(eq) = p.iter().position(|t| t.s == "=") else { return Err("expected a thread-local initializer".into()) };
+        if token(p, 0) != "static" || token(p, 2) != ":" || eq < 4 || p[1].kind != T::Ident {
+            return Err("unsupported: expected static NAME: Type = value;".into())
+        }
+        let name = &p[1].s;
+        let ty = stringify(&p[3..eq])?;
+        let init = match &p[eq + 1..] {
+            [c, g] if c.s == "const" && g.s == "{" => stringify(&g.children)?,
+            expr => stringify(expr)?,
+        };
+        let id = format!("{file}/{site}/{name}").bytes().fold(14695981039346656037u64, |h, b| (h ^ b as u64).wrapping_mul(1099511628211));
+        let proxy = format!("__PonThreadKey{id}");
+        writeln!(text, "
+            {vis}struct {proxy};
+            {vis}static {name}: {proxy} = {proxy};
+            fn __pon_init{id}() -> {ty} {{ {init} }}
+            impl {proxy} {{
+                fn key(&self) -> std::thread::LocalKey<{ty}> {{ std::thread::LocalKey::__pon_local_key({id}usize, __pon_init{id}) }}
+                pub fn with<F: FnOnce(&{ty}) -> R, R>(&self, f: F) -> R {{ self.key().with(f) }}
+                pub fn try_with<F: FnOnce(&{ty}) -> R, R>(&self, f: F) -> Result<R, std::thread::AccessError> {{ self.key().try_with(f) }}").unwrap();
+        if let Some((base, rest)) = ty.split_once('<') && let Some(value) = rest.trim().strip_suffix('>') {
+            let cell = base.trim().rsplit("::").next().unwrap().trim();
+            if matches!(cell, "Cell" | "RefCell") {
+                writeln!(text, "
+                    pub fn set(&self, v: {value}) {{ self.key().set(v) }}
+                    pub fn replace(&self, v: {value}) -> {value} {{ self.key().replace(v) }}
+                    pub fn take(&self) -> {value} {{ self.key().take() }}").unwrap();
+                if cell == "Cell" {
+                    writeln!(text, "pub fn get(&self) -> {value} {{ self.key().get() }}").unwrap();
+                } else {
+                    writeln!(text, "
+                        pub fn with_borrow<F: FnOnce(&{value}) -> R, R>(&self, f: F) -> R {{ self.key().with_borrow(f) }}
+                        pub fn with_borrow_mut<F: FnOnce(&mut {value}) -> R, R>(&self, f: F) -> R {{ self.key().with_borrow_mut(f) }}").unwrap();
+                }
+            }
+        }
+        text.push_str("}\n");
+    }
+    let mut result = trees(&mut Lexer::new(&text, false), 0, "", 0).map_err(|d| d.message)?;
+    fn mark(t: &mut Tree, at: u32) {
+        t.start = at;
+        t.end = at;
+        for child in &mut t.children { mark(child, at) }
+    }
+    for t in &mut result { mark(t, site) }
+    Ok(result)
 }

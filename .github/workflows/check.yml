@@ -156,4 +156,34 @@ jobs:
             timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
             diff -u /tmp/expected /tmp/actual || failed=1
           done
+          echo ==== tls
+          cat >/tmp/t.rs <<'RS'
+          use std::cell::{Cell,RefCell};
+          use std::thread;
+          struct Mark(i32);
+          impl Drop for Mark { fn drop(&mut self) {println!("drop {}",self.0);} }
+          thread_local! {
+              static X: Cell<u32> = const { Cell::new(5) };
+              static S: RefCell<String> = RefCell::new(String::from("hello"));
+              static A: Mark = Mark(1);
+              static B: Mark = Mark(2);
+          }
+          fn main(){
+              A.with(|_| ());
+              X.set(8);
+              thread::spawn(|| {
+                  println!("{} {}",X.replace(10),X.take());
+                  A.with(|_| ());
+                  B.with(|_| ());
+                  S.with_borrow_mut(|s| s.push('!'));
+                  println!("{}",S.take());
+              }).join().unwrap();
+              println!("{} {}",X.get(),S.take());
+          }
+          RS
+          if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi
+          for mode in "" --release; do
+            timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
+            diff -u /tmp/expected /tmp/actual || failed=1
+          done
           exit $failed

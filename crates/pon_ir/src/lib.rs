@@ -627,7 +627,8 @@ impl Import {
                     CFn::Yield => "sched_yield", CFn::Sysconf => "sysconf", CFn::ThreadSelf => "pthread_self",
                     CFn::SigAction => "sigaction", CFn::SigAltStack => "sigaltstack",
                     // These are not there, or take other arguments. See `threads for target` in pon/src/exec.rs.
-                    CFn::ThreadName | CFn::ThreadNumber | CFn::WaitOn | CFn::WakeOn | CFn::AtExit | CFn::StackOf | CFn::StackSize => "",
+                    CFn::AtExit => "__cxa_atexit",
+                    CFn::ThreadName | CFn::ThreadNumber | CFn::WaitOn | CFn::WakeOn | CFn::StackOf | CFn::StackSize => "",
                     CFn::Mmap => "mmap", CFn::PosixGetline => "getline",
                     CFn::Fsync => "fsync", CFn::Readlink => "readlink", CFn::Syscall => "syscall",
                     CFn::Fgetc => "fgetc", CFn::Ungetc => "ungetc",
@@ -1002,7 +1003,7 @@ impl CFn {
             CFn::WaitOn => (&[U32, Usize, U64, U32], I32),
             CFn::WakeOn => (&[U32, Usize, U64], I32),
             CFn::Sysconf => (&[I32], I64),
-            CFn::AtExit => (&[Usize], I32),
+            CFn::AtExit => (&[Usize, Usize, Usize], I32),
             CFn::ThreadSelf => (&[], Usize),
             CFn::StackOf => (&[Usize], Usize),
             CFn::StackSize => (&[Usize], Usize),

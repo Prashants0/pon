@@ -939,7 +939,8 @@ impl Expander<'_> {
         let mut out = vec![];
         let mut i = 0;
         while i < ts.len() {
-            let qualified = token(ts, i) == "crate"
+            let qualified = token(ts, i) == "std" && token(ts, i + 1) == "::" && token(ts, i + 2) == "thread_local" && token(ts, i + 3) == "!"
+                || token(ts, i) == "crate"
                 && token(ts, i + 1) == "::"
                 && token(ts, i + 3) == "!"
                 && self.exported.contains_key(token(ts, i + 2));

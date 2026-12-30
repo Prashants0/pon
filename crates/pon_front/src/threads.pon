@@ -352,6 +352,7 @@ fn thread_begin(data: usize) -> usize {
     write(block + 32, start.thread);
     let code: fn(usize) = run_start;
     if c_attempt(read(address(&code)), address(&run)) != 0 { std::process::abort() }
+    drop_locals();
     let it: Thread = read(block + 32);
     sys_set_key(key, 0);
     drop(it);
@@ -1044,3 +1045,89 @@ pub fn scope<'env, F, T>(f: F) -> T where F: FnOnce(&Scope<'_, 'env>) -> T {
         }
     }
 }
+
+// A thread owns a list of entries. Each has a link, key, destructor and
+// the value itself. Never move a value while another key is initialized.
+pub struct LocalKey<T: 'static> { id: usize, init: fn() -> T }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccessError;
+impl Display for AccessError { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("already destroyed") } }
+impl Error for AccessError {}
+fn local_drop<T>(at: usize) { dropped::<T>(at, 1); }
+fn drop_locals() {
+    let head = c_block() + 40;
+    loop {
+        let mut node = load_usize(head);
+        while node != 0 && load_usize(node + 16) <= 1 { node = load_usize(node); }
+        if node == 0 { break }
+        let destroy: fn(usize) = read(node + 16);
+        store_usize(node + 16, 1);
+        if attempt(|| destroy(node + 24)).is_err() { std::process::abort() }
+    }
+    let mut node = load_usize(head);
+    store_usize(head, 0);
+    while node != 0 { let next = load_usize(node); free(node); node = next; }
+}
+impl<T: 'static> LocalKey<T> {
+    pub fn __pon_local_key(id: usize, init: fn() -> T) -> Self { LocalKey { id, init } }
+    fn find_local(&self) -> usize {
+        let mut at = load_usize(c_block() + 40);
+        while at != 0 {
+            if load_usize(at + 8) == self.id { return at }
+            at = load_usize(at);
+        }
+        0
+    }
+    fn put_local(&self, value: T) -> usize {
+        let head = c_block() + 40;
+        let slot = main_block() + 56;
+        if atomic_cas::<u32>(slot, 0, 1, 3, 1) == 0 {
+            let exit: fn() = drop_locals;
+            c_atexit(read(address(&exit)), 0, 0);
+        }
+        let at = lib::fresh(24 + elem_size::<T>());
+        store_usize(at, load_usize(head));
+        store_usize(at + 8, self.id);
+        if needs_drop::<T>() {
+            let destroy: fn(usize) = local_drop::<T>;
+            write(at + 16, destroy);
+        } else { store_usize(at + 16, 0); }
+        write(at + 24, value);
+        store_usize(head, at);
+        at
+    }
+    pub fn try_with<F: FnOnce(&T) -> R, R>(&self, f: F) -> Result<R, AccessError> {
+        let mut at = self.find_local();
+        if at == 0 {
+            let init = self.init;
+            let value = init();
+            at = self.find_local();
+            if at == 0 { at = self.put_local(value); }
+            else { let old: T = read(at + 24); write(at + 24, value); drop(old); }
+        }
+        if load_usize(at + 16) == 1 { return Err(AccessError) }
+        Ok(f(refer(at + 24)))
+    }
+    pub fn with<F: FnOnce(&T) -> R, R>(&self, f: F) -> R {
+        match self.try_with(f) { Ok(value) => value, Err(_) => panic!("cannot access a Thread Local Storage value during or after destruction: AccessError") }
+    }
+}
+impl<T: 'static> LocalKey<Cell<T>> {
+    pub fn set(&self, value: T) {
+        if self.find_local() == 0 { self.put_local(Cell::new(value)); }
+        else { self.with(|c| c.set(value)); }
+    }
+    pub fn replace(&self, value: T) -> T { self.with(|c| c.replace(value)) }
+}
+impl<T: 'static + Copy> LocalKey<Cell<T>> { pub fn get(&self) -> T { self.with(|c| c.get()) } }
+impl<T: 'static + Default> LocalKey<Cell<T>> { pub fn take(&self) -> T { self.with(|c| c.take()) } }
+impl<T: 'static> LocalKey<RefCell<T>> {
+    pub fn set(&self, value: T) {
+        if self.find_local() == 0 { self.put_local(RefCell::new(value)); }
+        else { self.with(|c| { c.replace(value); }); }
+    }
+    pub fn replace(&self, value: T) -> T { self.with(|c| c.replace(value)) }
+    pub fn with_borrow<F: FnOnce(&T) -> R, R>(&self, f: F) -> R { self.with(|c| f(&*c.borrow())) }
+    pub fn with_borrow_mut<F: FnOnce(&mut T) -> R, R>(&self, f: F) -> R { self.with(|c| f(&mut *c.borrow_mut())) }
+}
+impl<T: 'static + Default> LocalKey<RefCell<T>> { pub fn take(&self) -> T { self.with(|c| c.take()) } }

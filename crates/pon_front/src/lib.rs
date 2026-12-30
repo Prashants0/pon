@@ -1310,6 +1310,7 @@ mod tests;
 /// second lexical pass on programs without any candidate library names.
 pub fn panic_policy(src: &str, items: &[Item], release: bool) -> pon_ir::Cleanup {
     use pon_ir::Cleanup;
+    if src.contains("thread_local") { return Cleanup::Threads { release } }
     let mut observable = items.iter().any(|item| matches!(&item.sig, Sig::Impl(s)
         if s.methods.iter().any(|name| &**name == "drop")));
     let names = ["BufWriter", "LineWriter", "File", "OpenOptions", "ReadDir", "read_dir", "Child", "Command", "thread", "catch_unwind", "resume_unwind", "panic_any"];

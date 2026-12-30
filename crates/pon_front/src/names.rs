@@ -36,7 +36,7 @@ const MODULES: &[(&str, &str)] = &[
     ("std::ffi", "OsStr OsString"),
     ("std::time", "Instant Duration SystemTime SystemTimeError TryFromFloatSecsError UNIX_EPOCH"),
     ("std::panic", "catch_unwind resume_unwind panic_any AssertUnwindSafe UnwindSafe RefUnwindSafe"),
-    ("std::thread", "sleep spawn scope Scope ScopedJoinHandle Builder park_timeout available_parallelism JoinHandle Thread ThreadId park yield_now panicking current=current_thread Result=ThreadResult"),
+    ("std::thread", "sleep spawn LocalKey AccessError scope Scope ScopedJoinHandle Builder park_timeout available_parallelism JoinHandle Thread ThreadId park yield_now panicking current=current_thread Result=ThreadResult"),
     ("std::hash", "Hash Hasher DefaultHasher"),
     ("std::io", "stdin stdout stderr Stderr StderrLock empty=io_empty Empty=IoEmpty repeat=io_repeat Repeat=IoRepeat copy=io_copy sink=io_sink Sink Bytes=IoBytes Split=IoSplit Take=IoTake Chain=IoChain Stdin Stdout StdinLock StdoutLock Lines=IoLines Read BufRead Write=IoWrite BufWriter BufReader LineWriter Cursor Seek SeekFrom IntoInnerError ErrorKind Error=IoError Result=IoResult IsTerminal read_to_string"),
     ("std::io::prelude", "BufRead Read Seek Write=IoWrite"),

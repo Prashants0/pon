@@ -153,7 +153,7 @@ macro_rules! memory {
             Raw { name: "c___ulock_wait", args: &[U32, USIZE, U64, U32], ret: I32, what: Do::C(CFn::WaitOn) },
             Raw { name: "c___ulock_wake", args: &[U32, USIZE, U64], ret: I32, what: Do::C(CFn::WakeOn) },
             Raw { name: "c_sysconf", args: &[I32], ret: I64, what: Do::C(CFn::Sysconf) },
-            Raw { name: "c_atexit", args: &[USIZE], ret: I32, what: Do::C(CFn::AtExit) },
+            Raw { name: "c_atexit", args: &[USIZE, USIZE, USIZE], ret: I32, what: Do::C(CFn::AtExit) },
             Raw { name: "c_getenv", args: &[USIZE], ret: USIZE, what: Do::C(CFn::Getenv) },
             Raw { name: "malloc", args: &[USIZE], ret: USIZE, what: Do::C(CFn::Malloc) },
             Raw { name: "realloc", args: &[USIZE, USIZE], ret: USIZE, what: Do::C(CFn::Realloc) },
