@@ -43,7 +43,7 @@ fn a() { panic!("red"); }
    print('temp',compare('test',d+'/m.rs',env=dict(os.environ,TMP=str(root/d))),flush=True)
   for i in range(4):
    put('a.rs','#[test] fn a() {std::thread::sleep(std::time::Duration::from_millis(70));}')
-   put('b.rs',''.join('fn foo%d() -> i32 { %d }\n'%(j,j) for j in range(15000+i)))
+   put('b.rs',''.join('fn foo%d() -> i32 { %d }\n'%(j,j) for j in range(45000+i)))
    c=sp.Popen([pon,'test','a.rs','--timeout','0.2','--time'],stdout=sp.PIPE,stderr=sp.PIPE)
    time.sleep(.03)
    print('blocking',go('check','b.rs','--time'),c.communicate(),flush=True)

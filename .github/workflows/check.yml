@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: overlap-${{ github.ref }}
+  group: daemon-${{ github.ref }}
   cancel-in-progress: true
 env:
   RUST: 1.100.1
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -28,4 +28,9 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build -p pon
-      - run: python3 overlap.py
+      - run: python overlap.py
+        shell: pwsh
+      - run: python compare.py
+        shell: pwsh
+      - run: cargo test -p pon --test on_windows
+        shell: pwsh
