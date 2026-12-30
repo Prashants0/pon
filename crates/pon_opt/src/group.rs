@@ -4,8 +4,7 @@ use crate::cfg::*;
 use pon_ir::{BinOp, CmpOp, Ty};
 use pon_ssa::{Block, BlockId, Edge, Func, Loc, Node, Op, Packet, Term, Value};
 
-/// `slot` is None if both have the same counter.
-struct Zip { slot: Option<usize>, index: Value, end: Value }
+struct Zip { slot: usize, index: Value, end: Value }
 
 struct Count {
     zip: Option<Zip>,
@@ -54,11 +53,12 @@ fn iterator(f: &Func, h: usize, preds: &Preds) -> Option<(Block, Count)> {
             let rest = &f.blocks[j];
             if j <= k || preds.of(j).len() != 1 || !rest.params.is_empty() || rest.nodes.len() > 20 { return None }
             let Term::Jump(back) = &rest.term else { return None };
-            let slot = if other == index { None } else { Some(header.params.iter().position(|&v| v == other)?) };
-            if header.params.len() > 2 && slot.is_none() || f.ty(other) != Ty::Usize || local(&block, limit) || local(rest, limit) { return None }
+            let slot = header.params.iter().position(|&v| v == other)?;
+            if other == index || f.ty(other) != Ty::Usize || local(&block, limit) || local(rest, limit) { return None }
             block.nodes.extend_from_slice(&rest.nodes);
             // Keep the second counter local for the invariance checks.
-            if let Some(slot) = slot { block.params.remove(slot); block.nodes.push(other) }
+            block.params.remove(slot);
+            block.nodes.push(other);
             (back, Some(Zip { slot, index: other, end: limit }))
         }
         _ => return None,
@@ -71,7 +71,7 @@ fn iterator(f: &Func, h: usize, preds: &Preds) -> Option<(Block, Count)> {
         let Op::Bin { op: BinOp::Add, a, b: one, trap: false, loc } = f.node(step).op else { return None };
         (a == index && f.node(one).op == Op::Const(1) && f.node(start).op == Op::Const(0)).then_some(loc)
     };
-    if let Some(Zip { slot: Some(slot), index, .. }) = zip { advances(initial.remove(slot), next.remove(slot), index)?; }
+    if let Some(z) = &zip { advances(initial.remove(z.slot), next.remove(z.slot), z.index)?; }
     let slot = block.params.iter().position(|&v| v == index)?;
     let loc = advances(initial[slot], next[slot], index)?;
     Some((block, Count { zip, index, slot, end, loc, entry, initial, next }))
@@ -265,7 +265,7 @@ pub fn group(f: &mut Func) -> bool {
             }
         }
         let tail_edge = |mut args: Vec<Value>| {
-            if let Some(slot) = c.zip.as_ref().and_then(|z| z.slot) { args.insert(slot, args[c.slot]); }
+            if let Some(z) = &c.zip { args.insert(z.slot, args[c.slot]); }
             Edge { to: tail, args }
         };
         if wide {
@@ -685,7 +685,7 @@ pub fn rows(f: &mut Func) -> bool {
         if h == latch { row_addresses(&mut g, fast, twin[i.0 as usize]); }
         reorder(f);
         let pairs = twin.into_iter().enumerate().filter(|(_, t)| t.0 != NONE).map(|(v, t)| (Value(v as u32), t)).collect::<Vec<_>>();
-        crate::peel::repair(f, &pairs);
+        crate::peel::repair(f, &pairs, false);
         return true
     }
     false

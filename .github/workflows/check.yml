@@ -1,16 +1,63 @@
-name: layout-review
+name: trait-review
 on: push
 permissions:
   contents: read
 jobs:
-  code:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 60
+  look:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+        what: [traits1, traits2, programs1, programs2, fuzz, tests]
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.what }} ${{ matrix.os }}
+    timeout-minutes: 70
+    env:
+      PON_COUNT: /tmp/count
+      SEED: ${{ matrix.os == 'ubuntu-24.04' && '5' || '7' }}
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
-      - run: cargo build --release -p pon && cp target/release/pon after
-      - run: python3 tools/review/probes.py after tools/review/*.rs
+      - run: mkdir /tmp/count; rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: cargo build --release -p pon && cp target/release/pon new && git apply tools/review/base.patch && cargo build --release -p pon && cp target/release/pon old && git apply -R tools/review/base.patch
+        if: startsWith(matrix.what, 'traits')
+      - run: git apply tools/review/assert.patch && cargo build --release -p pon ${{ matrix.what == 'fuzz' && '-p pon_fuzz' || '' }} && cp target/release/pon sure
+      - run: python3 tools/review/traits.py ${SEED}1 2500 5 1 old new sure
+        if: matrix.what == 'traits1'
         continue-on-error: true
-      - run: git apply tools/review/base.patch && cargo build --release -p pon && cp target/release/pon before
-      - run: python3 tools/review/probes.py before tools/review/*.rs
+      - run: python3 tools/review/traits.py ${SEED}2 6000 5 0 old new sure
+        if: matrix.what == 'traits2'
+        continue-on-error: true
+      - run: python3 tools/review/edits.py $SEED 250 new
+        if: matrix.what == 'traits2'
+        continue-on-error: true
+      - run: python3 tools/review/edits.py ${SEED}9 250 sure
+        if: matrix.what == 'traits1'
+        continue-on-error: true
+      - run: python3 tools/programs.py sure 1/2
+        if: matrix.what == 'programs1'
+        continue-on-error: true
+      - run: python3 tools/programs.py sure 2/2
+        if: matrix.what == 'programs2'
+        continue-on-error: true
+      - run: ./target/release/pon_fuzz reject --pon sure
+        if: matrix.what == 'fuzz'
+        continue-on-error: true
+      - run: ./target/release/pon_fuzz incremental --pon sure --seed ${SEED}000 --cases 60
+        if: matrix.what == 'fuzz'
+        continue-on-error: true
+      - run: ./target/release/pon_fuzz fuzz --pon sure --seed ${SEED}5000 --cases 150
+        if: matrix.what == 'fuzz'
+        continue-on-error: true
+      - run: ./target/release/pon_fuzz garbage --pon sure --seed ${SEED}7000 --cases 1500 --no-rustc
+        if: matrix.what == 'fuzz'
+        continue-on-error: true
+      - run: ./target/release/pon_fuzz modules --pon sure --seed ${SEED}9000 --cases 80
+        if: matrix.what == 'fuzz'
+        continue-on-error: true
+      - run: cargo test --release -p pon_front
+        if: matrix.what == 'tests'
+        continue-on-error: true
+      - run: cargo test --release -p pon
+        if: matrix.what == 'tests'
+        continue-on-error: true
+      - run: wc -c /tmp/count/* || true

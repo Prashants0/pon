@@ -227,6 +227,7 @@ fn sys_open_mode(p: &Path, o: &OpenOptions, mode: i32) -> IoResult<File> {
 }
 // POSIX descriptors are closed exactly once, including on early return.
 fn sys_close(fd: i32) { c_close(fd); }
+fn sys_is_terminal(fd: i32) -> bool { c_isatty(fd) != 0 }
 // read and write may return fewer bytes than requested.
 fn sys_read(fd: i32, buf: &mut [u8]) -> IoResult<usize> {
     let n = c_read(fd, address(buf), buf.len().min(i32::MAX as usize));
@@ -240,7 +241,7 @@ fn sys_write(fd: i32, buf: &[u8]) -> IoResult<usize> {
 fn sys_status(status: i32) -> IoResult<()> {
     if status < 0 { Err(IoError::last_os_error()) } else { Ok(()) }
 }
-// Darwin struct stat is 144 bytes, with mode at 4, mtime at 48 and size at 96.
+// Darwin struct stat is 144 bytes, with mode at 4, atime at 32, mtime at 48, birthtime at 80 and size at 96.
 fn sys_stat(name: Option<&Path>, fd: i32, follow: bool) -> IoResult<Metadata> {
     let mut data = [0u64; 18];
     let at = address(&mut data);
@@ -253,8 +254,10 @@ fn sys_stat(name: Option<&Path>, fd: i32, follow: bool) -> IoResult<Metadata> {
     // S_IFMT, S_IFDIR, S_IFREG and S_IFLNK.
     let tag = mode & 61440;
     let kind = FileType { directory: tag == 16384, regular: tag == 32768, link: tag == 40960 };
+    let accessed = SystemTime { seconds: load_usize(at + 32) as i64, nanos: load_usize(at + 40) as u32 };
     let modified = SystemTime { seconds: load_usize(at + 48) as i64, nanos: load_usize(at + 56) as u32 };
-    Ok(Metadata { kind, length: load_usize(at + 96) as u64, modified, mode })
+    let created = SystemTime { seconds: load_usize(at + 80) as i64, nanos: load_usize(at + 88) as u32 };
+    Ok(Metadata { kind, length: load_usize(at + 96) as u64, accessed, modified, created: Ok(created), mode })
 }
 // mkdir applies the process umask to mode 0777.
 fn sys_mkdir(path: &Path) -> IoResult<()> {
@@ -530,13 +533,13 @@ fn sys_spawn(cmd: &Command, capture: bool) -> IoResult<Child> {
     let stdin = input.map(|file| ChildStdin { file });
     let stdout = output.map(|file| ChildStdout { file });
     let stderr = errors.map(|file| ChildStderr { file });
-    Ok(Child { pid, status: None, stdin, stdout, stderr })
+    Ok(Child { pid, status: None, handle: None, stdin, stdout, stderr })
 }
 // WNOHANG leaves a running child untouched.
-fn sys_wait(pid: i32, nonblocking: bool) -> IoResult<Option<ExitStatus>> {
+fn sys_wait(child: &Child, nonblocking: bool) -> IoResult<Option<ExitStatus>> {
     let mut status = 0i32;
     loop {
-        let r = c_waitpid(pid, address(&mut status), if nonblocking { 1 } else { 0 });
+        let r = c_waitpid(child.pid, address(&mut status), if nonblocking { 1 } else { 0 });
         if r == 0 { return Ok(None); }
         if r > 0 { return Ok(Some(ExitStatus { status })); }
         let e = IoError::last_os_error();
@@ -544,7 +547,7 @@ fn sys_wait(pid: i32, nonblocking: bool) -> IoResult<Option<ExitStatus>> {
     }
 }
 // SIGKILL targets only the process ID returned by posix_spawnp.
-fn sys_kill(pid: i32) -> IoResult<()> { assert!(pid > 0); sys_status(c_kill(pid, 9)) }
+fn sys_kill(child: &Child) -> IoResult<()> { assert!(child.pid > 0); sys_status(c_kill(child.pid, 9)) }
 // The high byte is the exit code when no signal was reported.
 fn sys_code(status: i32) -> Option<i32> {
     if status & 127 == 0 { Some((status >> 8) & 255) } else { None }
@@ -798,3 +801,50 @@ fn sys_seek(fd: i32, pos: SeekFrom) -> IoResult<u64> {
     let n = c_lseek(fd, offset, whence);
     if n < 0 { Err(IoError::last_os_error()) } else { Ok(n as u64) }
 }
+
+fn sys_canonicalize(path: &Path) -> IoResult<PathBuf> {
+    let c = sys_path(path)?;
+    let p = c_realpath(address(&c[..]), 0);
+    if p == 0 { return Err(IoError::last_os_error()); }
+    let bytes = sys_bytes(p).to_vec();
+    free(p);
+    Ok(PathBuf::from(OsString { bytes }))
+}
+fn sys_read_link(path: &Path) -> IoResult<PathBuf> {
+    let c = sys_path(path)?;
+    let mut size = 256usize;
+    loop {
+        let mut bytes = vec![0u8; size];
+        let n = c_readlink(address(&c[..]), address(&mut bytes[..]), size);
+        if n < 0 { return Err(IoError::last_os_error()); }
+        let n = n as usize;
+        if n < size {
+            bytes.truncate(n);
+            return Ok(PathBuf::from(OsString { bytes }));
+        }
+        size *= 2;
+    }
+}
+fn sys_hard_link(original: &Path, link: &Path) -> IoResult<()> {
+    let a = sys_path(original)?;
+    let b = sys_path(link)?;
+    // AT_FDCWD = -2. Without a flag a symlink is not followed, unlike with link().
+    sys_status(c_linkat(-2, address(&a[..]), -2, address(&b[..]), 0))
+}
+fn sys_chmod(path: &Path, mode: u32) -> IoResult<()> {
+    let c = sys_path(path)?;
+    loop {
+        match sys_status(c_chmod(address(&c[..]), (mode & 4095) as i32)) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
+}
+
+pub const ENV_OS: &str = "macos";
+pub const ENV_FAMILY: &str = "unix";
+pub const ENV_EXE_SUFFIX: &str = "";
+pub const ENV_EXE_EXTENSION: &str = "";
+pub const ENV_DLL_PREFIX: &str = "lib";
+pub const ENV_DLL_SUFFIX: &str = ".dylib";
+pub const ENV_DLL_EXTENSION: &str = "dylib";

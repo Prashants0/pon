@@ -280,8 +280,7 @@ impl Gen<'_> {
             1 | 2 => {
                 let from = match ty { Ty::Bool => ty, Ty::F64 if self.r.one_in(4) => ty, Ty::F64 => self.r.pick(&INTS), _ => self.any() };
                 let a = self.expr(from, d);
-                // From Usize to Usize it would say that the number is less than 2^63.
-                if (from, ty) == (Ty::Usize, Ty::Usize) { a } else { self.push(Inst::Cast { from, to: ty, a }) }
+                self.push(Inst::Cast { from, to: ty, a })
             }
             _ if ty == Ty::F64 => self.decimal(d),
             3 => { let a = self.expr(ty, d); self.push(Inst::Not { ty, a }) }

@@ -1,1 +1,0 @@
-for d in 6 10 14 18 22 26; do for p in before after; do s=$(date +%s%N); timeout 40 ./$p check --no-daemon tools/review/deep$d.rs > out.txt 2>&1; c=$?; e=$(date +%s%N); echo "DEEP $d $p exit $c $(( (e-s)/1000000 )) ms $(head -c 200 out.txt | tr '\n' ' ')"; done; done

@@ -62,7 +62,10 @@ impl<'s> Types<'s> {
         let (v, other) = if a_first { (a, b) } else { (b, a) };
         if !is_var(v) {
             let all = |a: &[Tv], b: &[Tv]| a.len() == b.len() && (self.is_many(a) || a.iter().zip(b).all(|(p, q)| self.unify(*p, *q)));
-            if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) { return a.sym == b.sym && a.markers == b.markers && !a.args.is_empty() && all(&a.args, &b.args) }
+            if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) {
+                if a.sym != b.sym { return a.closure.is_some() && self.names_alike(a, b, true) }
+                return a.markers == b.markers && !a.args.is_empty() && all(&a.args, &b.args)
+            }
             if let Some((a, b)) = self.hide_alike(a, b) { return all(a, b) }
             let (Some(a), Some(b)) = (self.get(a), self.get(b)) else { return self.same(a, b) };
             // A `&T` can turn out to be a `&str`.
@@ -90,10 +93,23 @@ impl<'s> Types<'s> {
         if a == b { return true }
         // The last first: in a chain of iterators that is a closure, which tells at once.
         let all = |a: &[Tv], b: &[Tv]| a.len() == b.len() && (self.is_many(a) || a.iter().zip(b).rev().all(|(p, q)| self.same(*p, *q)));
-        if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) { return a.sym == b.sym && a.markers == b.markers && !a.args.is_empty() && all(&a.args, &b.args) }
+        if let (Some(a), Some(b)) = (self.as_struct(a), self.as_struct(b)) {
+            if a.sym != b.sym { return a.closure.is_some() && self.names_alike(a, b, false) }
+            return a.markers == b.markers && !a.args.is_empty() && all(&a.args, &b.args)
+        }
         if let Some((a, b)) = self.hide_alike(a, b) { return all(a, b) }
         let (Some(a), Some(b)) = (self.get(a), self.get(b)) else { return is_param(a) && is_param(b) && self.follow_alike(a, b) };
         a.kind == b.kind && a.len == b.len && if a.kind.is_compound() { all(self.parts_of(a), self.parts_of(b)) } else { self.same(a.elem, b.elem) }
+    }
+    /// Are these the same function by its name, with the same types? `make`: they are made equal if they can be.
+    #[cold]
+    #[inline(never)]
+    fn names_alike(&self, a: &Struct, b: &Struct, make: bool) -> bool {
+        let of = |s: &Struct| self.closures.get(s.closure? as usize);
+        let (Some(a), Some(b)) = (of(a), of(b)) else { return false };
+        let (Some(p), Some(q)) = (&a.names, &b.names) else { return false };
+        let one = |a: Tv, b: Tv| if make { self.unify(a, b) } else { self.same(a, b) };
+        p.0 == q.0 && p.1.len() == q.1.len() && p.1.iter().zip(&q.1).all(|(a, b)| one(*a, *b)) && one(a.params, b.params) && one(a.ret, b.ret)
     }
     /// The type parameters of two calls whose results hide the same: these may have become known only later.
     fn hide_alike(&self, a: Tv, b: Tv) -> Option<(&[Tv], &[Tv])> {
@@ -230,6 +246,19 @@ impl<'s> Types<'s> {
         if let Some(t) = self.frozen(t) { return t }
         for v in self.vars.0.iter() { v.set(match v.get() { INT => I32, FLOAT => F64, ANY | ANY_NEVER => UNIT, t => t }) }
         self.frozen(t).unwrap_or(UNIT)
+    }
+
+    /// The variables of the header are gone when the body is looked at.
+    pub fn close_bounds(&mut self) {
+        let (mut givens, mut equal) = (std::mem::take(&mut self.givens), std::mem::take(&mut self.equal));
+        for is in givens.iter_mut().chain(equal.iter_mut().map(|e| &mut e.0)) { for t in &mut is.args { *t = self.closed(*t) } }
+        for e in &mut equal { e.2 = self.closed(e.2) }
+        (self.givens, self.equal) = (givens, equal);
+        for i in 0..self.params.len() {
+            let Some((mut is, name)) = self.params[i].of.clone() else { continue };
+            for t in &mut is.args { *t = self.closed(*t) }
+            self.params[i].of = Some((is, name));
+        }
     }
 
     // -------------------------------------------- What a function says of its parameters
@@ -431,6 +460,8 @@ impl<'s> Types<'s> {
             Some(_) => Err(Trouble::Report("unknown-trait", format!("`{name}` is not a trait"), None)),
             None => {
                 if let Some(m) = crate::rust_names::lacking(&self.real(name)) { return Err(Trouble::Report("unsupported", m.into(), None)) }
+                // The suggestion must not depend on what the daemon compiled before.
+                if name == "ToSocketAddrs" { crate::instance::load_net(); }
                 if let (Some((_, Sig::Trait(_))), Some(path)) = (crate::instance::std_item(name), crate::names::item_of(name)) {
                     return Err(Trouble::Report("unknown-trait", format!("there is no trait `{name}` in this file; for that of the library write `{path}`"), Some((name.to_string(), path))));
                 }
@@ -571,7 +602,8 @@ impl<'s> Types<'s> {
     pub fn fits_type(&mut self, a: Tv, b: Tv) -> bool { self.trial(|tt| tt.unify(a, b).then_some(())).is_some() }
     /// Do something that leaves no trace in the types if it fails.
     fn trial<R>(&mut self, f: impl FnOnce(&mut Self) -> Option<R>) -> Option<R> {
-        let old: Vec<Tv> = self.vars.0.iter().map(|c| c.get()).collect();
+        let mut old = crate::list::List::with_room(self.vars.0.len());
+        old.extend(self.vars.0.iter().map(|c| c.get()));
         let (wants, copied, params, givens, equal, found, made) = (self.wants.len(), self.copied.len(), self.params.len(), self.givens.len(), self.equal.len(), (self.found.len(), self.vars.1.len(), self.named.len()), self.made());
         let (structs, later) = (self.structs.len(), self.later.len());
         let changes = self.changes.get();
@@ -587,7 +619,7 @@ impl<'s> Types<'s> {
         self.named.truncate(found.2);
         self.named_index.get_mut().cut(found.2);
         self.vars.0.truncate(old.len());
-        for (c, v) in self.vars.0.iter().zip(old) { c.set(v) }
+        for (c, v) in self.vars.0.iter().zip(old.iter().copied()) { c.set(v) }
         self.wants.truncate(wants);
         self.copied.truncate(copied);
         self.unmake(made);

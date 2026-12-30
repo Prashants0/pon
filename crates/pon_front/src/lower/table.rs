@@ -90,9 +90,8 @@ impl Lower<'_, '_, '_> {
             Tree::Repeat(x, n) if size > 0 => for i in 0..*n as usize { self.fill_table(table, at + i * size, elem, x) },
             Tree::Parts(way, parts) => {
                 let shape = self.shape(t);
-                let first = if *way == NONE { 0 } else { shape.ways[*way as usize].0 };
+                let first = if *way == NONE { 0 } else { put(table, at, *way as u64, shape.tag.size() as usize); shape.ways[*way as usize].0 };
                 for (part, x) in shape.parts[first as usize..].iter().zip(parts) { self.fill_table(table, at + part.off as usize, part.ty, x) }
-                if *way != NONE && let Some(n) = shape.number(*way) { put(table, at + shape.tag_at.0 as usize, n, shape.tag.size() as usize) }
             }
             _ => {}
         }

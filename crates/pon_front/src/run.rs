@@ -202,7 +202,7 @@ impl<'s> Machine<'s> {
         if tt.is_object(t) || tt.owns(vars, t) { return odd() }
         let Some(d) = tt.get(t) else {
             let Some(s) = tt.as_struct(t).filter(|s| s.closure.is_none()) else { return odd() };
-            return self.parts(tt, vars, &tt.shape_of(vars, s), s.variants.is_some(), at);
+            return self.parts(tt, vars, &*tt.shape_of(vars, s), at);
         };
         match d.kind {
             Kind::Ref => {
@@ -218,12 +218,12 @@ impl<'s> Machine<'s> {
                 Ok(Tree::Link(value).into())
             }
             Kind::Array => list(vars.settle(d.elem), at, d.len).map(Arc::new),
-            Kind::Tuple | Kind::Option | Kind::Result => match tt.arrange(vars, d) { Some(s) => self.parts(tt, vars, &s, d.kind != Kind::Tuple, at), None => odd() },
+            Kind::Tuple | Kind::Option | Kind::Result => match tt.arrange(vars, d) { Some(s) => self.parts(tt, vars, &s, at), None => odd() },
             _ => odd(),
         }
     }
-    fn parts(&self, tt: &Types, vars: &Vars, s: &Shape, choice: bool, at: u64) -> Run<Arc<Tree>> {
-        let way = if !choice { NONE } else { s.way(if s.tag == Ty::Unit { 0 } else { self.load(at + s.tag_at.0 as u64, s.tag)? }) };
+    fn parts(&self, tt: &Types, vars: &Vars, s: &Shape, at: u64) -> Run<Arc<Tree>> {
+        let way = if s.tag == Ty::Unit { NONE } else { self.load(at, s.tag)? as u32 };
         let Some((first, count)) = s.ways.get(if way == NONE { 0 } else { way as usize }) else { return cannot("its value is none of its type") };
         let parts = s.parts[*first as usize..][..*count as usize].iter().map(|p| self.read(tt, vars, p.ty, at + p.off as u64));
         Ok(Tree::Parts(way, parts.collect::<Run<Vec<_>>>()?).into())

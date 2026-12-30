@@ -1,0 +1,47 @@
+diff --git a/crates/pon_front/src/types.rs b/crates/pon_front/src/types.rs
+index cee0d1340..0d810809f 100644
+--- a/crates/pon_front/src/types.rs
++++ b/crates/pon_front/src/types.rs
+@@ -599,6 +599,12 @@ pub struct Types<'s> {
+     pub mut_str_maybe: bool,
+ }
+ 
++/// For the review: how often each happens. PON_COUNT is a folder.
++pub fn count(what: usize) {
++    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
++    static SEEN: [AtomicBool; 5] = [const { AtomicBool::new(false) }; 5];
++    if !SEEN[what].swap(true, Relaxed) && let Ok(d) = std::env::var("PON_COUNT") { let _ = std::fs::OpenOptions::new().append(true).create(true).open(format!("{d}/{what}")).map(|mut f| std::io::Write::write_all(&mut f, b"x")); }
++}
+ impl<'s> Types<'s> {
+     pub fn new(sigs: &'s Sigs) -> Self {
+         Types {
+@@ -734,6 +740,7 @@ impl<'s> Types<'s> {
+         self.defs.truncate(defs);
+         self.parts.truncate(parts);
+         self.structs.truncate(structs);
++        if self.first_custom_object.is_some_and(|i| i >= structs) || self.first_special.is_some_and(|i| i >= structs) { count(4) }
+         self.first_custom_object = self.first_custom_object.filter(|&i| i < structs);
+         self.first_special = self.first_special.filter(|&i| i < structs);
+         self.plain.set(self.plain.get().min(structs));
+@@ -1129,9 +1136,9 @@ impl<'s> Types<'s> {
+     /// Does an `impl` say how a value of this type, or something in it, does this?
+     pub fn custom(&self, vars: &Vars, t: Tv, k: Known) -> bool { t >= STRUCT && (self.customs || self.sigs.has_ref_impl(k, self.tests)) && self.custom_in(vars, t, k, &mut vec![]) }
+     /// Does an `impl` of the program say for a `dyn`, or something in a `Box`, how it does something?
+-    pub fn custom_object(&self) -> bool { self.customs && self.first_custom_object.is_some() }
++    pub fn custom_object(&self) -> bool { let r = self.customs && self.first_custom_object.is_some(); assert_eq!(r, self.customs && self.structs.iter().any(|s| self.by_program(s, !Known::Drop.bit())), "kept answer: object"); crate::types::count(2 + r as usize); r }
+     /// Or may one be only for some lifetimes?
+-    pub fn custom_for_some(&self) -> bool { self.customs && (self.first_custom_object.is_some() || self.first_special.is_some()) }
++    pub fn custom_for_some(&self) -> bool { let r = self.customs && (self.first_custom_object.is_some() || self.first_special.is_some()); assert_eq!(r, self.customs && self.structs.iter().any(|s| self.by_program(s, !Known::Drop.bit()) || s.special & !Known::Drop.bit() != 0 && !is_std(s.sym)), "kept answer: some"); crate::types::count(r as usize); r }
+     fn note_custom(&mut self, i: usize) {
+         let s = &self.structs[i];
+         let mask = !Known::Drop.bit();
+@@ -2328,7 +2335,8 @@ impl<'s> Types<'s> {
+             if matches!(s.state, State::Later | State::Busy) { let (sym, args) = (s.sym, s.args.clone()); return self.structure(sym, args) }
+         } else if let Some(d) = self.get(t) {
+             if d.kind.is_compound() {
+-                for i in 0..self.parts_of(d).len() { self.embedded(self.parts_of(d)[i])?; }
++                let was = self.parts_of(d).to_vec();
++                for i in 0..self.parts_of(d).len() { assert_eq!(was, self.parts_of(d), "parts moved"); self.embedded(self.parts_of(d)[i])?; }
+             } else if d.kind == Kind::Array { self.embedded(d.elem)?; }
+         }
+         Ok(t)
