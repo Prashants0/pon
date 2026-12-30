@@ -102,8 +102,8 @@ pub struct X64Out {
     tables: Tables,
     /// Where the address of a table is, and which one.
     table_at: Vec<(usize, u32)>,
-    /// Where the moves of edges from tables are.
-    table_sides: Vec<(Edge, usize)>,
+    /// Per edge, if there is a table: where its moves are, 0 if they are still to come, or NONE.
+    table_sides: Vec<u32>,
     panics: Vec<Tail>,
 
     // Frame layout (all offsets negative from rbp)
@@ -174,7 +174,7 @@ impl X64Out {
         self.plan_frame(f, is, ra);
         self.forward(cfg, is, ra);
         let edges = &self.edge_at;
-        self.tables.find(cfg, is, ra, None, false, |(b, k)| { let (from, to) = edges[b as usize * 2 + k]; from != to });
+        self.tables.find(cfg, is, ra, None, false, |(b, k)| edges[b as usize * 2 + k]);
 
         if self.framed {
             self.prologue();
@@ -368,9 +368,9 @@ impl X64Out {
 
         for (at, n) in std::mem::take(&mut self.table_at) {
             let (sides, labels, fwd) = (&self.table_sides, &self.labels, &self.fwd);
-            let to = self.tables.list[n as usize].plan.to.iter().map(|e| match sides.iter().find(|s| s.0 == *e) {
-                Some(s) => s.1,
-                None => labels[fwd[cfg.blocks[e.0 as usize].succ[e.1] as usize] as usize],
+            let to = self.tables.list[n as usize].plan.to.iter().map(|e| match sides[e.0 as usize * 2 + e.1] {
+                NONE => labels[fwd[cfg.blocks[e.0 as usize].succ[e.1] as usize] as usize],
+                at => at as usize,
             });
             table_words(&mut self.code, at, to);
         }
@@ -860,9 +860,9 @@ impl X64Out {
         from != to && cfg.preds(cfg.blocks[b as usize].succ[k]).len() > 1
     }
     fn table_side(&mut self, e: Edge) {
-        if self.sides.iter().any(|s| (s.b, s.k) == e) || self.table_sides.iter().any(|s| s.0 == e) {
-            return;
-        }
+        let at = &mut self.table_sides[e.0 as usize * 2 + e.1];
+        if *at != NONE { return; }
+        *at = 0;
         self.sides.push(Side { at: usize::MAX, at2: usize::MAX, b: e.0, k: e.1 });
     }
 
@@ -873,7 +873,9 @@ impl X64Out {
         let (v, bits, from, last, other) = (t.v, t.bits, t.plan.from, t.plan.to.len() as i32 - 1, t.plan.other);
         let r = self.read_gpr(is, ra, v, i, SCRATCH_G0);
         let (at, table) = table_jump(&mut self.code, bits, r, from, last, SCRATCH_G0, SCRATCH_G1);
+        if self.table_sides.is_empty() { self.table_sides.resize(cfg.blocks.len() * 2, NONE); }
         if self.on_the_side(cfg, other) {
+            self.table_sides[other.0 as usize * 2 + other.1] = 0;
             self.sides.push(Side { at, at2: usize::MAX, b: other.0, k: other.1 });
         } else {
             self.fixes.push(Fix { at, to: cfg.blocks[other.0 as usize].succ[other.1] });
@@ -894,7 +896,7 @@ impl X64Out {
     fn side_blocks(&mut self, cfg: &Cfg, ra: &Ra) {
         for Side { at, at2, b, k } in std::mem::take(&mut self.sides) {
             let here = self.here();
-            if !self.table_at.is_empty() { self.table_sides.push(((b, k), here)); }
+            if let Some(at) = self.table_sides.get_mut(b as usize * 2 + k) { *at = here as u32; }
             if at != usize::MAX { patch_rel32(&mut self.code, at, here); }
             if at2 != usize::MAX {
                 patch_rel32(&mut self.code, at2, here);
