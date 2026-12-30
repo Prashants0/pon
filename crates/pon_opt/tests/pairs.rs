@@ -248,6 +248,19 @@ fn sums_that_meet() {
         "let mut s = t; if b[j] < 3.0 { s = x + y; x -= t; y -= t; } if j >= 13 { return s; } }",
     ] { assert_eq!(arrays_of("f64", &format!("{start} {turn}")).map(|f| stays(&f)), [false; 2]) }
 }
+/// The same operations, but not one after the other: in one sum two of them start from the same number.
+#[test]
+fn sums_that_branch() {
+    for ty in ["f64", "f32"] {
+        for turn in [
+            "(x, y, z, w) = (q + z + 0.0, q + w + 1.0, q + w, p + y + 3.0); (x, y, z, w) = (q + x, q + w + 1.0, p + x, q + z);",
+            "let e = x + p; let f = y + p; let g = e + q; let h = f + q; z = g + 1.5; w = f + 1.5; x = g + 2.5; y = h + 2.5;",
+        ] {
+            arrays_of(ty, &format!("let p = a[1]; let q = b[2]; let mut x = p; let mut y = q; let mut z = a[3]; let mut w = b[4];
+                let mut j = 0usize; while j < i {{ {turn} j += 1; }} x * 1.5 + y * 2.0 + z * 3.0 + w * 4.0"));
+        }
+    }
+}
 /// Out of an inner loop right behind the outer one, where the way back to the outer one gets a block of its own
 #[test]
 fn sums_of_two_loops() {
@@ -275,7 +288,7 @@ fn random_sums() {
         let each = |f: &dyn Fn(usize, usize) -> String| groups.iter().enumerate().flat_map(|(g, &n)| (0..n).map(move |k| (g, k))).map(|(g, k)| f(g, k)).collect::<String>();
         let mut body = String::new();
         let start = r.pick(&["0.0", "t", "b[3]"]).to_string();
-        body += &each(&|g, k| format!("let mut s{g}{k}: {ty} = {}; ", if k == 1 { &start } else { "0.0" }));
+        body += &each(&|g, k| format!("let mut s{g}{k}: {ty} = {}; let mut l{g}{k} = t; ", if k == 1 { &start } else { "0.0" }));
         let outer = r.one_in(2);
         if outer { body += "let mut k = 0usize; while k < 3 { " }
         for _ in 0..1 + r.below(2) {
@@ -288,7 +301,7 @@ fn random_sums() {
             if r.one_in(3) { body += "let t = t + (s00 + s01) * 0.5; " }
         }
         if outer { body += "k += 1; } " }
-        body += &each(&|g, k| format!("c[{}] += s{g}{k}; ", g * 4 + k));
+        body += &each(&|g, k| format!("c[{}] += s{g}{k}; a[{}] -= l{g}{k}; ", g * 4 + k, g * 4 + k));
         body += "t";
         for f in arrays_of(ty, &body) { vectors += stays(&f) as u64 }
     }
@@ -317,6 +330,19 @@ fn turn(r: &mut Rng, groups: &[usize], depth: usize, out: &mut String) {
                 if r.one_in(2) { *out += &format!("a[{at} + {}] = b[i]; ", r.below(4)) }
                 let op = r.pick(&["+", "-", "*"]);
                 for k in 0..groups[g] { *out += &format!("s{g}{k} = s{g}{k} {op} p{k}; ") }
+                *out += "} ";
+            }
+            // One number after the other, and two that come from any of them. One is only needed behind the loop.
+            6 => {
+                let g = r.below(groups.len());
+                let from = [r.pick(&["s", "e", "h"]), r.pick(&["e", "h"])];
+                *out += "{ ";
+                for k in 0..groups[g] {
+                    let mut of = from.map(|f| if f == "s" { format!("s{g}{k}") } else { format!("{f}{k}") });
+                    if r.one_in(3) { of[r.below(2)] = format!("{}{k}", r.pick(&["e", "h"])) }
+                    if r.one_in(9) { of.swap(0, 1) }
+                    *out += &format!("let e{k} = s{g}{k} + a[j + {k}]; let h{k} = e{k} * t; l{g}{k} = {} + 1.5; s{g}{k} = {} + 2.5; ", of[0], of[1]);
+                }
                 *out += "} ";
             }
             4 if r.one_in(3) => *out += r.pick(&["a[j] = t; ", "a[(i + j) % 16] += 1.0; ", "b[2] = a[j]; ", "if s00 > 99.0 { break; } "]),

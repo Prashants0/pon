@@ -68,12 +68,22 @@ def function(r, n):
                 out.append(w if r.random() < .5 else f'if {cond(names)} {{ {w} }}')
                 op = r.choice(['+=', '-=', '*='])
                 out += [f'{g}{F[k]} {op} p{k};' for k in range(has)]
-            elif c < .575: out.append(lane(f'{r.choice(sums)[0]}# = f({r.choice(sums)[0]}#);', 0))
+            elif c < .62:
+                # One number after the other, and two that come from any of them; one is mostly needed only behind the loop
+                g, has = r.choice(sums); i = lets[0]; lets[0] += 1
+                one, two = r.choice(['e', 'h', g]), r.choice(['e', 'h'])
+                a, b, op = expr(1, names), leaf(names), r.choice('+*-')
+                for k in range(has):
+                    x, y = (r.choice(['e', 'h']), two) if r.random() < .15 else (one, two)
+                    if r.random() < .1: y = r.choice(['e', 'h'])
+                    n = lambda v: f'{g}{F[k]}' if v == g else f'{v}{i}{F[k]}'
+                    out += [f'let e{i}{F[k]} = {g}{F[k]} + {lane(a, k)};', f'let h{i}{F[k]} = e{i}{F[k]} {op} {lane(b, k)};', f'l{F[k]} = {n(x)} + 1.5;', f'{g}{F[k]} = {n(y)} * 0.5;']
+            elif c < .635: out.append(lane(f'{r.choice(sums)[0]}# = f({r.choice(sums)[0]}#);', 0))
             else: out += update(names)
         return out
     for g in range(r.randrange(1, 4)): sums.append((f'g{g}', r.choice([2, 3, 3, 4])))
-    decl = [f'let mut {g}{F[k]}: {ty} = {r.choice(["0.0", "0.0", "0.0", "t", "a[2]"])};' for g, has in sums for k in range(has)]
-    use = lambda: [f'h.push({g}{F[k]});' for g, has in sums for k in range(has)]
+    decl = [f'let mut {g}{F[k]}: {ty} = {r.choice(["0.0", "0.0", "0.0", "t", "a[2]"])};' for g, has in sums for k in range(has)] + [f'let mut l{f}: {ty} = t;' for f in F]
+    use = lambda: [f'h.push({g}{F[k]});' for g, has in sums for k in range(has)] + [f'h.push(l{f});' for f in F]
     def call(): return r.choice([f'a[1] = c{ty}(a[2]);', f'a[5] = d{ty}(2, a[{r.randrange(8)}]);', f'h.push(d{ty}(3, {lane(r.choice(sums)[0] + "#", 0)}));', f'h.push(d{ty}(1, t));'])
     def mixed():
         g, has = r.choice(sums)
