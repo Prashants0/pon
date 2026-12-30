@@ -1,10 +1,10 @@
 //! The background process: one thread, one event loop. It must never have a
 //! second thread while a program is being started, because that forks.
-use crate::engine::{Engine, Real};
+use crate::files::Place as Stands;
 use crate::exec::{self, Done, ProgramRun, Step, TestRun};
 use crate::place::{self, Place};
 use crate::proto;
-use crate::remembered::Remembered;
+use crate::remembered::{Kept, Remembered};
 use crate::sys::{self, Event, Queue};
 use std::fs::File;
 use std::io;
@@ -86,7 +86,7 @@ pub fn main(dir: &str, key: &str) -> i32 {
     let _ = std::fs::remove_file(&path);
     let Ok(listener) = place::listen(&path) else { return 2 };
     if listener.set_nonblocking(true).is_err() { return 2; }
-        let (Ok(queue), Some(socket_id)) = (Queue::new(), file_id(&path)) else { return 2 };
+    let (Ok(queue), Some(socket_id)) = (Queue::new(), file_id(&path)) else { return 2 };
     queue.watch_signal(sys::SIGTERM);
     if queue.watch_read(listener.as_raw_fd()).is_err() { return 2; }
     ready();
@@ -190,12 +190,13 @@ impl Daemon {
             c.gone = true; sys::alarm(0); return;
         };
         let mut spare = None;
-        let engine = match &path {
-            Some(p) => self.files.engine(p),
-            None => spare.insert(Engine::new(Real::HOST)),
+        let Kept { engine, disk, made } = match &path {
+            Some(p) => self.files.of(p),
+            None => spare.insert(Kept::default()),
         };
-        let folder = sys::fd_path(cwd.as_raw_fd()).and_then(|p| Some(p.join(&req.file).parent()?.to_path_buf()));
-        engine.outside = proto::outside(&mut req, folder);
+        // Nothing is there if we cannot say where the caller is, who does the work then.
+        let base = sys::fd_path(cwd.as_raw_fd()).unwrap_or("/dev/null".into()).join(Path::new(&req.file).parent().unwrap_or(Path::new("")));
+        engine.outside = proto::outside(&mut req, Some(base.clone()));
         let io = [stdin.as_raw_fd(), stdout.as_raw_fd(), stderr.as_raw_fd()];
         // Tests run here even if some limits of the caller cannot be had here.
         let limits = pon_link::prepare_limits(&mut req.process);
@@ -203,9 +204,12 @@ impl Daemon {
             client: !limits,
             pool: &mut self.pool, standby: &mut self.standby, io, cwd: cwd.as_raw_fd(),
         });
-        let step = exec::execute(engine, &req, source, t.elapsed(), run_target);
+        disk.begin();
+        let step = exec::execute(engine, &req, source, &mut Stands { file: &req.file, base, files: disk, made, helps: true }, t.elapsed(), run_target);
+        disk.end();
         sys::alarm(0);
         match step {
+            Step::Leave => c.gone = true,
             Step::Asks => {
                 proto::frame(&mut c.out, proto::ASKING, &[]);
                 c.job = Job::Answered;

@@ -11,6 +11,8 @@ use rules::{call_at, word, Arguments, Give, Kind, Rule};
 use std::{collections::HashMap, rc::Rc};
 mod builtins;
 mod inner;
+mod several;
+pub use several::{Became, Expanded, Given, Maps, expand_files};
 mod rules;
 
 /// A token, with all that is in it if it is a bracket or a group without one (`T::Open`).
@@ -47,7 +49,7 @@ fn close(s: &str) -> &'static str { match s { "(" => ")", "[" => "]", "{" => "}"
 
 /// Some tokens as rustc shows them.
 pub(crate) fn spaced(src: &str) -> String {
-    let shown = trees(&mut Lexer::new(src, false), 0, "", 0, true).ok().and_then(|ts| builtins::stringify(&ts).ok());
+    let shown = trees(&mut Lexer::new(src, false), 0, "", 0, Read::All).ok().and_then(|ts| builtins::stringify(&ts).ok());
     shown.unwrap_or_else(|| src.trim().into())
 }
 
@@ -70,8 +72,11 @@ fn written(src: &str) -> Lexer<'_> { let mut l = Lexer::new(src, false); l.marke
 /// So many macros can be in each other, as for rustc.
 const LIMIT: u32 = 128;
 const TOO_DEEP: &str = "unsupported: macros in macros are nested too deeply";
-/// The tokens up to `until`, which closes the bracket at `open`. `all`: also of functions without a macro.
-fn trees(l: &mut Lexer, open: u32, until: &str, depth: u32, all: bool) -> Result<Vec<Tree>, Diag> {
+/// What to read of a text: all, no functions without a macro, or also nothing more after some definitions if it calls none of them.
+#[derive(Clone, Copy, PartialEq)]
+enum Read { All, Calls, Own }
+/// The tokens up to `until`, which closes the bracket at `open`.
+fn trees(l: &mut Lexer, open: u32, until: &str, depth: u32, all: Read) -> Result<Vec<Tree>, Diag> {
     let mut out: Vec<Tree> = vec![];
     loop {
         l.next();
@@ -87,14 +92,14 @@ fn trees(l: &mut Lexer, open: u32, until: &str, depth: u32, all: bool) -> Result
         if matches!(kind, T::OuterDoc | T::InnerDoc) && depth > 0 {
             let shown = if s.starts_with("//") { &s[3..] } else { &s[3..s.len() - 2] };
             let doc = format!("#{}[doc = {shown:?}]", if kind == T::InnerDoc { "!" } else { "" });
-            let mut ts = trees(&mut written(&doc), 0, "", 0, true)?;
+            let mut ts = trees(&mut written(&doc), 0, "", 0, Read::All)?;
             stand_at(&mut ts, start, l.end);
             out.extend(ts);
             continue;
         }
         let mut t = Tree { at: start, end: l.end, ..Tree::new(kind, s, start) };
         // Only a body with a `!` in it can define or call a macro.
-        let body = depth == 0 && !all && kind == T::LBrace && out.iter().rev().take_while(|t| !matches!(t.kind, T::Semi | T::LBrace)).any(|t| t.kind == T::Fn);
+        let body = depth == 0 && all != Read::All && kind == T::LBrace && out.iter().rev().take_while(|t| !matches!(t.kind, T::Semi | T::LBrace)).any(|t| t.kind == T::Fn);
         if body && let (Some(end), _) = crate::scan::skip_body(l.src, l.pos, &mut vec![]) && !l.src[l.pos..end].contains(&b'!') {
             (l.pos, l.end) = (end, end as u32);
         } else if !close(s).is_empty() {
@@ -105,7 +110,7 @@ fn trees(l: &mut Lexer, open: u32, until: &str, depth: u32, all: bool) -> Result
         t.end = l.end;
         out.push(t);
         // Often a few definitions stand first and nothing calls them after that.
-        if depth == 0 && !all && kind == T::LBrace && out.len() == 4 && text(&out, 0) == "macro_rules" {
+        if depth == 0 && all == Read::Own && kind == T::LBrace && out.len() == 4 && text(&out, 0) == "macro_rules" {
             let rest = std::str::from_utf8(&l.src[l.pos..]).unwrap_or("!");
             let name = text(&out, 2);
             let brought = || rest.match_indices("use").any(|(at, _)| rest[at..].split(';').next().is_some_and(|l| l.contains(name)));
@@ -137,9 +142,10 @@ struct Piece { what: What, text: Rc<str>, from: From, context: u32, at: u32, end
 /// Tokens in place of a part of the file.
 struct Edit { start: u32, end: u32, pieces: Vec<Piece>, /** Which item it is in. */ item: u32 }
 
-struct Def { name: Rc<str>, rules: Rc<Vec<Rule>>, id: u32, /** The expansion that made it, or 0. */ within: u32, /** Only for tests. */ test: bool, exported: bool, /** From a `use` in a block: one more than the number of modules around it, else 0. */ used: usize, /** The module it was defined in, or the `use` stands in, and how many blocks are around that. */ home: Rc<str>, blocks: u32 }
-impl Clone for Def { fn clone(&self) -> Def { Def { name: self.name.clone(), rules: self.rules.clone(), home: self.home.clone(), ..*self } } }
+struct Def { name: Rc<str>, rules: Rc<Vec<Rule>>, id: u32, /** The expansion that made it, or 0. */ within: u32, /** Only for tests. */ test: bool, exported: bool, /** From a `use` in a block: one more than the number of modules around it, else 0. */ used: usize, /** The module it was defined in, or the `use` stands in, and how many blocks are around that. */ home: Rc<str>, blocks: u32, /** How other files know it, if a macro made it; see `several`. */ abroad: Option<several::Abroad> }
+impl Clone for Def { fn clone(&self) -> Def { Def { name: self.name.clone(), rules: self.rules.clone(), home: self.home.clone(), abroad: self.abroad.clone(), ..*self } } }
 /// A macro that a `use` or `#[macro_export]` gave a path, and the module that may use it.
+#[derive(Clone)]
 struct Known { def: Def, seen_in: String }
 struct Call { name: Box<str>, at: u32, end: u32 }
 
@@ -150,11 +156,18 @@ enum Place { Items, Statements, Other }
 struct Expander<'a> {
     src: &'a str,
     file: &'a str,
+    /// The first file of the program, by which that is called, and the folder of this one.
+    root: &'a str,
+    folder: Option<&'a std::path::Path>,
     outside: &'a Outside,
+    /// All files, and the number of this one, if there are several.
+    files: Option<(&'a several::Files<'a>, usize)>,
+    /// What this said that is not in the files with the program.
+    told: several::Told,
     /// The macros known here, the last one first.
     defs: Vec<Def>,
     /// Those that have a path from the root.
-    paths: HashMap<String, Known>,
+    paths: Rc<HashMap<String, Known>>,
     count: u32,
     module: Vec<Rc<str>>,
     /// How many blocks are around what is read now.
@@ -165,7 +178,7 @@ struct Expander<'a> {
     /// How many modules in blocks there were.
     inner: u32,
     /// For each module that was read: the one that may name it.
-    modules: HashMap<String, String>,
+    modules: Rc<HashMap<String, String>>,
     /// What each name of a macro without a path was taken for, by module: the number of the macro, or 0 for one of Rust.
     /// A `use` or an exported macro further down may say something else.
     taken: std::cell::RefCell<HashMap<(String, Rc<str>, u32), (u32, u32)>>,
@@ -283,6 +296,14 @@ fn attributes(ts: &[Tree], mut i: usize) -> (Vec<Attribute<'_>>, usize) {
     }
 }
 
+impl<'a> Expander<'a> {
+    fn new(src: &'a str, file: &'a str, outside: &'a Outside) -> Self {
+        Expander {
+            src, file, root: file, folder: outside.folder.as_deref(), outside, files: None, told: Default::default(), defs: vec![], paths: Default::default(), count: 0, module: vec![], blocks: 0, rooms: vec![], inner: 0, modules: Default::default(), taken: Default::default(), unread: vec![], testing: false, calls: vec![], contexts: vec![(0, 0)], numbers: HashMap::new(),
+            expansions: vec![(0, 0)], within: 0, left: 250_000, out: vec![], edits: vec![], item: 0, attribute: false, first: true, whole: false, body: false, deep: 0, more: 0, level: 0,
+        }
+    }
+}
 impl Expander<'_> {
     /// Does the last definition of this name come from an expansion which is not around this place, nor around
     /// another definition of the name? Rust expands in no order that says which of them it is then.
@@ -290,6 +311,7 @@ impl Expander<'_> {
         let mut all = self.defs.iter().rev().filter(|d| *d.name == *name).map(|d| d.within);
         let Some(last) = all.next().filter(|&d| d != 0) else { return false };
         let inside = |mut e: u32| loop {
+            if e == several::ELSEWHERE { return false }
             if e == last { return true }
             if e == 0 { return false }
             e = self.expansions[e as usize].1;
@@ -383,22 +405,21 @@ impl Expander<'_> {
                 i += 3;
                 continue;
             }
+            let used = || ts[..i - 2].iter().rev().take_while(|x| matches!(x.kind, T::Pub | T::LParen | T::LBracket | T::Hash | T::OuterDoc)).any(|a| a.kind == T::LBracket && text(&a.kids, 0) == "macro_use");
+            if t.kind == T::Semi && item == "mod" && place == Place::Items && i >= 1 {
+                if made > 0 { return Err(diag("unsupported", t.at, t.end, format!("a macro cannot bring in the file of a module; write `mod {};` outside of it", ts[i - 1].text))) }
+                self.other_file(ts, i, i >= 2 && used())?;
+            }
             let module = t.kind == T::LBrace && item == "mod";
             let inside = if t.kind != T::LBrace { Place::Other } else if matches!(item, "mod" | "impl" | "trait") { Place::Items } else { Place::Statements };
             let known = self.defs.len();
             if module {
-                let here = self.here();
-                let of = (0..i).rev().find(|&j| text(ts, j) == "mod").unwrap_or(0);
-                let seen_in = match (of.checked_sub(1).map(|j| &ts[j]), of.checked_sub(2).map_or("", |j| text(ts, j))) {
-                    (Some(p), _) if p.kind == T::Pub => String::new(),
-                    (Some(p), "pub") if text(&p.kids, 0) == "crate" => String::new(),
-                    (Some(p), "pub") if text(&p.kids, 0) == "super" => self.path(&["super"]).unwrap_or_default(),
-                    _ => here,
-                };
+                let seen_in = self.seen_in(ts, i);
                 let name = &ts[i.saturating_sub(1)].text;
                 if place == Place::Statements && !self.rooms.last().is_some_and(|r| r.iter().any(|m| m.0 == *name)) { self.add_room(name) }
                 self.module.push(if place == Place::Statements { self.in_block(name) } else { None }.unwrap_or_else(|| name.clone()));
-                self.modules.insert(self.here(), seen_in);
+                let here = self.here();
+                Rc::make_mut(&mut self.modules).insert(here, seen_in);
             }
             let first = t.kind != T::Open || self.is_first(ts, i, 1);
             let first = std::mem::replace(&mut self.first, first);
@@ -420,7 +441,6 @@ impl Expander<'_> {
             self.blocks -= (inside == Place::Statements) as u32;
             if module { self.module.pop(); self.rooms = rooms }
             // What is defined in a block is not known after it.
-            let used = || ts[..i - 2].iter().rev().take_while(|x| matches!(x.kind, T::Pub | T::LParen | T::LBracket | T::Hash | T::OuterDoc)).any(|a| a.kind == T::LBracket && text(&a.kids, 0) == "macro_use");
             if t.kind == T::LBrace && !(module && i >= 2 && used()) { self.defs.truncate(known) }
             let ends = t.kind == T::Semi || t.kind == T::LBrace && !matches!(item, "const" | "static" | "use" | "type");
             if ends { (item, fresh) = ("", true) }
@@ -428,6 +448,16 @@ impl Expander<'_> {
         }
         self.testing = testing;
         Ok(())
+    }
+    /// From which module on the one is seen whose name stands before `i`.
+    fn seen_in(&self, ts: &[Tree], i: usize) -> String {
+        let of = (0..i).rev().find(|&j| text(ts, j) == "mod").unwrap_or(0);
+        match (of.checked_sub(1).map(|j| &ts[j]), of.checked_sub(2).map_or("", |j| text(ts, j))) {
+            (Some(p), _) if p.kind == T::Pub => String::new(),
+            (Some(p), "pub") if text(&p.kids, 0) == "crate" => String::new(),
+            (Some(p), "pub") if text(&p.kids, 0) == "super" => self.path(&["super"]).unwrap_or_default(),
+            _ => self.here(),
+        }
     }
     /// The bracket at `i` belongs to a macro of rustc's own that stays as it is. What is in it is in so many more.
     fn known(&mut self, ts: &[Tree], i: usize, made: u32) -> Result<u32, Diag> {
@@ -477,6 +507,7 @@ impl Expander<'_> {
         };
         let wrong = |e: &Self, m: &str| { let (kind, m) = match m.strip_prefix("unsupported: ") { Some(m) => ("unsupported: ", m), None => ("", m) }; e.wrong(t, rules.end, "macro_rules", &format!("{kind}definition of `{}`: {m}", name.text)) };
         if place == Place::Other { return Err(wrong(self, "a macro cannot be defined inside of an expression")) }
+        if crate::names::is_library(&name.text) { return Err(crate::names::only_the_library(&name.text, (name.at, name.end))) }
         let mut exported = false;
         for a in attrs {
             exported |= a.is_export();
@@ -484,9 +515,10 @@ impl Expander<'_> {
             if !a.is_test() && !a.is_idle() && !a.is_export() { return Err(wrong(self, &format!("unsupported: `#[{}]` before a macro", a.name))) }
         }
         let list = Rc::new(rules::definition(&rules.kids).map_err(|m| wrong(self, &m))?);
-        self.count += 1;
-        let def = Def { name: name.text.clone(), rules: list, id: self.count, within: self.within, test: self.testing, exported, used: 0, home: self.here().into(), blocks: self.blocks };
-        if exported && self.paths.insert(name.text.to_string(), Known { def: def.clone(), seen_in: String::new() }).is_some() { return Err(wrong(self, "another macro of this name has `#[macro_export]` or a `use` too")) }
+        let abroad = if place == Place::Items && self.within != 0 { self.abroad(rules) } else { None };
+        self.count = self.new_id(ts, (from, at + 4), made);
+        let def = Def { name: name.text.clone(), rules: list, id: self.count, within: self.within, test: self.testing, exported, used: 0, home: self.here().into(), blocks: self.blocks, abroad };
+        if exported && Rc::make_mut(&mut self.paths).insert(name.text.to_string(), Known { def: def.clone(), seen_in: String::new() }).is_some() { return Err(wrong(self, "another macro of this name has `#[macro_export]` or a `use` too")) }
         self.defs.push(def);
         let mut i = at + 4;
         if rules.kind != T::LBrace { if text(ts, i) != ";" { return Err(wrong(self, "expected `;` after it")) } i += 1 }
@@ -546,6 +578,17 @@ impl Expander<'_> {
             unread(list, &mut vec![], (ts[at].at, ts[at + n].end), self);
             return Ok(None);
         };
+        // It brings something else of that name, if no macro has the path. One that gets it later is found by `check_all`.
+        let known = self.unread.len();
+        unread(list, &mut vec![], (ts[at].at, ts[at + n].end), self);
+        let paths: Vec<_> = self.unread[known..].iter().map(|u| u.1.clone()).collect();
+        let is_other = |e: &mut Expander, path: &[Rc<str>]| {
+            let path: Vec<&str> = path.iter().map(|n| &**n).collect();
+            let Some(last) = path.last().filter(|_| path.len() > 1) else { return false };
+            *last == "*" || !(matches!(path[0], "std" | "core") && STANDARD.contains(last)) && e.path(&path).is_some_and(|p| !e.paths.contains_key(&p)) && !e.has_star_at(&path)
+        };
+        if paths.iter().all(|p| is_other(self, p)) { return Ok(None) }
+        self.unread.truncate(known);
         let refuse = |m: &str| Err(diag("unsupported", name.at, name.end, format!("macro `{}!` cannot be imported here: {m}", name.text)));
         let names: Vec<&str> = list.iter().filter(|t| t.kind != T::PathSep).map(|t| &*t.text).collect();
         let (path, alias) = match &names[..] { [path @ .., "as", alias] if !path.is_empty() => (path, *alias), path => (path, *path.last().unwrap_or(&"")) };
@@ -554,6 +597,7 @@ impl Expander<'_> {
         // The same `use` brings an item of that name as well.
         let words: Vec<&str> = self.src.split(|c: char| c != '_' && !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
         if words.windows(2).any(|w| *w[1] == *name.text && matches!(w[0], "fn" | "struct" | "enum" | "mod" | "trait" | "const" | "static" | "type" | "union" | "mut")) { return refuse("something else has this name too") }
+        if self.is_declared_at(path, &name.text) { return refuse("something else has this name in the file that it comes from") }
         let def = match path {
             [one] => match self.meant(one) { Ok(def) => def, Err(m) => return refuse(m) },
             _ => self.lookup(path),
@@ -577,7 +621,7 @@ impl Expander<'_> {
                 _ => return refuse("it is only public with `#[macro_export]`; write `pub(crate)`"),
             };
             let Some(path) = self.path(&[alias]) else { return refuse("this is no name for it") };
-            if self.paths.insert(path, Known { def, seen_in }).is_some() { return refuse("the name is there twice") }
+            if Rc::make_mut(&mut self.paths).insert(path, Known { def, seen_in }).is_some() { return refuse("the name is there twice") }
         }
         if made == 0 { self.edit(ts[from].at, ts[at + n].end) }
         Ok(Some(at + n + 1))
@@ -612,23 +656,35 @@ impl Expander<'_> {
     }
     /// Now that all is read: does a name mean something else than it was taken for?
     fn check_names(&mut self) -> Result<(), Diag> {
+        let (unread, taken) = (std::mem::take(&mut self.unread), self.taken.take());
+        self.check_all(unread.into_iter().map(|u| (0, u)).collect(), taken.into_iter().map(|t| (0, t)).collect()).map_err(|e| e.1)
+    }
+    /// The same for several files, each with its number.
+    fn check_all(&mut self, unread: Vec<(usize, several::Unread)>, mut taken: Vec<(usize, several::Taken)>) -> Result<(), (usize, Diag)> {
         let mut globs: HashMap<String, Vec<String>> = HashMap::new();
-        for (module, path, at) in std::mem::take(&mut self.unread) {
+        let mut named = vec![];
+        for (file, (module, path, at)) in unread {
             self.module = module;
             let path: Vec<&str> = path.iter().map(|n| &**n).collect();
             match &path[..] {
                 [of @ .., "*"] => if let Some(of) = self.path(of) { globs.entry(self.here()).or_default().push(of) },
-                _ => if self.lookup(&path).is_some() { return Err(diag("unsupported", at.0, at.1, format!("macro `{}!` cannot be imported here: it is not known before this", path.last().unwrap_or(&"")))) },
+                _ => named.push((file, at, self.lookup(&path).is_some(), self.path(&path).unwrap_or_default())),
             }
         }
-        for ((module, name, id), at) in self.taken.borrow().iter() {
-            let (mut all, mut i) = (vec![module.clone()], 0);
-            while i < all.len() {
-                let path = if all[i].is_empty() { name.to_string() } else { format!("{}::{name}", all[i]) };
-                if self.paths.get(&path).is_some_and(|k| k.def.id != *id) { return Err(diag("unsupported", at.0, at.1, format!("`{name}!` means a macro that is only known after this, or through a `use` with `*`; name it in a `use` before this"))) }
-                for g in globs.get(&all[i]).into_iter().flatten() { if !all.contains(g) { all.push(g.clone()) } }
-                i += 1;
-            }
+        // The module that this name is in, and those that a `*` brings all of there.
+        let all_of = |module: &str| {
+            let (mut all, mut i) = (vec![module.to_string()], 0);
+            while i < all.len() { for g in globs.get(&all[i]).into_iter().flatten() { if !all.contains(g) { all.push(g.clone()) } } i += 1 }
+            all
+        };
+        let in_module = |module: &str, name: &str| self.paths.get(&if module.is_empty() { name.to_string() } else { format!("{module}::{name}") });
+        for (file, at, is, path) in named {
+            let (module, name) = path.rsplit_once("::").unwrap_or(("", &path));
+            if is || all_of(module)[1..].iter().any(|m| in_module(m, name).is_some()) { return Err((file, diag("unsupported", at.0, at.1, format!("macro `{name}!` cannot be imported here: it is not known before this")))) }
+        }
+        taken.sort_by_key(|(file, (_, at))| (*file, *at));
+        for (file, ((module, name, id), at)) in taken {
+            if all_of(&module).iter().any(|m| in_module(m, &name).is_some_and(|k| k.def.id != id)) { return Err((file, diag("unsupported", at.0, at.1, format!("`{name}!` means a macro that is only known after this, or through a `use` with `*`; name it in a `use` before this")))) }
         }
         Ok(())
     }
@@ -654,6 +710,7 @@ impl Expander<'_> {
             return Err("ambiguous, since more than one macro of this name may be meant: a macro made this definition".into());
         } else { self.meant(name)? };
         let Some(def) = def else { return self.builtin(name, &group.kids, site) };
+        if def.within == several::ELSEWHERE && def.abroad.as_ref().is_some_and(|a| a.is_none()) { return Err("unsupported: a macro in another file made this one from parts of itself and of others; write its definition out".into()) }
         if def.test && !self.testing { return Err("unsupported: this macro is only for tests, and the call is not".into()) }
         let args = Arguments::new(&group.kids);
         for rule in def.rules.iter() {
@@ -890,14 +947,27 @@ impl Expander<'_> {
     }
 }
 
+/// Where an item stands in its file: its first line, from 1, begin and end, and its first column.
+#[derive(Clone, Copy)]
+struct Stand { line: u32, start: u32, end: u32, col: u32 }
+
 impl Map {
+    /// For a text without macros, which is read like those with some: that counts characters, not how wide they are.
+    fn plain(src: &str) -> Map {
+        let (mut lines, mut spots, mut at) = (vec![], vec![], 0);
+        for (n, l) in src.split('\n').enumerate() {
+            lines.push(at);
+            if !l.is_ascii() || l.contains('\t') { spots.push(Spot { at, from: at, to: at, call: 0, line: n as u32, col: 1, after: true }) }
+            at += l.len() as u32 + 1;
+        }
+        Map { spots, calls: vec![], lines, ends: vec![] }
+    }
     /// The token that holds `at`, or the end of the last edit before it.
     fn spot(&self, at: u32) -> Option<&Spot> { self.spots.partition_point(|s| s.at <= at).checked_sub(1).map(|i| &self.spots[i]) }
     /// Where this was in the file, if no macro made it.
     fn back(&self, at: u32) -> u32 { let n = self.ends.partition_point(|e| e.0 <= at); (at as i64 - n.checked_sub(1).map_or(0, |i| self.ends[i].1)) as u32 }
     fn made(&self, at: u32) -> Option<&Spot> { self.spot(at).filter(|s| !s.after) }
-
-    pub fn report(&self, ds: &mut [Diag]) {
+    fn report(&self, ds: &mut [Diag]) {
         for d in ds {
             // The text shows what the macros made only here.
             if d.message.bytes().any(marks::is_mark) { d.message.retain(|c| !(c.is_ascii() && marks::is_mark(c as u8))) }
@@ -927,11 +997,11 @@ impl Map {
     }
 
     /// Replace the places in the code of an item by those in the file.
-    pub fn positions(&self, src: &str, item: &crate::Item, ir: &mut pon_ir::IrFn) { self.move_places(src, item.line.saturating_sub(1), (item.start, item.col), item.end, ir) }
+    fn positions(&self, src: &str, item: Stand, ir: &mut pon_ir::IrFn) { self.move_places(src, item.line.saturating_sub(1), (item.start, item.col), item.end, ir) }
 
     /// The same for the code of a `#[derive(..)]` that begins `above` lines before its item. It counts columns from the
     /// beginning of that line.
-    pub fn derived_positions(&self, src: &str, item: &crate::Item, above: u32, ir: &mut pon_ir::IrFn) {
+    fn derived_positions(&self, src: &str, item: Stand, above: u32, ir: &mut pon_ir::IrFn) {
         let line = item.line.saturating_sub(1 + above);
         self.move_places(src, line, (0, 1), item.end, ir)
     }
@@ -962,18 +1032,18 @@ impl Map {
     }
 
     /// Did places in an item with the same text move between two versions of the file, either of which may have no macros?
-    pub fn moved(new: Option<&Map>, item: &crate::Item, old: Option<&Map>, before: &crate::Item) -> bool {
-        let none = |m: &Map, i: &crate::Item| m.place(i.start).is_none() && m.spots.get(m.spots.partition_point(|s| s.at < i.start)).is_none_or(|s| s.at >= i.end);
+    fn moved(new: Option<&Map>, item: Stand, old: Option<&Map>, before: Stand) -> bool {
+        let none = |m: &Map, i: Stand| m.place(i.start).is_none() && m.spots.get(m.spots.partition_point(|s| s.at < i.start)).is_none_or(|s| s.at >= i.end);
         match (new, old) { (None, None) => false, (Some(n), Some(o)) => !n.is_same(item, o, before), (Some(n), None) => !none(n, item), (None, Some(o)) => !none(o, before) }
     }
     /// The same for a whole text.
-    pub fn differs(new: Option<&Map>, old: Option<&Map>) -> bool {
+    fn differs(new: Option<&Map>, old: Option<&Map>) -> bool {
         let places = |m: &Map| m.spots.iter().map(|s| (s.at, s.line, s.col, s.after)).collect::<Vec<_>>();
         new.map(places) != old.map(places)
     }
     /// Do all tokens of an item with the same text stand at the same places as before, counted from its first line?
-    fn is_same(&self, item: &crate::Item, old: &Map, before: &crate::Item) -> bool {
-        fn places<'m>(m: &'m Map, i: &crate::Item) -> impl Iterator<Item = (u32, u32, u32, bool)> + 'm {
+    fn is_same(&self, item: Stand, old: &Map, before: Stand) -> bool {
+        fn places(m: &Map, i: Stand) -> impl Iterator<Item = (u32, u32, u32, bool)> {
             let (start, end, line) = (i.start, i.end, i.line.saturating_sub(1));
             let from = m.spots.partition_point(|s| s.at < start);
             m.spots[from..].iter().take_while(move |s| s.at < end).map(move |s| (s.at - start, s.line.wrapping_sub(line), s.col, s.after))
@@ -1033,7 +1103,7 @@ fn may_define(src: &str) -> bool {
     false
 }
 
-pub fn expand(src: &str) -> Result<Option<(String, Map)>, Vec<Diag>> { expand_file(src, "", &Outside::default()) }
+pub fn expand(src: &str) -> Result<Option<(String, Maps)>, Vec<Diag>> { Ok(expand_file(src, "", &Outside::default())?.map(|(text, map)| (text, Maps::one(map)))) }
 
 /// `file`: its name, for `file!()`.
 pub fn expand_file(src: &str, file: &str, outside: &Outside) -> Result<Option<(String, Map)>, Vec<Diag>> {
@@ -1049,11 +1119,8 @@ pub fn expand_file(src: &str, file: &str, outside: &Outside) -> Result<Option<(S
     lexer.pos = pos;
     // A mark that someone wrote is an error, so all must be read then.
     let all = src.bytes().any(marks::is_mark);
-    let ts = trees(&mut lexer, 0, "", 0, all).map_err(|d| vec![d])?;
-    let mut e = Expander {
-        src, file, outside, defs: vec![], paths: HashMap::new(), count: 0, module: vec![], blocks: 0, rooms: vec![], inner: 0, modules: HashMap::new(), taken: Default::default(), unread: vec![], testing: false, calls: vec![], contexts: vec![(0, 0)], numbers: HashMap::new(),
-        expansions: vec![(0, 0)], within: 0, left: 250_000, out: vec![], edits: vec![], item: 0, attribute: false, first: true, whole: false, body: false, deep: 0, more: 0, level: 0,
-    };
+    let ts = trees(&mut lexer, 0, "", 0, if all { Read::All } else { Read::Own }).map_err(|d| vec![d])?;
+    let mut e = Expander::new(src, file, outside);
     e.scope(&ts, Place::Items, 0, 0, false).map_err(|d| vec![d])?;
     e.check_names().map_err(|d| vec![d])?;
     if e.edits.is_empty() { return Ok(None) }
