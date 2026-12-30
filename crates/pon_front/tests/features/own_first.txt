@@ -88,9 +88,9 @@ wrong-argument-count | use std::collections::*; pub struct M; pub trait Q { fn s
 ok | use std::collections::*; pub struct M; pub trait Q { fn entry(self) -> M; } impl Q for HashMap<u8, u8> { fn entry(self) -> M { M } } pub fn f(x: HashMap<u8, u8>) { let _: M = x.entry(); }
 type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn checked_mul(self) -> M; } impl Q for i32 { fn checked_mul(self) -> M { M } } pub fn f(x: i32) { let _: M = x.checked_mul(); }
 ok | use std::collections::*; pub struct M; pub trait Q { fn from_non_null(self) -> M; } impl Q for Box<u8> { fn from_non_null(self) -> M { M } } pub fn f(x: Box<u8>) { let _: M = x.from_non_null(); }
-rust unsupported | use std::collections::*; pub struct M; pub trait Q { fn try_reserve(&self) -> M; } impl Q for HashMap<u8, u8> { fn try_reserve(&self) -> M { M } } pub fn f(x: HashMap<u8, u8>) { let _: M = x.try_reserve(); }
+ok | use std::collections::*; pub struct M; pub trait Q { fn try_reserve(&self) -> M; } impl Q for HashMap<u8, u8> { fn try_reserve(&self) -> M { M } } pub fn f(x: HashMap<u8, u8>) { let _: M = x.try_reserve(); }
 wrong-argument-count | use std::collections::*; pub struct M; pub trait Q { fn checked_add_signed(self) -> M; } impl Q for u32 { fn checked_add_signed(self) -> M { M } } pub fn f(x: u32) { let _: M = x.checked_add_signed(); }
-rust unsupported | use std::collections::*; pub struct M; pub trait Q { fn shrink_to(self) -> M; } impl Q for HashMap<u8, u8> { fn shrink_to(self) -> M { M } } pub fn f(x: HashMap<u8, u8>) { let _: M = x.shrink_to(); }
+ok | use std::collections::*; pub struct M; pub trait Q { fn shrink_to(self) -> M; } impl Q for HashMap<u8, u8> { fn shrink_to(self) -> M { M } } pub fn f(x: HashMap<u8, u8>) { let _: M = x.shrink_to(); }
 wrong-argument-count | use std::collections::*; pub struct M; pub trait Q { fn split_inclusive(self) -> M; } impl Q for &[u8] { fn split_inclusive(self) -> M { M } } pub fn f(x: &[u8]) { let _: M = x.split_inclusive(); }
 type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn round_ties_even(self) -> M; } impl Q for f64 { fn round_ties_even(self) -> M { M } } pub fn f(x: f64) { let _: M = x.round_ties_even(); }
 ok | use std::collections::*; pub struct M; pub trait Q { fn get_disjoint_unchecked_mut(self) -> M; } impl Q for Vec<u8> { fn get_disjoint_unchecked_mut(self) -> M { M } } pub fn f(x: Vec<u8>) { let _: M = x.get_disjoint_unchecked_mut(); }
@@ -132,7 +132,7 @@ type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn log2(&se
 type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn iter_mut(&self) -> M; } impl Q for BTreeMap<u8, u8> { fn iter_mut(&self) -> M { M } } pub fn f(x: &mut BTreeMap<u8, u8>) { let _: M = x.iter_mut(); }
 ok | use std::collections::*; pub struct M; pub trait Q { fn flatten(&self) -> M; } impl Q for Result<u8, u8> { fn flatten(&self) -> M { M } } pub fn f(x: &mut Result<u8, u8>) { let _: M = x.flatten(); }
 wrong-argument-count | use std::collections::*; pub struct M; pub trait Q { fn saturating_div(&self) -> M; } impl Q for u8 { fn saturating_div(&self) -> M { M } } pub fn f(x: &mut u8) { let _: M = x.saturating_div(); }
-rust unsupported | use std::collections::*; pub struct M; pub trait Q { fn split_off_first(&self) -> M; } impl Q for &[u8] { fn split_off_first(&self) -> M { M } } pub fn f(x: &[u8]) { let _: M = <&[u8]>::split_off_first(&x); }
+ok | use std::collections::*; pub struct M; pub trait Q { fn split_off_first(&self) -> M; } impl Q for &[u8] { fn split_off_first(&self) -> M { M } } pub fn f(x: &[u8]) { let _: M = <&[u8]>::split_off_first(&x); }
 ok | use std::collections::*; pub struct M; pub trait Q { fn is_sorted_by_key(&self) -> M; } impl Q for Vec<u8> { fn is_sorted_by_key(&self) -> M { M } } pub fn f(x: &mut Vec<u8>) { let _: M = x.is_sorted_by_key(); }
 type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn abs(&self) -> M; } impl Q for f64 { fn abs(&self) -> M { M } } pub fn f(x: f64) { let _: M = <f64>::abs(&x); }
 unsupported | use std::collections::*; pub struct M; pub trait Q { fn as_ptr(&self) -> M; } impl Q for Vec<u8> { fn as_ptr(&self) -> M { M } } pub fn f(x: Vec<u8>) { let _: M = <Vec<u8>>::as_ptr(&x); }
@@ -144,7 +144,7 @@ type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn into_box
 type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn contains(&self) -> M; } impl Q for &[u8] { fn contains(&self) -> M { M } } pub fn f(x: &mut &[u8]) { let _: M = x.contains(); }
 type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn checked_div(&self) -> M; } impl Q for u32 { fn checked_div(&self) -> M { M } } pub fn f(x: &mut u32) { let _: M = x.checked_div(); }
 wrong-argument-count | use std::collections::*; pub struct M; pub trait Q { fn encode_utf16(&self) -> M; } impl Q for char { fn encode_utf16(&self) -> M { M } } pub fn f(x: &mut char) { let _: M = x.encode_utf16(); }
-unsupported | use std::collections::*; pub struct M; pub trait Q { fn reserve_exact(&self) -> M; } impl Q for BinaryHeap<u8> { fn reserve_exact(&self) -> M { M } } pub fn f(x: BinaryHeap<u8>) { let _: M = <BinaryHeap<u8>>::reserve_exact(&x); }
+wrong-argument-count | use std::collections::*; pub struct M; pub trait Q { fn reserve_exact(&self) -> M; } impl Q for BinaryHeap<u8> { fn reserve_exact(&self) -> M { M } } pub fn f(x: BinaryHeap<u8>) { let _: M = <BinaryHeap<u8>>::reserve_exact(&x); }
 type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn iter_mut(&self) -> M; } impl Q for Option<u8> { fn iter_mut(&self) -> M { M } } pub fn f(x: &mut Option<u8>) { let _: M = x.iter_mut(); }
 rust type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn make_ascii_lowercase(&self) -> M; } impl Q for &str { fn make_ascii_lowercase(&self) -> M { M } } pub fn f(x: &mut &str) { let _: M = x.make_ascii_lowercase(); }
 type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn pop(&self) -> M; } impl Q for Vec<u8> { fn pop(&self) -> M { M } } pub fn f(x: Vec<u8>) { let _: M = <Vec<u8>>::pop(&x); }
@@ -300,3 +300,15 @@ unsupported | use std::collections::*; pub struct M; pub trait Q { fn unchecked_
 unsupported | use std::collections::*; pub struct M; pub trait Q { fn unchecked_add(&self) -> M; } impl Q for u32 { fn unchecked_add(&self) -> M { M } } pub fn f(x: u32) { let _: M = <u32>::unchecked_add(&x); }
 unsupported | use std::collections::*; pub struct M; pub trait Q { fn into_raw_parts(&self) -> M; } impl Q for Vec<u8> { fn into_raw_parts(&self) -> M { M } } pub fn f(x: &mut Vec<u8>) { let _: M = x.into_raw_parts(); }
 rust unsupported | use std::collections::*; pub struct M; pub trait Q { fn make_ascii_lowercase(&self) -> M; } impl Q for &str { fn make_ascii_lowercase(&self) -> M { M } } pub fn f(x: &str) { let _: M = <&str>::make_ascii_lowercase(&x); }
+ok | trait A { fn split_off_first(self) -> i32; } impl A for &[i32] { fn split_off_first(self) -> i32 { 77 } } fn main() { let a = [1, 2]; let mut s = &a[..]; println!("{:?}", s.split_off_first()); }
+ok | fn main() { let a = [1, 2]; let mut s = &a[..]; println!("{:?} {s:?}", <[i32]>::split_off_first(&mut s)); }
+unknown-function | fn main() { let a = [1, 2]; let mut s = &a[..]; println!("{:?}", <&[i32]>::split_off_first(&mut s)); }
+type-mismatch | fn main() { let v = [1, 2]; let x: Vec<u8> = v.iter().map(|x| -x).collect(); println!("{x:?}"); }
+type-mismatch | fn main() { let v = [1, 2]; let x: Vec<i64> = v.iter().map(|x| -x).collect(); println!("{x:?}"); }
+unknown-type | fn main() { let v = [1, 2]; let x: Vec<_> = v.iter().map(|x| (-x).abs()).collect(); println!("{x:?}"); }
+type-mismatch | fn main() { let v = [1, 2]; let r = &v[0]; if -r == 5i64 { println!("a") } let y = -r; println!("{}", y + 1); }
+ok | fn main() { let r = &5; let y = -r; println!("{y} {}", r); let q = &1.5; println!("{}", -q); let b = &7; let c = !b; let d: u16 = *b; println!("{c} {d}"); let t = &true; println!("{}", !t); let k = &3; let z = -k; let w: i64 = *k; println!("{z} {w}"); }
+literal-out-of-range | fn main() { let mut w = std::num::Wrapping(5u8); w += 300; }
+bad-operator | fn main() { let w = std::num::Wrapping(5u8); let x = w + 1; }
+bad-operator | fn main() { let r = &&5; println!("{}", -r); }
+ok | fn main() { let r = &5; let a = [-r, 1]; let mut t = 0; for x in [1, 2].iter() { t += -x; t = t.max(3); } println!("{a:?} {t}"); let f = |x: &i8| -x; println!("{}", f(&3)); }

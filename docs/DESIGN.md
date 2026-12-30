@@ -431,12 +431,21 @@ from a constant, while the Rust and C files start from the number of arguments);
   use at the same time. Its work is limited, so that huge functions stay fast to compile.
 - **`bytes`**: a number put together from bytes in memory, or taken apart into them (`from_le_bytes`, or by hand), is one wide load or
   store. Loops of a few turns that write into a slot are unrolled for it, as those that read are.
-- **`group`** runs last, with `--release` only: simple loops over arrays work on 16 bytes at a time
+- **`among`**: a condition made of several tests of one number (`matches!(c, 'a'..='z' | 'A'..='Z' | '_')`) gets fewer of them: one range
+  for neighbours, one test for two sets that differ in one bit, and on x86-64 a look into a word of 64 bits for many that are close together.
+  There also `r < 8 && c < 8` becomes a test of `r | c`; ARM64 has an instruction that compares and joins (`ccmp`), so each keeps its own.
+- **`soon`**: two values that only one operation needs are combined as soon as both are there, which frees a register.
+- **`group`** runs last, with `--release` only: simple loops over arrays work on 16 or 32 bytes at a time
   (`Op::Packet`), sums of `u32` into 64 bits on 128 bytes, and sums of decimals are unrolled in their order, so that every bit stays the same.
 - **Back end:** instruction selection, then a register allocator with live-range
   eviction and copy hints. Allocation quality is the largest single gain.
 - **Left out until measurements ask for them:** vectorization beyond `group`, general unrolling,
   instruction scheduling, profile guidance.
+- **Jump tables:** a `match` of many numbers is a tree of comparisons for every pass before the last one. The code generators
+  replace a tree that does nothing but compare one number by one comparison and one jump through a table behind the code:
+  `pon_codegen/src/table.rs` finds it in `IrFn`, for debug, and `pon_emit/src/table.rs` once registers are known. LLVM does so
+  from 4 cases on. We measured from how many parts on it is faster (a Neoverse N2 was 28 % slower with 10 parts in release): 12 on
+  ARM64 and 8 on x86-64 in debug, 16 and 12 in release.
 - **Heap:** the parts of a vector stay in registers through loops where aliasing rules allow it (`Promise` in
   `pon_ir`); the first turn of a loop may be split off so that checks and loads can leave it (`peel`).
 - **Memory:** slots whose address does not escape become scalars, after inlining (`promote`),

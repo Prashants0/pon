@@ -204,7 +204,7 @@ pub struct RefMut<'a, T: 'a> { at: usize, data: usize, marker: [&'a mut T; 0] }
 impl<T> RefCell<T> {
     pub fn new(value: T) -> Self { RefCell { count: 0, value } }
     pub fn try_borrow(&self) -> Result<Ref<'_, T>, BorrowError> {
-        if load_usize(address(self)) >= usize::MAX - 1 { Err(BorrowError { private: () }) } else { Ok(self.borrow()) }
+        if load_usize(address(self)) > isize::MAX as usize { Err(BorrowError { private: () }) } else { Ok(self.borrow()) }
     }
     pub fn try_borrow_mut(&self) -> Result<RefMut<'_, T>, BorrowMutError> {
         if load_usize(address(self)) != 0 { Err(BorrowMutError { private: () }) } else { Ok(self.borrow_mut()) }
@@ -220,7 +220,7 @@ impl<T> RefCell<T> {
     pub fn borrow(&self) -> Ref<'_, T> {
         let at = address(self);
         let n = load_usize(at);
-        assert!(n < usize::MAX - 1, "RefCell already mutably borrowed");
+        assert!(n <= isize::MAX as usize, "RefCell already mutably borrowed");
         store_usize(at, n + 1);
         Ref { at, data: at + 8, marker: [] }
     }
@@ -249,7 +249,8 @@ impl<T: PartialOrd> PartialOrd for RefCell<T> { fn partial_cmp(&self, other: &Se
 impl<T: Ord> Ord for RefCell<T> { fn cmp(&self, other: &Self) -> Ordering { (*RefCell::borrow(self)).cmp(&*RefCell::borrow(other)) } }
 impl<T: Default> Default for RefCell<T> { fn default() -> Self { RefCell::new(T::default()) } }
 impl<T> Drop for Ref<'_, T> { fn drop(&mut self) { if self.at == 0 { return; } store_usize(self.at, load_usize(self.at) - 1); } }
-impl<T> Drop for RefMut<'_, T> { fn drop(&mut self) { if self.at == 0 { return; } store_usize(self.at, 0); } }
+/// While it can be changed, the count is `usize::MAX`, and one less for each further `RefMut` that `map_split` makes.
+impl<T> Drop for RefMut<'_, T> { fn drop(&mut self) { if self.at == 0 { return; } store_usize(self.at, load_usize(self.at).wrapping_add(1)); } }
 impl<'a, T> Ref<'a, T> {
     pub fn map<U, F: FnOnce(&T) -> &U>(mut orig: Self, f: F) -> Ref<'a, U> {
         let data = address(f(&*orig));
@@ -294,6 +295,16 @@ impl<'a, T> RefMut<'a, T> {
         Ok(RefMut { at, data, marker: [] })
     }
 }
+impl<'a, T> RefMut<'a, T> {
+    pub fn map_split<U, V, F: FnOnce(&mut T) -> (&mut U, &mut V)>(mut orig: Self, f: F) -> (RefMut<'a, U>, RefMut<'a, V>) {
+        let (a, b) = f(&mut *orig);
+        let (a, b) = (address(a), address(b));
+        let at = orig.at;
+        orig.at = 0;
+        store_usize(at, load_usize(at) - 1);
+        (RefMut { at, data: a, marker: [] }, RefMut { at, data: b, marker: [] })
+    }
+}
 impl<T> Deref for RefMut<'_, T> { type Target = T; fn deref(&self) -> &T { refer(self.data) } }
 impl<T> DerefMut for RefMut<'_, T> { fn deref_mut(&mut self) -> &mut T { refer(self.data) } }
 
@@ -307,7 +318,7 @@ impl<T: Clone> Clone for RefCell<T> {
 }
 impl<T: Debug> Debug for RefCell<T> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        if load_usize(address(self)) == usize::MAX { return f.write_str("RefCell { value: <borrowed> }"); }
+        if load_usize(address(self)) > isize::MAX as usize { return f.write_str("RefCell { value: <borrowed> }"); }
         f.debug_struct("RefCell").field("value", &*RefCell::borrow(self)).finish()
     }
 }
