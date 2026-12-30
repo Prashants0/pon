@@ -160,6 +160,35 @@ fn constant_matrices() {
     arrays("f32", &turn([["-0.0", "1.0", "1.0", "-1.0"], ["1.0", "1.0", "0.5", "0.5"], ["1.0", "0.5", "-0.5", "1.0"], ["2.0", "2.0", "2.0", "2.0"]]));
 }
 
+/// Beside numbers that are computed, one that is only moved or negated keeps its bits, also those of a signalling NaN.
+#[test]
+fn what_is_moved_keeps_its_bits() {
+    let mut fours = 0;
+    for (ty, int, nan) in [("f32", "u32", "0x7f80_0001"), ("f64", "u64", "0x7ff0_0000_0000_0001")] {
+        for lane in 0..4 {
+            for (made, moved) in [("a[#] * 1.5 * b[#]", "a[#]"), ("a[#] * t * a[#]", "a[#]"), ("a[#] * b[#]", "t"), ("a[#] + b[#] * t", "a[#]"), ("a[#] - t", "a[#]"), ("a[#] / t", "a[#]"), ("-(a[#] * b[#])", "-a[#]"), ("-(a[#] * b[#])", "a[#]"),
+                ("(a[#] * 1.5 * b[#]).sqrt()", "a[#]"), ("a[#] * b[#] + b[#]", "a[#]")] {
+                // What is computed from it as well must not give the changed one to the store.
+                for more in ["", "d[0] = a[0] + c0; d[1] = a[1] + c1; d[2] = a[2] + c2; d[3] = a[3] + c3;", "d[0] = c0 * b[1]; d[1] = c1 * b[2]; d[2] = c2 * b[3]; d[3] = c3 * b[0];"] {
+                    let lanes: String = (0..4).map(|i| format!("let c{i} = {}; ", if i == lane { moved } else { made }.replace('#', &i.to_string()))).collect();
+                    let twice = lanes.replace("let c", "let e").replace(&format!("let e{lane} = {}", moved.replace('#', &lane.to_string())), &format!("let e{lane} = c{lane}"));
+                    let src = format!("
+fn main_(s: u64) -> u64 {{
+    let odd = {ty}::from_bits({nan} + (s & 0) as {int});
+    let mut a = [1.0{ty}, 2.0, 3.0, 4.0]; let b = [0.5{ty}, 1.5, 2.5, 3.5]; let mut c = [0.0{ty}; 4]; let mut d = [0.0{ty}; 4];
+    a[{lane}] = odd;
+    work(&a, &b, &mut c, &mut d, if s > 4 {{ odd }} else {{ 2.0 }});
+    c[{lane}].to_bits() as u64
+}}
+fn work(a: &[{ty}; 4], b: &[{ty}; 4], c: &mut [{ty}; 4], d: &mut [{ty}; 4], t: {ty}) {{ {lanes} {more} {twice} c[0] = e0; c[1] = e1; c[2] = e2; c[3] = e3; }}");
+                    for f in best(&src, &[vec![0], vec![5]]) { fours += nodes(&f).filter(|n| n.ty == Ty::F32x4 && matches!(n.op, Op::Bin { op: BinOp::Mul, .. })).count() }
+                }
+            }
+        }
+    }
+    assert!(fours > 10, "{fours}");
+}
+
 /// Random straight pieces of code with groups of similar statements, not all of which can be done at once.
 #[test]
 fn random_pieces() {

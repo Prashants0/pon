@@ -47,7 +47,7 @@ enum Kind {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Group { kind: Kind, n: usize, lanes: [Value; 4], /** Bits of the lanes that are done here and not elsewhere too */ own: u8, kids: [u32; 2], /** For `join_of`, or what is `Given` */ other: u32 }
+struct Group { kind: Kind, n: usize, lanes: [Value; 4], /** Bits of the lanes that are done here and not elsewhere too */ own: u8, kids: [u32; 2], /** For `join_of`, or what is `Given` */ other: u32, /** `Do`: a lane that is multiplied by 1 may change its bits, so only arithmetic may use it */ loose: bool }
 impl Group {
     fn lanes(&self) -> &[Value] { &self.lanes[..self.n] }
     /// The lanes for which no single operation is left, with their numbers. `Do`: at least one.
@@ -113,12 +113,24 @@ struct Plan<'a> {
     refused: Vec<Vec<Value>>,
     /// The constant 1 as F32
     unit: Value,
+    /// Is what is built now for arithmetic only?
+    within: bool,
     mark: Vec<u32>,
     epoch: u32,
 }
 
 fn arithmetic(n: &Node) -> bool {
     matches!(n.ty, Ty::F32 | Ty::F64) && matches!(n.op, Op::Bin { op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, .. } | Op::Neg { .. } | Op::Float { op: FloatOp::Sqrt, .. })
+}
+/// Is this never a signalling NaN? A multiplication by 1 would turn that into a quiet one, but what a program only moves keeps
+/// its bits.
+fn quiet(f: &Func, v: Value) -> bool {
+    match f.node(v).op {
+        Op::Bin { .. } | Op::Float { op: FloatOp::Sqrt, .. } => true,
+        Op::Cast(a) => f.ty(a) != Ty::F32,
+        Op::Const(bits) => !f32::from_bits(bits as u32).is_nan(),
+        _ => false,
+    }
 }
 /// Does the processor take long for this, while it could do many other things?
 fn slow(n: &Node) -> bool { arithmetic(n) && matches!(n.op, Op::Bin { op: BinOp::Div, .. } | Op::Float { .. }) }
@@ -194,7 +206,7 @@ impl<'a> Plan<'a> {
         let mut p = Plan {
             f, slots: Slots::all(f, lent), x64, all: vec![], pos: vec![NONE; n], places: vec![], place_of: vec![NONE; n], parts: vec![], block_of: vec![NONE; n], depth: vec![], loops: None, copies: vec![], stores: vec![], added_to: if x64 { vec![] } else { vec![Value(NONE); n] },
             need: vec![0; n], groups: vec![], group_of: vec![NONE; n], join_of: vec![NONE; n], now: 0, first: 0, touching: vec![],
-            touch_of: vec![NONE; n], hopeful: true, apart: vec![], level: vec![0; n], total: 0, generous: false, trees: 0, careful: false, early: false, budget: BUDGET, refused: vec![], unit: Value(NONE), mark: vec![0; n], epoch: 0,
+            touch_of: vec![NONE; n], hopeful: true, apart: vec![], level: vec![0; n], total: 0, generous: false, trees: 0, careful: false, early: false, budget: BUDGET, refused: vec![], within: false, unit: Value(NONE), mark: vec![0; n], epoch: 0,
         };
         for (b, bl) in f.blocks.iter().enumerate() {
             let mut checked = Checked::default();
@@ -452,7 +464,7 @@ impl<'a> Plan<'a> {
         // It may be there already.
         let good = matches!(self.groups[kid as usize].kind, Kind::Do | Kind::Load | Kind::Low | Kind::High);
         if good {
-            let mut g = Group { kind: Kind::Given, n: lanes.len(), lanes: [lanes[0]; 4], own: !0, kids: [kid, NONE], other: v.0 };
+            let mut g = Group { kind: Kind::Given, n: lanes.len(), lanes: [lanes[0]; 4], own: !0, kids: [kid, NONE], other: v.0, loose: false };
             g.lanes[..lanes.len()].copy_from_slice(lanes);
             self.groups.push(g);
             self.apply(self.groups.len() as u32 - 1);
@@ -473,7 +485,7 @@ impl<'a> Plan<'a> {
         let g = self.groups.len() as u32;
         let mut lanes = [of[0]; 4];
         lanes[..of.len()].copy_from_slice(of);
-        self.groups.push(Group { kind, n: of.len(), lanes, own, kids: [NONE; 2], other: NONE });
+        self.groups.push(Group { kind, n: of.len(), lanes, own, kids: [NONE; 2], other: NONE, loose: false });
         self.apply(g);
         g
     }
@@ -514,7 +526,7 @@ impl<'a> Plan<'a> {
 
     fn known(&mut self, l: &[Value]) -> Option<u32> {
         let g = self.group(l[0]);
-        if g != NONE && g as usize >= self.first {
+        if g != NONE && g as usize >= self.first && (self.within || !self.groups[g as usize].loose) {
             let x = self.groups[g as usize];
             if x.lanes() == l { return Some(g) }
             if x.n == 4 && l.len() == 2 {
@@ -578,6 +590,7 @@ impl<'a> Plan<'a> {
             // One that is not made by it stands for itself times 1.
             match f.node(v).op {
                 _ if other => {
+                    self.groups[g as usize].loose |= !quiet(f, v);
                     let turn = i > 0 && self.fit(a[i - 1], self.unit, 2) + self.fit(b[i - 1], v, 2) > self.fit(a[i - 1], v, 2) + self.fit(b[i - 1], self.unit, 2);
                     (a[i], b[i], two) = if turn { (self.unit, v, true) } else { (v, self.unit, true) };
                 }
@@ -594,13 +607,16 @@ impl<'a> Plan<'a> {
                 _ => unreachable!(),
             }
         }
+        // What comes out of `Neg` still has the bits that went in.
+        let within = std::mem::replace(&mut self.within, two || matches!(f.node(self.groups[g as usize].one()).op, Op::Float { .. }));
         let first = self.build(&a[..l.len()], depth + 1);
         let second = if two { self.build(&b[..l.len()], depth + 1) } else { NONE };
+        self.within = within;
         self.groups[g as usize].kids = [first, second];
         g
     }
     /// Can one operation make these four, though they are not all made by it? The same one may be there twice, and what
-    /// is not multiplied may be multiplied by 1. Those that go away then.
+    /// is not multiplied may be multiplied by 1, if that keeps all of its bits or only arithmetic sees it. Those that go away then.
     fn nearly(&mut self, l: &[Value]) -> Option<u8> {
         let f = self.f;
         let open = |p: &Self, v: Value| p.here(v) && p.group(v) == NONE && arithmetic(f.node(v)) && matches!(f.node(v).op, Op::Bin { .. });
@@ -609,7 +625,7 @@ impl<'a> Plan<'a> {
         let (mut own, mut done, mut others) = (0, vec![], vec![]);
         for (i, &v) in l.iter().enumerate() {
             if l[..i].contains(&v) { continue }
-            if open(self, v) && self.alike(one, v) { own |= 1 << i; done.push(v) } else if times(one) && self.unit.0 != NONE { others.push(v) } else { return None }
+            if open(self, v) && self.alike(one, v) { own |= 1 << i; done.push(v) } else if times(one) && self.unit.0 != NONE && (self.within || quiet(f, v)) { others.push(v) } else { return None }
         }
         let first = done.iter().map(|v| self.level[v.0 as usize]).min()?;
         (done.len() > 1 && others.iter().all(|&v| !self.here(v) || self.level[v.0 as usize] < first) && self.independent(&done)).then_some(own)
