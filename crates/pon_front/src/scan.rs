@@ -472,8 +472,9 @@ impl<'a> Scanner<'a> {
     fn is_in(sig: &Sig, space: Space) -> bool {
         match sig { Sig::Fn(_) | Sig::Const(_) => space == Space::Value, Sig::Struct(s) if s.variants.is_none() && s.form != crate::Form::Named => true, _ => space == Space::Type }
     }
-    /// Does a `use` bring a name that something else has in the other space?
+    /// Does a `use` bring a name that something else has in the other space? Or does it pass something on, which must be public then?
     fn splits(&self) -> bool {
+        if self.draft.imports.iter().any(|b| b.seen == PUBLIC && !b.is.name.is_empty() && !b.is.path.starts_with("std")) { return true }
         let mut seen: std::collections::HashMap<&str, &str> = std::collections::HashMap::with_capacity(self.imports.len());
         self.imports.iter().map(|i| &i.0).filter(|i| !matches!(&*i.name, "" | "_" | names::NOTHING)).any(|i| {
             let spaces = names::spaces;

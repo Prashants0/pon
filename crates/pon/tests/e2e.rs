@@ -17,6 +17,8 @@ struct Env { root: PathBuf, sockets: PathBuf, exe: PathBuf, idle_ms: u64 }
 impl Env {
     fn new() -> Env {
         static N: AtomicU32 = AtomicU32::new(0);
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(keep_descriptors);
         let root = std::env::temp_dir().canonicalize().unwrap()
             .join(format!("pon-e2e-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir_all(root.join("work")).unwrap();
@@ -68,6 +70,14 @@ impl Drop for Env {
         let _ = fs::remove_dir_all(&self.root);
         if !std::thread::panicking() { assert!(left.is_empty(), "background processes survived `pon stop`: {left:?}"); }
     }
+}
+
+/// Those that whoever started us left open go no further: a command that has some starts programs itself.
+fn keep_descriptors() {
+    unsafe extern "C" { fn fcntl(fd: i32, what: i32, ...) -> i32; }
+    let open: Vec<i32> = names(Path::new("/dev/fd")).iter().filter_map(|n| n.parse().ok()).collect();
+    // SAFETY: only the flag is set that they are closed in other programs, which all that std opens have anyway.
+    for fd in open { if fd > 2 { unsafe { fcntl(fd, 2, 1); } } }
 }
 
 #[derive(Debug, PartialEq)]
@@ -1387,6 +1397,84 @@ fn tests_that_look_outside_run_again() {
     assert_eq!(test("one").code, Some(1));
     assert_eq!(test("two").code, Some(0));
     e.daemon();
+}
+
+const SKIPPED: &str = "ok: 0 passed, 0 failed, 1 skipped (passed before, nothing they use changed)\n";
+
+/// The old text is still tested when the new one is there (xy30).
+#[test]
+fn a_test_that_passed_with_other_attributes_runs_again() {
+    let e = Env::new();
+    let red = "#[test]\n#[should_panic(expected = \"red\")]\nfn a() { panic!(\"red\"); }\n";
+    let slow = "#[test]\nfn slow() { std::fs::write(\"started\", \"1\").unwrap(); std::thread::sleep(std::time::Duration::from_millis(1500)); }\n";
+    e.write("t.pon", &format!("{red}{slow}"));
+    let old = e.cmd("test t.pon").stdout(Stdio::piped()).spawn().unwrap();
+    until("the test to start", || e.path("started").exists());
+    e.write("t.pon", &red.replace("(expected = \"red\")", "(expected = \"bad\")"));
+    assert_eq!(e.pon("test t.pon").code, Some(1));
+    assert_eq!(finish(old).out, "ok: 2 passed, 0 failed\n");
+    assert_eq!(e.pon("test t.pon").code, Some(1));
+    e.write("t.pon", red);
+    assert_eq!(e.pon("test t.pon").out, SKIPPED);
+    e.write("t.pon", &red.replace("#[should_panic(expected = \"red\")]\n", ""));
+    assert_eq!(e.pon("test t.pon").code, Some(1));
+    e.daemon();
+}
+
+/// (xy31)
+#[test]
+fn a_test_that_passed_with_other_limits_runs_again() {
+    let e = Env::new();
+    e.write("t.pon", "#[test]\nfn a() { let mut i = 0u64; while i < 100_000_000 { i += 1; } assert_eq!(i, 100_000_000); }\n");
+    assert_eq!(e.pon("test t.pon").out, "ok: 1 passed, 0 failed\n");
+    let r = e.pon("test t.pon --timeout 0.001");
+    assert!(r.code == Some(1) && r.out.contains("still running after 0.001 s"), "{r:?}");
+    for more in ["", " --timeout 10", " --timeout 11"] { assert_eq!(e.pon(&format!("test t.pon{more}")).out, SKIPPED); }
+    assert_eq!(e.pon("test t.pon --timeout 9").out, "ok: 1 passed, 0 failed\n");
+    let limited = || {
+        let sh = format!("ulimit -S -n 100; exec '{}' test t.pon", e.exe.display());
+        finish(Command::new("sh").args(["-c", &sh]).current_dir(e.root.join("work")).env("PON_SOCKET_DIR", &e.sockets).env("PON_IDLE_MS", "60000")
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()).out
+    };
+    assert_eq!(limited(), "ok: 1 passed, 0 failed\n");
+    assert_eq!(limited(), SKIPPED);
+    e.daemon();
+}
+
+/// The first one left something behind already (xy29).
+#[test]
+fn tests_that_were_interrupted_do_not_start_again() {
+    let e = Env::new();
+    e.write("t.pon", "use std::io::Write;\n#[test]\nfn t() {\n    std::fs::File::options().create(true).append(true).open(\"ran\").unwrap().write_all(b\"x\").unwrap();\n    std::thread::sleep(std::time::Duration::from_secs(3));\n}\n");
+    let why = "the background process stopped while tests were running, so there is no result; run it again";
+    for (json, how) in [("", "stop"), (" --json", "-KILL")] {
+        let _ = fs::remove_file(e.path("ran"));
+        let c = e.cmd(&format!("test t.pon{json}")).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        until("the test to start", || fs::read(e.path("ran")).is_ok_and(|t| !t.is_empty()));
+        if how == "stop" { e.pon("stop"); } else { kill(how, e.daemon()); }
+        let r = finish(c);
+        assert!(r.code == Some(2) && if json.is_empty() { &r.err } else { &r.out }.contains(why), "{r:?}");
+        assert_eq!(fs::read_to_string(e.path("ran")).unwrap(), "x");
+        // Nobody ends the test of a background process that was killed; until it ends by itself it looks like one.
+        until("the test to end", || e.daemons().is_empty());
+    }
+}
+
+/// It counts how long the test took, not when somebody looks (xy33).
+#[test]
+fn a_test_is_too_slow_while_the_background_process_is_busy() {
+    let e = Env::new();
+    e.write("t.pon", "#[test]\nfn t() { std::fs::write(\"started\", \"1\").unwrap(); std::thread::sleep(std::time::Duration::from_millis(900)); }\n#[test]\nfn fast() { panic!(); }\n");
+    e.pon("check t.pon");
+    let d = e.daemon();
+    let c = e.cmd("test t.pon --timeout 0.6").stdout(Stdio::piped()).spawn().unwrap();
+    until("the test to start", || e.path("started").exists());
+    std::thread::sleep(Duration::from_millis(100));
+    kill("-STOP", d);
+    std::thread::sleep(Duration::from_millis(1500));
+    kill("-CONT", d);
+    let r = finish(c);
+    assert!(r.code == Some(1) && r.out.contains("FAILED t at t.pon:2: still running after 0.6 s") && r.out.contains("FAILED fast at t.pon:4: panicked"), "{r:?}");
 }
 
 #[test]
@@ -2749,6 +2837,44 @@ fn main() {
         let r = e.pon(args);
         assert_eq!(r.code, Some(0), "{args}: {r:?}");
         assert_eq!(r.out, "cdef\n", "{args}: {r:?}");
+    }
+}
+
+/// A test that passed counts as long as nothing changes in any of the files that its code comes from. `mock`: then
+/// another engine runs the tests, see `Engine::for_tests`.
+#[test]
+fn passes_hang_on_all_files() {
+    for mock in ["", "#[cfg(test)] impl a::T for u8 { fn t(&self) -> i32 { 9 } }\n"] {
+        let e = Env::new();
+        fs::create_dir_all(e.path("a")).unwrap();
+        e.write("main.rs", &format!("mod a;\nmod b;\nuse a::T;\n{mock}fn main() {{ println!(\"{{}}\", 1i32.t() + b::h()); }}\n#[test] fn uses_a() {{ assert_eq!(a::f(), 7); }}\n#[test] fn uses_b() {{ assert_eq!(b::h(), 2); }}\n#[test] fn uses_t() {{ assert!(1i32.t() < 5); }}\n"));
+        let (a, c, b) = ("mod c;\nuse c::*;\npub trait T { fn t(&self) -> i32; }\nimpl T for i32 { fn t(&self) -> i32 { 1 } }\npub fn f() -> i32 { N + g() }\n", "pub const N: i32 = 3;\npub fn g() -> i32 { 4 }\n", "pub fn h() -> i32 { 2 }\n#[cfg(test)] mod tests { #[test] fn own() { assert_eq!(super::h(), 2); } }\n");
+        for (name, text) in [("a.rs", a), ("a/c.rs", c), ("b.rs", b)] { e.write(name, text) }
+        let says = |code: i32, want: &str| { let r = e.pon("test main.rs"); assert!(r.code == Some(code) && r.out.lines().last().is_some_and(|l| l.starts_with(want)), "{want}: {r:?}") };
+        says(0, "ok: 4 passed, 0 failed");
+        says(0, "ok: 0 passed, 0 failed, 4 skipped");
+        // Two files further on: a function, a constant, and what a `*` brings.
+        for (to, code, want) in [
+            (c.replace("{ 4 }", "{ 2 + 2 }"), 0, "ok: 1 passed, 0 failed, 3 skipped"), (c.replace("= 3", "= 2"), 1, "FAILED: 0 passed, 1 failed, 3 skipped"), (c.into(), 0, "ok: 1 passed, 0 failed, 3 skipped"),
+            (c.replace("pub fn g()", "pub fn k() -> i32 { 1 }\npub fn g()"), 0, "ok: 0 passed, 0 failed, 4 skipped"),
+        ] { e.write("a/c.rs", &to); says(code, want) }
+        e.write("a.rs", &a.replace("{ 1 }", "{ 6 }"));
+        says(1, "FAILED: 0 passed, 1 failed, 3 skipped");
+        e.write("a.rs", &a.replace("use c::*;", "use c::*;\nfn g() -> i32 { 5 }"));
+        says(1, "FAILED: 1 passed, 1 failed, 2 skipped");
+        e.write("a.rs", a);
+        says(0, "ok: 1 passed, 0 failed, 3 skipped");
+        e.write("b.rs", &b.replace("{ 2 }", "{ 3 }"));
+        says(1, "FAILED: 0 passed, 2 failed, 2 skipped");
+        e.write("b.rs", b);
+        says(0, "ok: 2 passed, 0 failed, 2 skipped");
+        // The same text in another file.
+        fs::remove_file(e.path("b.rs")).unwrap();
+        fs::create_dir_all(e.path("b")).unwrap();
+        e.write("b/mod.rs", b);
+        says(0, "ok: 0 passed, 0 failed, 4 skipped");
+        e.write("b/mod.rs", &b.replace("#[test]", "#[test] #[should_panic]"));
+        says(1, "FAILED: 0 passed, 1 failed, 3 skipped");
     }
 }
 

@@ -1208,3 +1208,24 @@ ok | impl b::P for b::T {} mod b { pub struct T(i32); pub trait P { fn q(&self, 
 // What a generic function is given keeps the same type of the module, whose private field it reads.
 ok | mod c {\N    struct R { p: Vec<u8> }\N    fn all(r: &R, f: impl Fn() -> usize) -> usize { r.p.len() + f() }\N    pub fn go() -> usize { let r = R { p: vec![1] }; let k = &r; all(k, || k.p.len()) }\N}\Nfn main() { println!("{}", c::go()) }
 ok | mod c {\N    pub struct R { p: Vec<u8> }\N    impl R { pub fn new() -> R { R { p: vec![1, 2] } } pub fn all<T>(&self, x: T, f: impl Fn(&T) -> usize) -> usize { self.p.len() + f(&x) } pub fn n(&self) -> usize { self.p.len() } }\N}\Nmod d { use super::c::R; pub fn go() -> usize { let r = R::new(); let k = &r; r.all(k, |x| x.n() + k.n()) } }\Nfn main() { println!("{}", d::go()) }
+// `pub use` passes on only what is public itself, also in a file without modules.
+private | pub(crate) fn a() {} pub use a as g; fn main() { println!("x"); }
+private | fn a() {} pub use a as g; fn main() { println!("x"); }
+private | pub(crate) fn a() {} pub use self::a as g; fn main() { println!("x"); }
+private | pub(crate) struct a; pub use a as g; fn main() { println!("x"); }
+ok | use std::mem; pub use mem::swap; fn main() { println!("x"); }
+private | use std::mem; pub use mem as g; fn main() { println!("x"); }
+private | use std::mem::swap; pub use swap as g; fn main() { println!("x"); }
+private | enum E { A } pub use E::A; fn main() { println!("x"); }
+ok | fn a() {} pub(crate) use a as g; fn main() { println!("x"); }
+ok | pub fn a() {} pub use a as g; fn main() { println!("x"); }
+ok | enum E { A } pub use E::*; fn main() { println!("x"); }
+private | fn f() {} pub use f as _; fn main() { println!("x"); }
+private | trait P {} pub use P as _; fn main() { println!("x"); }
+private | type A = i32; pub use A as g; fn main() { println!("x"); }
+private | const A: i32 = 1; pub use {A as g}; fn main() { println!("x"); }
+ok | #[derive()]enum H { V}mod a {mod c {trait Q { fn p( n: i32) -> i32 {({ use H::*; let x = V { n, k: 8 }; match x { V { n, k } =>(k)}}) }}use super::super::b::*;}}mod b { #[derive()] pub enum H { V { n: i32, k: i32 }} pub use crate::*;} fn main() { println!("x"); }
+ok | mod a { #[derive()] pub struct P; } mod b { #[derive()] pub struct P; pub use crate::a::*; } mod t { use crate::b::*; use P as Q; } fn main() { println!("x"); }
+ambiguous | mod a { #[derive()] pub struct P; } mod z { pub struct P; } mod b { #[derive()] pub struct P; pub use crate::a::*; pub use crate::z::*; } mod t { use crate::b::*; use P as Q; } fn main() { println!("x"); }
+ambiguous | mod a { pub mod P {} } mod b { #[derive()] pub struct P; pub use crate::a::*; } mod t { use crate::b::*; use P as Q; } fn main() { println!("x"); }
+ambiguous | mod b { #[derive()] pub struct Ordering; pub use std::cmp::*; } mod t { use crate::b::*; use Ordering as Q; } fn main() { println!("x"); }

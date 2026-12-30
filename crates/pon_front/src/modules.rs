@@ -672,16 +672,18 @@ impl Draft {
             all.unclear = more;
         }
         // An item with `#[derive(..)]` comes out of a macro for rustc, and hides no more than what a `*` brings.
-        let derived = |all: &Modules, m: u16, is: &Is| matches!(is, Is::Item(is) if by_name.get(&**is).is_some_and(|i| matches!(&i.0.sig, Sig::Struct(s) if s.derives != 0))
-            && if all.is_block(m) { all.inside.binary_search_by(|i| (*i.0).cmp(is)).is_ok_and(|i| all.inside[i].1 == m) } else { is.strip_suffix(short(is)).is_some_and(|of| of.strip_suffix(SEP).unwrap_or(of) == &*all.list[m as usize].path) });
-        // Does a `*` bring to `m` such an item, and does another one bring something else to where that stands?
+        let has_derive = |is: &Is| matches!(is, Is::Item(is) if by_name.get(&**is).is_some_and(|i| matches!(&i.0.sig, Sig::Struct(s) if s.derives != 0)));
+        let derived = |all: &Modules, m: u16, is: &Is| has_derive(is) && matches!(is, Is::Item(is) if
+            if all.is_block(m) { all.inside.binary_search_by(|i| (*i.0).cmp(is)).is_ok_and(|i| all.inside[i].1 == m) } else { is.strip_suffix(short(is)).is_some_and(|of| of.strip_suffix(SEP).unwrap_or(of) == &*all.list[m as usize].path) });
+        // Does a `*` bring to `m` such an item, and does another one bring something else to where that stands? That one is known
+        // first, if it has no `#[derive(..)]`, and rustc takes it.
         fn shaky(all: &Modules, m: u16, name: &str, space: Space, been: &mut Vec<u16>, from: &dyn Fn(&Modules, u16) -> Vec<u16>, is: &dyn Fn(&Modules, u16, u16, &Name) -> bool) -> bool {
             if been.contains(&m) { return false }
             been.push(m);
             from(all, m).into_iter().any(|of| all.named(of, name, space).is_some_and(|n| all.sees(m, n.seen) && if n.star { shaky(all, of, name, space, been, from, is) } else { is(all, m, of, n) }))
         }
         let from = |all: &Modules, m: u16| self.imports.iter().filter(|b| b.home == m && b.is.name.is_empty()).filter_map(|b| match all.find(m, &b.is.path, Space::Type) { Ok(Is::Module(of)) if of != m => Some(of), _ => None }).collect();
-        let is_shaky = |all: &Modules, m: u16, name: &str, space: Space| shaky(all, m, name, space, &mut vec![], &from, &|all, to, m, n| derived(all, m, &n.is) && others(all, to, m, n));
+        let is_shaky = |all: &Modules, m: u16, name: &str, space: Space| shaky(all, m, name, space, &mut vec![], &from, &|all, to, m, n| derived(all, m, &n.is) && brought_to(all, to, m, name, space).iter().any(|b| b.1 || b.0 != n.is && !has_derive(&b.0)));
         let mut hides: Map<(u16, &str, usize), bool> = Map::default();
         for (k, Brought { home, is: i, seen, testing }) in self.imports.iter().enumerate() {
             let mut bad = |code, m: String| diags.push(diag(code, i.at.0, i.at.1, m));
