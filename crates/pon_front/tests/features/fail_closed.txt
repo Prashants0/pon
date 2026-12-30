@@ -159,7 +159,7 @@ ok | fn ap(f: impl Fn(&str, &str) -> bool) { println!("{}", f("ab", "a")); } fn 
 wrong-lifetime | struct W<'a, 'l> { f: Box<dyn Fn(&'_ &'l str) -> &'a &'l str + 'a> } fn mk<'a, 'l>() -> W<'a, 'l> { W { f: Box::new(|x| x) } } fn main() { println!("{}", (mk().f)(&"a")); } 
 ok | struct W<'a> { f: Box<dyn Fn(&&'a str) -> &'a str + 'a> } fn mk<'a>() -> W<'a> { W { f: Box::new(|x| *x) } } fn main() { println!("{}", (mk().f)(&"a")); }
 ok | struct W<'a> { f: Box<dyn for<'x> Fn(&'x mut Vec<&'a str>) -> &'x str + 'a> } fn main() { let w = W { f: Box::new(|v| v[0]) }; println!("{}", (w.f)(&mut vec!["a"])); }
-rust unsupported | trait T<'t> { fn t(&self) -> &'t str; } struct W<'a> { f: Box<dyn for<'x> Fn(&'x dyn T<'a>) -> &'a str + 'a> } struct A; impl<'t> T<'t> for A { fn t(&self) -> &'t str { "k" } } fn main() { let w = W { f: Box::new(|v| v.t()) }; println!("{}", (w.f)(&A)); }
+ok | trait T<'t> { fn t(&self) -> &'t str; } struct W<'a> { f: Box<dyn for<'x> Fn(&'x dyn T<'a>) -> &'a str + 'a> } struct A; impl<'t> T<'t> for A { fn t(&self) -> &'t str { "k" } } fn main() { let w = W { f: Box::new(|v| v.t()) }; println!("{}", (w.f)(&A)); }
 ok | struct W<'a, 'b> { f: for<'x> fn(&'x &'a str, &'x &'b str) -> &'x str } fn main() { let w = W { f: |a, _| *a }; println!("{}", (w.f)(&"a", &"b")); }
 wrong-lifetime | struct W<'a, 'b> { f: for<'x> fn(&'x &'a str) -> &'x &'b str } fn mk<'a, 'b>() -> W<'a, 'b> { W { f: |x| x } } fn main() { println!("{}", (mk().f)(&"a")); }
 ok | fn f<T>(t: T) -> Box<dyn std::fmt::Debug> where for<'a> T: 'a + std::fmt::Debug { Box::new(t) } fn main() { println!("{:?}", f(1)); }

@@ -177,8 +177,9 @@ impl<'s> Checker<'_, '_, 's> {
         if sig.variants.is_some() || sig.form == Form::Named || sig.fields.iter().any(|f| !self.tt.sees_field(sym, f.open)) { return None }
         let wanted = match exp { Exp::Has(t) => Some(self.res(t)).filter(|t| self.tt.as_struct(*t).is_some_and(|s| s.sym == sym && !s.args.is_empty())), _ => None };
         let at = (full[2], full[3]);
-        self.tt.at = at;
+        let before = std::mem::replace(&mut self.tt.at, at);
         let ty = if name == b"Self" { self.qualifier(at) } else { self.tt.named(&of).map_err(|t| self.trouble(at, t)).ok() }.unwrap_or(ERR);
+        self.tt.at = before;
         let ty = match wanted { Some(w) if self.unify(ty, w) => w, _ => ty };
         Some(Way { ty, way: NONE, form: sig.form, first: 0, count: sig.fields.len() as u32 })
     }

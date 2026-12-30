@@ -236,8 +236,6 @@ pub mod special {
     pub const SIZE_OF: u8 = 194;
     pub const ALIGN_OF: u8 = 195;
     pub const ROOM_OF: u8 = 196;
-    /// The size of an element, where the room of its list is told. Of single bytes that may come from text, for which there is not the same room as in Rust.
-    pub const SURE_ROOM: u8 = 193;
     pub const TYPE_NAME: u8 = 198;
     pub const TYPE_NAME_LEN: u8 = 199;
     /// Consume a value without running its destructor.

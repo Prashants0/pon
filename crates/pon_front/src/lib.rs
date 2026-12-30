@@ -833,7 +833,7 @@ impl TraitSig {
 /// Reports duplicate names, anything at top level that is not supported, and
 /// unbalanced braces.
 pub fn scan(src: &str) -> Result<Vec<Item>, Vec<Diag>> { scan::scan(src, false) }
-pub use scan::kept::Kept;
+pub use scan::{changed_body, kept::Kept};
 /// The same for the text of several files, or one. `kept`: what is known since the last time.
 pub fn scan_files(src: &str, parts: &files::Parts, kept: &mut Kept) -> Result<Vec<Item>, Vec<Diag>> {
     if parts.list.is_empty() { *kept = Kept::default(); scan::scan_made(src, false, !parts.made.is_empty()) } else { scan::kept::scan(src, parts, kept) }

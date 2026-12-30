@@ -179,7 +179,7 @@ fn unsupported_features_are_named() {
 
         ("fn f() { let a = const { 5 + 1 }; }", "`const`"),
         ("#[target_feature(enable = \"neon\")] fn f() {}", "#[test]"),
-        ("fn f(v: &String) -> usize { v.capacity() }", "capacity"),
+        ("fn f(v: &Vec<i32>) -> usize { v.capacity() }", "capacity"),
         ("fn f() { let a = c\"x\"; }", "C strings"),
     ] {
         let d = compile(src).err().unwrap_or_else(|| panic!("accepted {src}"));

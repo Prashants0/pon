@@ -584,7 +584,6 @@ impl AsRef<Path> for Component<'_> { fn as_ref(&self) -> &Path { Path::new(self.
 #[derive(Clone)]
 pub struct PathIter<'a> { parts: Components<'a> }
 impl<'a> PathIter<'a> { pub fn as_path(&self) -> &'a Path { self.parts.as_path() } }
-impl<'a> FusedIterator for PathIter<'a> {}
 impl<'a> Iterator for PathIter<'a> {
     type Item = &'a OsStr;
     fn next(&mut self) -> Option<Self::Item> { Some(self.parts.next()?.as_os_str()) }
@@ -600,7 +599,6 @@ impl Display for StripPrefixError {
 impl Error for StripPrefixError {}
 #[derive(Clone, Copy, Debug)]
 pub struct Ancestors<'a> { next: Option<&'a Path> }
-impl<'a> FusedIterator for Ancestors<'a> {}
 impl<'a> Iterator for Ancestors<'a> {
     type Item = &'a Path;
     fn next(&mut self) -> Option<Self::Item> {

@@ -181,10 +181,7 @@ instantly after an edit.
 - `String`: `new`, `from`, `with_capacity`, `to_string` (on text and scalars), `to_owned`, `push`, `push_str`, `insert`, `insert_str`, `+`, `+=`, `len`,
   `is_empty`, `clear`, `truncate`, `clone`, comparisons with text, `contains`, `starts_with`, `ends_with` (text or char),
   `trim` and its `_start` and `_end` forms, `repeat`, `replace`, `to_uppercase` and `to_lowercase` only as their `to_ascii_` forms. Cutting inside a character panics as in Rust.
-- `capacity` of `Vec`, `VecDeque` and `BinaryHeap` gives the number that Rust gives: lists grow, shrink and are collected
-  with the same room, also where Rust collects in place (`pon_source`). Text and maps get other room than in Rust, so `capacity`
-  of a `String`, a `HashMap` or a `HashSet` is refused, and that of a list of single bytes,
-  which may come from one, when the copy for that type is made (`sure_room`). Addresses and anything else that shows how memory is managed are refused.
+- `capacity`, addresses and anything else that shows how memory is managed are refused.
 - A vector or String is three Usize: address, capacity, length. An empty one owns nothing. Growing doubles
   the capacity, so `push` is constant on average.
 - Values are freed when Rust would drop them: at the end of the scope or statement, when overwritten, when an owner is
@@ -463,6 +460,10 @@ from a constant, while the Rust and C files start from the number of arguments);
   right away, the place for a function's result (`Promise::out`) included, if no byte of the two is in
   use at the same time. Writes to a slot that nothing reads later go away too. It runs after the first simplification, which finds
   out what was moved and needs no drop. Its work is limited, so that huge functions stay fast to compile.
+  In a loop such as `r = r.mul(&b)` two places take turns: the call reads one and writes the other, so nothing is copied. For that each write to one of
+  the two is looked at: what was written to the other before must not be read later. A copy made number by number, as those of small structs are,
+  counts as one if a call was given the slot. `walk` lets a call read the original instead of a copy of it, unless it gets the original too and
+  could compare the addresses. If the call panics, the place is half written, which nobody can see: after a panic nothing of the function runs.
 - **`bytes`**: a number put together from bytes in memory, or taken apart into them (`from_le_bytes`, or by hand), is one wide load or
   store. Loops of a few turns that write into a slot are unrolled for it, as those that read are.
 - **`among`**: a condition made of several tests of one number (`matches!(c, 'a'..='z' | 'A'..='Z' | '_')`) gets fewer of them: one range

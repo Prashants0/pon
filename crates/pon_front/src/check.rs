@@ -1790,8 +1790,12 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         // As with a direct comparison, a unique implementation for a
         // named element can tell us what an empty list contains.
         if list && self.tt.as_struct(l).is_some() && !self.is_open(l) && self.tt.boxed(l).is_none() {
-            let element = self.compared_with(l, r, false);
-            return self.is_open_var(element);
+            // With no implementation, let the operator report the missing
+            // comparison on the element rather than an unknown list type.
+            if matches!(self.tt.ask(&Trait { of, args: vec![l, r] }, 0), crate::traits::Answer::No) {
+                self.unify(l, r);
+            }
+            return self.is_open_var(self.res(r));
         }
         if !self.sigs.has_impls() || !self.sigs.has_own_impl(of, self.tt.tests) { return false }
         if l >= PRIMS && self.tt.as_struct(l).is_none() && !matches!(self.tt.kind(l), Some(Kind::Tuple | Kind::Option | Kind::Result)) { return false }
@@ -3228,7 +3232,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let op = match name {
             b"order" => special::ORDER, b"total" => special::TOTAL, b"default_of" => special::DEFAULT, b"cloned" => special::CLONED,
-            b"array_length" => special::ARRAY_LENGTH, b"kind_of" => special::KIND_OF, b"type_key" => special::TYPE_KEY, b"exact_size" => special::SIZE_OF, b"exact_align" => special::ALIGN_OF, b"room_of" => special::ROOM_OF, b"sure_room" => special::SURE_ROOM, b"type_name_at" => special::TYPE_NAME, b"type_name_len" => special::TYPE_NAME_LEN, b"step" => special::STEP, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED, b"forget_val" => special::FORGET, b"discrim_of" => special::DISCRIM,
+            b"array_length" => special::ARRAY_LENGTH, b"kind_of" => special::KIND_OF, b"type_key" => special::TYPE_KEY, b"exact_size" => special::SIZE_OF, b"exact_align" => special::ALIGN_OF, b"room_of" => special::ROOM_OF, b"type_name_at" => special::TYPE_NAME, b"type_name_len" => special::TYPE_NAME_LEN, b"step" => special::STEP, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED, b"forget_val" => special::FORGET, b"discrim_of" => special::DISCRIM,
             _ => return None,
         };
         let mut of = self.ret;
@@ -3241,14 +3245,14 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             special::DISCRIM => Prim::I64 as Tv,
             special::TOTAL | special::SHOWN | special::SHOWN_DEBUG => self.ret,
             special::ORDERING => self.tt.named("Ordering").unwrap_or(ERR),
-            special::ARRAY_LENGTH | special::KIND_OF | special::SIZE_OF | special::ALIGN_OF | special::ROOM_OF | special::SURE_ROOM | special::TYPE_KEY | special::TYPE_NAME | special::TYPE_NAME_LEN | special::STEP | special::BLANK | special::ZEROED | special::COPY | special::DROPPED => {
+            special::ARRAY_LENGTH | special::KIND_OF | special::SIZE_OF | special::ALIGN_OF | special::ROOM_OF | special::TYPE_KEY | special::TYPE_NAME | special::TYPE_NAME_LEN | special::STEP | special::BLANK | special::ZEROED | special::COPY | special::DROPPED => {
                 let at = (n.b + n.c) as usize;
-                let of = if n.op == TYPED { self.written_as(BIG_TY, self.p.extra[at], None, matches!(op, special::KIND_OF | special::SIZE_OF | special::ALIGN_OF | special::ROOM_OF | special::SURE_ROOM | special::TYPE_KEY | special::TYPE_NAME | special::TYPE_NAME_LEN)) } else { None };
+                let of = if n.op == TYPED { self.written_as(BIG_TY, self.p.extra[at], None, matches!(op, special::KIND_OF | special::SIZE_OF | special::ALIGN_OF | special::ROOM_OF | special::TYPE_KEY | special::TYPE_NAME | special::TYPE_NAME_LEN)) } else { None };
                 // Lowering finds the type there.
                 self.p.nodes[id as usize].a = self.c.tys.len() as u32;
                 self.p.nodes.push(Node { kind: K::Err, ..n });
                 self.c.tys.push(of.unwrap_or(ERR));
-                match op { special::ARRAY_LENGTH | special::KIND_OF | special::SIZE_OF | special::ALIGN_OF | special::ROOM_OF | special::SURE_ROOM | special::TYPE_KEY | special::TYPE_NAME | special::TYPE_NAME_LEN | special::STEP => USIZE, special::COPY | special::DROPPED => UNIT, _ => of.unwrap_or(ERR) }
+                match op { special::ARRAY_LENGTH | special::KIND_OF | special::SIZE_OF | special::ALIGN_OF | special::ROOM_OF | special::TYPE_KEY | special::TYPE_NAME | special::TYPE_NAME_LEN | special::STEP => USIZE, special::COPY | special::DROPPED => UNIT, _ => of.unwrap_or(ERR) }
             }
             special::ADDRESS | special::EXTENT => USIZE,
             special::REFER | special::READ => { self.made.push(id); self.new_var(ANY) }
@@ -3925,14 +3929,14 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     }
 
     /// The value of an expression that asks for nothing but `kind_of`.
-    fn decided(&mut self, id: u32) -> Option<u64> {
+    fn decided(&self, id: u32) -> Option<u64> {
         let n = self.node(id);
         Some(match n.kind {
             K::Lit => n.a as u64 | (n.b as u64) << 32,
             K::Raw if n.op == special::KIND_OF => {
                 let t = self.c.tys[n.a as usize];
                 if self.tt.any(&self.tt.vars, t, &|t| t == ERR || is_var(t) || is_param(t)) { return None }
-                self.tt.kind_of(&self.tt.vars, t) | self.tt.fused(t)
+                self.tt.kind_of(&self.tt.vars, t)
             }
             K::And => if self.decided(n.a)? == 0 { 0 } else { self.decided(n.b)? },
             K::Or => if self.decided(n.a)? != 0 { 1 } else { self.decided(n.b)? },
