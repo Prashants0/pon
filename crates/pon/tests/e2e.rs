@@ -2074,8 +2074,10 @@ fn build_target_flag() {
     assert_eq!(&fs::read(e.path("hi_win")).unwrap()[..2], b"MZ");
     let bad = e.pon("build hi.pon --target wasm32-wasip1 -o hi_wasm");
     assert!(bad.code == Some(2) && bad.err.contains("32-bit"), "{bad:?}");
-    let unimpl = e.pon("build hi.pon --target x86_64-apple-darwin -o hi_intel_mac");
-    assert!(unimpl.code == Some(2) && unimpl.err.contains("not implemented yet"), "{unimpl:?}");
+    let intel = e.pon("build hi.pon --target x86_64-apple-darwin -o hi_intel_mac");
+    assert_eq!(intel.code, Some(0), "{intel:?}");
+    // A Mach-O file for x86-64.
+    assert_eq!(&fs::read(e.path("hi_intel_mac")).unwrap()[..8], &[0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]);
 }
 
 #[test]
