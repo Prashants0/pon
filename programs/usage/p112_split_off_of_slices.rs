@@ -1,0 +1,7 @@
+fn next<'a>(s: &mut &'a [u8]) -> Option<&'a u8> { s.split_off_first() }
+fn word<'a>(s: &mut &'a [u8]) -> &'a [u8] { let n = s.iter().position(|b| *b == b' ').unwrap_or(s.len()); let w = s.split_off(..n).unwrap(); s.split_off_first(); w }
+fn main() {
+    let v = vec![1, 2, 3, 4, 5, 6]; let mut s = &v[..]; println!("{:?} {s:?}", s.split_off(..1)); println!("{:?} {s:?}", s.split_off(3..)); println!("{:?} {s:?}", s.split_off(..=0)); println!("{:?} {:?} {s:?}", s.split_off(..9), s.split_off(9..)); println!("{:?}", s.split_off(..=usize::MAX)); println!("{:?}", s.split_off_first()); println!("{:?}", s.split_off_last()); println!("{:?} {:?} {s:?}", s.split_off_first(), s.split_off_last());
+    let mut b = &b"ab cd e"[..]; while !b.is_empty() { println!("{:?}", std::str::from_utf8(word(&mut b))) } let mut t = &[7u8, 8][..]; println!("{:?} {t:?}", next(&mut t));
+    let mut w = vec!["a".to_string(), "b".into(), "c".into(), "d".into()]; { let mut m = &mut w[..]; let a = m.split_off_first_mut().unwrap(); let z = m.split_off_last_mut().unwrap(); let r = m.split_off_mut(1..).unwrap(); r[0].push('!'); std::mem::swap(a, z); m[0].push('?'); println!("{:?}", m); println!("{:?}", m.split_off_mut(..7).is_none()); println!("{:?}", m.split_off_mut(..=0)); println!("{:?} {:?}", m.split_off_first_mut(), m.split_off_last_mut()); } println!("{w:?}"); let mut z = &[(), ()][..]; println!("{:?} {}", z.split_off(1..), z.len()); let mut o = vec![1, 2, 3]; println!("{:?} {o:?}", o.split_off(1));
+}

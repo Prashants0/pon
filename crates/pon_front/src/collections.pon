@@ -1119,6 +1119,15 @@ impl<K, V> HashMap<K, V> {
         if need > 0 { self.widen(need) }
     }
     pub fn shrink_to_fit(&mut self) where K: Eq + Hash {}
+    pub fn shrink_to(&mut self, _least: usize) where K: Eq + Hash {}
+    pub fn try_reserve(&mut self, more: usize) -> Result<(), TryReserveError> where K: Eq + Hash {
+        // Rust has a power of two of places, of which one in eight stays free, and a byte for each.
+        let no = Err(TryReserveError { kind: TryReserveErrorKind::CapacityOverflow });
+        let Some(need) = self.list.len().checked_add(more) else { return no };
+        let Some(all) = need.checked_mul(8) else { return no };
+        let Some(places) = (all / 7).checked_next_power_of_two() else { return no };
+        match places.checked_mul(elem_size::<(K, V)>() + 1) { Some(bytes) if bytes < isize::MAX as usize - 16 => { self.reserve(more); Ok(()) } _ => no }
+    }
     fn widen(&mut self, n: usize) {
         if elem_size::<(K, V)>() > 0 && n > (isize::MAX as usize) / elem_size::<(K, V)>() { panic!("Hash table capacity overflow") }
         self.index.widen(n, self.list.len());
@@ -1333,6 +1342,8 @@ impl<T> HashSet<T> {
     pub fn clear(&mut self) { self.map.clear() }
     pub fn reserve(&mut self, more: usize) where T: Eq + Hash { self.map.reserve(more) }
     pub fn shrink_to_fit(&mut self) where T: Eq + Hash { self.map.shrink_to_fit() }
+    pub fn shrink_to(&mut self, _least: usize) where T: Eq + Hash {}
+    pub fn try_reserve(&mut self, more: usize) -> Result<(), TryReserveError> where T: Eq + Hash { self.map.try_reserve(more) }
     pub fn insert(&mut self, x: T) -> bool where T: Eq + Hash { self.map.insert(x, ()).is_none() }
     pub fn replace(&mut self, x: T) -> Option<T> where T: Eq + Hash {
         let h = hash_of(&x);
@@ -1587,6 +1598,10 @@ impl<T> BinaryHeap<T> {
         }
     }
     pub fn shrink_to_fit(&mut self) {}
+    pub fn shrink_to(&mut self, _least: usize) {}
+    pub fn reserve_exact(&mut self, more: usize) { self.data.reserve_exact(more) }
+    pub fn try_reserve(&mut self, more: usize) -> Result<(), TryReserveError> { self.data.try_reserve(more) }
+    pub fn try_reserve_exact(&mut self, more: usize) -> Result<(), TryReserveError> { self.data.try_reserve_exact(more) }
     pub fn iter(&self) -> HeapIter<'_, T> { HeapIter { of: self.data.iter() } }
     pub fn into_vec(self) -> Vec<T> { self.data }
     pub fn as_slice(&self) -> &[T] { &self.data[..] }
@@ -1677,22 +1692,31 @@ impl<T> VecDeque<T> {
         let Some(need) = self.len.checked_add(more) else { lib::overflow(); return };
         if kind_of::<T>() & 8 == 0 && need > self.cap { self.widen(need) }
     }
+    pub fn reserve_exact(&mut self, more: usize) {
+        let Some(need) = self.len.checked_add(more) else { lib::overflow(); return };
+        if kind_of::<T>() & 8 == 0 && need > self.cap { (self.at, self.cap, self.head) = Self::grow_buffer(self.at, self.cap, self.head, self.len, need, true) }
+    }
+    pub fn try_reserve(&mut self, more: usize) -> Result<(), TryReserveError> { fits_in_memory(self.len, self.cap, more, weight::<T>())?; self.reserve(more); Ok(()) }
+    pub fn try_reserve_exact(&mut self, more: usize) -> Result<(), TryReserveError> { fits_in_memory(self.len, self.cap, more, weight::<T>())?; self.reserve_exact(more); Ok(()) }
+    pub fn shrink_to_fit(&mut self) { self.shrink_to(0) }
     /// As in Rust, those that stand after the new end move, and the others stay where they are.
-    pub fn shrink_to_fit(&mut self) {
+    pub fn shrink_to(&mut self, least: usize) {
         let (n, size) = (self.len, elem_size::<T>());
-        if kind_of::<T>() & 8 != 0 || n == self.cap { return }
+        let full = if least > n { least } else { n };
+        if kind_of::<T>() & 8 != 0 || full >= self.cap { return }
         let (at, head) = (self.at, self.head);
-        if n == 0 { free(at); (self.at, self.cap, self.head) = (0, 0, 0); return }
-        if head > 0 && head + n <= self.cap {
-            if head >= n { memcpy(at, at + head * size, n * size); self.head = 0 } else { memcpy(at, at + n * size, head * size) }
-        } else if head + n > self.cap {
+        if full == 0 { free(at); (self.at, self.cap, self.head) = (0, 0, 0); return }
+        if n == 0 { self.head = 0 }
+        else if head + n > self.cap {
             let first = self.cap - head;
-            self.head = n - first;
+            self.head = full - first;
             memmove(at + self.head * size, at + head * size, first * size);
+        } else if head + n > full {
+            if head >= full { memcpy(at, at + head * size, n * size); self.head = 0 } else { memcpy(at, at + full * size, (head + n - full) * size) }
         }
-        let to = realloc(at, n * size);
+        let to = realloc(at, full * size);
         if to == 0 { lib::no_memory(); }
-        (self.at, self.cap) = (to, n);
+        (self.at, self.cap) = (to, full);
     }
     /// Drop those from `n` on. As in Rust, they no longer belong to it when the first of them goes away.
     fn cut(&mut self, n: usize) {
@@ -1714,17 +1738,17 @@ impl<T> VecDeque<T> {
     }
     /// Move to memory for at least `n`.
     fn widen(&mut self, n: usize) {
-        (self.at, self.cap, self.head) = Self::grow_buffer(self.at, self.cap, self.head, self.len, n);
+        (self.at, self.cap, self.head) = Self::grow_buffer(self.at, self.cap, self.head, self.len, n, false);
     }
     // A call on the slow path need not keep the whole deque in memory.
-    fn grow_buffer(at: usize, old: usize, head: usize, len: usize, n: usize) -> (usize, usize, usize) {
+    fn grow_buffer(at: usize, old: usize, head: usize, len: usize, n: usize, exact: bool) -> (usize, usize, usize) {
         let size = elem_size::<T>();
         if n > (isize::MAX as usize) / size { lib::overflow(); }
         let least_cap = if size == 1 { 8 } else if size <= 1024 { 4 } else { 1 };
         let doubled = old.saturating_mul(2);
         let mut cap = if doubled > least_cap { doubled } else { least_cap };
         if n > cap { cap = n }
-        if cap > (isize::MAX as usize) / size { cap = n }
+        if exact || cap > (isize::MAX as usize) / size { cap = n }
         let to = lib::fresh(cap * size);
         let new_head = if len == 0 {
             head
@@ -1734,20 +1758,14 @@ impl<T> VecDeque<T> {
         } else {
             let first = old - head;
             let second = len - first;
-            if first <= second {
+            if first <= second || cap - old < second {
                 let nh = cap - first;
                 memcpy(to, at, second * size);
                 memcpy(to + nh * size, at + head * size, first * size);
                 nh
-            } else if cap - old >= second {
+            } else {
                 memcpy(to + head * size, at + head * size, first * size);
                 memcpy(to + old * size, at, second * size);
-                head
-            } else {
-                let delta = cap - old;
-                memcpy(to + head * size, at + head * size, first * size);
-                memcpy(to + old * size, at, delta * size);
-                memcpy(to, at + delta * size, (second - delta) * size);
                 head
             }
         };
@@ -2579,9 +2597,9 @@ impl<T> Default for LinkedList<T> { fn default() -> LinkedList<T> { LinkedList::
 impl<T: Clone> Clone for LinkedList<T> {
     fn clone(&self) -> LinkedList<T> { LinkedList { all: self.all.clone() } }
     fn clone_from(&mut self, source: &LinkedList<T>) {
-        if self.len() > source.len() { self.split_off(source.len()); }
         let mut more = source.iter();
-        for x in self.iter_mut() { if let Some(y) = more.next() { x.clone_from(y) } }
+        for x in self.iter_mut() { match more.next() { Some(y) => x.clone_from(y), None => break } }
+        while self.len() > source.len() { self.pop_back(); }
         for y in more { self.push_back(y.clone()) }
     }
 }

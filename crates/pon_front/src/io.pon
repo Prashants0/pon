@@ -108,6 +108,9 @@ impl IoError {
         IoError { code: None, kind, message: None, custom: Some(msg.into()) }
     }
     pub fn other<S: Into<Box<dyn Error + Send + Sync>>>(msg: S) -> Self { Self::new(ErrorKind::Other, msg) }
+    pub fn get_ref(&self) -> Option<&(dyn Error + Send + Sync + 'static)> { match &self.custom { Some(e) => Some(&**e), None => None } }
+    pub fn get_mut(&mut self) -> Option<&mut (dyn Error + Send + Sync + 'static)> { match &mut self.custom { Some(e) => Some(&mut **e), None => None } }
+    pub fn into_inner(self) -> Option<Box<dyn Error + Send + Sync>> { self.custom }
 }
 impl From<ErrorKind> for IoError {
     fn from(kind: ErrorKind) -> Self { IoError { code: None, kind, message: None, custom: None } }
@@ -939,8 +942,7 @@ fn bufwriter_fmt<W: IoWrite>(bw: &mut BufWriter<W>, val: usize, method: usize, s
     let mut adapter = IoFormat { writer: bw, error };
     let mut buf = FormatBuffer { text: String::new(), sink: &mut adapter };
     let s: &Formatter<'_> = refer(spec);
-    let stream = if s.flags & 4 == 0 { 256 } else { 0 };
-    let mut f = Formatter { out: address(&mut buf), flags: s.flags | stream,
+    let mut f = Formatter { out: address(&mut buf), flags: s.flags | 256,
         fill: s.fill, wide: s.wide, exact: s.exact, of: [] };
     let call: fn(usize, &mut Formatter<'_>) -> FmtResult = read(address(&method));
     let r = call(val, &mut f);

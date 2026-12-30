@@ -760,9 +760,9 @@ fn named(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scope
             b"String" => return Some(Type::String),
             b"str" => return Some(Type::Str),
             b"Option" => "`Option` needs the type of its value, as in `Option<i32>`",
-            b"Result" => "`Result` needs the types of its value and its error, as in `Result<i32, String>`",
             b"Vec" => "`Vec` needs the type of its elements, as in `Vec<i32>`",
             b"self" | b"super" | b"crate" => { diags.push(unexpected(lx, "`::`")); return None }
+            // That may also be a `Result` without types, as `use std::fmt::*;` brings it.
             _ => {
                 if let Some(p) = prim(s) { return Some(Type::Prim(p)) }
                 let name = scope.real(shown(s).into());

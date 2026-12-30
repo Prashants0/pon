@@ -791,20 +791,23 @@ pub fn run(is: &mut Isel, f: &Func, cfg: &Cfg) {
 }
 
 /// The run of widening sums that ends at `nodes[at]`: a sum of 16 bytes, then seven times an address,
-/// a sum of 16 bytes there, and the add. (The ARM64 backend looks for the same run.)
+/// a sum of 16 bytes there, and the add. (The ARM64 backend looks for the same run.) Or a run of two that
+/// count numbers of 32 bits.
 fn sums_at<'a>(f: &Func, nodes: &'a [Value], at: usize, raw_uses: &[u32]) -> Option<&'a [Value]> {
-    const N: usize = 8;
-    if !matches!(f.node(nodes[at]).op, Op::Bin { op: BinOp::Add, .. }) || f.ty(nodes[at]).bits() != 64 {
-        return None;
-    }
-    let run = &nodes[at.checked_sub(3 * (N - 1))?..=at];
+    let Op::Bin { op: BinOp::Add, b: last, .. } = f.node(nodes[at]).op else { return None };
+    let Op::Packet { kind, lane, b: than, .. } = f.node(last).op else { return None };
+    let n = match kind {
+        pon_ssa::Packet::Sum if lane == Ty::U32 && f.ty(last).bits() == 64 => 8,
+        pon_ssa::Packet::Count(_) if lane.bits() == 32 => 2,
+        _ => return None,
+    };
+    let run = &nodes[at.checked_sub(3 * (n - 1))?..=at];
     let packet = |v: Value| match f.node(v).op {
-        Op::Packet { kind: pon_ssa::Packet::Sum, lane: Ty::U32, a, .. }
-            if raw_uses[v.0 as usize] == 1 && f.ty(v).bits() == 64 => Some(a),
+        Op::Packet { kind: k, lane: l, a, b } if (k, l, b) == (kind, lane, than) && raw_uses[v.0 as usize] == 1 => Some(a),
         _ => None,
     };
     let base = packet(run[0])?;
-    for k in 1..N {
+    for k in 1..n {
         let (prev, addr, part, sum) = (run[3 * k - 3], run[3 * k - 2], run[3 * k - 1], run[3 * k]);
         let Op::Bin { op: BinOp::Add, a, b, trap: false, .. } = f.node(sum).op else { return None };
         if a != prev || b != part || raw_uses[prev.0 as usize] != 1 || packet(part)? != addr {
@@ -1588,7 +1591,8 @@ impl<'a> XSel<'a> {
 
     fn emit_sums(&mut self, v: Value, first: Value) {
         self.is.expressions = true;
-        let Op::Packet { a, .. } = self.f.node(first).op else { unreachable!() };
+        let Op::Packet { a, b, .. } = self.f.node(first).op else { unreachable!() };
+        let b = b.map_or(NONE, |u| self.vreg(u));
         let (at, a, c) = match self.pkt_plan[first.0 as usize] {
             Some(PktPlan::PktSlotIdx { slot, idx, scale, disp }) => {
                 self.is.slot_used[slot as usize] = true;
@@ -1603,7 +1607,7 @@ impl<'a> XSel<'a> {
         let d = self.vreg(v);
         let enc = self.is.x64_ops.len() as u32;
         self.is.x64_ops.push(XOp::Sums(at));
-        self.is.code.push(Mi { k: K::Packet, fl: 0, enc, d, a, b: NONE, c, n: first.0 });
+        self.is.code.push(Mi { k: K::Packet, fl: 0, enc, d, a, b, c, n: first.0 });
     }
 
     fn emit_node(&mut self, v: Value) {

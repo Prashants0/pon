@@ -6,7 +6,7 @@ use crate::builtin::{Arg, Gives, HOLDER, Needs};
 use crate::types::Kind as T;
 use crate::instance::is_std;
 use crate::written::{ANON, BOUND, ALWAYS_SO, FIRST, LINK, Lt, STATIC, TraitRef};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// The regions of a value: `n` of them in `Loans::pool`, from `at` on.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -46,7 +46,7 @@ impl Way {
 
 /// What the declaration of a struct or enum says about its lifetimes and type parameters.
 #[derive(Default, PartialEq)]
-pub(super) struct Facts {
+pub(crate) struct Facts {
     /// Those that are used along, and those that are used against, as bits. What can be written with is both.
     lives: [u64; 2],
     types: [u64; 2],
@@ -447,40 +447,48 @@ impl Flow<'_, '_, '_> {
 
     /// What is known of the lifetimes of a declared type. Types may refer to each other, so
     /// this goes on until nothing changes.
-    pub(super) fn facts(&mut self, sym: SymId) -> Rc<Facts> {
+    pub(super) fn facts(&mut self, sym: SymId) -> Arc<Facts> {
         if let Some(f) = self.known.iter().find(|f| f.0 == sym) { return f.1.clone() }
-        let from = self.known.len();
-        self.known.push((sym, Rc::default()));
+        // Where many types lead to each other each function would find out the same about all of them.
+        if let Some(f) = self.tt.sigs.all_facts().get(&sym).cloned() { self.known.push((sym, f.clone())); return f }
+        let (from, said) = (self.known.len(), self.diags.len());
+        self.known.push((sym, Arc::default()));
         let mut change = true;
-        while change {
-            change = false;
+        while std::mem::take(&mut change) {
             let mut i = from;
-            while i < self.known.len() {
-                let sym = self.known[i].0;
-                let Some(Sig::Struct(s)) = self.tt.sigs.signature(sym) else { i += 1; continue };
-                let mut new = Facts::default();
-                // Some of the library do not say in their fields what is in them. Shared access permits writing T through either cell.
-                if is_std(sym) {
-                    let name = self.tt.sigs.name(sym);
-                    (new.lives, new.types) = ([!0, 0], [!0, matches!(name, "Cell" | "RefCell" | "UnsafeCell" | "RawMut" | "AtomicPtr" | "OnceLock" | "Mutex" | "RwLock" | "LazyLock") as u64]);
-                    // Neither lifetime of a Scope can be shortened to a single spawn.
-                    if name == "Scope" { new.lives = [!0; 2]; }
-                    if FIXED.contains(&name) { (new.lives, new.types) = ([!0; 2], [!0; 2]) }
-                }
-                if let Some(g) = &s.generics {
-                    // Longer than any other is for ever.
-                    let any = |l: Lt| if l >= BOUND { STATIC } else { l };
-                    for l in g.outlives.iter().filter(|l| l.0 >= FIRST) { add(&mut new.longer, (l.0, any(l.1))) }
-                    for (t, l) in &g.lasting { self.lasts(&mut new, t, any(*l), is_std(sym)) }
-                }
-                for f in s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)) { self.learn(&f.ty, Way::Along, is_std(sym), &mut new) }
-                // `T::A::A::..` has no end.
-                if new.lasting.len() > 256 { self.involved((0, 0)); new.lasting.truncate(256); self.known[i].1 = Rc::new(new) }
-                else if *self.known[i].1 != new { self.known[i].1 = Rc::new(new); change = true }
-                i += 1;
-            }
+            while i < self.known.len() { change |= self.find_out(i); i += 1 }
+            // Those further on are what the first ones are made of.
+            if change && self.known.len() > from + 8 { for i in (from..self.known.len()).rev() { self.find_out(i); } }
         }
+        if self.diags.len() == said { self.tt.sigs.all_facts().extend(self.known[from..].iter().cloned()) }
         self.known[from].1.clone()
+    }
+    /// Look at the declaration of one of the `known`. Did that say anything new?
+    fn find_out(&mut self, i: usize) -> bool {
+        let sym = self.known[i].0;
+        let Some(Sig::Struct(s)) = self.tt.sigs.signature(sym) else { return false };
+        let mut new = Facts::default();
+        // Some of the library do not say in their fields what is in them. Shared access permits writing T through either cell.
+        if is_std(sym) {
+            let name = self.tt.sigs.name(sym);
+            (new.lives, new.types) = ([!0, 0], [!0, matches!(name, "Cell" | "RefCell" | "UnsafeCell" | "RawMut" | "AtomicPtr" | "OnceLock" | "Mutex" | "RwLock" | "LazyLock") as u64]);
+            // Neither lifetime of a Scope can be shortened to a single spawn.
+            if name == "Scope" { new.lives = [!0; 2]; }
+            if FIXED.contains(&name) { (new.lives, new.types) = ([!0; 2], [!0; 2]) }
+        }
+        if let Some(g) = &s.generics {
+            // Longer than any other is for ever.
+            let any = |l: Lt| if l >= BOUND { STATIC } else { l };
+            for l in g.outlives.iter().filter(|l| l.0 >= FIRST) { add(&mut new.longer, (l.0, any(l.1))) }
+            for (t, l) in &g.lasting { self.lasts(&mut new, t, any(*l), is_std(sym)) }
+        }
+        for f in s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)) { self.learn(&f.ty, Way::Along, is_std(sym), &mut new) }
+        // `T::A::A::..` has no end.
+        let endless = new.lasting.len() > 256;
+        if endless { self.involved((0, 0)); new.lasting.truncate(256) }
+        let is_new = *self.known[i].1 != new;
+        if is_new { self.known[i].1 = Arc::new(new) }
+        is_new && !endless
     }
     /// Everything in `t` lasts at least as long as `l`.
     fn lasts(&self, new: &mut Facts, t: &Type, l: Lt, std: bool) {
@@ -524,7 +532,7 @@ impl Flow<'_, '_, '_> {
             Type::Of(of) => {
                 let Some((sym, sig)) = self.tt.sigs.look(&of.name, std) else { return };
                 let is_struct = matches!(sig, Sig::Struct(_));
-                if is_struct && !self.known.iter().any(|k| k.0 == sym) { self.known.push((sym, Rc::default())) }
+                if is_struct && !self.known.iter().any(|k| k.0 == sym) { self.known.push((sym, Arc::default())) }
                 let known = self.known.iter().find(|k| k.0 == sym).map(|k| k.1.clone()).unwrap_or_default();
                 // Where nothing is known yet, that comes with the next turn.
                 let inner = |known: [u64; 2], i: usize| if !is_struct { Some(Way::Both) } else if (known[0] | known[1]) >> i & 1 == 0 { None } else { Some(way.of(known, i)) };

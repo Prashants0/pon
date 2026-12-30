@@ -255,6 +255,8 @@ struct Lower<'l, 'a, 's> {
     held: Vec<Shown>,
     /// Where to go if a `fmt` of the program says that it could not write something.
     fail: Option<Label>,
+    /// More `flags` for each `Formatter` that is made.
+    spec_flags: u64,
     spine: List<u32>,
     fn_line: u32,
     /// Characters before the item on its first line.
@@ -432,11 +434,13 @@ fn own_texts(f: &mut IrFn, all: &[String]) -> Vec<String> {
 
 /// A function that a struct brings along: `drop(it)`, `clone(out, it)`, `eq(a, b)` or
 /// `debug(out, it)`, or `shown(formatter, it)`, all of them addresses.
-pub fn helper(sym: SymId, of: &Type, which: Helper, sigs: &Sigs) -> Option<Lowered> {
+pub fn helper(sym: SymId, of: &Type, which: Helper, sigs: &Sigs) -> Option<Lowered> { as_needed(|| helper_once(sym, of, which, sigs)) }
+fn helper_once(sym: SymId, of: &Type, which: Helper, sigs: &Sigs) -> Option<Lowered> {
     let mut tt = Types::new(sigs);
     tt.in_copy = true;
     let t = tt.known(of);
     if t == ERR { return None }
+    tt.touch_parts(t);
     if let Helper::Call | Helper::CallOnce = which { return object::entry(sym, t, which == Helper::CallOnce, tt) }
     object::alone(&mut tt, |l| help(l, sym, t, which))
 }
@@ -593,7 +597,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             labels: List::with_room(n / 6 + 4),
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
-            loops: List::with_room(4), rest: Vec::new(), resume: None, beyond: None, raw_access: false, cleanup: pon_ir::cleanup(), cleaning: false, ends: NONE, top: false, sites: vec![], drops: Vec::new(), cuts: None, flags: flag::Flags::by(ground.apart), again: &mut ground.apart, plans: Vec::new(), floor: 0, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), firsts: Default::default(), tables: Vec::new(), params: 0,
+            loops: List::with_room(4), rest: Vec::new(), resume: None, beyond: None, raw_access: false, cleanup: pon_ir::cleanup(), cleaning: false, ends: NONE, top: false, sites: vec![], drops: Vec::new(), cuts: None, flags: flag::Flags::by(ground.apart), again: &mut ground.apart, plans: Vec::new(), floor: 0, held: Vec::new(), fail: None, spec_flags: 0, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), firsts: Default::default(), tables: Vec::new(), params: 0,
             fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, end_label: None, early: false, ret: Ty::Unit, too_many: false, skipped: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,

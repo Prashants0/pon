@@ -675,6 +675,7 @@ impl Lower<'_, '_, '_> {
     /// Do something with the parts of a value, given by the first and how many there are. If
     /// it has variants, only with those with a part that is `wanted`, each in a block of its own.
     pub(super) fn for_ways(&mut self, p: Place, t: Tv, wanted: impl Fn(&Self, Tv) -> bool, mut each: impl FnMut(&mut Self, (u32, u32))) {
+        self.tt.touch_parts(t);
         let shape = self.shape(t);
         if shape.tag == Ty::Unit {
             for &way in &shape.ways { each(self, way) }

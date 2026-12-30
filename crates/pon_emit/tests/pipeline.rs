@@ -268,6 +268,39 @@ fn byte_counts() {
 }
 
 #[test]
+fn word_counts() {
+    let mut rng = shapes::Rng(57343);
+    for (ty, op) in ["i32", "u32"].into_iter().flat_map(|t| ["==", "!=", "<", "<=", ">", ">="].map(|o| (t, o))) {
+        let src = format!("fn f(seed: u64, n: usize, key: u32) -> u64 {{
+            let mut a = [0 as {ty}; 97];
+            for i in 0..97 {{ a[i] = (seed.wrapping_mul(i as u64 + 1) >> 13) as {ty}; }}
+            for i in 40..50 {{ a[i] = key as {ty}; }}
+            let mut sum = seed;
+            for i in 0..n {{ sum += (a[i] {op} key as {ty}) as u64; }}
+            sum
+        }}");
+        let s = common::source::lower(&src);
+        let fs = s.optimized(false);
+        let f = &fs[0];
+        assert!(f.nodes.iter().any(|n| matches!(n.op, pon_ssa::Op::Packet { lane: Ty::I32 | Ty::U32, .. })), "{}", pon_opt::print(f));
+        let image = Image::new(&[(f.sym, common::compile(f))], false);
+        let all = common::with_helpers(&fs);
+        for n in 0..100 {
+            let seed = rng.next();
+            let args = [seed, n, seed >> 13 & 0xFFFF_FFFF];
+            let mut ir = Interp::new(&s.ir, false, 50_000);
+            let want = match ir.call(f.sym, &args) {
+                Ok(v) => Ran::Value(v),
+                Err(Stop::Panic(message, loc)) => Ran::Panic { message, line: fn_line(loc.func) + loc.pos.line, col: loc.pos.col },
+                e => panic!("{e:?}"),
+            };
+            assert_eq!(common::expected(&all, f.sym, &args, 50_000).unwrap().0, want, "{args:?}");
+            assert_eq!(common::native(&image, f, &args).0, want, "{args:?}");
+        }
+    }
+}
+
+#[test]
 fn vector_expressions() {
     use pon_ssa::Lane::*;
     let check = |src: String, token| {
