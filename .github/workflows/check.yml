@@ -47,6 +47,7 @@ jobs:
           test('ba','use std::sync::atomic::{AtomicUsize,Ordering};\nfn main(){let m=AtomicUsize::new(0);for _ in 0..12000000 {m.fetch_add(1,Ordering::Relaxed);}println!("{}",m.load(Ordering::Relaxed));}\n')
           test('bs','use std::thread;\nfn main(){let mut sum=0usize;for n in 0usize..1000 {sum+=thread::spawn(move || n).join().unwrap();}println!("{}",sum);}\n')
           BENCH
+      - run: cargo test --release -p pon --test unwind -- --test-threads=1
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -92,3 +93,7 @@ jobs:
           test('tls_str','use std::cell::Cell;\nstruct Mark(i32);\nimpl Drop for Mark {fn drop(&mut self){println!("{}",self.0);}}\nthread_local! {static KEY: Cell<Mark> = const { Cell::new(Mark(1)) };}\nfn main(){KEY.set(Mark(2));}\n')
           sys.exit(bool(failed))
           PYTEST
+      - run: python tools/thread_cost.py target/release/pon.exe
+        if: always()
+      - run: cargo test --release -p pon --test unwind -- --test-threads=1
+        if: always()
