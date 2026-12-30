@@ -1,5 +1,7 @@
 //! Diagnostics as text for people and as JSON lines for programs.
+use pon_front::files::Parts;
 use pon_ir::Diag;
+use std::cell::OnceCell;
 use std::fmt::Write;
 
 const MAX_SHOWN: usize = 20;
@@ -49,6 +51,26 @@ impl<'a> Lines<'a> {
     }
 }
 
+/// What the positions of errors count in, and the names of the files in it.
+pub struct Text<'a> { pub names: &'a [String], pub text: &'a str, pub parts: &'a Parts }
+impl<'a> Text<'a> {
+    pub fn one(name: &'a String, text: &'a str) -> Self {
+        static ONE: Parts = Parts::ONE;
+        Text { names: std::slice::from_ref(name), text, parts: &ONE }
+    }
+}
+/// The files of a text, each with its lines once they are needed.
+struct Files<'a> { of: &'a Text<'a>, lines: Vec<OnceCell<Lines<'a>>> }
+impl<'a> Files<'a> {
+    fn new(of: &'a Text<'a>) -> Self { Files { of, lines: of.names.iter().map(|_| OnceCell::new()).collect() } }
+    /// The name of the file, and where a range is in it.
+    fn find(&self, start: u32, end: u32) -> (&'a str, &Lines<'a>, u32, u32) {
+        let n = self.of.parts.file(start).min(self.lines.len() - 1);
+        let from = self.of.parts.start(n);
+        (&self.of.names[n], self.lines[n].get_or_init(|| Lines::new(&self.of.text[self.of.parts.range(n, self.of.text)])), start - from, end.saturating_sub(from))
+    }
+}
+
 /// One error that has no place in the source, such as a missing file.
 pub fn plain(json: bool, code: &str, message: &str, file: Option<&str>) -> String {
     if json {
@@ -60,18 +82,21 @@ pub fn plain(json: bool, code: &str, message: &str, file: Option<&str>) -> Strin
     }
 }
 
-pub fn json(diags: &[Diag], file: &str, src: &str) -> String {
-    let lines = Lines::new(src);
+pub fn json(diags: &[Diag], text: &Text) -> String {
+    let files = Files::new(text);
     let mut o = String::new();
     for d in diags {
-        let (line, col) = lines.pos(d.start);
-        let _ = write!(o, "{{\"type\":\"error\",\"code\":{},\"message\":{},\"file\":{},\"start\":{},\"end\":{},\"line\":{line},\"column\":{col},\"fix\":",
-            json_str(d.code), json_str(&d.message), json_str(file), d.start, d.end);
+        let (file, lines, start, end) = files.find(d.start, d.end);
+        let (line, col) = lines.pos(start);
+        let _ = write!(o, "{{\"type\":\"error\",\"code\":{},\"message\":{},\"file\":{},\"start\":{start},\"end\":{end},\"line\":{line},\"column\":{col},\"fix\":",
+            json_str(d.code), json_str(&d.message), json_str(file));
         match &d.fix {
             None => o.push_str("null"),
             Some(f) => {
-                let _ = write!(o, "{{\"description\":{},\"start\":{},\"end\":{},\"replacement\":{}}}",
-                    json_str(&f.description), f.start, f.end, json_str(&f.replacement));
+                let (other, _, start, end) = files.find(f.start, f.end);
+                let _ = write!(o, "{{\"description\":{},", json_str(&f.description));
+                if other != file { let _ = write!(o, "\"file\":{},", json_str(other)); }
+                let _ = write!(o, "\"start\":{start},\"end\":{end},\"replacement\":{}}}", json_str(&f.replacement));
             }
         }
         o.push_str("}\n");
@@ -79,38 +104,45 @@ pub fn json(diags: &[Diag], file: &str, src: &str) -> String {
     o
 }
 
-pub fn human(diags: &[Diag], file: &str, src: &str) -> String {
-    let lines = Lines::new(src);
+pub fn human(diags: &[Diag], text: &Text) -> String {
+    let files = Files::new(text);
     let mut o = String::new();
     for d in diags.iter().take(MAX_SHOWN) {
-        let (line, col) = lines.pos(d.start);
+        let (file, lines, start, end) = files.find(d.start, d.end);
+        let (line, col) = lines.pos(start);
         let text = lines.text(line);
         // Show a window of very long lines.
         let skip = if text.chars().count() > MAX_LINE { (col - 1).saturating_sub(MAX_LINE / 4) } else { 0 };
         let shown: String = text.chars().skip(skip).take(MAX_LINE).collect();
         let pad: String = shown.chars().take(col - 1 - skip).map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
         let room = shown.chars().count().saturating_sub(col - 1 - skip);
-        let width = lines.slice(d.start, d.end).lines().next().unwrap_or("").chars().count();
+        let width = lines.slice(start, end).lines().next().unwrap_or("").chars().count();
         let marks = "^".repeat(width.min(room).max(1));
         let n = line.to_string();
         let gap = " ".repeat(n.len());
         let _ = write!(o, "error[{}]: {}\n{gap}--> {file}:{line}:{col}\n{gap} |\n{n} | {shown}\n{gap} | {pad}{marks}\n", d.code, d.message);
         if let Some(f) = &d.fix {
-            let (l, c) = lines.pos(f.start);
-            let old = lines.slice(f.start, f.end);
+            let (other, lines, start, end) = files.find(f.start, f.end);
+            let (l, c) = lines.pos(start);
+            let old = lines.slice(start, end);
+            let place = if other == file { String::new() } else { format!("{other}:") };
             let action = match (old, f.replacement.as_str()) {
                 ("", new) => format!("insert `{new}`"),
                 (old, "") => format!("delete `{old}`"),
                 (old, new) => format!("replace `{old}` with `{new}`"),
             };
-            let _ = write!(o, "{gap} = fix: {}\n{gap}        at {l}:{c} {action}\n", f.description);
+            let _ = write!(o, "{gap} = fix: {}\n{gap}        at {place}{l}:{c} {action}\n", f.description);
         }
         o.push('\n');
     }
     if diags.len() > MAX_SHOWN {
         let _ = writeln!(o, "... and {} more; --json lists every error", diags.len() - MAX_SHOWN);
     }
-    let _ = writeln!(o, "{} error{} in {file}", diags.len(), if diags.len() == 1 { "" } else { "s" });
+    let mut found: Vec<usize> = diags.iter().map(|d| text.parts.file(d.start)).collect();
+    found.sort_unstable();
+    found.dedup();
+    let place = match found[..] { [one] => text.names[one].clone(), _ => format!("{} files", found.len()) };
+    let _ = writeln!(o, "{} error{} in {place}", diags.len(), if diags.len() == 1 { "" } else { "s" });
     o
 }
 
@@ -123,6 +155,26 @@ mod tests {
     fn json_escapes() {
         assert_eq!(json_str("a\"b\\c\n\r\t\u{1}\u{7f}é\u{1F600}"), "\"a\\\"b\\\\c\\n\\r\\t\\u0001\\u007fé\u{1F600}\"");
         assert_eq!(json_str(""), "\"\"");
+    }
+
+    fn json(d: &[Diag], file: &str, src: &str) -> String { super::json(d, &Text::one(&file.into(), src)) }
+    fn human(d: &[Diag], file: &str, src: &str) -> String { super::human(d, &Text::one(&file.into(), src)) }
+
+    #[test]
+    fn several_files() {
+        let parts = Parts { list: vec![(0, 5), (6, 12), (13, 13)], ..Parts::ONE };
+        let names = ["a.rs", "b.rs", "c.rs"].map(String::from);
+        let text = Text { names: &names, text: "a\nbcd\ne\nfgh\n\n", parts: &parts };
+        let mut d = [diag(8, 10), diag(2, 3), diag(13, 13)];
+        d[1].fix.as_mut().unwrap().start = 9;
+        d[1].fix.as_mut().unwrap().end = 10;
+        let s = super::json(&d, &text);
+        let l: Vec<&str> = s.lines().collect();
+        assert!(l[0].contains("\"file\":\"b.rs\",\"start\":2,\"end\":4,\"line\":2,\"column\":1,") && l[0].contains("\"start\":2,\"end\":4,\"replacement\""), "{s}");
+        assert!(l[1].contains("\"file\":\"a.rs\",\"start\":2,\"end\":3,\"line\":2,\"column\":1,") && l[1].contains(",\"file\":\"b.rs\",\"start\":3,\"end\":4,\"replacement\""), "{s}");
+        assert!(l[2].contains("\"file\":\"c.rs\",\"start\":0,\"end\":0,\"line\":1,\"column\":1,"), "{s}");
+        let s = super::human(&d, &text);
+        assert!(s.contains("--> b.rs:2:1\n  |\n2 | fgh\n  | ^^\n") && s.contains("at b.rs:2:2 replace `g`") && s.ends_with("3 errors in 3 files\n"), "{s}");
     }
 
     fn diag(start: u32, end: u32) -> Diag {

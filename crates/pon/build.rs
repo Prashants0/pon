@@ -6,7 +6,7 @@ fn main() {
 }
 
 fn library() {
-    for file in ["std.pon", "collections.pon", "process.pon", "io.pon", "time.pon", "fs.pon", "sys_darwin.pon", "sys_linux.pon", "unix.pon", "sys_windows.pon", "windows.pon", "extras.pon", "shared.pon", "atomic.pon", "library.pon", "sort.pon", "tables.txt"] {
+    for file in ["std.pon", "collections.pon", "process.pon", "io.pon", "time.pon", "fs.pon", "sys_darwin.pon", "sys_linux.pon", "unix.pon", "sys_windows.pon", "windows.pon", "extras.pon", "shared.pon", "atomic.pon", "library.pon", "sort.pon", "tables.txt", "pre/copies.txt"] {
         println!("cargo:rerun-if-changed=../pon_front/src/{file}");
     }
     // Validate prepared code without hashing the library at compiler startup.

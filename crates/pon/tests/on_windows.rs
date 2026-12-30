@@ -223,6 +223,26 @@ fn a_kill_at_any_time_leaves_no_program() {
     }
 }
 
+/// Tests that begin at the same time do not keep the output of each other open: the short ones are done while the long one runs.
+#[test]
+fn the_output_ends_while_another_test_runs() {
+    let f = Folder::with_own_pon("outputs");
+    f.put("a.pon", HELLO);
+    f.in_background(&["check", "a.pon"]);
+    for i in 0..12 {
+        // Another text each time, or nothing would run again.
+        f.put("long.pon", &format!("#[test]\nfn t() {{\n    std::thread::sleep(std::time::Duration::from_secs(15 + {i} % 2));\n    assert!({i} < 100);\n}}\n"));
+        f.put("short.pon", &(0..4).map(|n| format!("#[test]\nfn t{n}() {{\n    println!(\"{i}\");\n    assert!({i} < 100);\n}}\n")).collect::<String>());
+        let mut long = f.command().args(["test", "long.pon", "--timeout", "600"]).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(i / 3));
+        let short = result(f.command().args(["test", "short.pon"]).spawn().unwrap());
+        assert!(short.0 == 0 && long.try_wait().unwrap().is_none(), "{short:?}");
+        long.kill().unwrap();
+        long.wait().unwrap();
+        until("the long one to end", || f.programs() == 0);
+    }
+}
+
 /// Tests end with the command that asked for them. Nobody waits for the tests of others.
 #[test]
 fn a_command_that_is_killed_takes_its_tests_along() {

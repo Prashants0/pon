@@ -1,4 +1,4 @@
-name: windows-review
+name: handles-review
 on: push
 permissions:
   contents: read
@@ -10,22 +10,16 @@ jobs:
         code: [new, only, back, old]
     runs-on: windows-latest
     name: ${{ matrix.code }}
-    timeout-minutes: 40
+    timeout-minutes: 30
     env: {CARGO_INCREMENTAL: 0}
     defaults: {run: {shell: bash}}
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
-      - run: if [ ${{ matrix.code }} != new ]; then cp tools/review/${{ matrix.code }}.rs crates/pon_link/src/image_windows.rs; fi
-      - run: cargo test --release -p pon --test on_windows --no-run
-      - name: all Windows tests
-        run: cargo test --release -p pon --test on_windows 2>&1 | tee all.txt | tail -60; grep -q 'test result. ok' all.txt
-        if: matrix.code != 'old'
-      - name: the new test 12 times
-        run: |
-          bad=0
-          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
-            if cargo test --release -p pon --test on_windows a_kill_at_any > one.txt 2>&1; then echo "round $i ok"; else bad=$((bad+1)); echo "round $i FAILED"; grep -aE 'panicked|waited|REVIEW' one.txt; taskkill //F //FI "IMAGENAME eq program*" > /dev/null 2>&1 || true; fi
-          done
-          echo "RESULT ${{ matrix.code }}: $bad of 12 failed"; tasklist | grep -iE 'program[0-9]+' || echo "no program is left"
+      - run: if [ -f tools/review/${{ matrix.code }}.rs ]; then cp tools/review/${{ matrix.code }}.rs crates/pon_link/src/image_windows.rs; fi
+      - run: cargo build --release -p pon
+      - run: python tools/review/streams.py target/release/pon.exe
+      - run: cargo test --release -p pon --test on_windows 2>&1 | tail -60
+        if: success() || failure()
+      - run: for i in 1 2 3; do cargo test --release -p pon_link --lib 2>&1 | grep -aE '^test |test result|panicked|REVIEW'; done
         if: success() || failure()
