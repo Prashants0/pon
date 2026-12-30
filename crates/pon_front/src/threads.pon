@@ -405,7 +405,7 @@ fn spawn_named<F, T>(name: Option<String>, stack: usize, f: F) -> IoResult<JoinH
 }
 
 // Channels. All that both ends know is in one place, behind a lock.
-struct Channel<T> { word: AtomicU32, came: AtomicU32, waiting: Cell<bool>, senders: AtomicUsize, open: Cell<bool>, queue: UnsafeCell<VecDeque<T>> }
+struct Channel<T> { bound: usize, space: AtomicU32, offered: UnsafeCell<VecDeque<usize>>, word: AtomicU32, came: AtomicU32, waiting: Cell<bool>, senders: AtomicUsize, open: Cell<bool>, queue: UnsafeCell<VecDeque<T>> }
 pub struct Sender<T> { of: Arc<Channel<T>> }
 pub struct Receiver<T> { of: Arc<Channel<T>> }
 #[derive(Clone, Copy, PartialEq, Eq)] pub struct SendError<T>(pub T);
@@ -425,7 +425,10 @@ impl Error for RecvTimeoutError {}
 impl From<RecvError> for RecvTimeoutError { fn from(_e: RecvError) -> Self { RecvTimeoutError::Disconnected } }
 
 pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
-    let of = Arc::new(Channel { word: AtomicU32::new(0), came: AtomicU32::new(0), waiting: Cell::new(false), senders: AtomicUsize::new(1), open: Cell::new(true), queue: UnsafeCell::new(VecDeque::new()) });
+    make_channel(usize::MAX)
+}
+fn make_channel<T>(bound: usize) -> (Sender<T>, Receiver<T>) {
+    let of = Arc::new(Channel { bound, space: AtomicU32::new(0), offered: UnsafeCell::new(VecDeque::new()), word: AtomicU32::new(0), came: AtomicU32::new(0), waiting: Cell::new(false), senders: AtomicUsize::new(1), open: Cell::new(true), queue: UnsafeCell::new(VecDeque::new()) });
     (Sender { of: of.clone() }, Receiver { of })
 }
 impl<T> Channel<T> {
@@ -461,7 +464,7 @@ impl<T> Debug for Sender<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult 
 impl<T> Receiver<T> {
     pub fn try_recv(&self) -> Result<T, TryRecvError> {
         self.of.lock();
-        let found = self.of.items().pop_front();
+        let found = self.of.pop();
         let left = atomic_load::<usize>(address(&self.of.senders), 1);
         unlock_word(address(&self.of.word));
         match found { Some(t) => Ok(t), None => Err(if left == 0 { TryRecvError::Disconnected } else { TryRecvError::Empty }) }
@@ -469,7 +472,7 @@ impl<T> Receiver<T> {
     pub fn recv(&self) -> Result<T, RecvError> {
         loop {
             self.of.lock();
-            if let Some(t) = self.of.items().pop_front() { unlock_word(address(&self.of.word)); return Ok(t) }
+            if let Some(t) = self.of.pop() { unlock_word(address(&self.of.word)); return Ok(t) }
             if atomic_load::<usize>(address(&self.of.senders), 1) == 0 { unlock_word(address(&self.of.word)); return Err(RecvError) }
             self.of.waiting.set(true);
             let seen = atomic_load::<u32>(address(&self.of.came), 0);
@@ -485,6 +488,7 @@ impl<T> Drop for Receiver<T> {
         let of: Arc<Channel<T>> = read(address(&self.of));
         of.lock();
         of.open.set(false);
+        if of.bound != usize::MAX { of.senders_changed(); }
         let left = mem_take(of.items());
         unlock_word(address(&of.word));
         drop(left);
@@ -788,10 +792,12 @@ impl<T: Debug> Debug for OnceLock<T> {
     }
 }
 
-pub struct LazyLock<T, F> { once: SyncOnce, value: LazyCell<T, F> }
+pub struct LazyLock<T, F> { inner: LazyInner<T, F> }
+struct LazyInner<T, F> { once: SyncOnce, value: LazyCell<T, F> }
 impl<T, F: FnOnce() -> T> LazyLock<T, F> {
-    pub const fn new(f: F) -> Self { LazyLock { once: SyncOnce::new(), value: LazyCell::new(f) } }
+    pub const fn new(f: F) -> Self { LazyLock { inner: LazyInner { once: SyncOnce::new(), value: LazyCell::new(f) } } }
     pub fn force(this: &Self) -> &T {
+        let this: &LazyInner<T, F> = refer(address(this));
         if let Some(state) = this.once.enter(true, true) {
             let mut done = FinishOnce { at: address(&this.once.state), result: 2 };
             if state.is_poisoned() { panic!("LazyLock instance has previously been poisoned") }
@@ -801,7 +807,7 @@ impl<T, F: FnOnce() -> T> LazyLock<T, F> {
         }
         LazyCell::force(&this.value)
     }
-    pub fn force_mut(this: &mut Self) -> &mut T { LazyLock::force(this); LazyCell::force_mut(&mut this.value) }
+    pub fn force_mut(this: &mut Self) -> &mut T { LazyLock::force(this); let this: &mut LazyInner<T, F> = refer(address(this)); LazyCell::force_mut(&mut this.value) }
 }
 impl<T, F: FnOnce() -> T> Deref for LazyLock<T, F> {
     type Target = T;
@@ -810,10 +816,123 @@ impl<T, F: FnOnce() -> T> Deref for LazyLock<T, F> {
 impl<T: Debug, F> Debug for LazyLock<T, F> {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         let mut d = f.debug_tuple("LazyLock");
-        if self.once.is_completed() {
-            let state: &LazyState<T, F> = refer(address(&self.value));
+        let inner: &LazyInner<T, F> = refer(address(self));
+        if inner.once.is_completed() {
+            let state: &LazyState<T, F> = refer(address(&inner.value));
             if let LazyState::Init(v) = state { d.field(v); }
         } else { d.field(&Uninit); }
         d.finish()
+    }
+}
+
+pub struct SyncSender<T> { sender: Sender<T> }
+#[derive(Clone, Copy, PartialEq, Eq)] pub enum TrySendError<T> { Full(T), Disconnected(T) }
+impl<T> Debug for TrySendError<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match self { TrySendError::Full(_) => f.write_str("TrySendError::Full(..)"), TrySendError::Disconnected(_) => f.write_str("TrySendError::Disconnected(..)") }
+    }
+}
+impl<T> Display for TrySendError<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match self { TrySendError::Full(_) => f.write_str("sending on a full channel"), TrySendError::Disconnected(_) => f.write_str("sending on a closed channel") }
+    }
+}
+impl<T> Error for TrySendError<T> {}
+impl<T> From<SendError<T>> for TrySendError<T> { fn from(e: SendError<T>) -> Self { TrySendError::Disconnected(e.0) } }
+impl<T> Debug for SyncSender<T> { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("SyncSender { .. }") } }
+impl<T> Clone for SyncSender<T> { fn clone(&self) -> Self { SyncSender { sender: self.sender.clone() } } }
+pub fn sync_channel<T>(bound: usize) -> (SyncSender<T>, Receiver<T>) {
+    let (sender, receiver) = make_channel(bound);
+    (SyncSender { sender }, receiver)
+}
+impl<T> Channel<T> {
+    fn ready(&self) -> bool {
+        self.items().len() < self.bound || (self.bound == 0 && self.waiting.get() && self.items().is_empty())
+    }
+    fn senders_changed(&self) {
+        let at = address(&self.space);
+        atomic_add::<u32>(at, 1, 2);
+        sys_wake_all(at);
+    }
+    fn offers(&self) -> &mut VecDeque<usize> { refer(address(&self.offered)) }
+    fn pop(&self) -> Option<T> {
+        if self.bound == 0 && self.items().is_empty() {
+            if let Some(at) = self.offers().pop_front() {
+                let slot: &mut Option<T> = refer(at);
+                let value = slot.take();
+                self.senders_changed();
+                return value
+            }
+        }
+        let item = self.items().pop_front();
+        if item.is_some() && self.bound != usize::MAX { self.senders_changed(); }
+        item
+    }
+}
+impl<T> SyncSender<T> {
+    pub fn try_send(&self, t: T) -> Result<(), TrySendError<T>> {
+        let ch = &*self.sender.of;
+        ch.lock();
+        if !ch.open.get() { ch.unlock_and_tell(); return Err(TrySendError::Disconnected(t)) }
+        if !ch.ready() { unlock_word(address(&ch.word)); return Err(TrySendError::Full(t)) }
+        ch.items().push_back(t);
+        ch.unlock_and_tell();
+        Ok(())
+    }
+    pub fn send(&self, t: T) -> Result<(), SendError<T>> {
+        let ch = &*self.sender.of;
+        let at = address(&ch.space);
+        // For a rendezvous the sender holds its value until a receiver
+        // has taken it. Every access to the slot is under the channel lock.
+        if ch.bound == 0 {
+            let mut slot = Some(t);
+            ch.lock();
+            if ch.open.get() { ch.offers().push_back(address(&mut slot)); }
+            ch.unlock_and_tell();
+            loop {
+                ch.lock();
+                if slot.is_none() { unlock_word(address(&ch.word)); return Ok(()) }
+                if !ch.open.get() { unlock_word(address(&ch.word)); return Err(SendError(slot.unwrap())) }
+                let seen = atomic_load::<u32>(at, 0);
+                unlock_word(address(&ch.word));
+                sys_sleep_on(at, seen, 0);
+            }
+        }
+        loop {
+            ch.lock();
+            if !ch.open.get() { ch.unlock_and_tell(); return Err(SendError(t)) }
+            if ch.ready() {
+                ch.items().push_back(t);
+                ch.unlock_and_tell();
+                return Ok(())
+            }
+            let seen = atomic_load::<u32>(at, 0);
+            unlock_word(address(&ch.word));
+            sys_sleep_on(at, seen, 0);
+        }
+    }
+}
+impl<T> Receiver<T> {
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<T, RecvTimeoutError> {
+        let start = Instant::now();
+        loop {
+            self.of.lock();
+            if let Some(t) = self.of.pop() { unlock_word(address(&self.of.word)); return Ok(t) }
+            if atomic_load::<usize>(address(&self.of.senders), 1) == 0 {
+                unlock_word(address(&self.of.word));
+                return Err(RecvTimeoutError::Disconnected)
+            }
+            let left = timeout.saturating_sub(start.elapsed());
+            if left == Duration::ZERO {
+                self.of.waiting.set(false);
+                unlock_word(address(&self.of.word));
+                return Err(RecvTimeoutError::Timeout)
+            }
+            self.of.waiting.set(true);
+            if self.of.bound == 0 { self.of.senders_changed(); }
+            let seen = atomic_load::<u32>(address(&self.of.came), 0);
+            unlock_word(address(&self.of.word));
+            sys_sleep_on(address(&self.of.came), seen, wait_piece(left));
+        }
     }
 }

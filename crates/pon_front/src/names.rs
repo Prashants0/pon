@@ -50,7 +50,7 @@ const MODULES: &[(&str, &str)] = &[
     ("std::ptr", "eq=ptr_eq null null_mut NonNull read=ptr_read write=ptr_write copy=ptr_copy copy_nonoverlapping=ptr_copy_apart swap=ptr_swap replace=ptr_replace drop_in_place read_unaligned write_unaligned read_volatile write_volatile write_bytes addr_eq from_ref=ptr_from_ref from_mut=ptr_from_mut dangling dangling_mut"),
     ("std::any", "Any TypeId"),
     ("std::sync", "Arc Weak=ArcWeak Mutex MutexGuard Condvar WaitTimeoutResult RwLock RwLockReadGuard RwLockWriteGuard Barrier BarrierWaitResult Once=SyncOnce OnceState OnceLock LazyLock PoisonError TryLockError LockResult TryLockResult"),
-    ("std::sync::mpsc", "channel Sender Receiver SendError RecvError TryRecvError RecvTimeoutError Iter=ChannelIter TryIter=ChannelTryIter IntoIter=ChannelIntoIter"),
+    ("std::sync::mpsc", "channel sync_channel Sender SyncSender Receiver TrySendError SendError RecvError TryRecvError RecvTimeoutError Iter=ChannelIter TryIter=ChannelTryIter IntoIter=ChannelIntoIter"),
     ("std::rc", "Rc Weak"),
     ("std::cell", "Cell RefCell UnsafeCell Ref RefMut BorrowError BorrowMutError OnceCell LazyCell"),
     ("std::result", "Result!"),
