@@ -8,8 +8,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-2025]
+        part: [faults, tests]
     runs-on: ${{ matrix.os }}
-    name: ${{ matrix.os }}
+    name: ${{ matrix.os }} ${{ matrix.part }}
     timeout-minutes: 40
     env: {X: "${{ startsWith(matrix.os, 'windows') && '.exe' || '' }}"}
     defaults: {run: {shell: bash}}
@@ -18,8 +19,15 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - run: cargo build --release -p pon
+        if: matrix.part == 'faults'
       - run: python3 tools/review/zi02.py target/release/pon$X
-      - run: bash tools/review/zi01.sh "$PWD/target/release/pon" 2>&1 | tee out.txt && [ "$(grep -c '^Hello$' out.txt)" = 3 ] && grep -q '^exit 1$' out.txt
-        if: always() && runner.os != 'Windows'
-      - run: set -o pipefail; cargo test --release -p pon source_ 2>&1 | grep -E '^test |test result: .* [1-9][0-9]* passed|FAILED|panicked|error'
-        if: always()
+        if: matrix.part == 'faults'
+      - run: |
+          bash tools/review/zi01.sh "$PWD/target/release/pon" 2>&1 | tee out.txt
+          [ "$(grep -c '^Hello$' out.txt)" = 3 ] && grep -q '^exit 1$' out.txt
+        if: (success() || failure()) && matrix.part == 'faults' && runner.os != 'Windows'
+      - run: |
+          set -o pipefail
+          cargo test --release -p pon source_ 2>&1 | tee out.txt | tail -60
+          grep -q 'source_beside_a_writer ... ok' out.txt
+        if: matrix.part == 'tests'
