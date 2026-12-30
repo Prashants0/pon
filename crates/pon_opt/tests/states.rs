@@ -598,3 +598,92 @@ fn f(a: u64, d: u64) -> u64 { let mut n = 0; let mut at = next(P(a as u8), 1); w
     assert_eq!(in_loops(&f, |o| matches!(o, Op::Select { .. })), 0, "{}", pon_opt::print(&f));
     assert_eq!(f.blocks.iter().filter(|b| b.loop_depth > 0 && matches!(b.term, T::Branch { .. })).count(), 2, "{}", pon_opt::print(&f));
 }
+
+/// Copies of structs in a list that are looked at behind tests, while the list changes in between: by writes, calls, in loops,
+/// and with indexes that may be outside.
+struct Reads { r: Rng, names: usize }
+impl Reads {
+    fn test(&mut self, p: usize) -> String {
+        let (k, n) = (self.r.below(6), self.r.below(5));
+        [format!("p{p}.a == {n}"), format!("p{p}.b > {n}"), format!("p{p}.c < 0"), format!("p{p}.d"), format!("p{p}.a == {n} && p{p}.b != {n}"), format!("(p{p}.b as u8 == p{p}.a || p{p}.d)")][k].clone()
+    }
+    fn change(&mut self) -> String {
+        let (i, n) = (self.index(), self.r.below(9));
+        [format!("v[{i}].b += {n};"), format!("v[{i}].a ^= {n} & 7;"), format!("touch(v, {n});"), format!("v[{i}].c = s as i64 - {n};"), format!("let t = v[{i}]; v[{n} % 4] = t;"), format!("s = s % 777 * 3 + weigh(v);"), String::new()][self.r.below(7)].clone()
+    }
+    fn index(&mut self) -> String { ["0", "1", "i & 3", "(i + 1) & 3", "i", "(s & 3) as usize"][self.r.below(6)].into() }
+    fn uses(&mut self, p: usize) -> String { [format!("s = s % 999 * 31 + p{p}.b as u64;"), format!("s ^= (p{p}.c & 0xFFFF) as u64;"), format!("s += p{p}.a as u64;"), format!("if p{p}.d {{ s += 1; }}"), format!("s += weigh(&[p{p}, p{p}, v[0], v[1]]);")][self.r.below(5)].clone() }
+    fn block(&mut self, deep: usize, inside: &[usize]) -> String {
+        let mut out = String::new();
+        let mut names = inside.to_vec();
+        for _ in 0..1 + self.r.below(3) {
+            if names.is_empty() || self.r.one_in(2) { let (n, i) = (self.names, self.index()); self.names += 1; names.push(n); out += &format!("let p{n} = v[{i}]; "); }
+            if self.r.one_in(3) { out += &self.change(); out.push(' ') }
+            let p = names[self.r.below(names.len())];
+            let q = names[self.r.below(names.len())];
+            if deep == 0 || self.r.one_in(4) { out += &self.uses(p); out.push(' '); continue }
+            let test = self.test(p);
+            let first = if self.r.one_in(3) { self.change() } else { String::new() };
+            let (yes, no) = (self.block(deep - 1, &names), if self.r.one_in(2) { self.block(deep - 1, &names) } else { self.uses(q) });
+            let u = self.uses(q);
+            out += &if self.r.one_in(4) { format!("for i in 0..3usize {{ {first} if {test} {{ {yes} }} else {{ {no} }} }} ") } else { format!("if {test} {{ {first} {u} {yes} }} else {{ {no} }} ") };
+        }
+        out
+    }
+}
+#[test]
+fn random_late_reads() {
+    let number = |name: &str, default: u64| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(default);
+    let (cases, first) = (number("PON_CASES", if cfg!(debug_assertions) { 200 } else { 4000 }), number("PON_SEED", 1));
+    let (mut returned, mut moved) = (0, 0);
+    for seed in first..first + cases {
+        let mut g = Reads { r: Rng(seed ^ 0xA7E), names: 0 };
+        let body = g.block(2, &[]);
+        let src = format!("#[derive(Clone, Copy)] struct P {{ a: u8, d: bool, b: u32, c: i64 }}
+fn weigh(v: &[P; 4]) -> u64 {{ let mut n = 0; for p in v {{ n = n * 7 + p.a as u64 + p.b as u64 * 3 + (p.c & 255) as u64 ^ p.d as u64; }} n }}
+fn touch(v: &mut [P; 4], n: u32) {{ v[n as usize % 4].b ^= n; v[0].d = !v[0].d; v[1].a = v[2].a; }}
+fn f(x: u64, i: usize) -> u64 {{
+    let mut list = [P {{ a: x as u8 & 7, d: x & 8 == 0, b: (x >> 4) as u32 & 7, c: x as i64 >> 40 }}, P {{ a: 1, d: true, b: 2, c: -3 }}, P {{ a: 2, d: false, b: 3, c: 4 }}, P {{ a: (x >> 9) as u8 & 3, d: true, b: 1, c: 0 }}];
+    let v = &mut list; let mut s = x >> 50;
+    {body}
+    s ^ weigh(v)
+}}\n");
+        let fns = front(&src);
+        let inputs: Vec<Vec<u64>> = (0..6).map(|k| vec![g.r.next() >> (k * 5), g.r.below(5) as u64]).collect();
+        for passes in [u32::MAX, g.r.next() as u32 | pass::LATE, !pass::PROMOTE, !pass::SELECT & !pass::INLINE] {
+            for overflow_checks in [true, false] {
+                compare(&fns, fns[0].sym, &inputs, Options { overflow_checks, passes }, 20_000).unwrap_or_else(|e| panic!("seed {seed} passes {passes:#x} checks {overflow_checks}\n{src}\n{e}"));
+            }
+        }
+        returned += inputs.iter().filter(|a| matches!(run_ir(&fns, fns[0].sym, a, true, 20_000).1, End::Value(_))).count() as u64;
+        moved += [!pass::PROMOTE, u32::MAX].iter().any(|&passes| stages(&fns[0], &fns, Options { overflow_checks: false, passes }).unwrap().iter().any(|s| s.0 == "late")) as u64;
+    }
+    eprintln!("{cases} programs, {returned} of {} runs return, reads moved in {moved}", cases * 6);
+    assert!(moved > cases / 5 && returned > cases * 3 && returned < cases * 6);
+}
+
+/// The second number of a copied struct is read only if the first one fits, unless there is a write before that.
+#[test]
+fn a_read_waits_for_its_test() {
+    for (between, late) in [("", true), ("v[2].b = 5;", false), ("touch(v);", false)] {
+        let (fns, f) = best(&format!("#[derive(Clone, Copy)] struct P {{ a: u8, b: u32 }}\nfn touch(v: &mut [P]) {{ v[1].b = v[0].b + 1; }}
+fn g(v: &mut [P], i: usize, a: u8) -> u32 {{ let p = v[i]; {between} if p.a == a {{ p.b * 3 }} else {{ 7 }} }}
+fn f(i: usize, a: u64) -> u64 {{ let mut v = [P {{ a: 1, b: 2 }}, P {{ a: 3, b: 4 }}, P {{ a: 5, b: 6 }}]; g(&mut v, i, a as u8) as u64 }}"));
+        check(&fns, &[vec![0, 1], vec![1, 3], vec![2, 5], vec![2, 9], vec![3, 0]]);
+        let _ = f;
+        let g = fns.iter().find(|f| f.param_count == 4 || f.param_count == 3 && f.ret == Ty::U32).expect("g");
+        let g = optimize(g, &|s| fns.iter().find(|f| f.sym == s), Options { overflow_checks: false, ..Options::default() }).func;
+        let first = g.blocks.iter().position(|b| b.nodes.iter().any(|v| matches!(g.node(*v).op, Op::Load { .. }) && g.ty(*v) == Ty::U32));
+        let asked = g.blocks.iter().position(|b| b.nodes.iter().any(|v| matches!(g.node(*v).op, Op::Load { .. }) && g.ty(*v) == Ty::U8));
+        assert_eq!(first > asked, late, "{between}\n{}", pon_opt::print(&g));
+    }
+}
+
+/// A list of two known numbers is asked without a loop, also where the last turn is known by `i == 0`.
+#[test]
+fn two_known_numbers_need_no_loop() {
+    let (fns, f) = best("fn any(list: &[u8], x: u8) -> bool { for k in list { if *k == x { return true; } } false }
+fn f(a: u64, n: u64) -> u64 { let mut hits = 0; let mut at = a; while at < 90 { if at % 3 == 1 { if any(&[2, 4], (at % 7) as u8) { hits += at; } else { return hits; } } at += n + 1; } hits }");
+    check(&fns, &[vec![0, 0], vec![4, 6], vec![1, 2], vec![100, 1], vec![16, 20]]);
+    assert_eq!(in_loops(&f, |o| matches!(o, Op::Load { .. })), 0, "{}", pon_opt::print(&f));
+}

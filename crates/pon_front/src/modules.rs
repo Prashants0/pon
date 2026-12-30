@@ -262,7 +262,8 @@ impl Modules {
     /// nothing has, from which `explain` can say why. If it means something only in the other space, that is what
     /// it gives: whoever asked sees from its declaration that it is none of what is wanted.
     pub fn real<'n>(&self, home: u16, path: &'n str, space: Space) -> Cow<'n, str> {
-        if path.contains(SEP) || path.starts_with(['<', '#', '{']) || path.starts_with("::") || path.starts_with("std::") { return path.into() }
+        if path.contains(SEP) || path.starts_with(['<', '#', '{']) || path.starts_with("::") { return path.into() }
+        if path.starts_with("std::") { return names::plain(path).into() }
         let wrong = match self.find(home, path, space) {
             Ok(Is::Item(is)) => { let s = names::plain(&is); return s.to_string().into() }
             Ok(Is::Module(_)) => return format!("?module{SEP}{path}").into(),

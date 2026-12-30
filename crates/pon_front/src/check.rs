@@ -2582,7 +2582,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let (t, way, from, count) = self.braces_of(name, exp);
         if n.c != NONE {
             let args = [0, 1].map(|i| self.p.extra[n.c as usize + i]);
-            if way == NONE && let (of, short) = self.real_in(name, Space::Type) && of.is_empty() && matches!(self.sigs.lookup(&crate::written::path(&short)), Some((_, Sig::Alias(_)))) { self.report("unsupported", at, "type arguments of a `type` name are not supported before braces; name the struct itself".into(), None) } else { self.typed_way(id, t, args, at) }
+            if way == NONE && let (of, short) = self.real_in(name, Space::Type) && of.is_empty() && matches!(self.sigs.lookup(&crate::written::path(&short)), Some((_, Sig::Alias(_)))) { self.report("unsupported", at, "type arguments of a `type` name are not supported before braces; name the struct itself".into(), None) } else { self.typed_way(id, t, args, name) }
         }
         self.type_bounds(t, at);
         self.say_type(id, name, way == NONE, t);
@@ -3062,7 +3062,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if name == b"clone" && self.tt.as_struct(t).is_some() && self.tt.finds(t, Known::Clone) { return Some(CLONE) }
         let mut op = builtin::find(name, self.groups(t));
         // Unsigned numbers have no `abs`.
-        if op == Some(builtin::INT_ABS) && is_int_ty(t) && !limit(t).1 { op = None }
+        if op == Some(builtin::INT_ABS) && is_unsigned(t) { op = None }
         match op {
             // These are also there for references, and then want one. Not to floats, which are not `Ord`.
             Some(op) if matches!(op, builtin::MIN | builtin::MAX) && self.tt.is_ref(whole) && !is_float_ty(t) => {
@@ -4656,7 +4656,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let m = format!("`{{:{}}}` is for numbers and what implements `std::fmt::{}`, and this is `{}`", f.radix as char, radix_trait(f.radix), self.show(t));
             return self.report("not-printable", at, m, None);
         }
-        if f.radix != 0 {
+        if f.radix != 0 && !f.debug {
             if self.is_int(t) || self.is_unknown(t) || !self.is_float(t) && self.operates(radix_trait(f.radix), "fmt", &[t]).is_some() { return }
             let m = format!("`{{:{}}}` is for integers and what implements `std::fmt::{}`, and this is `{}`", f.radix as char, radix_trait(f.radix), self.show(t));
             return self.report("not-printable", at, m, None);

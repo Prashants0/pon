@@ -247,7 +247,7 @@ impl<'s> Checker<'_, '_, 's> {
     /// `Some(x)` or `Type::Name(x)`, if the call `n` is one.
     pub(super) fn variant_call(&mut self, id: u32, n: Node, name: [u32; NAME], exp: Exp) -> Option<Tv> {
         let w = self.way(name, exp)?;
-        if n.op == TYPED { let at = (n.b + n.c) as usize; self.typed_way(id, w.ty, [self.p.extra[at], self.p.extra[at + 1]], (name[2], name[3])) }
+        if n.op == TYPED { let at = (n.b + n.c) as usize; self.typed_way(id, w.ty, [self.p.extra[at], self.p.extra[at + 1]], name) }
         self.say_type(id, name, w.way == NONE, w.ty);
         let at = (name[2], name[3]);
         let shown = self.text(if name[1] != 0 { (self.before(name).0, name[3]) } else { at });
@@ -271,8 +271,9 @@ impl<'s> Checker<'_, '_, 's> {
         Some(w.ty)
     }
     /// The arguments in `Name::<i32>(x)`.
-    pub(super) fn typed_way(&mut self, id: u32, t: Tv, typed: [u32; 2], at: (u32, u32)) {
-        if typed[1] == 0 || t == ERR { return }
+    pub(super) fn typed_way(&mut self, id: u32, t: Tv, typed: [u32; 2], name: [u32; NAME]) {
+        if typed[1] == 0 || t == ERR || self.has_types(name) { return }
+        let at = (name[2], name[3]);
         let (sym, args) = if let Some(s) = self.tt.as_struct(t) {
             (Some(s.sym), s.args.clone())
         } else if let Some(d) = self.tt.get(t) {
@@ -290,6 +291,18 @@ impl<'s> Checker<'_, '_, 's> {
         }
         if args.len() != count { return self.report("wrong-count", at, format!("`{}` has {} type parameters, but {} are given", self.text(at), args.len(), typed[1]), None) }
         self.typed_args(id, sym, &args, typed)
+    }
+    /// In `E::<i32>::A::<i32>`, `Self::A::<i32>` and `Alias::A::<i32>` the types belong to what stands before the variant, so none may follow it.
+    #[cold]
+    fn has_types(&mut self, name: [u32; NAME]) -> bool {
+        if name[1] == 0 { return false }
+        let (path, _) = self.real(name);
+        let has = name[1] == IN_TYPES || &*path == b"Self" || matches!(self.tt.look(&crate::written::path(&path)), Some((_, Sig::Alias(_))));
+        if has {
+            let at = (name[2], name[3]);
+            self.report("wrong-count", at, format!("type arguments are not allowed after `{}` here; write them once, after the name of the enum or after that of its variant", self.text(at)), None);
+        }
+        has
     }
     fn typed_args(&mut self, id: u32, sym: Option<SymId>, args: &[Tv], typed: [u32; 2]) {
         for (i, &a) in args.iter().enumerate() {
@@ -312,7 +325,7 @@ impl<'s> Checker<'_, '_, 's> {
             self.forget(vars);
             return Some(self.function_value(id, n, name, typed, w.count as usize, exp));
         }
-        self.typed_way(id, w.ty, typed, (name[2], name[3]));
+        self.typed_way(id, w.ty, typed, name);
         self.say_type(id, name, w.way == NONE, w.ty);
         if w.form != Form::Plain {
             let m = format!("`{}` needs its values, as in `{0}{}`", self.text((n.start, n.end)), if misses { "(..)" } else { " { .. }" });

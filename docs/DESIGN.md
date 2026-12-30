@@ -471,6 +471,11 @@ from a constant, while the Rust and C files start from the number of arguments);
   eviction and copy hints. Allocation quality is the largest single gain.
 - **Left out until measurements ask for them:** vectorization beyond `group`, general unrolling,
   instruction scheduling, profile guidance.
+- **Jump tables:** a `match` of many numbers is a tree of comparisons for every pass before the last one. The code generators
+  replace a tree that does nothing but compare one number by one comparison and one jump through a table behind the code:
+  `pon_codegen/src/table.rs` finds it in `IrFn`, for debug, and `pon_emit/src/table.rs` once registers are known. LLVM does so
+  from 4 cases on. We measured from how many parts on it is faster (a Neoverse N2 was 28 % slower with 10 parts in release): 12 on
+  ARM64 and 8 on x86-64 in debug, 16 and 12 in release.
 - **Heap:** the parts of a vector stay in registers through loops where aliasing rules allow it (`Promise` in
   `pon_ir`); the first turn of a loop may be split off so that checks and loads can leave it (`peel`).
 - **Memory:** slots whose address does not escape become scalars, after inlining (`promote`),
@@ -479,6 +484,8 @@ from a constant, while the Rust and C files start from the number of arguments);
   shared and stores forwarded within what `Op::writes` allows.
 - **Known branches:** a way into a block that already knows its branch goes around it (`thread`); in `while let Some(p) = at { .. at = next(p) }`
   each turn goes straight to the next or out, if all ways back know which.
+- **Late reads:** what is needed on one side of a branch only is read there (`clean::late`), if nothing writes in between; what is the same in
+  all turns of a loop stays where it is, for `hoist`.
 - **Decimals:** never reassociated, fused or approximated: results are bit for bit those of rustc.
 - **Effects:** a check is deleted only when a range or an identical dominating check
   proves it safe. Printing, calls and panics keep their order.
@@ -658,6 +665,15 @@ Paths to macros (`crate::m!`, `#[macro_export]`) come last, with the packages.
 The linker already has a file for each function: `ProgramFn::file` counts in `Program::files`, and `Target::FnLine` leads to the line and to
 the name of the file.
 
+## Conditional compilation
+
+`#[cfg(test)]` before an item is known to `scan`, `cfg!(debug_assertions)` in code is a value of the build. Everything else, and attributes that say nothing
+in places that the rest of the compiler does not know, is an error first. Only then `parse/strip.rs` walks over the file with the strict grammar
+(`parse/grammar.rs`, which also judges what a macro gets), and gives the text for one way to build it: what is not there and all attributes that say nothing are
+replaced by spaces, so every place, line and column stays. So a file without them pays nothing. The engine remembers that a file needs it, and asks anew for
+`--release` or not. A file in which something other than `#[cfg(test)]` depends on `test` has two texts, and `for_tests` checks the second.
+The conditions are in `cfg.rs`; a condition is a set of ways to build. Which attribute may stand where comes from asking rustc for each pair.
+
 ## Declarative macros
 
 `macros.rs` works on trees of tokens and hands the parser tokens, never text to be read again. A file without a macro of
@@ -685,6 +701,8 @@ its own takes no other way than before: a search for `!` after certain words dec
   `path` or a `block` counts as made by the macro, also a whole fragment on the left; an `expr`, `literal` or `tt` on the right
   counts as what is in it. Without marks in the text nothing of this runs. `Map::positions` replaces the places in the IR and
   `Map::report` those of errors. The engine compares places as well as text before it uses old code again.
+
+rustc's limit of 128 macros in each other counts its own too (`builtins::levels`).
 
 Refused with a message: rules for attributes and `derive`, `${..}`, `$$`, `macro` 2.0, attributes before a call that change something,
 a macro that is only for tests and is called elsewhere, types and traits declared in a function by several expansions, names that Rust calls ambiguous, and too much or too deep expansion.

@@ -1028,7 +1028,7 @@ impl<'s> Types<'s> {
                     }
                 }
                 _ if method == "clamp" && is.of == instance::known_sym(Known::Ord as usize)
-                    && let t = self.find(is.args[0]) && (crate::types::is_int_ty(t) || t == CHAR)
+                    && let t = self.vars.settle(is.args[0]) && (crate::types::is_int_ty(t) || t == CHAR)
                     && let Some((f, _)) = instance::std_item(&format!("{}::clamp", crate::item::prim_name(t))) => {
                     (of, env) = (f, vec![]);
                 }

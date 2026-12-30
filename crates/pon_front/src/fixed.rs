@@ -58,6 +58,7 @@ impl Look<'_, '_, '_> {
             // The nodes of text in patterns are of no expression.
             K::Match | K::Is | K::Bind if self.p.pats.iter().any(|q| q.kind == P::Value && self.p.nodes[q.a as usize].kind == K::Str && (n.start..n.end).contains(&q.start)) => never("this compares text in a pattern"),
             K::Same if self.behind(id) != STRUCT => never("this compares with a function of a trait"),
+            K::Bool if n.op == IS_DEBUG => here("`cfg!(debug_assertions)`"),
             K::Concat => never("this makes a String"),
             K::AssertCmp => never("this prints values if they differ; write `assert!(a == b)`"),
             K::Print if n.op != print::PANIC => never("this makes or prints text"),

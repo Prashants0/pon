@@ -54,7 +54,7 @@ fn signature_table() {
         assert_eq!(s.name(id), format!("name_{i}"));
         assert!(s.lookup(&format!("name_{i}")).is_none(), "no signature yet");
     }
-    let sig = Sig::Fn(FnSig { params: vec![Type::Prim(Prim::I32)], ret: Type::Prim(Prim::Bool), has_self: false, typed: false, generics: None, body: None, fixed: None });
+    let sig = Sig::Fn(FnSig { params: vec![Type::Prim(Prim::I32)], ret: Type::Prim(Prim::Bool), has_self: false, typed: false, generics: None, body: None, fixed: None, tracked: false });
     s.set(ids[7], Some(sig.clone()));
     assert_eq!(s.lookup("name_7"), Some((ids[7], &sig)));
     s.set(ids[7], None);

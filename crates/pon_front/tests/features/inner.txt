@@ -63,3 +63,50 @@ unsupported | fn main() { #[allow(unused_variables] let x = 1; println!("a"); }
 unsupported | fn main() { #[allow] let x = 1; println!("a"); }
 unsupported | fn main() { let x = 1; #[allow(unused)] }
 ok | fn main() {\N #[allow(unused)]\N const N: i32 = 3;\N println!("{N}"); }
+// A module in a function: known only in its block, and nothing of the function is known in it.
+ok | fn f() -> usize { mod b { pub const N: usize = 3; } use b::N; [0; N].len() } fn main() { println!("{}", f()); }
+ok | fn main() { mod b { pub fn g() -> i32 { 4 } } use b::g; println!("{}", g()); }
+ok | fn main() { use b::g; println!("{}", g()); mod b { pub fn g() -> i32 { 4 } } }
+ok | fn main() { mod b { pub struct P { pub x: i32 } impl P { pub fn new() -> P { P { x: 7 } } } } use b::P; let p = P::new(); println!("{}", p.x); }
+ok | fn main() { mod b { pub mod c { pub fn g() -> i32 { 5 } } } use b::c; println!("{}", c::g()); use b::c::g; println!("{}", g()); }
+ok | fn main() { mod b { pub mod c { pub fn g() -> i32 { 5 } } } use b::{c, c::g as h}; println!("{} {}", c::g(), h()); }
+ok | fn main() { mod b { pub fn g() -> i32 { 6 } pub const K: i32 = 2; } use b::*; println!("{} {}", g(), K); }
+ok | fn main() { mod b { pub enum E { A, B } } use b::E::{self, A}; let e = A; match e { A => println!("a"), E::B => println!("b") } }
+ok | fn main() { mod b { pub trait T { fn t(&self) -> i32 { 9 } } impl T for i32 {} } use b::T; println!("{}", 1.t()); }
+ok | fn main() { if true { mod b { pub fn g() -> i32 { 3 } } use b::g as k; println!("{}", k()); } }
+ok | fn main() { mod b { pub fn g() -> i32 { super::h() } } use b::g; println!("{}", g()); } fn h() -> i32 { 8 }
+ok | fn main() { mod b { pub fn g() -> i32 { h() } fn h() -> i32 { 3 } } { use b::g; println!("{}", g()); } println!("{}", b::g()); }
+ok | struct S; impl S { fn m(&self) -> i32 { mod b { pub const N: i32 = 3; } use b::N; N } } fn main() { println!("{}", S.m()); }
+ok | fn main() { mod b { pub static N: i32 = 3; pub type T = i32; } use b::{N, T}; let x: T = N; println!("{}", x); }
+ok | fn main() { mod b { pub fn g() -> i32 { fn h() -> i32 { 3 } h() * 2 } } fn h2() -> i32 { b::g() } println!("{}", h2()); }
+ok | fn main() { mod b { pub mod c { pub fn g() -> i32 { super::h() } } fn h() -> i32 { 11 } } println!("{}", b::c::g()); }
+ok | struct Q(i32); fn main() { mod b { use super::Q; pub fn g() -> Q { Q(4) } } println!("{}", b::g().0); }
+ok | fn main() { mod b { pub trait Shape { fn area(&self) -> f64; } pub struct C(pub f64); impl Shape for C { fn area(&self) -> f64 { self.0 * 2.0 } } } use b::*; let v: Vec<Box<dyn Shape>> = vec![Box::new(C(1.5)), Box::new(C(2.0))]; println!("{}", v.iter().map(|s| s.area()).sum::<f64>()); }
+ok | fn main() { let f = || { mod b { pub fn g() -> i32 { 6 } } b::g() }; println!("{}", f()); }
+ok | fn main() { let x = 1; match x { 1 => { mod b { pub const K: i32 = 7; } println!("{}", b::K) } _ => {} } }
+ok | fn main() { mod b { pub(super) fn g() -> i32 { 8 } pub(crate) fn h() -> i32 { 9 } pub(self) fn i() {} } println!("{} {}", b::g(), b::h()); }
+ok | mod a { pub fn f() -> i32 { mod b { pub fn g() -> i32 { super::k() } } b::g() } fn k() -> i32 { 12 } } fn main() { println!("{}", a::f()); }
+ok | mod a { pub fn f() -> i32 { mod b { pub fn g() -> i32 { super::super::k() } } b::g() } } fn k() -> i32 { 13 } fn main() { println!("{}", a::f()); }
+ok | use std::collections::BTreeMap; fn main() { mod b { use super::*; pub fn g() -> BTreeMap<i32, i32> { let mut m = BTreeMap::new(); m.insert(1, 2); m } } println!("{:?}", b::g()); }
+ok | fn f<T: std::fmt::Display>(t: T) -> String { mod b { pub fn g<T: std::fmt::Display>(t: T) -> String { format!("<{}>", t) } } b::g(t) } fn main() { println!("{} {}", f(1), f("a")); }
+ok | macro_rules! m { ($n:ident) => { pub fn $n() -> i32 { 21 } } } fn main() { mod b { m!(g); } println!("{}", b::g()); }
+ok | fn main() { macro_rules! m { ($n:ident) => { pub fn $n() -> i32 { 22 } } } mod b { m!(g); } println!("{}", b::g()); }
+ok | fn main() { mod b { pub use self::c::g; mod c { pub fn g() -> i32 { 23 } } } use b::g; println!("{}", g()); }
+ok | fn main() { mod b { pub fn g() -> i32 { 3 } } let b = 5; println!("{} {}", b, b::g()); }
+ok | fn g() -> i32 { 1 } fn main() { mod b { pub fn g() -> i32 { 2 } } println!("{} {}", g(), b::g()); use b::g as h; println!("{}", h()); }
+ok | fn g() -> i32 { 1 } fn main() { mod b { pub fn g() -> i32 { 2 } } use b::g; println!("{}", g()); k(); } fn k() { println!("{}", g()); }
+private | fn main() { mod b { fn g() -> i32 { 1 } } use b::g; println!("{}", g()); }
+unknown-path | fn main() { mod b { pub const N: i32 = 3; } use self::b::N; println!("{}", N); }
+unknown-path | fn main() { mod b { pub const N: i32 = 3; } use crate::b::N; println!("{}", N); }
+ok | mod b { pub fn g() -> i32 { 1 } } fn main() { mod b { pub fn g() -> i32 { 2 } } use b::g; println!("{}", g()); }
+ok | fn a() { mod b { pub fn g() -> i32 { 1 } } use b::g; println!("{}", g()); } fn c() { mod b { pub fn g() -> i32 { 2 } } use b::g; println!("{}", g()); } fn main() { a(); c(); }
+ok | const N: i32 = 1; fn main() { const N: i32 = 2; mod b { pub fn g() -> i32 { super::N } } println!("{} {}", b::g(), N); }
+unknown-method | fn main() { mod b { pub trait Shape { fn area(&self) -> i32; } impl Shape for i32 { fn area(&self) -> i32 { *self } } } println!("{}", 5.area()); }
+unknown-field | fn main() { mod b { pub struct P { x: i32 } impl P { pub fn new(x: i32) -> Self { P { x } } pub fn x(&self) -> i32 { self.x } } } use b::P; let p = P::new(3); println!("{}", p.x); }
+unknown-path | fn main() { struct Q; mod b { pub fn g() -> i32 { let q = super::Q; 1 } } let _q = Q; println!("{}", b::g()); }
+private | fn main() { mod b { pub(self) fn i() {} } b::i(); }
+unknown-function | mod a { pub fn f() -> i32 { mod b { pub fn g() -> i32 { k() } } b::g() } } fn k() -> i32 { 13 } fn main() { println!("{}", a::f()); }
+unknown-type | mod a { pub fn f() { mod b { pub fn g() {} } b::g() } } fn main() { a::b::g(); }
+unknown-type | fn f<T>(t: T) -> T { mod b { pub fn g(t: T) -> T { t } } b::g(t) } fn main() { println!("{}", f(1)); }
+unknown-variable | fn main() { let k = 3; mod b { pub fn g() -> i32 { k } } println!("{}", b::g()); }
+unsupported | fn main() { mod b { macro_rules! m { () => { 5 } } pub fn g() -> i32 { m!() } } println!("{}", b::g()); println!("{}", m!()); }

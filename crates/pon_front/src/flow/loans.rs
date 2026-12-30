@@ -605,6 +605,8 @@ impl Flow<'_, '_, '_> {
                 (None, _) if constant => ("unsupported", borrow, "in a constant, `&` of a temporary value is only supported where the reference is itself a part of the value".into()),
                 (None, _) if self.kept(root, crate::consts::IN_RUST).is_some() =>
                     ("unsupported", borrow, "Rust keeps this value for ever, but Pon only does so for numbers, text and what is made of them, with no statement or branch in it; put it into a variable that lasts long enough, or write the `&` right before the value, as in `{ f(); &2 }` instead of `&{ f(); 2 }`".into()),
+                (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && (n.start, n.end) == borrow && crate::consts::formats(self.p, self.node(n.a))) && self.only_literals(borrow) =>
+                    ("unsupported", borrow, "Rust keeps some of what `format_args!` makes for ever, but Pon does not; print it right away, or make a `String` of it with `format!`".into()),
                 (Some(p), Some(g)) if returned => ("returns-local-reference", g, format!("this returns a reference to `{p}`, which is gone when the function ends; return the value itself")),
                 (None, Some(g)) if returned => ("returns-local-reference", g, "this returns a reference to a temporary value, which is gone when the function ends; return the value itself".into()),
                 (Some(p), _) if next.is_none() && reached.contains(&ALWAYS) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but a `'static` reference to it is needed here, which lasts for ever, as a literal does")),
@@ -628,6 +630,16 @@ impl Flow<'_, '_, '_> {
             ("borrow-conflict", format!("`{name}` cannot be {how} here, because `{held}` is borrowed{since} {later}"))
         };
         self.diags.push(diag(code, at.0, at.1, m));
+    }
+    /// Are all values literals that the `format_args!` with this closure borrows? rustc makes them a part of its text, and Pon does too, but not
+    /// where a macro gave them.
+    fn only_literals(&self, closure: (u32, u32)) -> bool {
+        let child = |i: u32| self.node(self.p.extra[i as usize]);
+        let Some(values) = self.p.nodes.iter().filter(|n| n.kind == K::Call && n.c == 2).find_map(|n| {
+            let last = child(n.b + 1);
+            (last.kind == K::Ref && (last.start, last.end) == closure).then(|| child(n.b)).filter(|v| v.kind == K::Ref).map(|v| self.node(v.a))
+        }) else { return false };
+        values.kind == K::Tuple && (values.a..values.a + values.b).all(|i| { let v = child(i); v.kind == K::Ref && matches!(self.node(v.a).kind, K::Str | K::Lit) })
     }
     /// Where the head of the loop stands that a region is for.
     fn span_of_loop(&self, r: u32) -> (u32, u32) {

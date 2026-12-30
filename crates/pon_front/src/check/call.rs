@@ -495,7 +495,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         if !known { return None }
         let t = self.qualified(name)?;
         // Unsigned numbers have no `abs`.
-        let op = builtin::find(&short, self.groups(t)).filter(|op| *op != builtin::INT_ABS || limit(t).1)?;
+        let op = builtin::find(&short, self.groups(t)).filter(|op| *op != builtin::INT_ABS || !is_unsigned(t))?;
         let on = builtin::METHODS[op as usize].on;
         // Those of the text or slice in it have other names.
         let own = match self.tt.kind(t) { Some(Kind::String) => builtin::STRING, Some(Kind::Vec) => builtin::VEC, _ => u16::MAX };
@@ -1051,7 +1051,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             _ => (borrow, t),
         };
         let Some(op) = builtin::find(name, self.groups(t)) else { return false };
-        if op == builtin::INT_ABS && !limit(t).1 || !self.is_own_op(t, op) { return false }
+        if op == builtin::INT_ABS && is_unsigned(t) || !self.is_own_op(t, op) { return false }
         match builtin::METHODS[op as usize].takes {
             builtin::Takes::Value => kind.is_none(),
             builtin::Takes::Look => kind == Some(Kind::Ref),
@@ -1109,7 +1109,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                 _ => self.kind_names(t).next().is_some_and(|n| n.std && (by_path || n.name != "Box") && has(&n.name)),
             };
             is && !self.kind_names(t).any(|n| !n.part && instance::std_item(&[&*n.name, "::", name].concat()).is_some())
-                && builtin::find(name.as_bytes(), self.groups(t)).is_none_or(|op| !self.is_own_op(t, op) || op == builtin::INT_ABS && !limit(t).1)
+                && builtin::find(name.as_bytes(), self.groups(t)).is_none_or(|op| !self.is_own_op(t, op) || op == builtin::INT_ABS && is_unsigned(t))
         })
     }
     #[cold]
@@ -1151,7 +1151,13 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                 // A built-in one of the type itself goes before those of traits.
                 // But one that is of a trait in Rust is there together with them, if the type has that.
                 let shared = ours && self.shares(u, name, borrow);
-                if ours && !shared && self.builtin_receiver(u, name, borrow) && !self.of_trait(u, name) { return None }
+                if ours && !shared && self.builtin_receiver(u, name, borrow) && !self.of_trait(u, name) {
+                    // The library may have another form of it, as for `v.get(r)`; `found_method` knows which one is meant.
+                    let (of, kind) = if borrow.is_some() { (u, borrow) } else { self.pointee(u).map_or((u, None), |p| (p.1, Some(p.0))) };
+                    let (sym, env) = self.own_or_led(of, name, true).filter(|o| is_std(o.0))?;
+                    let f = self.sigs.function(sym).filter(|f| f.has_self && form(f) == kind)?;
+                    return Some(Pick { callee: Callee { sym, f, env, says: vec![] }, stars, borrow });
+                }
                 // One of a `T` that takes a `&T` is also there for the `&T`.
                 if borrow.is_none() && !traits.is_empty() && let Some((kind, to)) = self.pointee(u)
                     && let Some((sym, env)) = self.own_function(to, name)
@@ -1290,9 +1296,16 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                 let Some(f) = self.sigs.function(p.sym) else { return Some(ERR) };
                 return Some(self.call_method(id, n, name, Pick { callee: Callee { sym: p.sym, f, env, says: vec![] }, stars: p.stars, borrow: p.borrow }, true, exp));
             }
-            None => self.probe(t, short, at)?,
+            None => { let pick = self.probe(t, short, at)?; if is_std(pick.callee.sym) && self.is_other_form(n, t, short, pick.callee.sym) { return None } pick }
         };
         Some(self.call_method(id, n, name, pick, false, exp))
+    }
+    /// Does the compiler itself have what is called, and the library only another form of it, as `v.get(1..3)` beside `v.get(1)`?
+    /// This is asked where a trait of the program has a method of that name, also in the library, whose own form calls the one of the compiler.
+    fn is_other_form(&mut self, n: Node, t: Tv, name: &[u8], sym: SymId) -> bool {
+        let mut u = t;
+        while let Some((_, to)) = self.pointee(u) { u = self.res(to) }
+        self.tt.as_struct(u).is_none() && builtin::find(name, self.groups(u)).is_some() && self.own_or_led(u, name, true).is_some_and(|f| f.0 == sym) && self.is_built_in(n, u, name)
     }
     fn call_method(&mut self, id: u32, n: Node, name: [u32; NAME], pick: Pick<'s>, whole: bool, exp: Exp) -> Tv {
         let at = (name[2], name[3]);
