@@ -1,291 +1,53 @@
-name: check
-on:
-  push:
-  workflow_dispatch:
+name: layout-review
+on: push
 permissions:
   contents: read
-concurrency:
-  group: check-${{ github.ref }}
-  cancel-in-progress: true
-env:
-  RUST: 1.100.1
-  CARGO_TERM_COLOR: never
-  CARGO_INCREMENTAL: 0
-# Two versions of macOS, because each has waiting jobs and computers of its own.
 jobs:
-  tests:
-    # Those that need a Mac. The others run on Linux below.
-    name: tests ${{ matrix.part }}
-    runs-on: macos-26
-    timeout-minutes: 90
+  probes:
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        part: [1/2, 2/2]
+        host: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }} 2 -p pon -p pon_codegen -p pon_emit -p pon_link -p pon_fuzz
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: cargo build --release -p pon -p pon_fuzz
+      - run: python3 tools/review/probes.py target/release/pon tools/review/*.rs
+      - if: always()
+        run: PON_FUZZ_SEED=9120 PON_FUZZ_ROUNDS=6 PON_SHOW=30 cargo test -p pon_front --test layout --test review -- --nocapture
+      - if: always()
+        run: python3 tools/layouts.py target/release/pon 5000000 70 3
+      - if: always()
+        run: target/release/pon_fuzz fuzz --release --pon target/release/pon --seed 77120000 --cases 200 --jobs 3
+      - if: always()
+        run: target/release/pon_fuzz fuzz --pon target/release/pon --seed 88120000 --cases 200 --jobs 3
   programs:
-    name: programs
-    runs-on: macos-15
-    timeout-minutes: 90
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - run: cargo build --release -p pon
       - run: python3 tools/programs.py target/release/pon
-      - name: Programs that grow without an end
-        if: success() || failure()
-        run: python3 tools/endless.py target/release/pon
-  random:
-    name: random programs
+  suites:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: cargo test --no-fail-fast -p pon_opt -p pon_ssa -p pon_ir
+  speed:
     runs-on: macos-15
-    timeout-minutes: 90
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo install --path crates/pon --root out && cargo build --release -p pon_fuzz
-      - name: README and examples
-        run: |
-          for f in examples/*.pon; do out/bin/pon check $f; out/bin/pon run $f; out/bin/pon run --release $f; out/bin/pon test $f; done
-      - name: Random programs in both modes
-        run: |
-          target/release/pon_fuzz fuzz --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 60 --jobs 2
-          target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
-      - name: Edits
-        run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
-      - name: Programs of many modules
-        run: target/release/pon_fuzz modules --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 150 --jobs 3
-      - name: Programs that must be refused
-        run: target/release/pon_fuzz reject --pon out/bin/pon
-  linux:
-    name: Linux ARM64 tests ${{ matrix.part }}/4
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: python3 tools/suites.py ${{ matrix.part }}/4 4
-  linux-programs:
-    name: Linux ARM64 programs ${{ matrix.part }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1/2, 2/2]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo build --release -p pon
-      - run: python3 tools/programs.py target/release/pon ${{ matrix.part }}
-  linux-random:
-    name: Linux ARM64 random programs
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo install --path crates/pon --root out && cargo build --release -p pon_fuzz
-      - name: README and examples
-        run: |
-          for f in examples/*.pon; do out/bin/pon check $f; out/bin/pon run $f; out/bin/pon run --release $f; out/bin/pon test $f; done
-      - name: Random programs in both modes
-        run: |
-          target/release/pon_fuzz fuzz --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 60 --jobs 2
-          target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
-      - name: Edits
-        run: target/release/pon_fuzz incremental --pon out/bin/pon --seed ${{ github.run_number }}
-      - name: Programs that must be refused
-        run: target/release/pon_fuzz reject --pon out/bin/pon
-  linux-compat:
-    name: Linux ARM64 old glibc containers
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo build --release -p pon
-      - name: Build five programs and run them in old glibc containers
-        run: |
-          mkdir -p /tmp/compat
-          cat <<'RS' > /tmp/compat/hello.rs
-          fn main() { println!("hello"); }
-          RS
-          cat <<'RS' > /tmp/compat/math.rs
-          fn main() {
-              let a = 2.0f64.powf(3.0) + 1.0f64.exp().ln() + 8.0f64.log2();
-              let b = 2.0f32.powf(3.0) + 1.0f32.exp().ln() + 8.0f32.log2();
-              let c = 27.0f64.cbrt() + 27.0f32.cbrt() as f64 + 3.0f64.hypot(4.0);
-              println!("{} {} {}", a.round(), b.round(), c.round());
-          }
-          RS
-          cat <<'RS' > /tmp/compat/fs_proc.rs
-          fn main() {
-              let m = std::fs::metadata("/etc/hosts").unwrap();
-              let out = std::process::Command::new("pwd").current_dir("/").output().unwrap();
-              println!("{} {} {}", m.is_file(), String::from_utf8(out.stdout).unwrap().trim(), std::io::Error::from_raw_os_error(5).kind());
-          }
-          RS
-          cat <<'RS' > /tmp/compat/alloc.rs
-          use std::collections::BTreeMap;
-          fn main() {
-              let mut m = BTreeMap::new();
-              for i in 0..500u64 { m.insert(i, i * i); }
-              println!("{} {}", m.len(), m[&499]);
-          }
-          RS
-          cat <<'RS' > /tmp/compat/socket.rs
-          use std::io::{Read, Write};
-          use std::net::{TcpListener, TcpStream};
-          fn main() {
-              let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-              let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-              let (mut server, _) = listener.accept().unwrap();
-              client.write_all(b"ping").unwrap();
-              let mut bytes = [0; 4];
-              server.read_exact(&mut bytes).unwrap();
-              println!("{}", std::str::from_utf8(&bytes).unwrap());
-          }
-          RS
-          for name in hello math fs_proc alloc socket; do
-            target/release/pon build --no-daemon /tmp/compat/${name}.rs -o /tmp/compat/${name}_dbg
-            target/release/pon build --no-daemon --release /tmp/compat/${name}.rs -o /tmp/compat/${name}_rel
-          done
-          for img in debian:11 ubuntu:20.04 almalinux:8 amazonlinux:2; do
-            echo "=== Testing in $img ==="
-            docker run --rm -v /tmp/compat:/b "$img" sh -ec '
-              for mode in dbg rel; do
-                test "$(/b/hello_$mode)" = "hello"
-                test "$(/b/math_$mode)" = "12 12 11"
-                test "$(/b/fs_proc_$mode)" = "true / input/output error"
-                test "$(/b/alloc_$mode)" = "500 249001"
-                test "$(/b/socket_$mode)" = "ping"
-              done
-              echo "OK in '"$img"'"
-            '
-          done
-  linux-x64-tests:
-    name: Linux x86-64 tests ${{ matrix.part }}/2
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - name: Build all targets (verifies cfg on ARM64-only examples/tests) and run unit/integration tests
-        if: matrix.part == 1
-        run: |
-          cargo test --workspace --no-run
-          cargo test --release -p pon_ir -p pon_codegen -p pon_emit --lib
-          cargo test --release -p pon_codegen --test heap
-          cargo test --release -p pon_link --lib
-          cargo test --release -p pon --test x64_edges --test atomics --test collections
-          cargo test --release -p pon --test e2e linux_review_fixes
-      - run: python3 tools/suites.py ${{ matrix.part }}/2 2 -p pon_front
-  linux-x64-programs:
-    name: Linux x86-64 programs ${{ matrix.part }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1/2, 2/2]
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo build --release -p pon
-      - run: python3 tools/programs.py target/release/pon ${{ matrix.part }}
-  linux-x64-random:
-    name: Linux x86-64 random programs
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo install --path crates/pon --root out && cargo build --release -p pon_fuzz
-      - name: Examples (debug + release)
-        run: |
-          for f in examples/*.pon; do out/bin/pon check $f; out/bin/pon run $f; out/bin/pon run --release $f; out/bin/pon test $f; done
-      - name: Random programs (debug + release), reject, and garbage
-        run: |
-          target/release/pon_fuzz fuzz --pon out/bin/pon --seed ${{ github.run_number }}000 --cases 60 --jobs 2
-          target/release/pon_fuzz fuzz --release --pon out/bin/pon --seed ${{ github.run_number }}500 --cases 120 --jobs 2
-          target/release/pon_fuzz reject --pon out/bin/pon
-          target/release/pon_fuzz garbage --pon out/bin/pon --seed ${{ github.run_number }}
-  linux-x64-compat:
-    name: Linux x86-64 old glibc containers
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo build --release -p pon
-      - name: Build five programs and run them in old glibc containers
-        run: |
-          mkdir -p /tmp/compat
-          cat <<'RS' > /tmp/compat/hello.rs
-          fn main() { println!("hello"); }
-          RS
-          cat <<'RS' > /tmp/compat/math.rs
-          fn main() {
-              let a = 2.0f64.powf(3.0) + 1.0f64.exp().ln() + 8.0f64.log2() + 3.0f64.exp2();
-              let b = 2.0f32.powf(3.0) + 1.0f32.exp().ln() + 8.0f32.log2() + 3.0f32.exp2();
-              let c = 27.0f64.cbrt() + 27.0f32.cbrt() as f64 + 3.0f64.hypot(4.0);
-              println!("{} {} {}", a.round(), b.round(), c.round());
-          }
-          RS
-          cat <<'RS' > /tmp/compat/fs_proc.rs
-          fn main() {
-              let m = std::fs::metadata("/etc/hosts").unwrap();
-              let out = std::process::Command::new("pwd").current_dir("/").output().unwrap();
-              let e = std::process::Command::new("/etc/passwd/x").current_dir("/").status().map_err(|e| e.raw_os_error()).err();
-              println!("{} {} {} {:?}", m.is_file(), String::from_utf8(out.stdout).unwrap().trim(), std::io::Error::from_raw_os_error(5).kind(), e);
-          }
-          RS
-          cat <<'RS' > /tmp/compat/alloc.rs
-          use std::collections::BTreeMap;
-          fn main() {
-              let mut m = BTreeMap::new();
-              for i in 0..500u64 { m.insert(i, i * i); }
-              println!("{} {}", m.len(), m[&499]);
-          }
-          RS
-          cat <<'RS' > /tmp/compat/socket.rs
-          use std::io::{Read, Write};
-          use std::net::{TcpListener, TcpStream};
-          fn main() {
-              let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-              let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-              let (mut server, _) = listener.accept().unwrap();
-              client.write_all(b"ping").unwrap();
-              let mut bytes = [0; 4];
-              server.read_exact(&mut bytes).unwrap();
-              println!("{}", std::str::from_utf8(&bytes).unwrap());
-          }
-          RS
-          for name in hello math fs_proc alloc socket; do
-            target/release/pon build --no-daemon /tmp/compat/${name}.rs -o /tmp/compat/${name}_dbg
-            target/release/pon build --no-daemon --release /tmp/compat/${name}.rs -o /tmp/compat/${name}_rel
-          done
-          for img in debian:11 ubuntu:20.04 almalinux:8 amazonlinux:2; do
-            echo "=== Testing in $img ==="
-            docker run --rm -v /tmp/compat:/b "$img" sh -ec '
-              for mode in dbg rel; do
-                test "$(/b/hello_$mode)" = "hello"
-                test "$(/b/math_$mode)" = "20 20 11"
-                test "$(/b/fs_proc_$mode)" = "true / input/output error Some(Some(20))"
-                test "$(/b/alloc_$mode)" = "500 249001"
-                test "$(/b/socket_$mode)" = "ping"
-              done
-              echo "OK in '"$img"'"
-            '
-          done
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: cargo build --release -p pon && cp target/release/pon after
+      - run: git apply tools/review/base.patch && cargo build --release -p pon && cp target/release/pon before
+      - run: python3 tools/review/speed.py

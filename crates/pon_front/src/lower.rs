@@ -30,6 +30,7 @@ mod list;
 mod object;
 mod own;
 mod table;
+mod tag;
 mod text;
 mod wide;
 pub(crate) use wide::guarded_std_int;
@@ -273,7 +274,7 @@ pub fn fits_in(tt: &Types, vars: &Vars, params: &[Tv], ret: Tv, room: u64) -> Op
             needs[i][0] = 2;
         } else if let Some(d) = tt.get(t) && tt.is_ref(t) {
             needs[i][0] = 1 + tt.is_unsized(vars.settle(d.elem)) as u64;
-        } else if tt.layout(vars, t).scalars > BY_SCALARS {
+        } else if tt.layout(vars, t).scalars > BY_SCALARS || tt.is_kept(vars, t) {
             (needs[i][0], mask) = (1, mask | 1 << i);
         } else {
             list.clear();
@@ -589,7 +590,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             return;
         };
         let (fine, wrong) = (self.label(), self.label());
-        let cond = self.second(at);
+        let cond = self.second(at, t);
         self.end(Term::Branch { cond, then: wrong, els: fine });
         self.place_label(wrong);
         let out = self.new_text();
@@ -1155,7 +1156,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if let Some(s) = self.tt.as_struct(t) { return self.tt.shape_of(&self.c.vars, s) }
         if let Some(s) = self.shapes.borrow().iter().find(|s| s.0 == t) { return s.1.clone() }
         let new = self.tt.get(t).and_then(|d| self.tt.arrange(&self.c.vars, d));
-        let new = Rc::new(new.unwrap_or(Shape { layout: Layout { size: 0, align: 1, scalars: 0 }, tag: Ty::Unit, ways: vec![], parts: vec![], mark: None }));
+        let new = Rc::new(new.unwrap_or(Shape::empty(Layout { size: 0, align: 1, scalars: 0 })));
         self.shapes.borrow_mut().push((t, new.clone()));
         new
     }
@@ -1182,10 +1183,12 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         match self.layout(t).scalars {
             0 => Place::Zero,
             // What changes behind a `&` is lent by its address, never as a copy.
-            n if n <= SHORT && !mem && !(n > BY_SCALARS && self.is_loose(t)) && !self.tt.holds_cell(&self.c.vars, t) => self.new_locals(t),
+            n if n <= SHORT && !mem && !self.tt.is_kept(&self.c.vars, t) && !(n > BY_SCALARS && self.is_loose(t)) && !self.tt.holds_cell(&self.c.vars, t) => self.new_locals(t),
             _ => self.new_slot(t),
         }
     }
+    /// Do different scalars lie at the same bytes in it? Then it is copied by its bytes in memory.
+    fn is_mixed(&self, t: Tv) -> bool { self.tt.is_mixed(&self.c.vars, t) }
     /// May it have scalars that are unset? They cannot be read one by one. See `set_way`.
     fn is_loose(&self, t: Tv) -> bool {
         let t = self.c.vars.settle(t);
@@ -1266,6 +1269,11 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         match p {
             _ if ty == Ty::Unit => NO_VALUE,
             Place::Zero => NO_VALUE,
+            // It also says which variant something is.
+            Place::Locals(l) if ty == Ty::Bool && self.is_wider(l) => {
+                let (a, b) = (self.emit(Inst::Get(Local(l))), self.constant(Ty::U8, 0));
+                self.emit(Inst::Cmp { op: CmpOp::Ne, ty: Ty::U8, a, b })
+            }
             Place::Locals(l) => self.emit(Inst::Get(Local(l))),
             _ => { let (addr, off) = self.base(p); self.emit(Inst::Load { ty, addr, off: off as i32 }) }
         }
@@ -1274,10 +1282,14 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         match p {
             _ if ty == Ty::Unit => {}
             Place::Zero => {}
+            Place::Locals(l) if ty == Ty::Bool && self.is_wider(l) => { let a = self.emit(Inst::Cast { from: Ty::Bool, to: Ty::U8, a }); self.emit(Inst::Set(Local(l), a)); }
             Place::Locals(l) => { self.emit(Inst::Set(Local(l), a)); }
             _ => { let (addr, off) = self.base(p); self.emit(Inst::Store { ty, addr, off: off as i32, a }); }
         }
     }
+
+    /// Is this local for a bool one that can be more than that?
+    fn is_wider(&self, l: u32) -> bool { !self.dead && self.locals[l as usize] == Ty::U8 }
 
     /// Copy a value of type `t`. The places are the same or do not overlap.
     fn copy(&mut self, from: Place, to: Place, t: Tv) {
@@ -1288,7 +1300,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             return self.store(to, machine(t), v);
         }
         let split = matches!(from, Place::Locals(_)) || matches!(to, Place::Locals(_));
-        if !split && l.scalars > BY_SCALARS {
+        if !split && (l.scalars > BY_SCALARS || l.scalars > 1 && self.is_mixed(t)) {
             let (to, from) = (self.address(to), self.address(from));
             self.emit(Inst::Copy { to, from, size: l.size as u32, align: l.align });
             return;
@@ -1297,6 +1309,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let v = self.load(Self::part(from, off, i as u32), ty);
             self.store(Self::part(to, off, i as u32), ty, v);
         }
+        if !matches!(to, Place::Locals(_) | Place::Zero) && self.is_mixed(t) { self.uncover(from, to, t, None) }
     }
 
     /// Make a place usable after expressions with these flags.
@@ -1507,7 +1520,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             // Nobody wants it: a part of a value that is only made.
             Place::Zero => { self.expr(id, To::Nowhere); }
             _ if self.is_reference(t) => { let to = self.stable(to, self.flags(id)); self.expr(id, To::Ref(to, self.is_wide(t))); }
-            Place::Locals(l) if is_single(t) => { self.expr(id, To::Local(Local(l))); }
+            Place::Locals(l) if is_single(t) && !(t == BOOL && self.is_wider(l)) => { self.expr(id, To::Local(Local(l))); }
             _ => {
                 let to = self.stable(to, self.flags(id));
                 if !is_single(t) { self.expr(id, To::Place(to)); return }
@@ -1597,6 +1610,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                     if jumps && t >= STRUCT { if is_tail { self.own(part, t) } else { self.own_part(part, t) }; parts.push(part) }
                 }
                 if n.kind == K::Struct && n.op & REST != 0 { self.other_fields(n, p, t, shape.parts.len() as u32) }
+                if n.kind == K::Variant { self.vouch(p, &shape, way) }
             }
             // A pointer coerced to a less general signature keeps its address.
             K::Point if self.tt.is_pointer(self.c.ty(n.a)) => self.expr_into(n.a, p, t),
@@ -1637,7 +1651,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let ((from, t), (part, _)) = (self.field(from, t, k), self.field(p, t, k));
             match part {
                 Place::Zero => {}
-                Place::Locals(l) if is_single(t) => { self.hand(from, t, To::Local(Local(l)), true); }
+                Place::Locals(l) if is_single(t) && t != BOOL => { self.hand(from, t, To::Local(Local(l)), true); }
                 _ if is_single(t) => { let v = self.load(from, machine(t)); self.store(part, machine(t), v) }
                 _ if self.is_reference(t) => { self.hand(from, t, To::Ref(part, self.is_wide(t)), true); }
                 _ => { self.hand(from, t, To::Place(part), true); }
@@ -1929,7 +1943,6 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let is_tail = call_id == self.tail;
         let first = this.is_some() as usize;
         let count = n.c as usize + first;
-        if count > types.len() { return self.too_many_args(n) }
         let boxed = callee.is_none() && self.tt.boxed(types[0]).is_some();
         let table = boxed || callee.is_none() && self.is_reference(types[0]);
         let whole = if callee.is_some() { by_address(&self.tt, &self.c.vars, &types[..count], ret) } else {

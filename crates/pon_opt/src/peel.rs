@@ -47,7 +47,7 @@ pub fn peel(f: &mut Func, wanted: &[Value]) -> bool {
     if left == MAX_ALL { return false }
     reorder(f);
     let twins: Vec<(Value, Value)> = twin.iter().enumerate().filter(|t| t.1.0 != NONE).map(|(v, t)| (Value(v as u32), *t)).collect();
-    repair(f, &twins, false);
+    repair(f, &twins);
     true
 }
 
@@ -88,9 +88,8 @@ pub(crate) fn copy(f: &mut Func, incoming: &[u32], header: u32, body: &[u32], tw
 }
 
 /// A value of which there are copies, given as (value, copy), may come from any of them where
-/// it does not dominate any more, or outside of its block if copies go `back` to blocks that it
-/// dominates. The blocks must be in reverse postorder.
-pub fn repair(f: &mut Func, twins: &[(Value, Value)], back: bool) {
+/// it does not dominate any more. The blocks must be in reverse postorder.
+pub fn repair(f: &mut Func, twins: &[(Value, Value)]) {
     let n = f.blocks.len();
     let preds = Preds::new(f);
     let dom = Dom::new(n, &preds);
@@ -99,7 +98,7 @@ pub fn repair(f: &mut Func, twins: &[(Value, Value)], back: bool) {
     let mut copied = vec![false; f.nodes.len()];
     for t in twins { copied[t.0.0 as usize] = true }
     // The block that it stood in may be gone.
-    let strayed = |v: Value, b: usize| copied.get(v.0 as usize) == Some(&true) && { let h = home[v.0 as usize]; h == NONE || if back { h as usize != b } else { !dom.dominates(h as usize, b) } };
+    let strayed = |v: Value, b: usize| copied.get(v.0 as usize) == Some(&true) && { let h = home[v.0 as usize]; h == NONE || !dom.dominates(h as usize, b) };
     // Variables for those that are used where they no longer dominate.
     let mut var = vec![NONE; f.nodes.len()];
     let mut list: Vec<Value> = vec![];
@@ -218,6 +217,6 @@ pub fn unroll(f: &mut Func, left: &mut usize) -> bool {
     }
     if twins.is_empty() { return false }
     reorder(f);
-    repair(f, &twins, false);
+    repair(f, &twins);
     true
 }

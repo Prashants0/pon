@@ -157,7 +157,7 @@ impl<'a> Layout<'a> {
         for f in &p.funcs { reach(f.code, &mut todo, &mut used) }
         // In-memory launches already inherit sanitized descriptors from Rust.
         let sanitize = routines[Runtime::StartIo as usize].is_some()
-            && (used[Import::C(CFn::Stdin).index()] || base != 0 && [CFn::Open, CFn::Openat, CFn::Opendir, CFn::Spawn, CFn::PosixSpawn, CFn::Pipe, CFn::Pipe2, CFn::Socket]
+            && (used[Import::C(CFn::Stdin).index()] || base != 0 && [CFn::Open, CFn::Openat, CFn::Opendir, CFn::Spawn, CFn::PosixSpawn, CFn::Pipe, CFn::Pipe2]
                 .iter().any(|&f| used[Import::C(f).index()]));
         if sanitize { todo.push(Runtime::StartIo); }
         let system = [CFn::Realloc, CFn::Free].iter().any(|&f| used[Import::C(f).index()]);
@@ -198,7 +198,7 @@ impl<'a> Layout<'a> {
         for first in [true, false] {
             for (r, code) in p.runtime.iter().filter(|(r, _)| (*r == Runtime::Start) == first && needed[*r as usize]) {
                 runtime[*r as usize] = Some(at as u32);
-                at += place(code);
+                at += code.code.byte_len();
                 if at > MAX_SIZE {
                     return Err(too_big());
                 }
@@ -222,7 +222,7 @@ impl<'a> Layout<'a> {
                 return Err(format!("function {} has no code", f.sym.0));
             }
             *slot = at as u32;
-            at += place(f.code);
+            at += f.code.code.byte_len();
             if at > MAX_SIZE {
                 return Err(too_big());
             }
@@ -372,7 +372,7 @@ impl<'a> Layout<'a> {
             buf[line..line + 4].copy_from_slice(&f.line.to_le_bytes());
             buf[line + 4..line + 8].copy_from_slice(&((self.files[f.file as usize] - line) as u32).to_le_bytes());
             self.emit_fn(buf, Owner::Func(f.sym), at, f.code, Some(line), &mut string, &mut table, &mut offsets)?;
-            at += place(f.code);
+            at += f.code.code.byte_len();
         }
         debug_assert_eq!((at, string), (self.stubs, self.unwind));
         if self.end != self.unwind {
@@ -476,7 +476,7 @@ impl<'a> Layout<'a> {
     }
 
     fn funcs_start(&self) -> usize {
-        self.base + self.routines().map(|(_, _, code)| place(code)).sum::<usize>()
+        self.base + self.routines().map(|(_, _, code)| code.code.byte_len()).sum::<usize>()
     }
 
     /// `offsets` is scratch space, reused to avoid an allocation per function.
@@ -574,15 +574,6 @@ impl<'a> Layout<'a> {
             Target::UnwindTable => Ok(self.unwind.next_multiple_of(4)),
             Target::Panicking => Ok(self.writable),
         }
-    }
-}
-
-/// Bytes between the start of a function and that of the next one. For x86-64 each one begins at a multiple
-/// of 32, which the alignment of loops inside of it relies on.
-fn place(f: &CompiledFn) -> usize {
-    match &f.code {
-        Code::Arm64(words) => words.len() * 4,
-        Code::X64(bytes) => bytes.len().next_multiple_of(32),
     }
 }
 

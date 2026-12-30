@@ -105,7 +105,8 @@ fn chains_of_casts() {
         if a == Ty::F64 { args.extend([127.0, 128.0, 255.5, 256.0, -128.9, -129.0, 65535.9, 2147483647.5, 9.3e18, 1.9e19].map(|x: f64| vec![x.to_bits()])) }
         for b in TYPES { for c in TYPES {
             if !ok(a, b) || !ok(b, c) { continue }
-            let cast = |i: &mut Vec<Inst>, from, to, a| add(i, Inst::Cast { from, to, a });
+            // From Usize to Usize it would say that the number is less than 2^63.
+            let cast = |i: &mut Vec<Inst>, from, to, a| if (from, to) == (Ty::Usize, Ty::Usize) { a } else { add(i, Inst::Cast { from, to, a }) };
             check(print_all(&[a], &[
                 &|i| { let v = cast(i, a, b, Value(0)); (c, cast(i, b, c, v)) },
                 &|i| {

@@ -35,7 +35,7 @@ ok | use std::collections::*; pub struct M; pub trait Q { fn trim(&self) -> M; }
 type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn overflowing_mul(self) -> M; } impl Q for i32 { fn overflowing_mul(self) -> M { M } } pub fn f(x: i32) { let _: M = x.overflowing_mul(); }
 rust unsupported | use std::collections::*; pub struct M; pub trait Q { fn capacity(self) -> M; } impl Q for BinaryHeap<u8> { fn capacity(self) -> M { M } } pub fn f(x: BinaryHeap<u8>) { let _: M = x.capacity(); }
 type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn checked_sub(self) -> M; } impl Q for u8 { fn checked_sub(self) -> M { M } } pub fn f(x: u8) { let _: M = x.checked_sub(); }
-wrong-argument-count | use std::collections::*; pub struct M; pub trait Q { fn partition_point(&self) -> M; } impl Q for VecDeque<u8> { fn partition_point(&self) -> M { M } } pub fn f(x: VecDeque<u8>) { let _: M = x.partition_point(); }
+unsupported | use std::collections::*; pub struct M; pub trait Q { fn partition_point(&self) -> M; } impl Q for VecDeque<u8> { fn partition_point(&self) -> M { M } } pub fn f(x: VecDeque<u8>) { let _: M = x.partition_point(); }
 ok | use std::collections::*; pub struct M; pub trait Q { fn keys(self) -> M; } impl Q for HashMap<u8, u8> { fn keys(self) -> M { M } } pub fn f(x: HashMap<u8, u8>) { let _: M = x.keys(); }
 ok | use std::collections::*; pub struct M; pub trait Q { fn split_first_mut(&self) -> M; } impl Q for Vec<u8> { fn split_first_mut(&self) -> M { M } } pub fn f(x: Vec<u8>) { let _: M = x.split_first_mut(); }
 type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn into_vec(&self) -> M; } impl Q for BinaryHeap<u8> { fn into_vec(&self) -> M { M } } pub fn f(x: BinaryHeap<u8>) { let _: M = x.into_vec(); }
@@ -81,7 +81,7 @@ wrong-argument-count | use std::collections::*; pub struct M; pub trait Q { fn n
 ok | use std::collections::*; pub struct M; pub trait Q { fn rchunks_exact_mut(&self) -> M; } impl Q for &[u8] { fn rchunks_exact_mut(&self) -> M { M } } pub fn f(x: &[u8]) { let _: M = x.rchunks_exact_mut(); }
 ok | use std::collections::*; pub struct M; pub trait Q { fn flatten(&self) -> M; } impl Q for Option<u8> { fn flatten(&self) -> M { M } } pub fn f(x: Option<u8>) { let _: M = x.flatten(); }
 type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn pow(&self) -> M; } impl Q for u32 { fn pow(&self) -> M { M } } pub fn f(x: u32) { let _: M = x.pow(); }
-ok | use std::collections::*; pub struct M; pub trait Q { fn pop_back_if(&self) -> M; } impl Q for VecDeque<u8> { fn pop_back_if(&self) -> M { M } } pub fn f(x: VecDeque<u8>) { let _: M = x.pop_back_if(); }
+rust unsupported | use std::collections::*; pub struct M; pub trait Q { fn pop_back_if(&self) -> M; } impl Q for VecDeque<u8> { fn pop_back_if(&self) -> M { M } } pub fn f(x: VecDeque<u8>) { let _: M = x.pop_back_if(); }
 ok | use std::collections::*; pub struct M; pub trait Q { fn from_str_radix(self) -> M; } impl Q for u32 { fn from_str_radix(self) -> M { M } } pub fn f(x: u32) { let _: M = x.from_str_radix(); }
 type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn saturating_sub(self) -> M; } impl Q for u8 { fn saturating_sub(self) -> M { M } } pub fn f(x: u8) { let _: M = x.saturating_sub(); }
 unsupported | use std::collections::*; pub struct M; pub trait Q { fn strict_rem_euclid(&self) -> M; } impl Q for i32 { fn strict_rem_euclid(&self) -> M { M } } pub fn f(x: i32) { let _: M = x.strict_rem_euclid(); }
@@ -197,7 +197,7 @@ borrow-conflict | use std::collections::*; use std::rc::*; use std::cell::*; use
 ok | use std::io::*; fn main() { let mut c = Cursor::new(b"abc".to_vec()); println!("{:?}", c.seek(SeekFrom::End(-2)).unwrap()); }
 ok | fn main() { let mut it: Box<dyn Iterator<Item = i32>> = Box::new(vec![1, 2, 3].into_iter()); let a: Vec<i32> = it.by_ref().take(2).collect(); println!("{:?} {:?} {}", a, it.next(), it.map(|x| x + 1).count()); }
 ok | struct L(i32); impl Drop for L { fn drop(&mut self) {} } struct B<'a>(&'a i32); impl Drop for B<'_> { fn drop(&mut self) {} } fn main() { let i; let n = 1; let v = vec![B(&n)]; i = v.iter(); }
-ok | struct B<'a>(&'a i32); impl Drop for B<'_> { fn drop(&mut self) {} } pub fn f() { let mut n = 1; let v = vec![B(&n)]; let r = &v; let i = r.iter(); std::mem::forget(v); n = 2; }
+rust unsupported | struct B<'a>(&'a i32); impl Drop for B<'_> { fn drop(&mut self) {} } fn main() { let mut n = 1; let v = vec![B(&n)]; let r = &v; let i = r.iter(); std::mem::forget(v); n = 2; }
 ok | struct B<'a>(&'a i32); impl Drop for B<'_> { fn drop(&mut self) {} } fn f<'a>(v: &'a [B<'a>]) { } fn main() { let v; let i; { v = vec![1, 2]; } i = v.iter().map(|x| B(x)); }
 ok | use std::collections::*; struct B<'a>(&'a i32); impl Drop for B<'_> { fn drop(&mut self) {} } fn main() { let e; let n = 1; let mut m: HashMap<i32, B<'_>> = HashMap::new(); e = m.iter(); }
 borrowed-too-short | use std::collections::*; #[derive(PartialEq, Eq, Hash, PartialOrd, Ord)] struct B<'a>(&'a i32); impl Drop for B<'_> { fn drop(&mut self) {} } fn main() { let mut m = HashMap::new(); let e; let n = 1; e = m.entry(B(&n)); let e = e.or_insert(1); }

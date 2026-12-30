@@ -9,4 +9,4 @@ ok | fn main() { let x: u8 = (300i32).try_into().expect("wide"); println!("{x}")
 ok | fn main() { let r: Result<u32, _> = (-3i64).try_into(); println!("{:?} {:?}", r, r == u32::try_from(-1)); let q: Result<u8, std::num::TryFromIntError> = 3u64.try_into(); println!("{q:?}"); }
 ok | fn f(x: i64) -> Result<u8, Box<dyn std::error::Error>> { Ok(u8::try_from(x)?) } fn main() { println!("{:?} {}", f(3), f(-3).unwrap_err()); println!("{:?}", f(999)); }
 ok | fn f<A: Copy + std::fmt::Debug, B: TryFrom<A>>(x: A) where B::Error: std::fmt::Debug { println!("{:?}", B::try_from(x).err()); } fn main() { f::<i8, u64>(-1); f::<i64, i8>(-129); f::<i64, i8>(128); f::<u64, i64>(u64::MAX); f::<usize, u32>(1 << 40); f::<isize, usize>(-1); f::<i64, isize>(3); f::<u8, i32>(3); f::<i16, u16>(-1); f::<u16, i16>(65535); }
-ok | use std::num::ParseIntError; fn f(e: ParseIntError) { println!("{:?}", e.kind()); } fn main() {}
+rust unsupported | use std::num::ParseIntError; fn f(e: ParseIntError) { println!("{:?}", e.kind()); } fn main() {}

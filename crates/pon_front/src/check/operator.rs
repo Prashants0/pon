@@ -51,19 +51,11 @@ impl Checker<'_, '_, '_> {
         let s = self.tt.as_struct(t)?;
         if !instance::is_std(s.sym) { return None }
         match self.sigs.name(s.sym) {
-            "Cow" | "Rc" | "Ref" | "RefMut" | "LazyCell" => s.args.first().map(|t| self.res(*t)),
+            "Cow" | "Rc" | "Ref" | "RefMut" => s.args.first().map(|t| self.res(*t)),
             _ => None,
         }
     }
     pub(super) fn shared_deref(&mut self, id: u32, base: u32, t: Tv, target: Tv) {
-        if self.tt.as_struct(t).is_some_and(|s| instance::is_std(s.sym) && self.sigs.name(s.sym) == "LazyCell")
-            && self.operates("Deref", "deref", &[t]).is_none()
-        {
-            let at = self.span(id);
-            let m = format!("`{}` does not implement `Deref`", self.show(t));
-            self.report("missing-trait", at, m, None);
-            return;
-        }
         let sym = instance::std_item("Deref::deref").unwrap().0;
         self.borrow(base, Kind::Ref);
         let call = self.add(self.node(id));
