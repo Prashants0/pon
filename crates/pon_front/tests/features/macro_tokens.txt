@@ -612,7 +612,7 @@ ok | macro_rules! m { ($a:expr) => { $a } } fn main() { println!("{}", m!({ fn f
 // Calls in it would mean the macros of the file itself
 rust unsupported | #[macro_export] macro_rules! helper { () => { 1 } } #[macro_export(local_inner_macros)] macro_rules! outer { () => { helper!() } } fn main() { macro_rules! helper { () => { 2 } } println!("{}", outer!()); }
 // Deep in brackets, and then nothing
-rust too-deep | macro_rules! m { () => { }; ($x:tt $($t:tt)*) => {{{ m!($($t)*); }}}; } fn main() { m!(x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x ); }
+ok | macro_rules! m { () => { }; ($x:tt $($t:tt)*) => {{{ m!($($t)*); }}}; } fn main() { m!(x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x ); }
 rust unsupported | macro_rules! m { ($a:ty) => { 1 }; ($($a:tt)*) => { 2 } } fn main() { println!("{}", m!(Option<-1>)); }
 ok | macro_rules! m { ($a:expr) => { $a } } fn main() { println!("{}", m!(Vec::<Vec<i32>>::new().len() + Vec::<i32>::with_capacity(3).len())); }
 rust unsupported | macro_rules! m { ($a:expr) => { 1 }; ($($a:tt)*) => { 2 } } fn main() { println!("{}", m!(return .3)); }
@@ -621,3 +621,243 @@ macro | macro_rules! m { ($a:item) => { 1 } } fn main() { println!("{}", m!(#[x]
 macro | macro_rules! m { ($a:item) => { 1 } } fn main() { println!("{}", m!(#[x])); }
 ok | macro_rules! inner { ($y:stmt) => { 1 }; ($y:stmt, $z:tt) => { 3 }; ($($t:tt)*) => { 2 } } macro_rules! outer { ($x:expr) => { inner!($x + 1) } } macro_rules! other { ($x:block) => { inner!($x + 1) } } fn main() { println!("{}{}", outer!({ 1 }), other!({ 1 })); }
 ok | macro_rules! inner { ($y:expr) => { 1 }; ($($t:tt)*) => { 2 } } macro_rules! outer { ($x:tt) => { inner!($x { 1 }) } } fn main() { println!("{}{}", outer!(1), inner!(a.0 { 1 })); println!("{}", inner!(a.b { 1 })); }
+// What a macro throws away, once more: paths with two lists, constants of a trait with a value, modules in other files, words before `fn`.
+unsupported | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(a::<T>::<U>())); }
+ok | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(a::<T>::f::<U>())); }
+unsupported | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(a::<T>::<U>)); }
+unsupported | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(x.f::<T>::<U>())); }
+unsupported | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(a::<T>::<U> { x: 1 })); }
+unsupported | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(S::<T>::<U>::new())); }
+unsupported | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(a::b::<T>::<U>(1))); }
+unsupported | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(<A>::<B>::c())); }
+unsupported | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(<A>::b::<C>::<D>())); }
+unsupported | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(a::<T>::(1))); }
+ok | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(a::<T>)); }
+ok | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(a::b::<T>::c::<U>::d)); }
+ok | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(|x: A::<B>| 1)); }
+unsupported | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!({ fn f() -> a::<T>::<U> {} 1 })); }
+unsupported | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(match x { a::<T>::<U>(y) => 1 })); }
+ok | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(match x { a::<T>::b(y) => 1 })); }
+ok | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!({ async fn f() {} 1 })); }
+ok | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!({ unsafe fn f() {} 1 })); }
+ok | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!({ extern "C" fn f() {} 1 })); }
+ok | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!({ const unsafe extern fn f() {} 1 })); }
+ok | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!({ mod a; 1 })); }
+ok | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!({ extern crate a; 1 })); }
+ok | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!({ unsafe impl A for B {} 1 })); }
+ok | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!({ unsafe trait A {} 1 })); }
+ok | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!({ const async fn f() {} 1 })); }
+ok | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!({ pub async fn f() {} 1 })); }
+ok | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!({ let f: unsafe extern "C" fn(i32) -> i32 = g; 1 })); }
+ok | macro_rules! m { ($a:expr) => { 7 } } fn main() { println!("{}", m!(x as extern "C" fn())); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(Foo<T=3>)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(Foo<T=-3>)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(Foo<T={3}>)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(Foo<T=true>)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(Foo<T="a">)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(Foo<T='a'>)); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(Foo<T=i32>)); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(Foo<3>)); }
+rust unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(Foo<-3>)); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(Foo<{3}>)); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(Foo<T: A>)); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(Foo<T<U>=i32>)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(Foo<T=3, U>)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(Foo<T::U=i32>)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(a::<T>::<U>)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(A<B>::<C>)); }
+macro | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(A<B><C>)); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(A::<B>::C<D>)); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(extern "C" fn())); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(unsafe fn(i32))); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(extern fn())); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(unsafe extern "C" fn(a: i32) -> u8)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(extern "C" unsafe fn())); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(for<'a> unsafe extern "C" fn(&'a u8))); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(unsafe for<'a> fn(&'a u8))); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(extern r"C" fn())); }
+macro | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(const fn())); }
+macro | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(async fn())); }
+rust macro | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(safe fn())); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(unsafe i32)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(extern i32)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(extern "C" i32)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(unsafe extern i32)); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(&unsafe fn())); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(Box<extern "C" fn() -> i32>)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(extern b"C" fn())); }
+rust unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(extern "C" fn(...))); }
+rust unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(unsafe extern "C" fn(i32, ...))); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(fn(self))); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(fn(_: i32))); }
+rust unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(fn(mut a: i32))); }
+rust unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(fn(&a: i32))); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(fn(a: i32,))); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(fn(#[a] i32))); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(impl A + B)); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(dyn A + B)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(&dyn A + B)); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(dyn Fn(i32) -> i32 + Send)); }
+ok | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(impl Fn() -> (dyn A + B))); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(fn() -> dyn A + B)); }
+unsupported | macro_rules! m { ($a:ty) => { 7 } } fn main() { println!("{}", m!(*const dyn A + B)); }
+unsupported | macro_rules! m { ($a:path) => { 7 } } fn main() { println!("{}", m!(Foo<T=3>)); }
+ok | macro_rules! m { ($a:path) => { 7 } } fn main() { println!("{}", m!(Foo<T=i32>)); }
+unsupported | macro_rules! m { ($a:path) => { 7 } } fn main() { println!("{}", m!(a::<T>::<U>)); }
+ok | macro_rules! m { ($a:path) => { 7 } } fn main() { println!("{}", m!(a::b::<C>::d)); }
+ok | macro_rules! m { ($a:path) => { 7 } } fn main() { println!("{}", m!(A(i32) -> i32)); }
+ok | macro_rules! m { ($a:path) => { 7 } } fn main() { println!("{}", m!(A::(i32))); }
+unsupported | macro_rules! m { ($a:path) => { 7 } } fn main() { println!("{}", m!(Foo<T={3}>)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(mod a;)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(pub mod a;)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(pub(crate) mod a;)); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(mod a)); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(mod;)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(mod a { mod b; })); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(mod a { mod b { mod c; } fn f() {} })); }
+rust unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(unsafe mod a;)); }
+rust unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(unsafe mod a {})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(async fn f(){})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(unsafe fn f(){})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(extern "C" fn f(){})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(extern fn f() {})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(const fn f() {})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(const async fn f() {})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(const unsafe fn f() {})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(const extern fn f() {})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(async unsafe fn f() {})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(async unsafe extern "C" fn f() {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(unsafe async fn f() {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(extern "C" unsafe fn f() {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(extern async fn f() {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(unsafe const fn f() {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(async const fn f() {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(unsafe unsafe fn f() {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(async async fn f() {})); }
+rust unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(safe fn f() {})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(pub unsafe extern "C" fn f(x: i32) -> i32 { x })); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(pub async fn f() {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(async pub fn f() {})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(extern "C" fn f();)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(unsafe fn f();)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(extern crate a;)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(extern crate a as b;)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(extern crate self as b;)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(extern crate a as _;)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(extern crate self;)); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(extern crate crate;)); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(extern crate a::b;)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(pub extern crate a;)); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(extern crate "a";)); }
+rust unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(extern "C" {})); }
+rust unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(extern {})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(unsafe extern "C" { fn f(); })); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(unsafe impl A for B {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(unsafe impl B {})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(unsafe impl<T> A for B<T> {})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(unsafe trait A {})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(unsafe trait A { fn f(); })); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(pub unsafe trait A {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(unsafe struct A;)); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(async impl A {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(async trait A {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(unsafe enum A {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(unsafe type A = i32;)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(trait A { async fn f(); })); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(trait A { unsafe fn f() {} })); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(trait A { extern "C" fn f(); })); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(trait A { const unsafe fn f(); })); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(trait A { mod b; })); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(trait A { extern crate b; })); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(trait A { unsafe impl B {} })); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(impl A { async unsafe fn f() {} })); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(impl A { pub const unsafe fn f() {} })); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(impl A { extern crate b; })); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(impl A for B { unsafe fn f() {} })); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(fn f() { async fn g() {} })); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(fn f() { mod a; })); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(fn f() { unsafe impl A for B {} })); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(extern 1 fn f() {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(extern "C" "D" fn f() {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(fn async() {})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(fn f(x: extern "C" fn()) {})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(struct S(unsafe fn());)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(type A = extern "C" fn();)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(const A: unsafe fn() = f;)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(static A: extern fn() = f;)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(const _: extern fn() = f;)); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(impl A for extern "C" fn() {})); }
+ok | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(impl unsafe fn() {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(fn f<T: A<B=3>>() {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(fn f() -> A<B=3> {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(fn f() where T: A<B=3> {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(fn f() where T: A<B={3}> {})); }
+unsupported | macro_rules! m { ($a:item) => { 7 } } fn main() { println!("{}", m!(impl A<B=3> for C {})); }
+ok | macro_rules! m { ($a:stmt) => { 7 } } fn main() { println!("{}", m!(mod a;)); }
+ok | macro_rules! m { ($a:stmt) => { 7 } } fn main() { println!("{}", m!(mod a {})); }
+ok | macro_rules! m { ($a:stmt) => { 7 } } fn main() { println!("{}", m!(async fn f() {})); }
+ok | macro_rules! m { ($a:stmt) => { 7 } } fn main() { println!("{}", m!(unsafe fn f() {})); }
+ok | macro_rules! m { ($a:stmt) => { 7 } } fn main() { println!("{}", m!(extern "C" fn f() {})); }
+ok | macro_rules! m { ($a:stmt) => { 7 } } fn main() { println!("{}", m!(unsafe impl A for B {})); }
+unsupported | macro_rules! m { ($a:stmt) => { 7 } } fn main() { println!("{}", m!(extern crate a)); }
+ok | macro_rules! m { ($a:stmt) => { 7 } } fn main() { println!("{}", m!(extern crate a;)); }
+unsupported | macro_rules! m { ($a:stmt) => { 7 } } fn main() { println!("{}", m!(let x: Foo<T=3> = 1)); }
+ok | macro_rules! m { ($a:stmt) => { 7 } } fn main() { println!("{}", m!(let x: unsafe fn() = f)); }
+ok | macro_rules! m { ($a:stmt) => { 7 } } fn main() { println!("{}", m!(const unsafe fn f() {})); }
+ok | macro_rules! m { ($a:block) => { 7 } } fn main() { println!("{}", m!({ async fn f() {} })); }
+ok | macro_rules! m { ($a:block) => { 7 } } fn main() { println!("{}", m!({ mod a; })); }
+ok | macro_rules! m { ($a:block) => { 7 } } fn main() { println!("{}", m!({ unsafe fn f() {} })); }
+unsupported | macro_rules! m { ($a:block) => { 7 } } fn main() { println!("{}", m!({ let x: A<B=3>; })); }
+unsupported | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(a::<T>::<U>(x))); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(a::<T>::B)); }
+unsupported | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(a::<T>::<U>)); }
+unsupported | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(a::<T>::<U> { x })); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!([..3, x])); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!([1.., x])); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!([x @ ..3])); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!([1..3, x])); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!([..=3])); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!([(1..)])); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(&mut mut x)); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(&mut x)); }
+unsupported | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(mut ref x)); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(ref mut x)); }
+unsupported | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(box x)); }
+macro | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(!)); }
+macro | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(x if y)); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!((x | y))); }
+unsupported | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!((x if y))); }
+macro | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(A<B>)); }
+unsupported | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(A::<B=3>)); }
+unsupported | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(A::<B=3>::C)); }
+unsupported | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(<A<B=3>>::C)); }
+unsupported | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(<A>::<B>)); }
+unsupported | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(const { 1 })); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(A { mut x })); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(A { ref mut x })); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(A { x: 1.. })); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!((..))); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!((.., a))); }
+rust unsupported | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(a..)); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(..a)); }
+rust unsupported | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(a..b)); }
+ok | macro_rules! m { ($a:pat) => { 7 } } fn main() { println!("{}", m!(-1..=2)); }
+rust unsupported | macro_rules! m { ($a:item) => { $a } } m!(async fn f() {}); fn main() {}
+rust unsupported | macro_rules! m { ($a:item) => { $a } } m!(unsafe fn f() {}); fn main() {}
+unsupported | macro_rules! m { ($a:item) => { $a } } m!(mod nosuch;); fn main() {}
+ok | macro_rules! m { ($a:item) => { $a } } m!(const fn f() -> i32 { 3 }); fn main() { println!("{}", f()); }
+unsupported | macro_rules! m { ($a:item) => { 1 }; ($($t:tt)*) => { 2 } } fn main() { println!("{} {} {}", m!(async fn f() {}), m!(async { 1 }), m!(unsafe { 1 })); }
+rust unsupported | macro_rules! m { ($a:stmt) => { 1 }; ($($t:tt)*) => { 2 } } fn main() { println!("{} {}", m!(async fn f() {}), m!(unsafe { 1 })); }
+ok | struct S<T>(T); impl<T> S<T> { fn n<U>(u: U) -> U { u } } fn main() { println!("{}", S::<i32>::n::<u8>(3)); }
+unsupported | struct S<T>(T); fn main() { let x = S::<i32>::<i32>(3); println!("{}", x.0); }
+unsupported | fn a<T>(x: T) -> T { x } fn main() { println!("{}", a::<i32>::<i32>(3)); }
+unsupported | fn main() { let v = Vec::<i32>::<i32>::new(); println!("{}", v.len()); }
+syntax | fn main() { let v: Vec::<i32>::<i32> = Vec::new(); println!("{}", v.len()); }
+syntax | fn main() { let v: Vec<i32><i32> = Vec::new(); println!("{}", v.len()); }
+unsupported | fn main() { println!("{}", Some::<i32>::<i32>(1).unwrap()); }
+unsupported | fn main() { println!("{}", Option::<i32>::Some::<i32>(1).unwrap()); }
+rust unsupported | enum E<T> { A(T) } fn main() { match E::<i32>::A(1) { E::<i32>::A(x) => println!("{x}") } }
+unsupported | enum E<T> { A(T) } fn main() { match E::A(1) { E::<i32>::<i32>::A(x) => println!("{x}") } }
+unsupported | enum E<T> { A(T) } fn main() { let x = E::<i32>::<i32>::A(1); match x { E::A(x) => println!("{x}") } }
+syntax | fn main() { println!("{}", "1".parse::<i32>::<i32>().unwrap()); }
+syntax | fn main() { println!("{}", <i32>::<i32>::max(1, 2)); }

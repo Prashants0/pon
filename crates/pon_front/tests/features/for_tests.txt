@@ -40,19 +40,19 @@ ok | #[cfg(test)] fn a() -> i32 { b() } #[cfg(test)] fn b() -> i32 { 2 } #[test]
 only-for-tests | #[cfg(test)] enum E { A, B } fn f() { let e = E::A; } fn main() { println!("m"); }
 ok | struct S; impl S { #[cfg(test)] const K: i32 = 3; fn f() -> i32 { 1 } } #[test] fn t() { assert_eq!(S::K, 3); } fn main() { println!("{}", S::f()); }
 only-for-tests | struct S; impl S { #[cfg(test)] const K: i32 = 3; } fn main() { println!("{}", S::K); }
-rust unsupported | trait T { #[cfg(test)] fn t(&self) -> i32 { 4 } } impl T for i32 {} fn main() { println!("m"); }
+ok | trait T { #[cfg(test)] fn t(&self) -> i32 { 4 } } impl T for i32 {} fn main() { println!("m"); }
 only-for-tests | #[cfg(test)] fn f<T: Clone>(t: &T) -> T { t.clone() } fn main() { println!("{}", f(&3)); }
 only-for-tests | #[cfg(test)] fn f() -> i32 { 1 } fn g() -> fn() -> i32 { f } fn main() { println!("{}", g()()); }
 ok | mod a { #[cfg(test)] pub fn f() -> i32 { 1 } #[test] fn t() { assert_eq!(f(), 1); } } fn main() { println!("m"); }
 only-for-tests | mod a { #[cfg(test)] pub fn f() -> i32 { 1 } } fn main() { println!("{}", a::f()); }
 only-for-tests | mod a { #[cfg(test)] pub fn f() -> i32 { 1 } } use a::f; fn main() { println!("m"); }
 ok | #[cfg(test)] mod a { pub fn f() -> i32 { 1 } } #[cfg(test)] use a::f; #[test] fn t() { assert_eq!(f(), 1); } fn main() { println!("m"); }
-rust unsupported | #[cfg(not(test))] fn f() -> i32 { 1 } fn main() { println!("{}", f()); }
+ok | #[cfg(not(test))] fn f() -> i32 { 1 } fn main() { println!("{}", f()); }
 ok | #[cfg(any(test))] fn f() -> i32 { 1 } fn main() { println!("m"); }
 rust duplicate-name | fn f() -> i32 { 1 } #[cfg(test)] fn f() -> i32 { 2 } fn main() { println!("{}", f()); }
 ok | fn main() { #[cfg(test)] fn f() -> i32 { 1 } println!("m"); }
-rust unsupported | fn main() { #[cfg(test)] println!("t"); println!("m"); }
-rust unsupported | struct S { #[cfg(test)] a: i32, b: i32 } fn main() { println!("{}", S { b: 1 }.b); }
+ok | fn main() { #[cfg(test)] println!("t"); println!("m"); }
+ok | struct S { #[cfg(test)] a: i32, b: i32 } fn main() { println!("{}", S { b: 1 }.b); }
 rust only-for-tests | trait T { fn show(&self) -> i32 { 1 } } struct S; impl T for S {} impl S { #[cfg(test)] fn show(&self) -> i32 { 2 } } fn main() { println!("{}", S.show()); }
 ok | #[test] fn t() {} #[cfg(test)] fn h() { t() } #[test] fn u() { h() } fn main() { println!("m"); }
 ok | #[cfg(test)] #[derive(Debug, Clone, PartialEq)] struct S { a: i32 } #[test] fn t() { assert_eq!(S { a: 1 }.clone(), S { a: 1 }); } fn main() { println!("m"); }
@@ -92,8 +92,8 @@ only-for-tests | struct S { v: i32 } impl S { #[cfg(test)] fn peek(&self) -> i32
 ok | struct S { v: i32 } #[cfg(test)] impl S { fn peek(&self) -> i32 { self.v } } fn main() { println!("{}", S { v: 4 }.v); } #[test] fn t() { assert_eq!(S { v: 5 }.peek(), 5); }
 ok | #[test] fn a() {} #[cfg(test)] mod tests { fn h() { super::a(); } #[test] fn b() { h(); } } fn main() { println!("x"); }
 ok | fn main() { #[cfg(test)] fn h() {} println!("x"); } #[test] fn t() {}
-only-for-tests | fn main() { #[cfg(test)] fn h() {} h(); }
-rust unsupported | fn main() { #[cfg(test)] { println!("t"); } println!("x"); } #[test] fn t() { main(); }
+unknown-function | fn main() { #[cfg(test)] fn h() {} h(); }
+ok | fn main() { #[cfg(test)] { println!("t"); } println!("x"); } #[test] fn t() { main(); }
 ok | #[test] fn t() { fn h() -> i32 { 2 } assert_eq!(h(), 2); } fn main() { println!("x"); }
 ok | #[test] #[cfg(test)] fn t() { } fn main() { println!("x"); }
 ok | #[cfg(test)] #[test] fn t() { panic!(); } fn main() { println!("x"); }

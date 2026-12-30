@@ -24,13 +24,18 @@ appear after a fix. A program is one file.
   Ordinary code cannot use what is only for tests. One difference, on purpose: `run` and `build` also report errors inside such code, which rustc leaves out there.
   For `test`, as for `rustc --test`, ordinary code sees traits and `impl` blocks with `#[cfg(test)]` too; if that would change what it means, `test` reports an error.
 - `#[repr(u8)]` and other integers for the numbers of an enum, `#[repr(C)]`, `align`, `transparent`; not `packed`. `#[allow(..)]`, `#[must_use]`, `#[doc(hidden)]`,
-  `#[inline]`, `#[cold]`, `#[deprecated]` and the like are read, and change nothing.
+  `#[inline]`, `#[cold]`, `#[deprecated]` and the like are read wherever Rust allows them, also before fields, arms and statements and as `#![..]`, and
+  change nothing. `#[deny(..)]` and `#[forbid(..)]` only for `unsafe_code` and the lints of `clippy::` and `rustdoc::`: Pon has no warnings that could be errors.
+- `#[cfg(..)]` before anything that Rust allows it before (items, statements, blocks, fields, variants, arms, parameters, values in a list),
+  `#[cfg_attr(..)]` and `cfg!(..)`, with `unix`, `windows`, `target_os = "..."`, `target_arch`, `target_family`, `target_env`, `target_vendor`, `target_endian`,
+  `target_pointer_width`, `debug_assertions` (not with `--release`), `test`, `panic`, `not`, `all`, `any`. They are about the system that the program is built
+  for (`--target`). `feature = ".."` and names that nobody sets are false. What is taken out must still have a form that Pon can read.
 - Generics with bounds and `where`, `const N: usize`, `impl Trait` for parameters and results, associated types, operators
   (`impl Add for ..`), `impl Display`, `impl Iterator for ..`, `impl From<..>`, `dyn Trait` behind `&`, `&mut` and `Box`.
 - Constants anywhere: `const N: usize = 4;`, tables, in traits and `impl` (`T::NAME`, `Self::MAX`), `static` for a table that is used in
   many places, `const _: () = assert!(N > 0);`. Their values can call `const fn`, with `while`, `if`, `match`, recursion and arrays; no `for`,
   `?`, closures or text that is made there, as in Rust. A constant can have no `String`, `Vec`, function or value with a `drop` in it.
-- Modules in the file: `mod shapes { .. }` with `pub`, `pub(crate)`, `pub(super)`, `use` of them with `*`, `as`, `crate::`, `self::`, `super::`, and
+- Modules in the file: `mod shapes { .. }` with `pub`, `pub(crate)`, `pub(super)`, `use` of them with `*`, `as`, `crate::`, `self::`, `super::`, also in a function, and
   `#[cfg(test)] mod tests { use super::*; .. }`. What is private stays private, as in Rust.
 - Closures, `Fn`, `FnMut`, `FnOnce`, `Box<dyn Fn(i32) -> i32>`, function pointers.
 - All integer types (`i8..i128`, `u8..u128`, `isize`, `usize`), `f32`, `f64`, `bool`, `char`, `String`, `&str`, arrays, slices, tuples, `Vec`, `Option`, `Result`, `Box`,
@@ -46,7 +51,7 @@ appear after a fix. A program is one file.
 - Arithmetic that surely overflows, divides by zero or reads past the end is an error only where Rust needs a constant (constants, lengths of arrays,
   patterns). Elsewhere rustc has a lint for it; Pon has no lints, and the program panics when it gets there.
 - `println!`, `print!`, `eprintln!`, `format!`, `write!`, `panic!`, `assert!`, `assert_eq!`, `unreachable!`, `todo!` with `{name}`, `{:>8.2}`,
-  `{:>width$}`, `{:?}`, `{:#?}`, `{:08b}`, `{:e}`, `{:E}` (`LowerExp`/`UpperExp` as trait bounds or own impls are not supported).
+  `{:>width$}`, `{:?}`, `{:#?}`, `{:x?}`, `{:08b}`, `{:e}`, `{:E}` (`LowerExp`/`UpperExp` as trait bounds or own impls are not supported).
 - Implement `std::io::{Read, Write, BufRead}` or use them through generic parameters and trait objects.
   Use `stdin`, `stdout`, `Cursor`, `BufWriter`, `BufReader` and `io::Result` with `?`.
 - Open files with `File` or `OpenOptions`. Use `std::fs` to read, write, copy, rename, inspect and remove files and directories.
@@ -62,8 +67,9 @@ appear after a fix. A program is one file.
 
 ### Macros
 
-`file!`, `line!`, `column!`, `concat!`, `stringify!`, `dbg!`, `vec!`, `matches!` and those for printing, asserting and
-stopping are there. Macros of your own work as in Rust: all kinds of fragments, repetitions, macros in macros, names that do not
+`file!`, `line!`, `column!`, `module_path!`, `concat!`, `stringify!`, `include_str!`, `include_bytes!`, `compile_error!`, `cfg!`, `dbg!`, `vec!`, `matches!`,
+`format_args!` (as an argument) and those for printing, asserting (`debug_assert!` too) and stopping are there, with `(..)`, `[..]` or `{..}` and also as
+`std::name!(..)`. Not there: `env!`, `option_env!`, `include!`, `thread_local!`. Macros of your own work as in Rust: all kinds of fragments, repetitions, macros in macros, names that do not
 mix with those of the caller, `#[macro_use]`, `#[macro_export]`, `$crate` and `use name;`. Not there: `#[macro_use]` from other files, rules
 for attributes, procedural macros. What Pon cannot do surely right gives the error `unsupported` at the call.
 
@@ -75,9 +81,9 @@ or that a `use` is missing.
 | Instead of | Write |
 |---|---|
 | a constant of a type with an `impl Drop`, a `String`, a `Vec` or a function in it | a function that makes the value, or a `match` that calls the functions |
-| in a `fn`: an item with the name of any other in the file, one after a comment in the same line, one in the value of a constant; in a file with modules, a `use` in such a place too | a name of its own; the comment above it; the item before the constant |
+| in a `fn`: an item or a `mod` with the name of any other in the file, one after a comment in the same line, one in the value of a constant; in a file with modules, a `use` in such a place too | a name of its own; the comment above it; the item before the constant |
 | a `move` closure that takes a part of a value with an `impl Drop` by a pattern | `let` before the closure |
-| `mod name;` for another file, `pub(in path)`, `#[cfg(..)]` on anything but `mod` | `mod name { .. }`, `pub(super)` |
+| `mod name;` for another file, `pub(in path)` | `mod name { .. }`, `pub(super)` |
 | in one module, one name for a type and something else that both stand there (a `use` may bring one of them), or a `pub fn` with a private type in it | two names; `pub` for the type |
 | calling a method of a trait when two `*` bring different traits of that name (`use a::*; use b::*;`): the error is `ambiguous`, where rustc takes one of them and warns | a `use` that writes out which one is meant: `use a::Shape;` or `use a::Shape as _;` |
 | `use E::*` where another `E` stands further out or comes with a `*`, if this one was itself brought by a `*` or has `#[derive(..)]`: `ambiguous`, as in rustc | `use self::E::*` or `use crate::E::*` |

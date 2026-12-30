@@ -112,6 +112,20 @@ pub fn limit128(t: Tv) -> (u128, bool) {
 /// The low bits of `v` that a value of this type has.
 pub fn mask(t: Tv, v: u64) -> u64 { match machine(t).bits() { 64 => v, n => v & ((1 << n) - 1) } }
 
+/// What was met in a list, to find what is there twice.
+enum Met<T> {
+    /// The library has nothing twice; only a compiler with its own checks looks.
+    Sure,
+    Few,
+    /// A table is only worth it for a long list.
+    Many(std::collections::HashSet<T>),
+}
+impl<T: Eq + std::hash::Hash + Copy> Met<T> {
+    fn new(of: SymId, count: usize) -> Self { if is_std(of) && !cfg!(debug_assertions) { Met::Sure } else if count > 256 { Met::Many(Default::default()) } else { Met::Few } }
+    /// Is number `k` of the list one of those before it?
+    fn again(&mut self, k: usize, t: T, of: impl Fn(usize) -> T) -> bool { match self { Met::Sure => false, Met::Few => (0..k).any(|j| of(j) == t), Met::Many(met) => !met.insert(t) } }
+}
+
 /// A value of at most this many scalars is passed as those.
 pub const BY_SCALARS: u64 = 4;
 /// Larger values are refused, so that every offset fits in an i32.
@@ -350,7 +364,12 @@ pub struct Lambda {
     pub binds: Vec<u32>,
     /// It is written where this pointer to a function is wanted, which says what is new for each call.
     pub points: Option<Tv>,
+    /// It is this function by its name, with these types: all of those are of one type.
+    pub names: Option<(Names, Vec<Tv>)>,
 }
+/// What a name as a value stands for: a function, a built-in method, or a constructor as it is written.
+#[derive(PartialEq)]
+pub enum Names { Function(SymId), Method(u8), Path(Box<[u8]>) }
 
 /// A declared struct or enum, with these arguments.
 pub struct Struct {
@@ -536,9 +555,9 @@ pub struct Types<'s> {
     pub texts: Vec<String>,
     pub trees: Vec<Arc<consts::Tree>>,
     /// Structs in the state `Later`, which the declaration around them completes.
-    pub later: Vec<(usize, u8)>,
+    pub later: Vec<(usize, u32)>,
     /// Behind how many vectors and the like the type stands that is declared now.
-    behind: u8,
+    behind: u32,
     /// Variables for the parts that the type to resolve next leaves open.
     pub open: Vec<Tv>,
     /// Inside how many vectors the type being resolved is.
@@ -871,11 +890,24 @@ impl<'s> Types<'s> {
     /// iterator of the program for something. 32: the same for `try_rfold`. 64, for an iterator and its items: a `Vec`
     /// of these has the memory of the one that they come from in Rust, and then `next` is asked until there is no more,
     /// or, 128, as often as `size_hint` says. 128, for a `Zip`: `fold` does the latter.
-    /// 256: it can change behind a `&`, so nobody may be given the address of a copy.
+    /// 256: it can change behind a `&`, so nobody may be given the address of a copy. 512: something happens when it goes
+    /// away. The four bits after that: the number type that says which variant of an enum it is. 16384: the program can see
+    /// when it goes away. 32768: the program says how its order is.
     pub fn kind_of(&self, vars: &Vars, t: Tv) -> u64 {
         let t = vars.settle(t);
+        // The bits from 1024 up encode the integer used by Discriminant::hash.
+        // The low bit distinguishes unsigned representations for Debug.
+        let repr = match self.as_struct(t).filter(|s| s.variants.is_some()).and_then(|s| self.sigs.signature(s.sym)) {
+            Some(Sig::Struct(d)) => match d.numbers {
+                Prim::Usize => 1, Prim::I8 => 2, Prim::U8 => 3, Prim::I16 => 4, Prim::U16 => 5,
+                Prim::I32 => 6, Prim::U32 => 7, Prim::I64 => 8, Prim::U64 => 9, _ => 0,
+            },
+            _ => 0,
+        };
         let place = if let [of, item] = self.parts(t, Kind::Tuple) { self.in_place(vars, *of, *item) } else { 0 };
         place | self.iterator_kind(t) | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.is_counted(vars, t) { 128 } else { 0 } | if self.tells(vars, t, false) { 16 } else { 0 } | if self.tells(vars, t, true) { 32 } else { 0 } | if self.holds_cell(vars, t) { 256 } else { 0 }
+            | if self.needs_drop(vars, t) { 512 } else { 0 } | repr << 10
+            | if self.is_loud(vars, t) { 16384 } else { 0 } | if self.custom(vars, t, Known::Ord) { 32768 } else { 0 }
     }
     /// Only what says that a value with a `drop` is still there takes room in it.
     fn is_weightless(&self, vars: &Vars, t: Tv) -> bool {
@@ -914,7 +946,8 @@ impl<'s> Types<'s> {
             let Some(s) = self.as_struct(from).filter(|s| crate::is_std(s.sym)) else { return 0 };
             let name = self.sigs.name(s.sym);
             match name {
-                "IntoIter" => {
+                "IntoIter" | "HeapIntoIter" => {
+                    counted &= name == "IntoIter";
                     let [has, gives] = [s.args[0], item].map(|t| self.layout(vars, t));
                     let fits = has.align == gives.align && has.size >= gives.size && gives.size > 0;
                     return if !fits { 0 } else if counted && self.has(vars, s.args[0], Known::Copy) { 128 } else { 64 };
@@ -981,7 +1014,8 @@ impl<'s> Types<'s> {
             "Chain" => of(0) & of(1) & 1,
             "Rev" | "Take" | "Peekable" => of(0) & 1,
             "FlatMap" if self.width_of(s.args[1]) < u64::MAX - 1 => of(0) & 1,
-            "RangeInclusive" | "RangeFrom" | "Once" | "OnceWith" | "RepeatN" | "Repeat" | "RepeatWith" | "Empty" | "IntoIter" | "ArrayIter" | "Drain"
+            "RangeInclusive" | "RangeFrom" | "Once" | "OptionIter" | "OptionIterMut" | "OptionIntoIter" | "ResultIter" | "ResultIterMut" | "ResultIntoIter" | "OnceWith" | "RepeatN" | "Repeat" | "RepeatWith" | "Empty" | "IntoIter" | "ArrayIter" | "Drain"
+            | "HeapIter" | "HeapIntoIter" | "HeapDrain"
             | "DequeIntoIter" | "BTreeIter" | "BTreeIterMut" | "BTreeIntoIter" | "BTreeKeys" | "BTreeValues" | "BTreeValuesMut" | "BTreeSetIter"
             | "BTreeSetIntoIter" => 1,
             _ => 0,
@@ -1060,6 +1094,18 @@ impl<'s> Types<'s> {
         }
         self.as_struct(t).map_or(is_param(t), |s| s.owns || s.custom & Known::Drop.bit() != 0 || (s.closure.is_some() || !s.args.is_empty()) && { let all = self.fields_of(s); all.len() > 1 && self.is_enough(1) || all.iter().any(|f| self.owns(vars, f.ty)) })
     }
+    /// Matches `std::mem::needs_drop::<T>()`, including unsized slices and trait objects.
+    pub fn needs_drop(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        if let Some(d) = self.get(t) {
+            return match d.kind {
+                Kind::Slice => self.needs_drop(vars, d.elem),
+                _ => self.owns(vars, t),
+            };
+        }
+        if let Some(s) = self.as_struct(t) && (s.object || is_std(s.sym) && matches!(self.sigs.name(s.sym), "ArrayIter" | "Args" | "ArgsOs")) { return true }
+        self.owns(vars, t)
+    }
 
     /// Can it be seen when a value of this type goes away? There is a `drop` of the program in it, or there may be, or
     /// something of the library that others count or wait for.
@@ -1101,6 +1147,8 @@ impl<'s> Types<'s> {
         }
     }
 
+    /// Is there a type with a cell among all that were met?
+    pub fn has_cells(&self) -> bool { self.has_cells }
     /// Can a part of it change behind a `&`, because a `Cell` or `RefCell` is in it, not only what an address in it leads to?
     /// The type has been laid out, so all structs in it are known.
     pub fn holds_cell(&self, vars: &Vars, t: Tv) -> bool { self.has_cells && self.cell_in(vars, t, false, &mut vec![]) }
@@ -1518,7 +1566,7 @@ impl<'s> Types<'s> {
     #[cold]
     fn loose_in(&self, sym: SymId, t: Tv) -> Trouble {
         let name = self.sigs.name(sym);
-        if instance::is_std(sym) && matches!(name, "Cell" | "RefCell" | "Ref" | "RefMut") { return Report("unsupported", format!("`{name}` with something in it that has no fixed size is not supported; put that in a `Box`"), None) }
+        if instance::is_std(sym) && matches!(name, "Cell" | "RefCell" | "Ref" | "RefMut" | "OnceCell" | "LazyCell") { return Report("unsupported", format!("`{name}` with something in it that has no fixed size is not supported; put that in a `Box`"), None) }
         self.no_size(t)
     }
     /// A declared type with the arguments that are written after its name.
@@ -1526,12 +1574,19 @@ impl<'s> Types<'s> {
         let (sym, sig) = self.type_named(name)?;
         let (lives, types) = match sig { Sig::Struct(StructSig { generics, .. }) | Sig::Alias(AliasSig { generics, .. }) => generics.as_ref().map_or((0, 0), |g| (g.lives.len(), g.types.len())), _ => (0, 0) };
         let (given, count) = of.map_or((0, 0), |o| (o.lives.len(), o.args.len()));
-        if count != types || given != lives && !(given == 0 && at == At::Fn) { return Err(Self::miscounted(name, [types, count, lives, given])) }
-        let mut args = Vec::with_capacity(count);
+        let std_name = if instance::is_std(sym) { self.sigs.name(sym) } else { "" };
+        let default_unit = count == 1 && types == 2 && std_name == "ControlFlow";
+        let default_fn = count == 1 && types == 2 && std_name == "LazyCell";
+        if (count != types && !default_unit && !default_fn) || given != lives && !(given == 0 && at == At::Fn) {
+            return Err(Self::miscounted(name, [types, count, lives, given]));
+        }
+        let mut args = Vec::with_capacity(types);
         // Where it is a parameter, it may stand behind a reference or in a list.
         self.in_vec += 1;
         let numbers = match sig { Sig::Struct(StructSig { generics: Some(g), .. }) | Sig::Alias(AliasSig { generics: Some(g), .. }) => &g.numbers[..], _ => &[] };
         for (i, a) in of.iter().flat_map(|o| &o.args).enumerate() { match self.loose_argument(a, numbers.iter().find(|n| n.0 as usize == i).map(|n| n.1), "", at) { Ok(t) => args.push(t), Err(e) => { self.in_vec -= 1; return Err(e) } } }
+        if default_unit { args.push(UNIT) }
+        if default_fn { let f = self.pointer(vec![UNIT, args[0], self.number(0)]); args.push(f); }
         self.in_vec -= 1;
         if let Some(t) = self.generics_of(sym).and_then(|g| self.too_loose(g, &args)) { return Err(self.loose_in(sym, t)) }
         self.with(sym, args)
@@ -1791,7 +1846,15 @@ impl<'s> Types<'s> {
         for p in &of.args { self.lifetimes(p, &mut all) }
         if crate::written::sources(&all) != 1 && let Some(t) = of.assoc.iter().find_map(|a| self.leaves_in(&a.1, false, true)) { return Err(t) }
         for a in &of.assoc { self.lifetimes(&a.1, &mut all) }
-        if !all.contains(&ANON) { return Ok(Cow::Borrowed(of)) }
+        // One that is new for each call must be certain by what is given: not only in what an associated type follows from.
+        let certain = |of: &crate::TraitRef| {
+            let (mut given, mut types, mut own) = (vec![], vec![], vec![]);
+            for a in &of.assoc { self.lifetimes(&a.1, &mut own) }
+            own.retain(|l| *l >= crate::written::BOUND);
+            if !own.is_empty() { for p in &of.args { crate::instance::components(self.sigs, self.frame.std, p, &mut given, &mut types) } }
+            if own.iter().all(|l| given.contains(l)) { Ok(()) } else { Err(Report("unknown-lifetime", "a lifetime in the result that is new for each call must be in one of the parameters, and not only in what an associated type follows from; if this lasts for ever, write `'static`".into(), None)) }
+        };
+        if !all.contains(&ANON) { certain(of)?; return Ok(Cow::Borrowed(of)) }
         let mut of = of.clone();
         let (mut next, mut met) = (Lt::MAX, vec![]);
         let count = |name: &str| self.lives_of(name);
@@ -1799,6 +1862,7 @@ impl<'s> Types<'s> {
         let mut missing = false;
         for a in &mut of.assoc { each_life(&mut a.1, &count, &mut |l| if *l == ANON { if let [one] = met[..] { *l = one } else { missing = true } }) }
         if missing { return Err(Report("missing-lifetime", format!("the result of `{0}(..)` has a lifetime, and nothing says which one; name it, as in `for<'a> {0}(&'a str, &str) -> &'a str`", of.name), None)) }
+        certain(&of)?;
         Ok(Cow::Owned(of))
     }
     /// The lifetimes that are new ones for each call of `fn(A) -> B`, as a number: for each slot of the
@@ -2005,7 +2069,7 @@ impl<'s> Types<'s> {
         let mut bits = self.number_of(self.vars.find(args[2])).unwrap_or(0);
         let mut binds = vec![];
         while bits != 0 { binds.push(bits as u32 & 15); bits >>= 4 }
-        self.closures.push(Lambda { params: args[0], ret: args[1], kind: Some(kind), needed: kind, wanted: None, fixed: kind == Calls::Shared, binds, points: None });
+        self.closures.push(Lambda { params: args[0], ret: args[1], kind: Some(kind), needed: kind, wanted: None, fixed: kind == Calls::Shared, binds, points: None, names: None });
     }
     /// The type of a `dyn` of the trait `sym`, which was not met before. `calls`: it is `Fn` or the like.
     pub fn new_object(&mut self, sym: SymId, mut args: Vec<Tv>, calls: Option<Calls>, known: u16, special: u16, markers: u8) -> Tv {
@@ -2032,7 +2096,7 @@ impl<'s> Types<'s> {
         let params: Vec<Tv> = c.params.iter().map(|t| self.known(t)).collect();
         let fields: Vec<Tv> = c.fields.iter().map(|t| self.known(t)).collect();
         let (params, ret) = (self.compound(Kind::Tuple, &params), self.known(&c.ret));
-        self.closures.push(Lambda { params, ret, kind: Some(c.kind), needed: c.kind, wanted: None, fixed: c.fixed, binds: vec![], points: None });
+        self.closures.push(Lambda { params, ret, kind: Some(c.kind), needed: c.kind, wanted: None, fixed: c.fixed, binds: vec![], points: None, names: None });
         self.closure(sym, &fields)
     }
     /// The type of a closure of the function that is copied, as the plan says it.
@@ -2050,7 +2114,7 @@ impl<'s> Types<'s> {
         let sym = self.sigs.make(Made::Closure(made));
         (self.vars, self.wants) = (vars, wants);
         let params = self.compound(Kind::Tuple, &params);
-        self.closures.push(Lambda { params, ret, kind: Some(c.kind), needed: c.kind, wanted: None, fixed: c.fixed, binds: vec![], points: None });
+        self.closures.push(Lambda { params, ret, kind: Some(c.kind), needed: c.kind, wanted: None, fixed: c.fixed, binds: vec![], points: None, names: None });
         let t = self.closure(sym, &fields);
         if let Some(c) = &mut self.copying { c.made.resize(plan.closures.len(), ERR); c.made[i as usize] = t }
         t
@@ -2116,6 +2180,7 @@ impl<'s> Types<'s> {
     }
     /// The bound that something is because of.
     pub fn bound_at(&self, by: &Origin) -> Option<&'s crate::TraitRef> {
+        if let Some(t) = self.trait_sig(by.0) { return t.supers.get(by.1) }
         let g = self.generics_of(by.0)?;
         if by.1 >= BY_RESULT { g.opaque.get((by.1 - BY_RESULT) >> 8)?.get(by.1 & 255) } else { g.bounds.get(by.1).map(|b| &b.of) }
     }
@@ -2335,7 +2400,7 @@ impl<'s> Types<'s> {
         while let Some(&(j, behind)) = self.later.get(next) {
             next += 1;
             if self.structs[j].state != State::Later { continue }
-            if behind as u32 > MAX_HOPS { self.too_deep = true; self.goes_on(Over::Chain); wrong = Some(Trouble::Blocked); break }
+            if behind > MAX_HOPS { self.too_deep = true; self.goes_on(Over::Chain); wrong = Some(Trouble::Blocked); break }
             // What that one adds to `later` is also left to this loop.
             self.behind = behind;
             self.chain += 1;
@@ -2406,15 +2471,21 @@ impl<'s> Types<'s> {
     fn fill(&mut self, i: usize, sym: SymId) -> Result<(), Fault> {
         let Some(Sig::Struct(s)) = self.sigs.signature(sym) else { return Err(Fault::Itself("unknown-type", "this is not a type".into())) };
         let mut fields = Vec::with_capacity(s.fields.len());
-        let mut variants = vec![];
+        let mut variants: Vec<Variant> = vec![];
         // The number of what is looked at, as in the list of places that `item` makes.
         let mut n = 0;
         // What a `Box` holds may contain the same type again.
         self.in_vec += is_box(sym) as u32;
         self.fill_list(i, s, &s.fields, &mut n, &mut fields)?;
         let mut number = 0i128;
-        for v in s.variants.iter().flatten() {
-            number = self.variant_number(sym, s, &variants, v, number, n)?;
+        let all = s.variants.as_deref().unwrap_or_default();
+        let (mut names, mut numbers) = (Met::new(sym, all.len()), Met::new(sym, all.len()));
+        for (k, v) in all.iter().enumerate() {
+            let again = names.again(k, v.name.as_bytes(), |j| all[j].name.as_bytes());
+            number = self.variant_number(sym, s, variants.is_empty(), v, number, n, again)?;
+            if numbers.again(k, number as u64, |j| variants[j].number) && let Some(o) = variants.iter().find(|o| o.number == number as u64) {
+                return Err(Fault::Field(n, Report("duplicate-name", format!("this variant has the same number as `{}`, which is {number}", o.name), None)));
+            }
             n += 1;
             variants.push(Variant { name: &v.name, form: v.form, first: fields.len() as u32, count: v.fields.len() as u32, number: number as u64 });
             self.fill_list(i, s, &v.fields, &mut n, &mut fields)?;
@@ -2426,6 +2497,7 @@ impl<'s> Types<'s> {
     fn fill_list(&mut self, i: usize, s: &'s StructSig, list: &'s [FieldSig], n: &mut usize, fields: &mut Vec<Field<'s>>) -> Result<(), Fault> {
         let sym = self.structs[i].sym;
         let open = !is_std(sym) && self.sees_all(sym);
+        let mut met = Met::new(sym, list.len());
         for (k, f) in list.iter().enumerate() {
             let resolved = if is_box(sym) { self.resolve_unsized(&f.ty) } else { self.resolve(&f.ty, self.sigs.name(sym), At::Field) };
             let ty = match resolved {
@@ -2440,20 +2512,20 @@ impl<'s> Types<'s> {
                 Err(t) => return Err(Fault::Field(*n, t)),
             };
             let ty = self.lasting(ty);
-            if let Err((code, m)) = self.field_fits(i, s, list, k, ty) { return Err(Fault::Field(*n, Report(code, m, None))) }
+            if let Err((code, m)) = self.field_fits(i, s, f, met.again(k, f.name.as_bytes(), |j| list[j].name.as_bytes()), ty) { return Err(Fault::Field(*n, Report(code, m, None))) }
             fields.push(Field { name: &f.name, ty, private: s.variants.is_none() && !f.public && !open });
             *n += 1;
         }
         Ok(())
     }
-    /// Can this one of the fields be of this type, with what is derived?
+    /// Can this one of the fields be of this type, with what is derived? `again`: one before it has its name.
     #[cfg_attr(debug_assertions, inline(never))]
-    fn field_fits(&mut self, i: usize, s: &StructSig, list: &[FieldSig], k: usize, ty: Tv) -> Result<(), (&'static str, String)> {
-        let (f, tt) = (&list[k], self);
+    fn field_fits(&mut self, i: usize, s: &StructSig, f: &FieldSig, again: bool, ty: Tv) -> Result<(), (&'static str, String)> {
+        let tt = self;
         let own = tt.is_own(i);
         let vars = Vars::default();
         let fault = |code, m: String| Err((code, m));
-        if list[..k].iter().any(|g| g.name == f.name) {
+        if again {
             return fault("duplicate-name", format!("field `{}` is declared twice", f.name));
         }
         for (k, trait_) in Known::NAMES.into_iter().enumerate().filter(|(k, _)| own && s.derives >> k & 1 != 0) {
@@ -2466,7 +2538,7 @@ impl<'s> Types<'s> {
             if tt.custom_object() && tt.any(&vars, ty, &|t| tt.as_struct(t).is_some_and(|s| tt.by_program(s, known.bit()) && (s.object || s.args.iter().any(|a| tt.is_object(*a))))) && f.ty.lifetimes().iter().any(|l| *l != crate::written::STATIC) && tt.sigs.only_for_ever(known, tt.tests) {
                 return fault("bad-derive", format!("`{trait_}` cannot be derived for a `dyn` with this lifetime; write an `impl` for the type instead"));
             }
-            if known == Known::Default && tt.is_default(&vars, ty) || known != Known::Default && (tt.has(&vars, ty, known) || tt.finds(ty, known)) { continue }
+            if known == Known::Default && (tt.is_default(&vars, ty) || tt.finds(ty, Known::Default)) || known != Known::Default && (tt.has(&vars, ty, known) || tt.finds(ty, known)) { continue }
             let why = if matches!(known, Known::Eq | Known::Ord | Known::Hash) && tt.any(&vars, ty, &is_float_ty) { "a float can be NaN, which is not equal to itself".into() } else {
                 format!("`{}` does not have it", tt.show(&vars, ty))
             };
@@ -2474,6 +2546,13 @@ impl<'s> Types<'s> {
             let not_yet = |s: &Struct| is_std(s.sym) && !s.object && s.known & known.bit() == 0 && !match crate::instance::std_name(s.sym) {
                 "HashMap" | "HashSet" => matches!(known, Known::PartialOrd | Known::Ord | Known::Hash),
                 "Cell" | "RefCell" => known == Known::Hash,
+                "OnceCell" => matches!(known, Known::Copy | Known::PartialOrd | Known::Ord | Known::Hash),
+                "LazyCell" => matches!(known, Known::Clone | Known::Copy | Known::PartialEq | Known::Eq | Known::PartialOrd | Known::Ord | Known::Hash),
+                "Permissions" => matches!(known, Known::Copy | Known::Default | Known::PartialOrd | Known::Ord | Known::Hash),
+                "DirBuilder" | "JoinPathsError" | "TcpStream" | "TcpListener" | "UdpSocket" | "Incoming" => matches!(known, Known::Clone | Known::Copy | Known::Default | Known::PartialEq | Known::Eq | Known::PartialOrd | Known::Ord | Known::Hash),
+                "Shutdown" => matches!(known, Known::Default | Known::PartialOrd | Known::Ord | Known::Hash),
+                "AddrParseError" => matches!(known, Known::Copy | Known::Default | Known::PartialOrd | Known::Ord | Known::Hash),
+                "IpAddr" | "Ipv4Addr" | "Ipv6Addr" | "SocketAddr" | "SocketAddrV4" | "SocketAddrV6" => known == Known::Default,
                 "BinaryHeap" => matches!(known, Known::PartialEq | Known::Eq | Known::PartialOrd | Known::Ord | Known::Hash),
                 _ => false,
             };
@@ -2485,24 +2564,21 @@ impl<'s> Types<'s> {
     }
     /// With other arguments than parameters, only what is in it has to be known.
     fn is_own(&self, i: usize) -> bool { self.structs[i].args.is_empty() || self.declaring == Some(self.structs[i].sym) }
-    /// The number of a variant after these, of which the last has the number `before`.
+    /// The number of a variant, where the one before has the number `before`. `again`: another has its name.
     #[cfg_attr(debug_assertions, inline(never))]
-    fn variant_number(&mut self, sym: SymId, s: &StructSig, variants: &[Variant], v: &crate::VariantSig, before: i128, n: usize) -> Result<i128, Fault> {
+    fn variant_number(&mut self, sym: SymId, s: &StructSig, first: bool, v: &crate::VariantSig, before: i128, n: usize, again: bool) -> Result<i128, Fault> {
         let mut number = before;
         let fault = |code, m: String| Err(Fault::Field(n, Report(code, m, None)));
-        if variants.iter().any(|o| *o.name == *v.name) { return fault("duplicate-name", format!("variant `{}` is declared twice", v.name)) }
+        if again { return fault("duplicate-name", format!("variant `{}` is declared twice", v.name)) }
         if let Some(text) = &v.number {
             let bits = match text {
                 ConstValue::Bits(b) => *b,
                 ConstValue::Text(t) => consts::value(self, t, s.numbers as Tv, (self.sigs.name(sym), instance::NOBODY)).map_err(|e| Fault::Number(n, e))?,
             };
             number = consts::wide(machine(s.numbers as Tv), bits);
-        } else if !variants.is_empty() {
+        } else if !first {
             if number == limit(s.numbers as Tv).0 as i128 { return fault("literal-out-of-range", "the number of this variant would be too large".into()) }
             number += 1;
-        }
-        if let Some(o) = variants.iter().find(|o| o.number == number as u64) {
-            return fault("duplicate-name", format!("this variant has the same number as `{}`, which is {number}", o.name));
         }
         Ok(number)
     }
@@ -2562,14 +2638,16 @@ impl<'s> Types<'s> {
     }
     /// Is it used in the declaration of the type `name`? If only as the argument of a type where it
     /// is not used, that does not count.
-    fn shows(&self, name: &str, p: Parameter, seen: &mut Vec<(String, Parameter)>) -> bool {
+    fn shows(&self, name: &str, p: Parameter, seen: &mut Vec<(String, Parameter, bool)>) -> bool {
         let Some((sym, Sig::Struct(s))) = self.look(name) else { return true };
         if crate::is_std(sym) && self.sigs.name(sym) == "PhantomData" { return true }
-        if seen.iter().any(|x| x.0 == name && x.1 == p) { return false }
-        seen.push((name.into(), p));
-        s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)).any(|f| self.mentions(&f.ty, p, seen))
+        if let Some(x) = seen.iter().find(|x| x.0 == name && x.1 == p) { return x.2 }
+        let at = seen.len();
+        seen.push((name.into(), p, false));
+        seen[at].2 = s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)).any(|f| self.mentions(&f.ty, p, seen));
+        seen[at].2
     }
-    fn mentions(&self, t: &Type, p: Parameter, seen: &mut Vec<(String, Parameter)>) -> bool {
+    fn mentions(&self, t: &Type, p: Parameter, seen: &mut Vec<(String, Parameter, bool)>) -> bool {
         match t {
             Type::Param(i) => p == Parameter::Type(*i),
             Type::Number(n) => matches!(**n, Len::Param(i) if p == Parameter::Type(i)),
@@ -2817,13 +2895,17 @@ impl Types<'_> {
                     // Args and Vars deliberately remain non-Send and non-Sync.
                     "OffsetError" | "ErrorKind" | "BufReader" | "Cursor" | "IntoInnerError" | "IoBytes" |
                     "IoChain" | "IoEmpty" | "IoRepeat" | "IoSplit" | "IoTake" | "Sink" | "Stderr" |
-                    "DirEntry" | "File" | "FileType" | "Metadata" | "OpenOptions" | "OsStr" |
-                    "Path" | "PathBuf" | "PathDisplay" | "ReadDir" | "Duration" | "SystemTime" |
+                    "DirBuilder" | "DirEntry" | "File" | "FileType" | "JoinPathsError" | "Metadata" | "OpenOptions" | "OsStr" |
+                    "Path" | "PathBuf" | "PathDisplay" | "Permissions" | "ReadDir" | "SplitPaths" | "Duration" | "SystemTime" |
                     "SystemTimeError" | "Instant" | "TryFromFloatSecsError" | "FloatSecsKind" |
                     "Command" | "Child" | "ChildStdin" | "ChildStdout" | "ChildStderr" |
-                    "ExitCode" | "ExitStatus" | "Stdio" | "Output" => {}
-                    "Cell" | "RefCell" if need == SEND => {}
+                    "ExitCode" | "ExitStatus" | "Stdio" | "Output" |
+                    "AddrKind" | "AddrParseError" | "Incoming" | "OneSocketAddr" | "IpAddr" | "Ipv4Addr" | "Ipv6Addr" |
+                    "Shutdown" | "SocketAddr" | "SocketAddrV4" | "SocketAddrV6" |
+                    "TcpListener" | "TcpStream" | "UdpSocket" => {}
+                    "Cell" | "RefCell" | "OnceCell" | "LazyCell" if need == SEND => {}
                     "PhantomData" | "Box" => { pending.push((s.args[0], need)); continue }
+                    "Discriminant" => continue,
                     // Library storage often uses integers in place of Rust's
                     // pointers. Only audited types may inherit from their fields.
                     "Alignment" | "ArrayIter" | "AtomicBool" | "AtomicI16" | "AtomicI32" | "AtomicI64" | "AtomicI8" |
@@ -2833,20 +2915,22 @@ impl Types<'_> {
                     "BTreeSet" | "BTreeSetRange" | "BTreeSymmetricDifference" | "BTreeUnion" | "BTreeVacant" | "Beside"
                     | "BinaryHeap" | "BorrowError" | "BorrowMutError" | "Bound" | "BufWriter" | "Bytes" | "Chain" |
                     "CharEscapeDebug" | "CharEscapeDefault" | "CharEscapeUnicode" |
-                    "CharIndices" | "CharTryFromError" | "Chars" | "ChunkBy" | "Chunks" | "ChunksExact" | "ChunksExactMut" | "ChunksMut" | "Cloned" |
+                    "CharIndices" | "CharTryFromError" | "Chars" | "ChunkBy" | "Chunks" | "ChunksExact" | "ChunksExactMut" | "ChunksMut" | "Cloned" | "ControlFlow" |
                     "Copied" | "Cow" | "Cycle" | "DefaultHasher" | "DequeDrain" | "DequeIntoIter" | "DequeIter" |
                     "DequeIterMut" | "Drain" | "DrainText" | "Enumerate" | "EscapeAscii" | "ExtractIf" | "Filter" | "FilterMap" | "FlatMap" |
                     "Flatten" | "FmtError" | "FromFn" | "FromUtf8Error" | "Fuse" | "HashDifference" | "HashDrain" |
                     "HashEntry" | "HashIndex" | "HashIntersection" | "HashMap" | "HashOccupied" | "HashSet" |
-                    "HashSetDrain" | "HashSymmetricDifference" | "HashUnion" | "HashVacant" | "Infallible" | "Inspect" |
-                    "IntoIter" | "IoError" | "IoLines" | "Iter" | "IterMut" | "Lines" | "Map" | "MapWhile" |
-                    "MatchIndices" | "Matches" | "Once" | "OnceWith" | "Ordering" | "OsString" | "Overflow" | "PeekMut"
+                    "HashSetDrain" | "HashSymmetricDifference" | "HashUnion" | "HashVacant" | "HeapIntoIter" | "HeapIter" | "HeapDrain" | "Infallible" | "Inspect" | "IntErrorKind" |
+                    "IntoIter" | "IoError" | "IoLines" | "Iter" | "IterMut" | "LazyState" | "LineWriter" | "Lines" | "Map" | "MapWhile" |
+                    "MatchIndices" | "Matches" | "NonZeroI8" | "NonZeroI16" | "NonZeroI32" | "NonZeroI64" | "NonZeroI128" | "NonZeroIsize" |
+                    "NonZeroU8" | "NonZeroU16" | "NonZeroU32" | "NonZeroU64" | "NonZeroU128" | "NonZeroUsize" |
+                    "Once" | "OptionIter" | "OptionIterMut" | "OptionIntoIter" | "ResultIter" | "ResultIterMut" | "ResultIntoIter" | "OnceWith" | "Ordering" | "OsString" | "Overflow" | "PeekMut"
                     | "Peekable" | "RChunks" | "RChunksExact" | "RChunksExactMut" | "RChunksMut" | "RMatchIndices" | "RMatches" | "RSplit" | "RSplitN" | "RSplitTerminator" | "Range" | "RangeFrom" | "RangeFull" |
                     "RangeInclusive" | "RangeTo" | "RangeToInclusive" | "Repeat" | "RepeatN" | "RepeatWith" | "Rev" |
-                    "Reverse" | "Scan" | "Skip" | "SkipWhile" | "SliceRSplit" | "SliceRSplitMut" | "SliceRSplitN" | "SliceRSplitNMut" | "SliceSplit" | "SliceSplitInclusive" | "SliceSplitInclusiveMut" | "SliceSplitMut" | "SliceSplitN" | "SliceSplitNMut" | "Splice" | "Split" | "SplitAsciiWhitespace" | "SplitN" | "SplitWhitespace" | "Stdin" |
+                    "Reverse" | "Saturating" | "Scan" | "Skip" | "SkipWhile" | "SliceRSplit" | "SliceRSplitMut" | "SliceRSplitN" | "SliceRSplitNMut" | "SliceSplit" | "SliceSplitInclusive" | "SliceSplitInclusiveMut" | "SliceSplitMut" | "SliceSplitN" | "SliceSplitNMut" | "Splice" | "Split" | "SplitTerminator" | "SplitInclusive" | "SplitAsciiWhitespace" | "SplitN" | "SplitWhitespace" | "Stdin" |
                     "Stdout" | "StepBy" | "StrEscapeDebug" | "StrEscapeDefault" | "StrEscapeUnicode" | "Successors" | "Take" | "TakeWhile" | "TextError" | "ToLowercase" |
                     "ToUppercase" | "TryFromCharError" | "TryFromIntError" | "TryFromSliceError" | "Utf8Error" |
-                    "VarError" | "VecDeque" | "Walk" | "Windows" | "Zip" => {}
+                    "VarError" | "VecDeque" | "Walk" | "Windows" | "Wrapping" | "Zip" => {}
                     _ => return No,
                 }
             }

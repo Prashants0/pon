@@ -73,7 +73,15 @@ impl Lower<'_, '_, '_> {
             let base = self.operands(n, 0);
             for i in pieces {
                 let p = self.p.extra[i];
-                if p & PIECE != 0 { self.emit(Inst::PrintStr(p & !PIECE)); continue }
+                if p & PIECE != 0 {
+                    let text = &self.p.strs[(p & !PIECE) as usize];
+                    if text.contains('\0') {
+                        let len = text.len() as u64;
+                        let (addr, len) = (self.emit(Inst::StrAddr(p & !PIECE)), self.constant(Ty::Usize, len));
+                        self.emit(Inst::PrintBytes { addr, len });
+                    } else { self.emit(Inst::PrintStr(p & !PIECE)); }
+                    continue
+                }
                 let (k, spec) = ((p & ((1 << SPEC) - 1)) as usize, self.p.specs[(p >> SPEC) as usize]);
                 let t = self.ty(self.p.extra[args + k]);
                 match self.held[base + k] {
@@ -107,7 +115,7 @@ impl Lower<'_, '_, '_> {
         }
         let base = self.operands(n, CF);
         let out = self.new_text();
-        if n.op == print::ARGS { return self.arguments(id, n, out, base, to) }
+        if matches!(n.op, print::ARGS | print::GIVEN) { return self.arguments(id, n, out, base, to) }
         let mut failed = self.label();
         let old = self.fail.replace(failed);
         self.pieces(n, out, base);
@@ -859,14 +867,15 @@ impl Lower<'_, '_, '_> {
 
     /// Append what a Print says to a text. Its operands are in `held` from `base` on.
     fn pieces(&mut self, n: Node, out: Place, base: usize) { self.write_pieces(n, out, base, None); self.held.truncate(base) }
-    fn save_piece(&mut self, parts: Place, out: Place, number: u64, custom: Option<(Place, SymId, Local)>) {
+    /// `kind` is what `fmt_render` in std.pon asks for, `room` a `Formatter` with the width that is still to be filled.
+    fn save_piece(&mut self, parts: Place, out: Place, kind: u64, custom: Option<(Place, SymId, Local)>, room: Option<Local>) {
         let mut args = vec![self.address(parts), self.address(out)];
         if let Some((p, method, spec)) = custom {
             self.c.callees.add(method);
             args.extend([self.address(p), self.emit(Inst::FnAddr(method)), self.emit(Inst::Get(spec))]);
         } else {
-            args.push(self.constant(Ty::Usize, number));
-            args.extend([self.constant(Ty::Usize, 0); 2]);
+            args.extend([self.constant(Ty::Usize, kind), self.constant(Ty::Usize, 0)]);
+            args.push(match room { Some(f) => self.emit(Inst::Get(f)), None => self.constant(Ty::Usize, 0) });
         }
         let of = crate::instance::std_item("fmt_push").unwrap().0;
         let callee = self.sigs.make(Made::Copy { of, args: vec![] });
@@ -908,7 +917,7 @@ impl Lower<'_, '_, '_> {
                     pending = true;
                     continue
                 }
-                if pending { self.save_piece(parts, out, 0, None); pending = false }
+                if pending { self.save_piece(parts, out, 0, None, None); pending = false }
             }
             let (what, t) = if self.sigs.has_ref_impl(Known::Display, self.tt.tests) || self.sigs.has_ref_impl(Known::Debug, self.tt.tests) {
                 let raw = self.c.ty(arg);
@@ -932,19 +941,23 @@ impl Lower<'_, '_, '_> {
                 let p = self.in_memory(p, t);
                 let p = self.stable(p, CF);
                 let f = self.formatter(out, how);
-                self.save_piece(parts, out, 0, Some((p, method, f)));
+                self.save_piece(parts, out, 0, Some((p, method, f)), None);
                 continue
             }
-            self.show(out, what, t, how);
-            if let Some(parts) = parts {
-                let number = if spec.fill.is_some() { 0 }
-                    else if is_float_ty(t) { if exact.is_some() || spec.digits.is_some() { 3 } else { 2 } }
-                    else if is_int_ty(t) { 1 } else { 0 };
-                let zero_pad = if number != 0 && spec.zero { 4 } else { 0 };
-                self.save_piece(parts, out, number + zero_pad, None)
-            }
+            let Some(parts) = parts else { self.show(out, what, t, how); continue };
+            // Whoever writes it in their own way gets the padding sign by sign, as from rustc.
+            let number = is_float_ty(t) || is_int_ty(t);
+            let single = number || t == BOOL || t == UNIT || (t == CHAR || self.is_text(t) || self.tt.kind(t) == Some(Kind::Fault)) && !spec.debug;
+            let is_wide = single && (spec.width > 0 || wide.is_some()) && !(number && spec.zero);
+            let room = is_wide.then(|| self.formatter(out, how));
+            self.show(out, what, t, if is_wide { How { spec: Spec { width: 0, ..spec }, wide: None, ..how } } else { how });
+            let is_exact = exact.is_some() || spec.digits.is_some();
+            let kind = if is_float_ty(t) { if is_exact { 3 } else { 2 } } else if number { 1 }
+                else if spec.debug && (t == CHAR || self.is_text(t)) { 32 } else if !single { 0 } else if t == CHAR && !is_wide && !is_exact { 8 } else { 16 };
+            let zeros = number && spec.zero && (spec.width > 0 || wide.is_some());
+            self.save_piece(parts, out, kind + if zeros { 4 } else { 0 }, None, room)
         }
-        if pending && let Some(parts) = parts { self.save_piece(parts, out, 0, None) }
+        if pending && let Some(parts) = parts { self.save_piece(parts, out, 0, None, None) }
     }
     /// Append a string of `strs`.
     pub(super) fn say(&mut self, out: Place, s: u32) {
@@ -1237,6 +1250,7 @@ impl Lower<'_, '_, '_> {
         let mut flags = f.plus as u64 | (f.zero as u64) << 1 | (f.alternate as u64) << 2;
         if f.width > 0 || how.wide.is_some() { flags |= 8 }
         if f.digits.is_some() || how.exact.is_some() { flags |= 16 }
+        if f.debug { flags |= match f.radix { b'x' => 512, b'X' => 1024, _ => 0 } }
         flags |= match f.align { b'<' => 32, b'^' => 64, b'>' => 128, _ => 0 };
         let words = [self.address(out), self.constant(Ty::Usize, flags), self.constant(Ty::Usize, f.fill.unwrap_or(' ') as u64),
             self.take(how.wide.unwrap_or(Held::Num(f.width as u64))), self.take(how.exact.unwrap_or(Held::Num(f.digits.unwrap_or(0) as u64)))];
@@ -1268,6 +1282,14 @@ impl Lower<'_, '_, '_> {
                     CHAR => self.run_by(f::fmt_char, f, &[v, is_debug], Ty::Unit),
                     F64 => self.run_by(f::fmt_f64, f, &[v, is_debug], Ty::Unit),
                     F32 => self.run_by(f::fmt_f32, f, &[v, is_debug], Ty::Unit),
+                    _ if debug => {
+                        let same = match ty { Ty::I8 => Ty::U8, Ty::I16 => Ty::U16, Ty::I32 => Ty::U32, _ => ty };
+                        let bits = if ty.is_signed() { if ty == same { v } else { self.emit(Inst::Cast { from: ty, to: same, a: v }) } } else { v };
+                        let as_u64 = |l: &mut Self, from: Ty, a: Value| if from == Ty::U64 { a } else { l.emit(Inst::Cast { from, to: Ty::U64, a }) };
+                        let (bits, v) = (as_u64(self, same, bits), as_u64(self, ty, v));
+                        let is_signed = self.constant(Ty::Bool, ty.is_signed() as u64);
+                        self.run_by(f::fmt_debug_int, f, &[v, bits, is_signed], Ty::Unit)
+                    }
                     _ => {
                         let (callee, to) = if ty.is_signed() { (f::fmt_i64, Ty::I64) } else { (f::fmt_u64, Ty::U64) };
                         let v = if ty == to { v } else { self.emit(Inst::Cast { from: ty, to, a: v }) };
@@ -1279,7 +1301,10 @@ impl Lower<'_, '_, '_> {
             Shown::List(v) => self.list_by(f, v, t, how),
             Shown::Place(p) if is_128_ty(t) => {
                 let (lo, hi) = self.load128(p);
-                self.run_by(if t == I128 { f::fmt_i128 } else { f::fmt_u128 }, f, &[lo, hi], Ty::Unit);
+                if debug {
+                    let is_signed = self.constant(Ty::Bool, (t == I128) as u64);
+                    self.run_by(f::fmt_debug_int128, f, &[lo, hi, is_signed], Ty::Unit);
+                } else { self.run_by(if t == I128 { f::fmt_i128 } else { f::fmt_u128 }, f, &[lo, hi], Ty::Unit); }
             }
             Shown::Place(p) => match self.tt.kind(t) {
                 Some(Kind::Array) => { let v = self.view_at(p, t); self.list_by(f, v, t, how) }

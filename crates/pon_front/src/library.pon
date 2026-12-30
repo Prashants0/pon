@@ -841,14 +841,15 @@ fn put_fault(out: usize, kind: u8, what: usize, debug: bool) {
         if what == 0 { say(out, "ParseIntError") } else if what == 1 { say(out, "ParseFloatError") } else { say(out, "ParseCharError") }
         say(out, " { kind: ");
         if what == 0 {
-            if kind == 0 { say(out, "Empty") } else if kind == 1 { say(out, "InvalidDigit") } else if kind == 2 { say(out, "PosOverflow") } else { say(out, "NegOverflow") }
+            if kind == 0 { say(out, "Empty") } else if kind == 1 { say(out, "InvalidDigit") } else if kind == 2 { say(out, "PosOverflow") } else if kind == 3 { say(out, "NegOverflow") } else { say(out, "Zero") }
         } else if what == 1 {
             if kind == 0 { say(out, "Empty") } else { say(out, "Invalid") }
         } else if kind == 0 { say(out, "EmptyString") } else { say(out, "TooManyChars") }
         say(out, " }");
     } else if what == 0 {
         if kind == 0 { say(out, "cannot parse integer from empty string") } else if kind == 1 { say(out, "invalid digit found in string") }
-        else if kind == 2 { say(out, "number too large to fit in target type") } else { say(out, "number too small to fit in target type") }
+        else if kind == 2 { say(out, "number too large to fit in target type") } else if kind == 3 { say(out, "number too small to fit in target type") }
+        else { say(out, "number would be zero for non-zero type") }
     } else if what == 1 {
         if kind == 0 { say(out, "cannot parse float from empty string") } else { say(out, "invalid float literal") }
     } else if what == 2 { say(out, "provided string was not `true` or `false`") }
@@ -1619,6 +1620,21 @@ fn fmt_i128(f: usize, lo: u64, hi: u64) {
     let start = text_len(out);
     put_i128(out, lo, hi);
     fmt_done(f, start, true, 0);
+}
+// `{:?}` of a whole number, and `{:x?}`, for which `bits` are all that it has. `v` is the number as a u64.
+fn fmt_debug_int(f: usize, v: u64, bits: u64, signed: bool) {
+    let flags = load_usize(f + 8);
+    if flags & 1536 == 0 { return if signed { fmt_i64(f, v as i64) } else { fmt_u64(f, v) }; }
+    let start = text_len(load_usize(f));
+    put_radix(load_usize(f), bits, 4, if flags & 512 != 0 { 97 } else { 65 }, flags & 4 != 0);
+    fmt_done(f, start, true, if flags & 4 != 0 { 2 } else { 0 });
+}
+fn fmt_debug_int128(f: usize, lo: u64, hi: u64, signed: bool) {
+    let flags = load_usize(f + 8);
+    if flags & 1536 == 0 { return if signed { fmt_i128(f, lo, hi) } else { fmt_u128(f, lo, hi) }; }
+    let start = text_len(load_usize(f));
+    put_radix128(load_usize(f), lo, hi, 4, if flags & 512 != 0 { 97 } else { 65 }, flags & 4 != 0);
+    fmt_done(f, start, true, if flags & 4 != 0 { 2 } else { 0 });
 }
 fn parse_u128(at: usize, n: usize, signed: bool, out: usize, wrong: usize) {
     store_u32(wrong, 0);

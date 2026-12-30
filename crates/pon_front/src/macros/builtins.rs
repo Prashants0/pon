@@ -1,6 +1,6 @@
 //! The macros of the library that say something about the source, and how source is shown.
 use super::*;
-pub(super) const NAMES: &[&str] = &["macro_rules", "line", "column", "file", "stringify", "concat", "dbg"];
+pub(super) const NAMES: &[&str] = &["macro_rules", "line", "column", "file", "stringify", "concat", "dbg", "module_path", "include_str", "include_bytes", "compile_error"];
 
 /// Would this text, as a format string, use a variable by its name: `{x}`, `{:w$}`?
 pub(super) fn takes_names(text: &str) -> bool {
@@ -21,17 +21,42 @@ pub(super) fn may_be_format(before: &[Tree]) -> bool {
 impl Expander<'_> {
     pub(super) fn builtin(&mut self, name: &str, args: &[Tree], site: &Tree) -> Res<Vec<Tree>> {
         if name == "dbg" { return self.debug_values(args, site) }
-        if !matches!(name, "stringify" | "concat") && !args.is_empty() { return Err("expected no arguments".into()) }
+        if !matches!(name, "stringify" | "concat" | "include_str" | "include_bytes" | "compile_error") && !args.is_empty() { return Err("expected no arguments".into()) }
         let (line, column) = self.place(site);
         let (kind, text) = match name {
             "line" => (T::Int, format!("{line}u32")),
             "column" => (T::Int, format!("{column}u32")),
             "file" => (T::Str, format!("{:?}", self.file)),
             "stringify" => (T::Str, format!("{:?}", stringify(args)?)),
+            "module_path" => (T::Str, format!("{:?}", self.module_path())),
+            "include_str" => match String::from_utf8(self.contents(args)?) {
+                Ok(text) => (T::Str, format!("{text:?}")),
+                Err(_) => return Err("this file is not valid UTF-8".into()),
+            },
+            "include_bytes" => (T::Str, format!("b\"{}\"", self.contents(args)?.escape_ascii())),
+            "compile_error" => return Err(self.only_text(args)?),
             _ => (T::Str, format!("{:?}", self.concat(args)?)),
         };
         Ok(vec![Tree { kids: Rc::from([]), ..Tree { kind, text: text.into(), frag: None, ..site.clone() } }])
     }
+    /// The name of the program, which it has from its file, and the modules.
+    fn module_path(&self) -> String {
+        let name = std::path::Path::new(self.file).file_stem().map_or("main".into(), |n| n.to_string_lossy().replace('-', "_"));
+        std::iter::once(&*name).chain(self.module.iter().map(|m| &**m)).collect::<Vec<_>>().join("::")
+    }
+    /// The one text that a macro gets.
+    fn only_text(&mut self, args: &[Tree]) -> Res<String> {
+        let args = match args { [rest @ .., t] if t.kind == T::Comma => rest, all => all };
+        if args.iter().any(|t| t.kind == T::Comma) || args.len() == 1 && args[0].kind != T::Str && args[0].kind != T::Open || args.is_empty() { return Err("expected one text in quotes".into()) }
+        self.concat(args)
+    }
+    /// What is in the file that is named from the folder of this one.
+    fn contents(&mut self, args: &[Tree]) -> Res<Vec<u8>> {
+        let name = self.only_text(args)?;
+        let Some(folder) = self.folder else { return Err("unsupported: nobody knows in which folder this file is".into()) };
+        std::fs::read(folder.join(&name)).map_err(|e| format!("cannot read `{name}`: {e}"))
+    }
+
     /// Line and column of a call, both from 1.
     fn place(&self, site: &Tree) -> (usize, usize) {
         let before = &self.src[..site.at as usize];
@@ -41,7 +66,7 @@ impl Expander<'_> {
     /// The literals between commas as one text. Calls among them are expanded first.
     fn concat(&mut self, ts: &[Tree]) -> Res<String> {
         // One of them may lead back to here.
-        if self.deep > 128 { return Err("unsupported: macros in macros are nested too deeply".into()) }
+        if self.level + self.deep > LIMIT { return Err(TOO_DEEP.into()) }
         self.deep += 1;
         let text = self.literals(ts);
         self.deep -= 1;
@@ -100,6 +125,25 @@ impl Expander<'_> {
             }).collect()
         }
         Ok(fill(&made, &mut values.into_iter(), site, context).to_vec())
+    }
+}
+
+/// How many macros rustc goes through for one of its own, besides that one, and how many what it gets is in: the limit
+/// counts them too. Asked of rustc for each.
+pub(super) fn levels(name: &str, args: &[Tree]) -> (u32, u32) {
+    let count = args.split(|t| t.kind == T::Comma).filter(|a| !a.is_empty()).count();
+    let message = |before: usize| if count <= before { (0, 1) } else { (if count == before + 1 { 2 } else { 1 }, 2) };
+    match name.strip_prefix("debug_").unwrap_or(name) {
+        "println" | "eprintln" | "writeln" if count < 1 + (name == "writeln") as usize => (2, 2),
+        "print" | "println" | "eprint" | "eprintln" | "format" | "write" | "writeln" => (1, 2),
+        "assert" => { let (own, inside) = message(1); let d = (name != "assert") as u32; (own + d, inside + d) }
+        "assert_eq" | "assert_ne" => { let (own, inside) = if count <= 2 { (0, 1) } else { (1, 2) }; let d = name.starts_with("debug_") as u32; (own + d, inside + d) }
+        "panic" => if count == 1 { (2, 2) } else { (1, 2) },
+        "todo" | "unimplemented" => if count == 0 { (0, 0) } else { (4, 5) },
+        "unreachable" => if count == 0 { (1, 1) } else { (5, 6) },
+        "dbg" => if count > 1 { (4, 2) } else { (3, 1) },
+        "vec" | "matches" | "format_args" => (0, 1),
+        _ => (0, 0),
     }
 }
 

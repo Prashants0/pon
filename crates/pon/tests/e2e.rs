@@ -1,5 +1,6 @@
 //! Runs the real `pon` command against a background process of its own, in a
 //! private socket directory that is stopped and checked at the end.
+#![cfg(unix)]
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -39,8 +40,14 @@ impl Env {
         all.into_iter().filter(|p| !kids.contains(p)).collect()
     }
     fn daemon(&self) -> i32 {
-        let d = self.daemons();
-        assert_eq!(d.len(), 1, "expected one background process");
+        // On a busy Mac, `pgrep` once found none of many: look again, and say what is known if there is really none.
+        let mut d = self.daemons();
+        for _ in 0..20 {
+            if !d.is_empty() { break }
+            std::thread::sleep(Duration::from_millis(50));
+            d = self.daemons();
+        }
+        assert_eq!(d.len(), 1, "expected one background process; in its folder: {:?}; pon stop: {:?}", names(&self.sockets), self.pon("stop"));
         d[0]
     }
     /// The process id of the one program the background process is running.
@@ -1197,6 +1204,19 @@ fn bad_usage_and_help() {
     assert!(j.code == Some(2) && j.err.is_empty() && j.out.starts_with("{\"type\":\"error\",\"code\":\"usage\""));
     let h = e.pon("help");
     assert!(h.code == Some(0) && h.err.is_empty() && h.out.lines().all(|l| l.chars().count() <= 110));
+    // No other file is taken for one whose name is not Unicode.
+    e.write("x\u{fffd}.pon", HELLO);
+    let odd: &std::ffi::OsStr = std::os::unix::ffi::OsStrExt::from_bytes(b"x\xff.pon");
+    let with = |before: &str, after: &[&str]| finish(e.cmd(before).arg(odd).args(after).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    for (before, after) in [("run", &[][..]), ("check", &[]), ("test", &[]), ("build -o --", &[]), ("build -o a -o --", &[]), ("build", &["--"]), ("run", &["--", "a"])] {
+        let r = with(before, after);
+        assert!(r.code == Some(2) && r.out.is_empty() && r.err.contains("not valid Unicode"), "{before} {after:?} {r:?}");
+    }
+    assert!(!e.path("--").exists() && !e.path("a").exists());
+    // The output may have any name, if the disk allows it; on a Mac it does not.
+    let r = with("build x\u{fffd}.pon -o", &[]);
+    assert_eq!((r.code, e.path("").join(odd).exists()), if cfg!(target_os = "linux") { (Some(0), true) } else { (Some(2), false) }, "{r:?}");
+    assert_eq!(fs::read_to_string(e.path("x\u{fffd}.pon")).unwrap(), HELLO);
     e.write("latin1.pon", "");
     fs::write(e.path("latin1.pon"), b"// caf\xe9\nfn main() {}\n").unwrap();
     let r = e.pon("check latin1.pon --json");
@@ -1329,6 +1349,44 @@ fn main() {
             assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{i} [\"a b\", \"\", \"--help\"]\n"));
         }
     }
+}
+
+/// The background process has hardly any environment itself.
+#[test]
+fn tests_find_the_environment_of_the_invocation() {
+    let e = Env::new();
+    e.write("t.pon", r#"
+#[test]
+fn t() {
+    let args: Vec<String> = std::env::args().collect();
+    let (dir, home) = (std::env::current_dir().unwrap(), std::env::var("HOME"));
+    assert!(false, "{:?} {args:?} {dir:?} {home:?} {}", std::env::var("CHECK_ME").ok(), std::env::vars().count());
+}
+"#);
+    let test = |value: &str, args: &str| finish(e.cmd(args).env("CHECK_ME", value).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    for value in ["one", "two \n é"] {
+        let r = test(value, "test t.pon");
+        assert_eq!(r, test(value, "test t.pon --no-daemon"));
+        assert!(r.out.contains(&format!("Some({value:?}) [\"t.pon\"]")), "{r:?}");
+    }
+    e.daemon();
+}
+
+/// Tests of the same source, which passed before (xl10).
+#[test]
+fn tests_that_look_outside_run_again() {
+    let e = Env::new();
+    e.write("t.pon", "#[test]\nfn pure() {}\n#[test]\nfn t() { assert_eq!(std::fs::read_to_string(\"data\").unwrap(), std::env::var(\"CHECK_ME\").unwrap()); }\n");
+    let test = |value: &str| finish(e.cmd("test t.pon").env("CHECK_ME", value).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    e.write("data", "one");
+    assert_eq!(test("one").out, "ok: 2 passed, 0 failed\n");
+    assert_eq!(test("one").out, "ok: 1 passed, 0 failed, 1 skipped (passed before, nothing they use changed)\n");
+    assert_eq!(test("two").code, Some(1));
+    assert_eq!(test("one").code, Some(0));
+    e.write("data", "two");
+    assert_eq!(test("one").code, Some(1));
+    assert_eq!(test("two").code, Some(0));
+    e.daemon();
 }
 
 #[test]
@@ -2069,10 +2127,46 @@ fn build_target_flag() {
     assert_eq!(cr.code, Some(0), "{cr:?}");
     let bytes = fs::read(e.path("hi_cross")).unwrap();
     if cross.contains("linux") { assert_eq!(&bytes[..4], b"\x7fELF"); } else { assert_eq!(&bytes[..4], &0xfeed_facfu32.to_le_bytes()); }
+    let win = e.pon("build hi.pon --target x86_64-pc-windows-msvc -o hi_win");
+    assert_eq!(win.code, Some(0), "{win:?}");
+    assert_eq!(&fs::read(e.path("hi_win")).unwrap()[..2], b"MZ");
     let bad = e.pon("build hi.pon --target wasm32-wasip1 -o hi_wasm");
     assert!(bad.code == Some(2) && bad.err.contains("32-bit"), "{bad:?}");
-    let unimpl = e.pon("build hi.pon --target x86_64-pc-windows-msvc -o hi_win");
-    assert!(unimpl.code == Some(2) && unimpl.err.contains("not implemented yet"), "{unimpl:?}");
+    let intel = e.pon("build hi.pon --target x86_64-apple-darwin -o hi_intel_mac");
+    assert_eq!(intel.code, Some(0), "{intel:?}");
+    // A Mach-O file for x86-64.
+    assert_eq!(&fs::read(e.path("hi_intel_mac")).unwrap()[..8], &[0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1]);
+}
+
+#[test]
+fn intel_mach_o() {
+    let e = Env::new();
+    e.write("intel.rs", r#"use std::fs;
+fn main() {
+    let mut buf = [1u8; 32768];
+    buf[32767] = 7;
+    fs::write("bytes", &buf).unwrap();
+    let file = fs::File::open("bytes").unwrap();
+    println!("{} {} {} {}", std::env::consts::ARCH, file.metadata().unwrap().len(),
+        fs::metadata("bytes").unwrap().len(), fs::read("bytes").unwrap()[32767]);
+}
+"#);
+    let runnable = cfg!(target_os = "macos") && (cfg!(target_arch = "x86_64") ||
+        Command::new("/usr/bin/arch").args(["-x86_64", "/usr/bin/true"]).output().is_ok_and(|r| r.status.success()));
+    for (flag, name) in [("", "debug"), ("--release ", "release")] {
+        let r = e.pon(&format!("build {flag}intel.rs --target x86_64-apple-darwin -o {name}"));
+        assert_eq!(r.code, Some(0), "{r:?}");
+        let bytes = fs::read(e.path(name)).unwrap();
+        assert_eq!(&bytes[..12], &[0xcf, 0xfa, 0xed, 0xfe, 7, 0, 0, 1, 3, 0, 0, 0]);
+        for sym in ["_stat$INODE64", "_fstat$INODE64"] {
+            assert!(bytes.windows(sym.len()).any(|w| w == sym.as_bytes()), "{name}: missing {sym}");
+        }
+        if runnable {
+            let out = Command::new(e.path(name)).current_dir(e.path(".")).output().unwrap();
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(out.stdout, b"x86_64 32768 32768 7\n");
+        }
+    }
 }
 
 #[test]
@@ -2770,5 +2864,146 @@ fn main() {
     }
     for line in elf_info.lines().filter(|l| l.contains("Name: GLIBC_2.27") || l.contains("Name: GLIBC_2.29")) {
         assert!(line.contains("Flags: WEAK"), "expected WEAK version flag on:\n{line}\nfull:\n{elf_info}");
+    }
+}
+
+/// `#[cfg(..)]`, `cfg_attr` and `cfg!(..)` say the same as in rustc on this machine, for each way to build.
+#[test]
+fn each_way_to_build_has_its_own_program() {
+    let e = Env::new();
+    let src = r##"#![allow(dead_code)]
+#[cfg(debug_assertions)] const MODE: &str = "debug";
+#[cfg(not(debug_assertions))] const MODE: &str = "release";
+const FAST: bool = cfg!(not(debug_assertions));
+#[cfg(unix)] fn system() -> &'static str { "unix" }
+#[cfg(windows)] fn system() -> &'static str { "windows" }
+struct S { a: i32, #[cfg(debug_assertions)] seen: i32, #[cfg(any(target_os = "linux", target_os = "macos"))] b: i32 }
+enum E { A, #[cfg(test)] Test(i32), #[cfg(all(not(test), target_pointer_width = "64"))] B }
+#[cfg_attr(all(), derive(Debug, Clone))] #[cfg_attr(any(), derive(Nothing))] struct T { x: u8 }
+macro_rules! named { ($n:ident, $v:expr) => { #[cfg(debug_assertions)] fn $n() -> (i32, bool) { ($v, cfg!(test)) } #[cfg(not(debug_assertions))] fn $n() -> (i32, bool) { (-$v, cfg!(test)) } } }
+named!(made, 7);
+fn all(#[cfg(any())] gone: Nothing, x: i32) -> i32 { x }
+fn answer() -> i32 { if cfg!(test) { 1 } else { 2 } }
+fn what(e: &E) -> i32 { match e { E::A => 1, #[cfg(test)] E::Test(n) => *n, #[cfg(not(test))] E::B => 3 } }
+fn main() {
+    let s = S { a: 1, #[cfg(debug_assertions)] seen: 2, #[cfg(any(target_os = "linux", target_os = "macos"))] b: 3 };
+    #[cfg(debug_assertions)] println!("seen {}", s.seen);
+    #[cfg(target_os = "linux")] { println!("linux {}", s.b); }
+    #[cfg(target_os = "macos")] println!("macos {}", s.b);
+    #[cfg(windows)] println!("windows");
+    let v = [1, #[cfg(target_arch = "aarch64")] 64, #[cfg(target_arch = "x86_64")] 86, #[cfg(target_endian = "big")] 0];
+    #[cfg(not(test))] println!("{}", what(&E::B));
+    println!("{} {MODE} {FAST} {} {:?} {:?} {:?}", s.a, system(), v, T { x: 1 }.clone(), made());
+    println!("{} {} {}", all(#[cfg(any())] nothing(), 5), cfg!(target_family = "unix"), cfg!(feature = "x"));
+    println!("{} {}", what(&E::A), answer());
+    assert!(cfg!(debug_assertions), "not in {}", MODE);
+    let none: Option<i32> = None; #[cfg(all(unix, not(unix)))] let none = Some(1);
+    none.unwrap();
+}
+#[test] fn for_tests() { assert_eq!((answer(), what(&E::Test(5)), made().1), (1, 5, true)); }
+"##;
+    e.write("ways.rs", src);
+    let rust = |more: &[&str]| {
+        let r = Command::new("rustc").current_dir(e.path(".")).args(["--edition=2024", "-Awarnings", "ways.rs", "-o", "reference"]).args(more).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let r = Command::new(e.path("reference")).output().unwrap();
+        let err = String::from_utf8_lossy(&r.stderr).into_owned();
+        (r.status.code(), String::from_utf8_lossy(&r.stdout).into_owned(), err.split("panicked at ").nth(1).map(|p| p.split("\nnote").next().unwrap().to_string()))
+    };
+    let pon = |args: &str| { let r = e.pon(args); (r.code, r.out, r.err.split("panicked at ").nth(1).map(|p| p.split("\nnote").next().unwrap().trim_end().to_string())) };
+    let (debug, release) = (rust(&[]), rust(&["-O"]));
+    assert_eq!((debug.0, release.0, rust(&["--test"]).0), (Some(101), Some(101), Some(0)));
+    assert_ne!(debug.1, release.1);
+    // The background process changes from one to the other and back.
+    for _ in 0..2 {
+        assert_eq!(pon("run ways.rs"), debug);
+        assert_eq!(pon("run ways.rs --release"), release);
+        let r = e.pon("test ways.rs");
+        assert!(r.code == Some(0) && r.out.starts_with("ok: "), "{r:?}");
+        assert_eq!(e.pon("check ways.rs").code, Some(0));
+    }
+    assert_eq!(pon("run ways.rs --no-daemon"), debug);
+    assert_eq!(pon("run ways.rs --release --no-daemon"), release);
+    assert!(e.pon("test ways.rs --no-daemon").out.starts_with("ok: 1 passed"));
+    // An edit is seen in each; then one that is wrong only for tests, and one only in `--release`.
+    e.write("ways.rs", &src.replace("{ 2 }", "{ 4 }"));
+    assert_eq!(pon("run ways.rs").1, debug.1.replace("1 2\n", "1 4\n"));
+    assert_eq!(pon("run ways.rs --release").1, release.1.replace("1 2\n", "1 4\n"));
+    e.write("ways.rs", &src.replace("E::Test(n) => *n", "E::Test(n) => n"));
+    assert_eq!(pon("run ways.rs"), debug);
+    for c in ["test", "check"] {
+        let r = e.pon(&format!("{c} ways.rs"));
+        assert!(r.code == Some(1) && r.err.contains("error[type-mismatch]") && r.err.contains("this is so only for `test`"), "{r:?}");
+    }
+    e.write("ways.rs", &src.replace("MODE: &str = \"release\"", "MODE: &str = 1"));
+    assert_eq!(pon("run ways.rs"), debug);
+    let r = e.pon("run ways.rs --release");
+    assert!(r.code == Some(1) && r.err.contains("error[type-mismatch]") && r.err.contains("ways.rs:3:"), "{r:?}");
+    // Without any of it, and with it again.
+    e.write("ways.rs", "fn main() { println!(\"plain\"); }");
+    assert_eq!(pon("run ways.rs --release").1, "plain\n");
+    e.write("ways.rs", src);
+    assert_eq!(pon("run ways.rs"), debug);
+}
+
+/// What is asked for is the machine that the program is for.
+#[test]
+fn conditions_are_those_of_the_target() {
+    let e = Env::new();
+    e.write("t.rs", "#[cfg(target_os = \"linux\")] const T: &str = \"[made for linux]\";\n#[cfg(target_os = \"macos\")] const T: &str = \"[made for macos]\";\n#[cfg(windows)] const T: &str = \"[made for windows]\";\n#[cfg(target_arch = \"x86_64\")] const A: &str = \"[on x86_64]\";\n#[cfg(target_arch = \"aarch64\")] const A: &str = \"[on aarch64]\";\nfn main() { println!(\"{T}{A}\"); }\n");
+    for (target, os, arch) in [("aarch64-apple-darwin", "macos", "aarch64"), ("aarch64-unknown-linux-gnu", "linux", "aarch64"), ("x86_64-unknown-linux-gnu", "linux", "x86_64"), ("x86_64-pc-windows-msvc", "windows", "x86_64")] {
+        let r = e.pon(&format!("build t.rs --target {target} -o made"));
+        assert_eq!(r.code, Some(0), "{target}: {r:?}");
+        let made = [e.path("made"), e.path("made.exe")].into_iter().find_map(|p| { let b = fs::read(&p).ok()?; fs::remove_file(p).unwrap(); Some(b) }).unwrap();
+        let has = |t: &str| made.windows(t.len()).any(|w| w == t.as_bytes());
+        for o in ["linux", "macos", "windows"] { assert_eq!(has(&format!("[made for {o}]")), o == os, "{target} {o}"); }
+        for a in ["x86_64", "aarch64"] { assert_eq!(has(&format!("[on {a}]")), a == arch, "{target} {a}"); }
+    }
+}
+
+/// `include_str!` and `include_bytes!` read beside the file, again after each change, wherever `pon` is called.
+#[test]
+fn files_are_taken_in() {
+    let e = Env::new();
+    fs::create_dir_all(e.path("in/deep")).unwrap();
+    e.write("in/a.txt", "one\n\"two\" {x} é\n");
+    e.write("in/deep/b.bin", "\u{1}\u{2}abc");
+    e.write("in/p.rs", "const TEXT: &str = include_str!(\"a.txt\");\nstatic B: &[u8; 5] = include_bytes!(\"deep/b.bin\");\nmacro_rules! m { ($f:literal) => { include_str!($f) } }\nfn main() { print!(\"{TEXT}\"); println!(\"{:?} {}\", B, B.len()); println!(\"{} {} {}\", m!(\"a.txt\").len(), include_str!(\"../in/deep/b.bin\").len(), file!()); println!(\"{}\", module_path!()); }\n");
+    let rust = |dir: &str, file: &str| {
+        let r = Command::new("rustc").current_dir(e.path(dir)).args(["--edition=2024", "-Awarnings", file, "-o", e.path("reference").to_str().unwrap()]).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        String::from_utf8(Command::new(e.path("reference")).output().unwrap().stdout).unwrap()
+    };
+    for mode in ["", " --release", " --no-daemon"] { let r = e.pon(&format!("run in/p.rs{mode}")); assert_eq!(r.out, rust(".", "in/p.rs"), "{}", r.err); }
+    let r = finish(e.cmd("run p.rs").current_dir(e.path("in")).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    assert_eq!(r.out, rust("in", "p.rs"), "{}", r.err);
+    e.write("in/a.txt", "changed");
+    let r = e.pon("run in/p.rs");
+    assert_eq!(r.out, rust(".", "in/p.rs"), "{}", r.err);
+    assert!(r.out.starts_with("changed"));
+    fs::remove_file(e.path("in/a.txt")).unwrap();
+    let r = e.pon("run in/p.rs");
+    assert!(r.code == Some(1) && r.err.contains("a.txt"), "{r:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn resolver_runs_in_a_fresh_process() {
+    let e = Env::new();
+    e.write("lookup.rs", r#"
+        use std::net::ToSocketAddrs;
+        fn lookup() {
+            // Leading zero selects getaddrinfo instead of the Rust IP parser.
+            let addr = "127.0.0.01:0".to_socket_addrs().unwrap().next().unwrap();
+            assert!(addr.ip().is_loopback());
+            assert_eq!(addr.port(), 0);
+        }
+        fn main() { lookup(); println!("loopback"); }
+        #[test] fn resolves() { lookup(); }
+    "#);
+    for cmd in ["run lookup.rs", "run lookup.rs --no-daemon", "test lookup.rs", "test lookup.rs --no-daemon"] {
+        let r = e.pon(cmd);
+        assert_eq!(r.code, Some(0), "{cmd} {r:?}");
+        if cmd.starts_with("run") { assert_eq!(r.out, "loopback\n"); }
     }
 }

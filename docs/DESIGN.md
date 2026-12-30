@@ -339,13 +339,13 @@ such a trait has with a body (`ne`, `lt`, `max`, `nth`, `count`), so an `impl` t
 |---|---|
 | `pon_ir` | Shared data types only |
 | `pon_front` | Lexing, parsing, checking, lowering |
-| `pon_codegen` | IR to ARM64 |
+| `pon_codegen` | IR to ARM64 and x86-64 |
 | `pon_link` | Mach-O files with their signatures, ELF files, running from memory |
 | `pon` | Command line, background process, incremental cache |
 | `pon_fuzz` | Random programs compared against rustc; speed tests |
 | `pon_ssa` | The optimizer's representation, a verifier, and interpreters that define what both representations mean |
 | `pon_opt` | `IrFn` to optimized SSA, including inlining |
-| `pon_emit` | Optimized SSA to ARM64: selection and register allocation |
+| `pon_emit` | Optimized SSA to ARM64 and x86-64 with selection and register allocation |
 
 ## Command line
 
@@ -530,10 +530,35 @@ Both kinds of programs import only the C functions they call: each import costs 
 
 ## Machines
 
-Macs with Apple chips, and Linux with glibc 2.17 or newer on ARM64 and x86-64 (there without `--release` for now). `pon build --target TRIPLE`
-writes programs for the others, without tools of theirs. Everything before the code generators is the same for all; the system calls stand in
-`sys_darwin.pon` and `sys_linux.pon`. A program gives the same output everywhere. One case where rustc itself differs between machines:
+Pon runs on macOS and Linux (glibc 2.17 or newer) on ARM64 and x86-64. `pon build --target TRIPLE`
+writes programs for the other machines without their tools. The system calls stand in
+`sys_darwin.pon` and `sys_linux.pon`, and what both have in common in `unix.pon`. Both Mac architectures use the same Mach-O writer.
+It lays out segments and chained fixups in 16 KiB pages on Apple silicon and 4 KiB pages on Intel.
+The Intel Mac imports use the `$INODE64` versions of the Darwin file and directory functions
+so the same structure layouts work on both. The in-memory runner uses the host's page size and imports.
+
+One case where rustc itself differs between machines:
 `min` and `max` of `-0.0` and `0.0`. Pon takes `-0.0` as the smaller one on every machine.
+
+Windows 10 and newer on x86-64 (`x86_64-pc-windows-msvc`) has all of the library that the other systems have. Programs for it can be
+written on any computer, with the same bytes.
+- Pon itself works there without a background process (`background_windows.rs`): each command does its work alone.
+- `pon run` and `pon test` write the program as a file into a new folder in the one for temporary files, start it and remove it
+  (`pon_link/src/image_windows.rs`). A job ends all of them if Pon is ended. `pon test` builds the number of a pipe into the program, to
+  which a panic writes its message once more. `sys_windows.rs` waits for pipes and processes as the queue of the other systems does.
+- The library has its own files there: `windows.pon` for the rules of paths and how things look, `sys_windows.pon` for the calls. Texts of the
+  system are UTF-16; an `OsString` keeps them as UTF-8 in which half of a pair may stand alone, as Rust does.
+- `pon_link/src/pe.rs` writes the executable itself. It needs only `kernel32.dll` and `ucrtbase.dll`, which belong to Windows.
+- Pon's code keeps the calling convention of System V there too, so both code generators, the runtime and the allocator are those of Linux.
+  Each `Import` is a small function of ours in `pon_codegen/src/x64/win.rs` that calls Windows in its own convention. A program gets
+  only those that it uses. Code that Windows calls (a handler for faults, the start of a thread) will need one for the other direction.
+- `stdout` and `stdin` are buffers of our own, laid out as those of glibc: the C library of Windows cannot send lines out as they end.
+- The section `.pdata` tells the system about frames: every function of ours keeps `rbp`, so one description of 8 bytes does for all.
+- Other programs: `sys_windows.pon` finds the file, quotes the arguments (batch files have rules of their own) and gives the child only the
+  three handles meant for it. Our ends of its pipes are overlapped, so that `output` can read two at once without threads.
+- Networking: `sys_windows_net.pon` stands for `sys_net.pon`. A program that uses it needs `ws2_32.dll` too.
+- The stack has 8 MiB, as on Linux; programs of rustc have 1 MiB there.
+- The manifest in each program asks for UTF-8 in every function of the system with narrow text. Windows before 1903 does not know that.
 
 ## Testing a change
 
@@ -579,6 +604,15 @@ Paths to macros (`crate::m!`, `#[macro_export]`) come last, with the packages.
 The linker already has a file for each function: `ProgramFn::file` counts in `Program::files`, and `Target::FnLine` leads to the line and to
 the name of the file.
 
+## Conditional compilation
+
+`#[cfg(test)]` before an item is known to `scan`, `cfg!(debug_assertions)` in code is a value of the build. Everything else, and attributes that say nothing
+in places that the rest of the compiler does not know, is an error first. Only then `parse/strip.rs` walks over the file with the strict grammar
+(`parse/grammar.rs`, which also judges what a macro gets), and gives the text for one way to build it: what is not there and all attributes that say nothing are
+replaced by spaces, so every place, line and column stays. So a file without them pays nothing. The engine remembers that a file needs it, and asks anew for
+`--release` or not. A file in which something other than `#[cfg(test)]` depends on `test` has two texts, and `for_tests` checks the second.
+The conditions are in `cfg.rs`; a condition is a set of ways to build. Which attribute may stand where comes from asking rustc for each pair.
+
 ## Declarative macros
 
 `macros.rs` works on trees of tokens and hands the parser tokens, never text to be read again. A file without a macro of
@@ -606,6 +640,8 @@ its own takes no other way than before: a search for `!` after certain words dec
   `path` or a `block` counts as made by the macro, also a whole fragment on the left; an `expr`, `literal` or `tt` on the right
   counts as what is in it. Without marks in the text nothing of this runs. `Map::positions` replaces the places in the IR and
   `Map::report` those of errors. The engine compares places as well as text before it uses old code again.
+
+rustc's limit of 128 macros in each other counts its own too (`builtins::levels`).
 
 Refused with a message: rules for attributes and `derive`, `${..}`, `$$`, `macro` 2.0, attributes before a call that change something,
 a macro that is only for tests and is called elsewhere, types and traits declared in a function by several expansions, names that Rust calls ambiguous, and too much or too deep expansion.

@@ -1,4 +1,4 @@
-// OS seam for Linux (aarch64-unknown-linux-gnu).
+// OS seam for Linux (glibc, aarch64 and x86-64). What differs between the two is in `linux_arch!` of instance.rs.
 //
 // Mirrors `sys_darwin.pon`: all Linux-specific errno tables, O_* flags, C struct
 // layouts (glibc _IO_FILE, asm-generic stat, dirent, posix_spawn_*), signal numbers,
@@ -263,6 +263,7 @@ fn sys_open_mode(p: &Path, o: &OpenOptions, mode: i32) -> IoResult<File> {
         if err.kind() != ErrorKind::Interrupted { return Err(err); }
     }
 }
+fn sys_is_terminal(fd: i32) -> bool { c_isatty(fd) != 0 }
 // POSIX descriptors are closed exactly once, including on early return.
 fn sys_close(fd: i32) { c_close(fd); }
 // read and write may return fewer bytes than requested.
@@ -278,28 +279,38 @@ fn sys_write(fd: i32, buf: &[u8]) -> IoResult<usize> {
 fn sys_status(status: i32) -> IoResult<()> {
     if status < 0 { Err(IoError::last_os_error()) } else { Ok(()) }
 }
-// Linux `struct stat` (128 bytes on AArch64, 144 bytes on x86-64):
-//   st_mode (u32) at sys_stat_mode_off() (16 on AArch64, 24 on x86-64),
-//   st_size (i64) at 48, st_mtim { tv_sec, tv_nsec } at 88/96 on both.
-// Use `syscall(SYS_newfstatat / SYS_fstat)` so binaries do not require glibc >= 2.33
-// `stat`/`lstat`/`fstat` symbols.
-fn sys_stat(name: Option<&Path>, fd: i32, follow: bool) -> IoResult<Metadata> {
-    let mut data = [0u64; 18];
-    let at = address(&mut data);
-    if let Some(path) = name {
-        let c = sys_path(path)?;
-        let p = address(&c[..]);
-        let flags = if follow { 0usize } else { 256usize }; // AT_SYMLINK_NOFOLLOW = 0x100
-        sys_status(c_syscall(sys_nr_newfstatat(), (-100i64) as usize, p, at, flags) as i32)?;
-    } else {
-        sys_status(c_syscall(sys_nr_fstat(), fd as usize, at, 0, 0) as i32)?;
-    }
-    let mode = load_i32(at + sys_stat_mode_off());
+fn sys_metadata(mode: i32, length: usize, accessed: SystemTime, modified: SystemTime, created: Result<SystemTime, bool>) -> Metadata {
     // S_IFMT, S_IFDIR, S_IFREG and S_IFLNK.
     let tag = mode & 61440;
     let kind = FileType { directory: tag == 16384, regular: tag == 32768, link: tag == 40960 };
-    let modified = SystemTime { seconds: load_usize(at + 88) as i64, nanos: load_usize(at + 96) as u32 };
-    Ok(Metadata { kind, length: load_usize(at + 48) as u64, modified, mode })
+    Metadata { kind, length: length as u64, accessed, modified, created, mode }
+}
+fn sys_moment(at: usize) -> SystemTime { SystemTime { seconds: load_usize(at) as i64, nanos: load_u32(at + 8) } }
+// `statx` tells the time of creation too. Its struct (256 bytes) is the same on every machine:
+//   stx_mask (u32) at 0, stx_mode (u16) at 28, stx_size (u64) at 40, and { tv_sec (i64), tv_nsec (u32) } for
+//   stx_atime at 64, stx_btime at 80 and stx_mtime at 112.
+// Kernels before 4.11 and some sandboxes do not have it (ENOSYS, EPERM). Then `struct stat` has all but that time
+// (128 bytes on AArch64, 144 bytes on x86-64):
+//   st_mode (u32) at sys_stat_mode_off() (16 on AArch64, 24 on x86-64),
+//   st_size (i64) at 48, st_atim { tv_sec, tv_nsec } at 72/80 and st_mtim at 88/96 on both.
+// Use `syscall(SYS_statx / SYS_newfstatat / SYS_fstat)` so binaries do not require glibc >= 2.28 for `statx` or
+// >= 2.33 for the `stat`/`lstat`/`fstat` symbols.
+fn sys_stat(name: Option<&Path>, fd: i32, follow: bool) -> IoResult<Metadata> {
+    let mut data = [0u64; 32];
+    let at = address(&mut data);
+    let c = match name { Some(path) => sys_path(path)?, None => vec![0u8] };
+    let p = address(&c[..]);
+    // AT_FDCWD = -100, AT_SYMLINK_NOFOLLOW = 0x100, AT_EMPTY_PATH = 0x1000.
+    let dir = if name.is_some() { -100i64 } else { fd as i64 };
+    let flags = if name.is_none() { 4096usize } else if follow { 0 } else { 256 };
+    // STATX_BASIC_STATS | STATX_BTIME = 0xfff.
+    if c_syscall(sys_nr_statx(), dir as usize, p, flags, 4095, at) == 0 {
+        let created = if load_u32(at) & 2048 != 0 { Ok(sys_moment(at + 80)) } else { Err(false) };
+        return Ok(sys_metadata(load_u16(at + 28) as i32, load_usize(at + 40), sys_moment(at + 64), sys_moment(at + 112), created));
+    }
+    if !matches!(sys_errno(), 1 | 38) { return Err(IoError::last_os_error()); }
+    sys_status(if name.is_some() { c_syscall(sys_nr_newfstatat(), dir as usize, p, at, flags, 0) } else { c_syscall(sys_nr_fstat(), fd as usize, at, 0, 0, 0) } as i32)?;
+    Ok(sys_metadata(load_i32(at + sys_stat_mode_off()), load_usize(at + 48), sys_moment(at + 72), sys_moment(at + 88), Err(true)))
 }
 // mkdir applies the process umask to mode 0777.
 fn sys_mkdir(path: &Path) -> IoResult<()> {
@@ -733,7 +744,7 @@ fn sys_fork_spawn(
     let stdin = input.map(|file| ChildStdin { file });
     let stdout = output.map(|file| ChildStdout { file });
     let stderr = errors.map(|file| ChildStderr { file });
-    Ok(Child { pid, status: None, stdin, stdout, stderr })
+    Ok(Child { pid, status: None, handle: None, stdin, stdout, stderr })
 }
 // posix_spawnp launches the executable directly, with no shell interpolation.
 fn sys_spawn(cmd: &Command, capture: bool) -> IoResult<Child> {
@@ -781,13 +792,13 @@ fn sys_spawn(cmd: &Command, capture: bool) -> IoResult<Child> {
     let stdin = input.map(|file| ChildStdin { file });
     let stdout = output.map(|file| ChildStdout { file });
     let stderr = errors.map(|file| ChildStderr { file });
-    Ok(Child { pid, status: None, stdin, stdout, stderr })
+    Ok(Child { pid, status: None, handle: None, stdin, stdout, stderr })
 }
 // WNOHANG=1 leaves a running child untouched.
-fn sys_wait(pid: i32, nonblocking: bool) -> IoResult<Option<ExitStatus>> {
+fn sys_wait(child: &Child, nonblocking: bool) -> IoResult<Option<ExitStatus>> {
     let mut status = 0i32;
     loop {
-        let r = c_waitpid(pid, address(&mut status), if nonblocking { 1 } else { 0 });
+        let r = c_waitpid(child.pid, address(&mut status), if nonblocking { 1 } else { 0 });
         if r == 0 { return Ok(None); }
         if r > 0 { return Ok(Some(ExitStatus { status })); }
         let e = IoError::last_os_error();
@@ -795,7 +806,7 @@ fn sys_wait(pid: i32, nonblocking: bool) -> IoResult<Option<ExitStatus>> {
     }
 }
 // SIGKILL=9 targets only the process ID returned by posix_spawnp.
-fn sys_kill(pid: i32) -> IoResult<()> { assert!(pid > 0); sys_status(c_kill(pid, 9)) }
+fn sys_kill(child: &Child) -> IoResult<()> { assert!(child.pid > 0); sys_status(c_kill(child.pid, 9)) }
 // The high byte is the exit code when no signal was reported.
 fn sys_code(status: i32) -> Option<i32> {
     if status & 127 == 0 { Some((status >> 8) & 255) } else { None }
@@ -1193,3 +1204,50 @@ fn sys_seek(fd: i32, pos: SeekFrom) -> IoResult<u64> {
     let n = c_lseek(fd, offset, whence);
     if n < 0 { Err(IoError::last_os_error()) } else { Ok(n as u64) }
 }
+
+fn sys_canonicalize(path: &Path) -> IoResult<PathBuf> {
+    let c = sys_path(path)?;
+    let p = c_realpath(address(&c[..]), 0);
+    if p == 0 { return Err(IoError::last_os_error()); }
+    let bytes = sys_bytes(p).to_vec();
+    free(p);
+    Ok(PathBuf::from(OsString { bytes }))
+}
+fn sys_read_link(path: &Path) -> IoResult<PathBuf> {
+    let c = sys_path(path)?;
+    let mut size = 256usize;
+    loop {
+        let mut bytes = vec![0u8; size];
+        let n = c_readlink(address(&c[..]), address(&mut bytes[..]), size);
+        if n < 0 { return Err(IoError::last_os_error()); }
+        let n = n as usize;
+        if n < size {
+            bytes.truncate(n);
+            return Ok(PathBuf::from(OsString { bytes }));
+        }
+        size *= 2;
+    }
+}
+fn sys_hard_link(original: &Path, link: &Path) -> IoResult<()> {
+    let a = sys_path(original)?;
+    let b = sys_path(link)?;
+    // AT_FDCWD = -100. Without a flag a symlink is not followed, unlike with link().
+    sys_status(c_linkat(-100, address(&a[..]), -100, address(&b[..]), 0))
+}
+fn sys_chmod(path: &Path, mode: u32) -> IoResult<()> {
+    let c = sys_path(path)?;
+    loop {
+        match sys_status(c_chmod(address(&c[..]), (mode & 4095) as i32)) {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            result => return result,
+        }
+    }
+}
+
+pub const ENV_OS: &str = "linux";
+pub const ENV_FAMILY: &str = "unix";
+pub const ENV_EXE_SUFFIX: &str = "";
+pub const ENV_EXE_EXTENSION: &str = "";
+pub const ENV_DLL_PREFIX: &str = "lib";
+pub const ENV_DLL_SUFFIX: &str = ".so";
+pub const ENV_DLL_EXTENSION: &str = "so";

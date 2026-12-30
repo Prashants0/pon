@@ -226,6 +226,8 @@ struct Lower<'l, 'a, 's> {
     lent: Vec<(u32, Tv, Place)>,
     /// Texts that lowering has added to `strs`.
     texts: Vec<(&'static str, u32)>,
+    /// The first of `strs` with each text, for so many of them, once there are many.
+    firsts: (usize, std::collections::HashMap<String, u32>),
     /// The constants used so far that are not numbers or text.
     tables: Vec<(Tv, Holds, Arc<Table>)>,
     /// How many locals are parameters, in a function without text.
@@ -530,7 +532,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             labels: List::with_room(n / 6 + 4),
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
-            loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), cuts: None, floor: 0, tail: NONE, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), tables: Vec::new(), params: 0,
+            loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), cuts: None, floor: 0, tail: NONE, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), firsts: Default::default(), tables: Vec::new(), params: 0,
             fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, end_label: None, early: false, ret: Ty::Unit, too_many: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
@@ -608,10 +610,19 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let (value, ok) = self.field(at, t, 0);
         self.report_outcome(value, ok);
     }
+    /// End here with the text `strs[msg]`.
+    fn panic(&mut self, msg: u32, pos: Pos) {
+        let text = &self.p.strs[msg as usize];
+        if !text.contains('\0') { return self.end(Term::Panic { msg, pos }) }
+        let len = text.len() as u64;
+        let (addr, len) = (self.emit(Inst::StrAddr(msg)), self.constant(Ty::Usize, len));
+        self.emit(Inst::PanicBytes { addr, len, pos });
+        self.end(Term::Unreachable)
+    }
     /// The code of a block that was put off.
     fn remaining(&mut self, rest: Rest) {
         match rest {
-            Rest::Panic(msg, pos) => self.end(Term::Panic { msg, pos }),
+            Rest::Panic(msg, pos) => self.panic(msg, pos),
             Rest::Free(what, next) => { self.free(what); self.forget_cuts(); self.jump(next) }
             Rest::Message(f, args, pos) => {
                 let out = self.new_slot(STRING);
@@ -836,6 +847,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 let ty = self.scalar(id);
                 self.constant(ty, n.a as u64 | (n.b as u64) << 32)
             }
+            K::Bool if n.op != 0 => self.emit(Inst::Checked),
             K::Bool => self.constant(Ty::Bool, n.a as u64),
             K::Char => self.constant(Ty::U32, n.a as u64),
             K::Float | K::Const | K::Number => {
@@ -921,7 +933,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             K::AssertCmp => { self.assert_cmp(id, n); NO_VALUE }
             K::Panic => {
                 let pos = self.pos_of(n);
-                self.end(Term::Panic { msg: n.c, pos });
+                self.panic(n.c, pos);
                 return NO_VALUE;
             }
         };
@@ -1934,6 +1946,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let is_tail = call_id == self.tail;
         let first = this.is_some() as usize;
         let count = n.c as usize + first;
+        if count > types.len() { return self.too_many_args(n) }
         let boxed = callee.is_none() && self.tt.boxed(types[0]).is_some();
         let table = boxed || callee.is_none() && self.is_reference(types[0]);
         let whole = if callee.is_some() { by_address(&self.tt, &self.c.vars, &types[..count], ret) } else {
@@ -2206,7 +2219,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 self.condition(n.b, yes, no, base);
             }
             K::Not => self.condition(n.a, no, yes, base),
-            K::Bool => if n.a != 0 { self.jump(yes) } else { self.leave(base, no) },
+            K::Bool if n.op == 0 => if n.a != 0 { self.jump(yes) } else { self.leave(base, no) },
             K::Is => self.fits(n, yes, no, base),
             K::Match => self.choose_between(n, Goal::Fork(yes, no, base)),
             _ => {

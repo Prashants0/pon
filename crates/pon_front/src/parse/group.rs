@@ -21,6 +21,10 @@ pub struct Made {
     ends: bool,
     /// The groups with statements that the innermost block is in.
     open: Vec<Group>,
+    /// How many groups that are expressions this is in.
+    within: u32,
+    /// Expressions so deep that a node has no room for it, and how deep.
+    pub(super) high: Vec<(u32, u16)>,
     /// Where the last call in braces ended.
     braces: u32,
     /// Texts with a context, which the names in their `{}` have: from, to, context.
@@ -31,12 +35,25 @@ pub struct Made {
     matching: bool,
     /// Only see whether this is a fragment, and where it ends: names have no meaning yet.
     pub checking: bool,
+    /// Was the last item with `const` a function? And does the next block belong to a function?
+    pub(super) function: bool,
+    pub(super) body: bool,
+    /// Walk over a whole file for its `#[cfg(..)]`.
+    pub(super) strip: Option<Box<super::strip::Strip>>,
 }
 impl Default for Made {
-    fn default() -> Self { Made { group: (NONE, 0), right: NONE, outer: false, through: false, places: Default::default(), wholes: Default::default(), ends: false, open: vec![], braces: 0, texts: vec![], defined: vec![], matching: false, checking: false } }
+    fn default() -> Self { Made { group: (NONE, 0), right: NONE, outer: false, through: false, places: Default::default(), wholes: Default::default(), ends: false, open: vec![], within: 0, high: vec![], braces: 0, texts: vec![], defined: vec![], matching: false, checking: false, function: false, body: false, strip: None } }
+}
+
+impl Made {
+    #[cold]
+    pub(super) fn height(&self, k: u32) -> u16 { self.high.binary_search_by_key(&k, |h| h.0).map_or(255, |i| self.high[i].1) }
 }
 
 impl Parser<'_> {
+    /// Is this too deep also for what macros in macros made?
+    #[cold]
+    pub(super) fn no_room(&self) -> bool { self.nest > MAX_NEST + MORE * (self.made.within + self.made.open.len() as u32).min(MACROS) }
     /// Where the expression begins that what follows is a part of too.
     #[inline(always)]
     pub(super) fn start_of(&self, e: u32) -> u32 { if self.made.group.0 == e { self.made.group.1 } else { self.nodes[e as usize].start } }
@@ -125,8 +142,10 @@ impl Parser<'_> {
         // Brackets around it could not change less.
         let (cond, lets) = (std::mem::replace(&mut self.in_cond, false), std::mem::replace(&mut self.lets, 0));
         // Only so many expansions can be in each other, so this does not count as one more level.
+        self.made.within += 1;
         let e = self.prefix();
         let e = self.climb(e, 0);
+        self.made.within -= 1;
         self.only_conditions(e, false);
         (self.in_cond, self.lets) = (cond, lets);
         if self.fatal || !self.closed() { return self.err(start, start) }

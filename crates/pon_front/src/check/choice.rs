@@ -99,6 +99,17 @@ impl<'s> Checker<'_, '_, 's> {
         self.tt.compound(Kind::Option, &[of])
     }
 
+    /// The number of the variant with this name. If one of many is asked for often, there is a table of them.
+    fn way_named(&mut self, sym: SymId, all: &'s [crate::VariantSig], name: &[u8]) -> Option<usize> {
+        let find = || all.iter().position(|v| v.name.as_bytes() == name);
+        if all.len() < 64 { return find() }
+        let i = self.ways.iter().position(|w| w.0 == sym).unwrap_or_else(|| { self.ways.push((sym, 0, Default::default())); self.ways.len() - 1 });
+        let (_, asked, table) = &mut self.ways[i];
+        *asked += 1;
+        if *asked < 16 { return find() }
+        if table.is_empty() { *table = all.iter().enumerate().rev().map(|(i, v)| (v.name.as_bytes(), i)).collect() }
+        table.get(name).copied()
+    }
     /// The variant that a name stands for, or None if it is something else. After an error in its
     /// declaration, its type is ERR.
     fn way(&mut self, name: [u32; NAME], exp: Exp) -> Option<Way> { self.way_in(name, exp, Space::Value) }
@@ -134,7 +145,7 @@ impl<'s> Checker<'_, '_, 's> {
         let Sig::Struct(sig) = found else { return None };
         // The one of `Infallible` stands for none.
         if crate::is_std(sym) && self.sigs.name(sym) == "Infallible" && !self.tt.frame.std { return None }
-        let way = sig.variants.as_ref()?.iter().position(|v| v.name.as_bytes() == name)?;
+        let way = self.way_named(sym, sig.variants.as_ref()?, name)?;
         // Keep non-stable kinds in the representation for OS error reporting.
         // They cannot be named in a program, so a match still needs a catch-all.
         if !self.tt.frame.std && crate::is_std(sym) && self.sigs.name(sym) == "ErrorKind"
@@ -898,7 +909,12 @@ impl<'s> Checker<'_, '_, 's> {
         if self.is_const { self.report("unsupported", (n.start, n.end), "`?` is not supported in constants; use `match` instead".into(), None); return ERR }
         let (some, ok) = (self.tt.parts(t, Kind::Option).first().copied(), self.tt.parts(t, Kind::Result).to_vec());
         let Some(value) = some.or(ok.first().copied()) else {
-            self.report("bad-operator", (n.start, n.end), format!("`?` needs an `Option` or a `Result`, but this is a `{}`", self.show(t)), None);
+            let is_cf = self.tt.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.sigs.name(s.sym) == "ControlFlow");
+            if is_cf {
+                self.report("unsupported", (n.start, n.end), "`?` on `ControlFlow` is not supported; use `match` instead".into(), None);
+            } else {
+                self.report("bad-operator", (n.start, n.end), format!("`?` needs an `Option` or a `Result`, but this is a `{}`", self.show(t)), None);
+            }
             return ERR;
         };
         let mut ret = self.res(self.ret);

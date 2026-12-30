@@ -7,8 +7,20 @@ use common::*;
 // Not a counted array, so that two branches can add tables without a conflict.
 const FILES: &[(&str, &str)] = &[
     ("own_first", include_str!("features/own_first.txt")),
+    // Not in the folder: `changed.rs` makes its programs from what is there, and with these it comes to an old fault of macros,
+    // which the work on macros repairs.
+    ("watched", include_str!("watched.txt")),
     ("projections", include_str!("features/projections.txt")),
+    ("goes_away", include_str!("features/goes_away.txt")),
+    ("as_values", include_str!("features/as_values.txt")),
+    ("unnamed", include_str!("features/unnamed.txt")),
+    ("indexed", include_str!("features/indexed.txt")),
     ("let_go", include_str!("features/let_go.txt")),
+    ("ways", include_str!("features/ways.txt")),
+    ("asked_calls", include_str!("features/asked_calls.txt")),
+    ("used_up", include_str!("features/used_up.txt")),
+    ("seen", include_str!("features/seen.txt")),
+    ("kept", include_str!("features/kept.txt")),
     ("said_twice", include_str!("features/said_twice.txt")),
     ("own_in_lists", include_str!("features/own_in_lists.txt")),
     ("well_formed", include_str!("features/well_formed.txt")),
@@ -104,6 +116,9 @@ const FILES: &[(&str, &str)] = &[
     ("for_tests", include_str!("features/for_tests.txt")),
     ("modules_library", include_str!("features/modules_library.txt")),
     ("attributes", include_str!("features/attributes.txt")),
+    ("attributes2", include_str!("features/attributes2.txt")),
+    ("built_in", include_str!("features/built_in.txt")),
+    ("conditions", include_str!("features/conditions.txt")),
     ("repr", include_str!("features/repr.txt")),
     ("macro_items", include_str!("features/macro_items.txt")),
     ("macro_names", include_str!("features/macro_names.txt")),
@@ -278,6 +293,12 @@ fn io_traits() {
 fn paths() {
     assert!(have_rustc());
     assert_eq!(disagreements("paths", include_str!("features/paths.txt")), 0);
+}
+
+#[test]
+fn net() {
+    assert!(have_rustc());
+    assert_eq!(disagreements("net", include_str!("features/net.txt")), 0);
 }
 
 #[test]

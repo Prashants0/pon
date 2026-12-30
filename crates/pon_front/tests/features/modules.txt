@@ -546,7 +546,7 @@ reserved-name | #[derive(Clone, Copy)] enum i32 { V } use i32::V; fn main(){ let
 ambiguous | #[derive(Clone)] struct S; trait T {} #[derive(Clone)] enum Box { V } fn main(){ use Box::V; let _=V; println!("ok") }
 ambiguous | #[derive()] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
 ok | #[cfg(all())] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
-unsupported | #[cfg_attr(all(), derive(Clone))] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
+ambiguous | #[cfg_attr(all(), derive(Clone))] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
 ambiguous | fn g(){} mod H { pub fn V() {} } fn main(){ #[derive(Clone, Copy)] enum H { V } use H::V; let _=V; println!("ok") }
 unsupported | enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } { use H::V; let _=V; } println!("ok") }
 rust unsupported | enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } { enum H { V } use H::V; let _=V; } println!("ok") }
@@ -1016,3 +1016,6 @@ ok | mod m { pub const Selfish: usize = 2; pub const xSelf: usize = 2; pub struc
 ok | pub const Selfish: usize = 2; pub const xSelf: usize = 2; pub struct S; impl S { pub const K: usize = 2; pub fn f() -> [i32; { let mySelf = Self::K; mySelf }] { [1, 2] } } fn main() { println!("{}", S::f().len()) }
 ok | mod m { pub const Selfish: usize = 2; pub const xSelf: usize = 2; pub struct S; impl S { pub const K: usize = 2; pub fn f() -> [i32; xSelf] { [1, 2] } } } fn main() { println!("{}", m::S::f().len()) }
 ok | pub const Selfish: usize = 2; pub const xSelf: usize = 2; pub struct S; impl S { pub const K: usize = 2; pub fn f() -> [i32; xSelf] { [1, 2] } } fn main() { println!("{}", S::f().len()) }
+// What a generic function is given keeps the same type of the module, whose private field it reads.
+ok | mod c {\N    struct R { p: Vec<u8> }\N    fn all(r: &R, f: impl Fn() -> usize) -> usize { r.p.len() + f() }\N    pub fn go() -> usize { let r = R { p: vec![1] }; let k = &r; all(k, || k.p.len()) }\N}\Nfn main() { println!("{}", c::go()) }
+ok | mod c {\N    pub struct R { p: Vec<u8> }\N    impl R { pub fn new() -> R { R { p: vec![1, 2] } } pub fn all<T>(&self, x: T, f: impl Fn(&T) -> usize) -> usize { self.p.len() + f(&x) } pub fn n(&self) -> usize { self.p.len() } }\N}\Nmod d { use super::c::R; pub fn go() -> usize { let r = R::new(); let k = &r; r.all(k, |x| x.n() + k.n()) } }\Nfn main() { println!("{}", d::go()) }

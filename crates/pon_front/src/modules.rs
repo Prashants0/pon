@@ -368,14 +368,14 @@ pub fn explain(mut diags: Vec<Diag>) -> Vec<Diag> {
 /// What the first reading of a file finds. The blocks have numbers from `BLOCKS` on there.
 #[derive(Default)]
 pub struct Draft {
-    /// The path of a module, that around it, from where it is seen, and its name.
-    pub modules: Vec<(String, u16, u16, String)>,
+    /// The path of a module, that around it, from where it is seen, its name, and where that is known: there, or in a block.
+    pub modules: Vec<(String, u16, u16, String, u16)>,
     /// What is around each block.
     pub blocks: Vec<u16>,
     pub items: Vec<Own>,
     pub imports: Vec<Brought>,
-    /// The paths of the modules.
-    pub known: std::collections::HashSet<String>,
+    /// The paths of the modules, and whether they stand in a function.
+    pub known: HashMap<String, bool>,
 }
 pub const BLOCKS: u16 = 0x8000;
 /// An item in `home`, with its short and its whole name, and from where it is seen as a type and as a value.
@@ -404,19 +404,26 @@ impl Draft {
     /// The table of all names. `items`: what was found, to look up variants.
     pub fn build(mut self, items: &[Item], src: &str, diags: &mut Vec<Diag>) -> Modules {
         let mut all = Modules { blocks: self.modules.len() as u16, ..Modules::default() };
-        let number = |m: &mut u16| if (BLOCKS..NOWHERE).contains(m) { *m = *m - BLOCKS + self.modules.len() as u16 };
+        let count = self.modules.len() as u16;
+        let number = |m: &mut u16| if (BLOCKS..NOWHERE).contains(m) { *m = *m - BLOCKS + count };
         for i in &mut self.items { number(&mut i.home); i.seen.iter_mut().flatten().for_each(number) }
         for i in &mut self.imports { number(&mut i.home); if all.is_block(i.home) { i.seen = i.home } }
         self.blocks.iter_mut().for_each(number);
+        let mut hidden = vec![false; self.modules.len()];
+        for i in 1..self.modules.len() {
+            hidden[i] = self.modules[i].4 >= BLOCKS || hidden[self.modules[i].1 as usize];
+            number(&mut self.modules[i].2);
+            number(&mut self.modules[i].4);
+        }
         let module = |path: &str, up: u16| Module { path: path.into(), up, at: 0, names: vec![] };
         all.list = self.modules.iter().map(|m| module(&m.0, m.1)).chain(self.blocks.iter().map(|&up| module("", up))).collect();
         all.sort();
         let mut put = |m: u16, name: &str, space: Space, is: Is, seen: u16| all.list[m as usize].names.push(Name { name: name.into(), space, is, seen, star: false, vague: false });
-        for (i, (_, up, seen, name)) in self.modules.iter().enumerate().skip(1) { put(*up, name, Space::Type, Is::Module(i as u16), *seen) }
+        for (i, (_, _, seen, name, at)) in self.modules.iter().enumerate().skip(1) { put(*at, name, Space::Type, Is::Module(i as u16), *seen) }
         for i in &self.items { for (space, seen) in SPACES.into_iter().zip(i.seen) { if let Some(seen) = seen { put(i.home, &i.name, space, Is::Item((*i.whole).into()), seen) } } }
         for m in &mut all.list { m.names.sort_by(|a, b| a.name.cmp(&b.name)) }
         // `everywhere` needs it when the file is read again, after which `scan` knows more of them.
-        all.inside = self.items.iter().filter(|i| i.home >= all.blocks).map(|i| ((*i.whole).into(), i.home)).collect();
+        all.inside = self.items.iter().filter(|i| i.home >= all.blocks || hidden[i.home as usize]).map(|i| ((*i.whole).into(), i.home)).collect();
         all.inside.sort_unstable();
         all.inside.dedup_by(|a, b| a.0 == b.0);
         // The first of each name.
@@ -652,7 +659,7 @@ impl Draft {
             }
         }
         // Two things of one name.
-        let inside: std::collections::HashSet<(u16, &str)> = self.modules.iter().skip(1).map(|m| (m.1, &*m.3)).collect();
+        let inside: std::collections::HashSet<(u16, &str)> = self.modules.iter().skip(1).map(|m| (m.4, &*m.3)).collect();
         let twice = |name: &str, at: (u32, u32)| diag("duplicate-name", at.0, at.1, format!("`{name}` is defined more than once"));
         if !self.imports.is_empty() {
             let mut own: std::collections::HashSet<(u16, &str, Space)> = inside.iter().map(|m| (m.0, m.1, Space::Type)).collect();

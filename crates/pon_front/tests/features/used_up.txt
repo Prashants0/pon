@@ -1,0 +1,8 @@
+// Is a parameter used in a declaration?
+ok | use std::rc::*; pub struct W<'a>(pub Rc<Result<Rc<&'a u8>, u8>>);
+unused-parameter | pub struct W<T>(pub Vec<u8>, pub Option<Box<W<T>>>);
+ok | pub struct G<T>(T); pub struct W<T>(pub G<G<G<T>>>);
+unused-parameter | pub struct A<T>(Option<Box<B<T>>>); pub struct B<T>(Option<Box<A<T>>>);
+ok | pub struct A<T>(Option<Box<B<T>>>); pub struct B<T>(Option<Box<A<T>>>, T);
+ok | pub struct A<T>(Option<Box<B<T>>>, T); pub struct B<T>(Option<Box<A<T>>>);
+ok | pub struct C<T>(T); pub struct A<T>(C<Option<Box<A<T>>>>, C<T>);

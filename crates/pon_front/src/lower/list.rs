@@ -917,7 +917,7 @@ impl Lower<'_, '_, '_> {
             let len = l.p.strs[s as usize].len() as u64;
             [l.emit(Inst::StrAddr(s)), l.constant(Ty::Usize, len)]
         };
-        let v = match RAW[n.op as usize].what {
+        let v = match RAW[n.a as usize].what {
             Do::Load(ty) => { let addr = self.take(held[0]); self.emit(Inst::Load { ty, addr, off: 0 }) }
             Do::Store(ty) => {
                 let (addr, a) = (self.take(held[0]), self.take(held[1]));

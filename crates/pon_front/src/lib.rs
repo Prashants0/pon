@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 mod block;
 mod builtin;
+mod cfg;
 mod check;
 mod columns;
 mod consts;
@@ -36,6 +37,7 @@ mod traits;
 mod types;
 mod written;
 pub use instance::set_target;
+pub use parse::{clearer, stripped, stripped_made};
 use instance::is_std;
 pub use modules::{path as item_path, short as item_short};
 use list::List;
@@ -1006,7 +1008,8 @@ fn copied(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Result<Lo
     let (p, start, _, line) = begin(built.as_deref().unwrap_or(&body.text), &name, sig, sigs);
     if !matches!(start, Some(item::Start::Fn | item::Start::Const)) { return None }
     let mut tt = types::Types::new(sigs);
-    tt.in_copy = true;
+    // Already the types that it is made for may be met here first, and their fields are seen as in the function.
+    (tt.in_copy, tt.home) = (true, p.scope.mods.map_or(0, |m| m.1));
     let env: Vec<types::Tv> = args.iter().map(|t| tt.known(t)).collect();
     if env.first().is_some_and(|t| tt.is_object(*t)) && let Some(k) = tt.place_in_table(of, &env) { return lower::through_table(sym, k, tt).map(Ok) }
     tt.frame = types::Frame { env, std: is_std(of), bounds: tt.bounds_of(of), of: Some(of) };
@@ -1108,7 +1111,10 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
     let mut in_header = |t: &Type, at| if bare && matches!(t, Type::Param(_) | Type::Assoc(_)) && let Ok(t) = tt.resolve_unsized(t) { t } else { tt.in_header(t, owner, at, p.lx.src, &mut p.diags) };
     for q in &h.params { params.push(in_header(&q.ty, q.ty_at)) }
     let mut ret = in_header(&h.ret, h.ret_at);
-    if !tt.vars.0.is_empty() { for t in params.iter_mut().chain([&mut ret]) { *t = tt.closed(*t) } }
+    if !tt.vars.0.is_empty() {
+        for t in params.iter_mut().chain([&mut ret]) { *t = tt.closed(*t) }
+        tt.close_bounds();
+    }
     if p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) && !tt.frame.std {
         // What is hidden has only what is said of it.
         let shown = if hidden > 0 && tt.is_strict() {
