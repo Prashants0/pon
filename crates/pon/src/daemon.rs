@@ -186,7 +186,7 @@ impl Daemon {
         // If it changed, leave the retry to the caller before doing any work or keeping any answer.
         let name = Path::new(&req.file);
         let full = if name.is_absolute() { Some(name.to_owned()) } else { sys::fd_path(cwd.as_raw_fd()).map(|d| d.join(name)) };
-        let Some(source) = full.and_then(|p| crate::files::background(&p, &File::from(file)).ok().flatten()) else {
+        let Ok(Some(source)) = crate::files::background(full.as_deref(), &File::from(file)) else {
             c.gone = true; sys::alarm(0); return;
         };
         let mut spare = None;

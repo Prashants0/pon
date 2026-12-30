@@ -132,11 +132,22 @@ pub fn source(path: &Path, file: &std::fs::File) -> io::Result<Vec<u8>> {
 }
 
 fn retry(path: &Path, file: &std::fs::File, mut read: impl FnMut(&std::fs::File, u64) -> io::Result<Vec<u8>>) -> io::Result<Vec<u8>> {
-    let (mut bytes, mut same) = read_once(path, file, &mut read)?;
+    let (mut bytes, mut same) = read_once(Some(path), file, &mut read)?;
     for _ in 0..TRIES {
         if same { break }
         std::thread::sleep(std::time::Duration::from_millis(1));
-        (bytes, same) = read_once(path, &std::fs::File::open(path)?, &mut read)?;
+        // An editor may have moved the old file aside without installing its replacement yet.
+        let mut next = match std::fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            // Windows can keep a deleted name unavailable until the last handle closes.
+            #[cfg(windows)]
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => continue,
+            Err(e) => return Err(e),
+        };
+        // Opening /dev/fd/N on macOS shares the old position.
+        io::Seek::rewind(&mut next)?;
+        (bytes, same) = read_once(Some(path), &next, &mut read)?;
     }
     // Even a writer that never stops cannot hold up the command. Only the bytes go to the engine.
     Ok(bytes)
@@ -144,10 +155,21 @@ fn retry(path: &Path, file: &std::fs::File, mut read: impl FnMut(&std::fs::File,
 
 /// One stat before reading (also for the capacity, as in File::read_to_end), one afterwards.
 /// The second looks up the name, checking the identity and the times together.
-fn read_once(path: &Path, file: &std::fs::File, read: impl FnOnce(&std::fs::File, u64) -> io::Result<Vec<u8>>) -> io::Result<(Vec<u8>, bool)> {
+fn read_once(path: Option<&Path>, file: &std::fs::File, read: impl FnOnce(&std::fs::File, u64) -> io::Result<Vec<u8>>) -> io::Result<(Vec<u8>, bool)> {
     let before = opened(file)?;
-    let bytes = read(file, before.size)?;
-    let same = bytes.len() as u64 == before.size && named(path).is_ok_and(|after| before == after);
+    let mut bytes = read(file, before.size)?;
+    // A descriptor name belongs to the caller. In another process it can name an unrelated file.
+    // Even in the caller macOS reports the device of /dev/fd instead of that of the file.
+    #[cfg(unix)]
+    let path = path.filter(|p| !p.starts_with("/dev/fd") && !p.starts_with("/proc/self/fd") && !p.starts_with("/proc/thread-self/fd")
+        && !matches!(p.to_str(), Some("/dev/stdin" | "/dev/stdout" | "/dev/stderr")));
+    let after = path.map_or_else(|| opened(file), named);
+    let unchanged = after.is_ok_and(|after| before == after);
+    // Some virtual files (e.g. procfs) report size zero even when they have text.
+    if unchanged && before.size == 0 && !bytes.is_empty() {
+        file.take(i32::MAX as u64).read_to_end(&mut bytes)?;
+    }
+    let same = unchanged && (before.size == 0 || bytes.len() as u64 == before.size);
     Ok((bytes, same))
 }
 
@@ -155,7 +177,8 @@ fn read_bytes(file: &std::fs::File, size: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     bytes.try_reserve((size as usize).saturating_add(1)).map_err(io::Error::other)?;
     // Use the ordinary Read loop without File's second lookup of the size.
-    file.take(u64::MAX).read_to_end(&mut bytes)?;
+    // One byte beyond the reported end detects growth without chasing a writer indefinitely.
+    file.take(size.saturating_add(1)).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 
@@ -186,7 +209,7 @@ fn named(path: &Path) -> io::Result<Stamp> {
 }
 
 #[cfg(unix)]
-pub fn background(path: &Path, file: &std::fs::File) -> io::Result<Option<Vec<u8>>> {
+pub fn background(path: Option<&Path>, file: &std::fs::File) -> io::Result<Option<Vec<u8>>> {
     let (bytes, same) = read_once(path, file, read_bytes)?;
     Ok(same.then_some(bytes))
 }
@@ -253,7 +276,14 @@ fn source_beside_a_writer() {
     }).unwrap();
     assert_eq!(attempts, TRIES + 1);
     assert_eq!(last, format!("new name{}", "!".repeat(TRIES)).as_bytes());
-    fs::remove_file(path).unwrap();
+    // A writer that keeps appending cannot make one attempt read forever.
+    let current = File::open(&path).unwrap();
+    assert_eq!(read_bytes(&current, 3).unwrap(), b"new ");
+    // If the name disappears, retain the complete read from the open file.
+    let expected = fs::read(&path).unwrap();
+    let held = File::open(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert_eq!(source(&path, &held).unwrap(), expected);
 }
 
 #[cfg(all(test, unix))]

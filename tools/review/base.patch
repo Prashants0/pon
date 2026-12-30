@@ -45,7 +45,7 @@ index 938b2d674..cfbfdad2e 100644
          }
      };
 diff --git a/crates/pon/src/daemon.rs b/crates/pon/src/daemon.rs
-index 5e9154d11..94011f736 100644
+index a6fd4f732..94011f736 100644
 --- a/crates/pon/src/daemon.rs
 +++ b/crates/pon/src/daemon.rs
 @@ -182,13 +182,8 @@ impl Daemon {
@@ -56,7 +56,7 @@ index 5e9154d11..94011f736 100644
 -        // If it changed, leave the retry to the caller before doing any work or keeping any answer.
 -        let name = Path::new(&req.file);
 -        let full = if name.is_absolute() { Some(name.to_owned()) } else { sys::fd_path(cwd.as_raw_fd()).map(|d| d.join(name)) };
--        let Some(source) = full.and_then(|p| crate::files::background(&p, &File::from(file)).ok().flatten()) else {
+-        let Ok(Some(source)) = crate::files::background(full.as_deref(), &File::from(file)) else {
 -            c.gone = true; sys::alarm(0); return;
 -        };
 +        let mut source = vec![];
@@ -65,7 +65,7 @@ index 5e9154d11..94011f736 100644
          let engine = match &path {
              Some(p) => self.files.engine(p),
 diff --git a/crates/pon/src/files.rs b/crates/pon/src/files.rs
-index b85ec69eb..f7700d141 100644
+index 2e04f1f10..f7700d141 100644
 --- a/crates/pon/src/files.rs
 +++ b/crates/pon/src/files.rs
 @@ -1,4 +1,5 @@
@@ -75,7 +75,7 @@ index b85ec69eb..f7700d141 100644
  //!
  //! For each file and folder that was asked for, one `stat` in each round tells whether it is as it was. An unchanged time is only
  //! believed if the last change was long before we read: a second change in the same tick of the clock of a file system would not show.
-@@ -125,72 +126,6 @@ impl Files for Disk {
+@@ -125,95 +126,6 @@ impl Files for Disk {
      }
  }
  
@@ -86,11 +86,22 @@ index b85ec69eb..f7700d141 100644
 -}
 -
 -fn retry(path: &Path, file: &std::fs::File, mut read: impl FnMut(&std::fs::File, u64) -> io::Result<Vec<u8>>) -> io::Result<Vec<u8>> {
--    let (mut bytes, mut same) = read_once(path, file, &mut read)?;
+-    let (mut bytes, mut same) = read_once(Some(path), file, &mut read)?;
 -    for _ in 0..TRIES {
 -        if same { break }
 -        std::thread::sleep(std::time::Duration::from_millis(1));
--        (bytes, same) = read_once(path, &std::fs::File::open(path)?, &mut read)?;
+-        // An editor may have moved the old file aside without installing its replacement yet.
+-        let mut next = match std::fs::File::open(path) {
+-            Ok(f) => f,
+-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+-            // Windows can keep a deleted name unavailable until the last handle closes.
+-            #[cfg(windows)]
+-            Err(e) if e.kind() == ErrorKind::PermissionDenied => continue,
+-            Err(e) => return Err(e),
+-        };
+-        // Opening /dev/fd/N on macOS shares the old position.
+-        io::Seek::rewind(&mut next)?;
+-        (bytes, same) = read_once(Some(path), &next, &mut read)?;
 -    }
 -    // Even a writer that never stops cannot hold up the command. Only the bytes go to the engine.
 -    Ok(bytes)
@@ -98,10 +109,21 @@ index b85ec69eb..f7700d141 100644
 -
 -/// One stat before reading (also for the capacity, as in File::read_to_end), one afterwards.
 -/// The second looks up the name, checking the identity and the times together.
--fn read_once(path: &Path, file: &std::fs::File, read: impl FnOnce(&std::fs::File, u64) -> io::Result<Vec<u8>>) -> io::Result<(Vec<u8>, bool)> {
+-fn read_once(path: Option<&Path>, file: &std::fs::File, read: impl FnOnce(&std::fs::File, u64) -> io::Result<Vec<u8>>) -> io::Result<(Vec<u8>, bool)> {
 -    let before = opened(file)?;
--    let bytes = read(file, before.size)?;
--    let same = bytes.len() as u64 == before.size && named(path).is_ok_and(|after| before == after);
+-    let mut bytes = read(file, before.size)?;
+-    // A descriptor name belongs to the caller. In another process it can name an unrelated file.
+-    // Even in the caller macOS reports the device of /dev/fd instead of that of the file.
+-    #[cfg(unix)]
+-    let path = path.filter(|p| !p.starts_with("/dev/fd") && !p.starts_with("/proc/self/fd") && !p.starts_with("/proc/thread-self/fd")
+-        && !matches!(p.to_str(), Some("/dev/stdin" | "/dev/stdout" | "/dev/stderr")));
+-    let after = path.map_or_else(|| opened(file), named);
+-    let unchanged = after.is_ok_and(|after| before == after);
+-    // Some virtual files (e.g. procfs) report size zero even when they have text.
+-    if unchanged && before.size == 0 && !bytes.is_empty() {
+-        file.take(i32::MAX as u64).read_to_end(&mut bytes)?;
+-    }
+-    let same = unchanged && (before.size == 0 || bytes.len() as u64 == before.size);
 -    Ok((bytes, same))
 -}
 -
@@ -109,7 +131,8 @@ index b85ec69eb..f7700d141 100644
 -    let mut bytes = Vec::new();
 -    bytes.try_reserve((size as usize).saturating_add(1)).map_err(io::Error::other)?;
 -    // Use the ordinary Read loop without File's second lookup of the size.
--    file.take(u64::MAX).read_to_end(&mut bytes)?;
+-    // One byte beyond the reported end detects growth without chasing a writer indefinitely.
+-    file.take(size.saturating_add(1)).read_to_end(&mut bytes)?;
 -    Ok(bytes)
 -}
 -
@@ -140,7 +163,7 @@ index b85ec69eb..f7700d141 100644
 -}
 -
 -#[cfg(unix)]
--pub fn background(path: &Path, file: &std::fs::File) -> io::Result<Option<Vec<u8>>> {
+-pub fn background(path: Option<&Path>, file: &std::fs::File) -> io::Result<Option<Vec<u8>>> {
 -    let (bytes, same) = read_once(path, file, read_bytes)?;
 -    Ok(same.then_some(bytes))
 -}
@@ -148,7 +171,7 @@ index b85ec69eb..f7700d141 100644
  /// All of a file at one time: not half of an old and half of a new one.
  fn read(path: &Path) -> io::Result<(Stamp, bool, Vec<u8>)> {
      for _ in 0..TRIES {
-@@ -209,53 +144,6 @@ fn read(path: &Path) -> io::Result<(Stamp, bool, Vec<u8>)> {
+@@ -232,60 +144,6 @@ fn read(path: &Path) -> io::Result<(Stamp, bool, Vec<u8>)> {
      Err(io::Error::other("the file changes all the time"))
  }
  
@@ -196,12 +219,49 @@ index b85ec69eb..f7700d141 100644
 -    }).unwrap();
 -    assert_eq!(attempts, TRIES + 1);
 -    assert_eq!(last, format!("new name{}", "!".repeat(TRIES)).as_bytes());
--    fs::remove_file(path).unwrap();
+-    // A writer that keeps appending cannot make one attempt read forever.
+-    let current = File::open(&path).unwrap();
+-    assert_eq!(read_bytes(&current, 3).unwrap(), b"new ");
+-    // If the name disappears, retain the complete read from the open file.
+-    let expected = fs::read(&path).unwrap();
+-    let held = File::open(&path).unwrap();
+-    fs::remove_file(&path).unwrap();
+-    assert_eq!(source(&path, &held).unwrap(), expected);
 -}
 -
  #[cfg(all(test, unix))]
  mod tests {
      use super::*;
+diff --git a/crates/pon/tests/e2e.rs b/crates/pon/tests/e2e.rs
+index cd845c0f8..0d76650e5 100644
+--- a/crates/pon/tests/e2e.rs
++++ b/crates/pon/tests/e2e.rs
+@@ -1190,25 +1190,6 @@ fn source_from_a_pipe() {
+     assert_eq!(finish(c).out, "hello\n");
+ }
+ 
+-/// A regular file can come in through a descriptor too. In the background process the
+-/// same name would refer to a different file, and on macOS reopening it shares the offset.
+-#[test]
+-fn source_from_a_redirected_file() {
+-    let e = Env::new();
+-    for (name, mode) in [("/dev/stdin", "--time"), ("/dev/fd/0", "--no-daemon")] {
+-        let run = |cmd: &str, text: &str| {
+-            e.write("input.rs", text);
+-            let input = fs::File::open(e.path("input.rs")).unwrap();
+-            finish(e.cmd(&format!("{cmd} {name} {mode}")).stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
+-        };
+-        let good = run("run", HELLO);
+-        assert_eq!(good.out, "hello\n", "{good:?}");
+-        if mode == "--time" { assert!(good.err.contains("(background process)"), "{good:?}") }
+-        let bad = run("check", "fn main() { let x: i32 = false; }");
+-        assert_eq!(bad.code, Some(1), "{bad:?}");
+-    }
+-}
+-
+ #[test]
+ fn more_files_than_are_remembered() {
+     let e = Env::new();
 diff --git a/docs/DESIGN.md b/docs/DESIGN.md
 index def33573e..5e8afdf21 100644
 --- a/docs/DESIGN.md

@@ -74,22 +74,23 @@ def main():
                 print(name, a, go(pon, 'run', a)[0], p)
             for c in ('PON run /dev/stdin --time < odd.rs', 'PON run /dev/fd/3 --time 3< odd.rs', 'cat odd.rs | PON run /dev/stdin --time', 'PON run <(cat odd.rs) --time', '(cat odd.rs > pipe &) ; PON run pipe --time',
                       '(head -c 20 odd.rs; sleep .3; tail -c +21 odd.rs) | PON run /dev/stdin --time', '(read x; PON run /dev/stdin --time) < odd.rs', 'cp odd.rs gone.rs; exec 3< gone.rs; rm gone.rs; PON run /dev/fd/3 --time',
-                      'mkdir -p d; cp odd.rs d; cd d; rm -r ../d; PON run ../odd.rs --time', 'mkdir -p e; cp odd.rs e/a.rs; cd e; mv ../e ../e2; PON run a.rs --time; mv ../e2 ../e', 'PON test odd.rs --time', 'PON build odd.rs -o o.x --time && ./o.x', 'PON run /proc/version --time'):
+                      'mkdir -p d; cp odd.rs d; cd d; rm -r ../d; PON run ../odd.rs --time', 'mkdir -p e; cp odd.rs e/a.rs; cd e; mv ../e ../e2; PON run a.rs --time; mv ../e2 ../e', 'PON test odd.rs --time', 'PON build odd.rs -o o.x --time && ./o.x', 'PON run /proc/version --time', 'ln -sf /dev/stdin in.rs; PON run in.rs --time < odd.rs', 'PON run /proc/$$/fd/3 --time 3< odd.rs', 'cd /dev; PON run stdin --time < $OLDPWD/odd.rs', 'cd /dev/fd; PON run 3 --time 3< $OLDPWD/odd.rs', 'PON run --no-daemon /dev/stdin --time < odd.rs', 'PON run --no-daemon /dev/fd/3 --time 3< odd.rs', 'PON check /dev/stdin <<< "fn main() { let x: i32 = false; }"', 'PON run /dev/stdin <<< "fn main() { println!(\"here\"); }"', ': > empty.rs; PON check empty.rs'):
                 p = subprocess.run(sh(pon, c), capture_output=True, text=True, env=E); o = (p.stdout + p.stderr).strip().split('\n')
                 print(name, '|', c, '|', p.returncode, '|', o[0][:90], '|', o[-1][:110], flush=True)
     if want('gone'):
         # The file is removed, or its rights are taken, some time after the start. A complete text was read, if the file was opened.
-        for how in ('remove', 'folder in its place', *(['no rights'] if os.name != 'nt' else [])):
+        for how in ('remove', 'folder in its place', *(['no rights', 'file for its folder'] if os.name != 'nt' else [])):
             for name, pon in pons.items():
                 c = collections.Counter(); r = random.Random(2)
                 for i in range(N * 2):
-                    f = f'{D}/g{name}{i}.rs'; open(f, 'wb').write(text(5, 300))
+                    f = f'{D}/{how[:2]}{name}{i}/g.rs'; os.mkdir(os.path.dirname(f)); open(f, 'wb').write(text(5, 300))
                     p = subprocess.Popen([pon, 'run', f, *(['--no-daemon'] if i % 2 else [])], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=E); nap(r.random() * .008)
                     if how == 'no rights': os.chmod(f, 0)
                     else:
                         sure(os.remove, f)
-                        if how != 'remove': os.mkdir(f)
-                    o = p.communicate(); e = re.search(r'error\[?.*', o[1]); c[o[0].strip() if o[0].strip() == '5 5' else re.sub(r'\S*/g\w+\.rs', 'FILE', (e[0] if e else o[1])[:100]) or f'exit {p.returncode}'] += 1
+                        if how[:2] == 'fo': os.mkdir(f)
+                    if how[:2] == 'fi': os.rmdir(os.path.dirname(f)); open(os.path.dirname(f), 'w').close()
+                    o = p.communicate(); e = re.search(r'error\[?.*', o[1]); c[o[0].strip() if o[0].strip() == '5 5' else re.sub(r'\S*[/\\]g\.rs', 'FILE', e[0] if e else o[1])[:80] or f'exit {p.returncode}'] += 1
                 print(how, name, dict(c.most_common()), flush=True)
     if want('ever'):
         for name, pon in pons.items():
@@ -104,6 +105,6 @@ def main():
             for p in pons.values(): go(p, 'check', g)
             for i in range(n):
                 for k in (list(pons) if i % 2 else list(pons)[::-1]):
-                    b = time.perf_counter(); subprocess.run([pons[k], 'check', g], env=E, stdout=subprocess.DEVNULL); ts[k].append((time.perf_counter() - b) * 1e3)
+                    b = time.perf_counter(); subprocess.run([pons[k], 'check', g], env=E, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); ts[k].append((time.perf_counter() - b) * 1e3)
             print(os.path.basename(g), {k: 'median %.3f tenth %.3f least %.3f ms' % (statistics.median(v), sorted(v)[len(v) // 10], min(v)) for k, v in ts.items()}, flush=True)
 if __name__ == '__main__': main()

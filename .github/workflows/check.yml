@@ -19,6 +19,10 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - run: cargo build --release -p pon && mkdir a b && cp target/release/pon$X b/
       - run: cargo test --release -p pon --bins 2>&1 | tail -40
+      - run: cargo test --release -p pon --test e2e -- source_ 2>&1 | tail -12
+        if: always() && runner.os != 'Windows'
+      - run: bash tools/review/zi01.sh $PWD/b/pon
+        if: always() && runner.os != 'Windows'
       - run: git apply tools/review/base.patch && cargo build --release -p pon && cp target/release/pon$X a/
       - run: python3 tools/review/stable.py a/pon$X b/pon$X time
       - run: python3 tools/review/stable.py a/pon$X b/pon$X save
