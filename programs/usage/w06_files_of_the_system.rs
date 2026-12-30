@@ -41,6 +41,15 @@ fn main() -> io::Result<()> {
     say("names", names(&root));
     say("nothing", names(&root.join("a/b/c")));
 
+    // Windows remembers what the list said, other systems look again.
+    fs::write(a.join("b/f"), "abc")?;
+    let mut list = fs::read_dir(a.join("b"))?.collect::<io::Result<Vec<_>>>()?;
+    list.sort_by_key(|e| e.file_name());
+    fs::write(a.join("b/f"), "z")?;
+    for e in &list { say("entry", e.metadata().map(|m| (m.is_dir(), m.is_dir() || m.len() == 1))); }
+    fs::remove_file(a.join("b/f"))?;
+    for e in &list { say("entry", e.metadata().map(|m| m.is_dir())); say("type", e.file_type()); }
+
     let none = root.join("none");
     say("open none", File::open(&none).map(|_| ()));
     say("open below none", File::open(none.join("x")).map(|_| ()));

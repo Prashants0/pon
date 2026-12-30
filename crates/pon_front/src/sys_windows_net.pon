@@ -1,0 +1,177 @@
+// Networking of Windows: ws2_32.dll. Everything goes in as `usize`; of the results, those that are an `int` say -1 for
+// an error, and its number is that of `GetLastError`.
+type SysSocket = usize;
+fn sys_socket_name() -> &'static str { "socket" }
+fn sys_net_close(fd: usize) { w_closesocket(fd); }
+fn sys_net_done(result: usize) -> IoResult<()> { if result as u32 as i32 == -1 { Err(IoError::last_os_error()) } else { Ok(()) } }
+
+fn sys_net_family(at: usize) -> u16 { load_u16(at) }
+fn sys_net_header(at: usize, v6: bool) { store_u16(at, if v6 { 23 } else { 2 }); }
+fn sys_net_inet6() -> u16 { 23 }
+// The library is counted, so asking for it again costs little.
+fn sys_net_begin() -> IoResult<()> {
+    let mut data = [0u64; 64];
+    let code = w_WSAStartup(0x202, address(&mut data)) as u32;
+    if code != 0 { Err(IoError::from_raw_os_error(code as i32)) } else { Ok(()) }
+}
+// WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT
+fn sys_net_made(fd: usize) -> IoResult<usize> { if fd == usize::MAX { Err(IoError::last_os_error()) } else { Ok(fd) } }
+fn sys_net_open(v6: bool, dgram: bool) -> IoResult<usize> {
+    sys_net_begin()?;
+    sys_net_made(w_WSASocketW(if v6 { 23 } else { 2 }, if dgram { 2 } else { 1 }, 0, 0, 0, 0x81))
+}
+// Rust does not ask for an address that is in use here.
+fn sys_net_bind(fd: usize, addr: SocketAddr, reuse: bool) -> IoResult<()> {
+    let mut raw = [0u8; 128];
+    let len = sys_pack_addr(addr, &mut raw);
+    sys_net_done(w_bind(fd, address(&raw[..]), len as usize))
+}
+fn sys_net_listen(fd: usize, backlog: i32) -> IoResult<()> { sys_net_done(w_listen(fd, backlog as usize)) }
+fn sys_net_accept(fd: usize) -> IoResult<(usize, SocketAddr)> {
+    let mut raw = [0u8; 128];
+    let mut len = 128u32;
+    let client = sys_net_made(w_accept(fd, address(&mut raw[..]), address(&mut len)))?;
+    match sys_unpack_addr(address(&raw[..]), len) {
+        Ok(a) => Ok((client, a)),
+        Err(e) => { sys_net_close(client); Err(e) }
+    }
+}
+fn sys_net_connect(fd: usize, addr: SocketAddr) -> IoResult<()> {
+    let mut raw = [0u8; 128];
+    let len = sys_pack_addr(addr, &mut raw);
+    sys_net_done(w_connect(fd, address(&raw[..]), len as usize))
+}
+fn sys_net_connect_timeout(fd: usize, addr: SocketAddr, timeout: Duration) -> IoResult<()> {
+    sys_net_set_nonblocking(fd, true)?;
+    let result = sys_net_connect(fd, addr);
+    sys_net_set_nonblocking(fd, false)?;
+    match result {
+        Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+        result => return result,
+    }
+    if timeout.is_zero() { return Err(io_message(ErrorKind::InvalidInput, "cannot set a 0 duration timeout")); }
+    let micros = timeout.subsec_micros() as i32;
+    let secs = timeout.as_secs().min(i32::MAX as u64) as i32;
+    let time = [secs, if secs == 0 && micros == 0 { 1 } else { micros }];
+    // fd_set: how many, and those
+    let mut writes = [1usize, fd];
+    let mut faults = [1usize, fd];
+    let n = w_select(1, 0, address(&mut writes), address(&mut faults), address(&time)) as u32 as i32;
+    if n < 0 { return Err(IoError::last_os_error()); }
+    if n == 0 { return Err(io_message(ErrorKind::TimedOut, "connection timed out")); }
+    if writes[0] as u32 != 1 { if let Some(e) = sys_net_take_error(fd)? { return Err(e); } }
+    Ok(())
+}
+fn sys_net_shutdown(fd: usize, how: Shutdown) -> IoResult<()> {
+    sys_net_done(w_shutdown(fd, match how { Shutdown::Read => 0, Shutdown::Write => 1, Shutdown::Both => 2 }))
+}
+// WSAPROTOCOL_INFOW has 628 bytes, and FROM_PROTOCOL_INFO = -1 takes what it needs from there.
+fn sys_net_clone(fd: usize) -> IoResult<usize> {
+    let mut info = [0u32; 157];
+    sys_net_done(w_WSADuplicateSocketW(fd, sys_pid() as usize, address(&mut info)))?;
+    sys_net_made(w_WSASocketW(usize::MAX, usize::MAX, usize::MAX, address(&info), 0, 0x81))
+}
+fn sys_net_local_addr(fd: usize) -> IoResult<SocketAddr> {
+    let mut raw = [0u8; 128];
+    let mut len = 128u32;
+    sys_net_done(w_getsockname(fd, address(&mut raw[..]), address(&mut len)))?;
+    sys_unpack_addr(address(&raw[..]), len)
+}
+fn sys_net_peer_addr(fd: usize) -> IoResult<SocketAddr> {
+    let mut raw = [0u8; 128];
+    let mut len = 128u32;
+    sys_net_done(w_getpeername(fd, address(&mut raw[..]), address(&mut len)))?;
+    sys_unpack_addr(address(&raw[..]), len)
+}
+// MSG_PEEK = 2. After `shutdown` there is nothing more to read: WSAESHUTDOWN.
+fn sys_net_count(n: usize, read: bool) -> IoResult<usize> {
+    if n as u32 as i32 != -1 { return Ok(n as u32 as usize); }
+    let code = sys_errno();
+    if read && code == 10058 { Ok(0) } else { Err(IoError::from_raw_os_error(code)) }
+}
+fn sys_net_recv(fd: usize, buf: &mut [u8], peek: bool) -> IoResult<usize> {
+    sys_net_count(w_recv(fd, address(buf), buf.len().min(i32::MAX as usize), if peek { 2 } else { 0 }), true)
+}
+fn sys_net_send(fd: usize, buf: &[u8]) -> IoResult<usize> {
+    sys_net_count(w_send(fd, address(buf), buf.len().min(i32::MAX as usize), 0), false)
+}
+fn sys_net_recv_from(fd: usize, buf: &mut [u8], peek: bool) -> IoResult<(usize, SocketAddr)> {
+    let mut raw = [0u8; 128];
+    let mut len = 128u32;
+    let n = sys_net_count(w_recvfrom(fd, address(buf), buf.len().min(i32::MAX as usize), if peek { 2 } else { 0 }, address(&mut raw[..]), address(&mut len)), true)?;
+    Ok((n, sys_unpack_addr(address(&raw[..]), len)?))
+}
+fn sys_net_send_to(fd: usize, buf: &[u8], addr: SocketAddr) -> IoResult<usize> {
+    let mut raw = [0u8; 128];
+    let len = sys_pack_addr(addr, &mut raw);
+    sys_net_count(w_sendto(fd, address(buf), buf.len().min(i32::MAX as usize), 0, address(&raw[..]), len as usize), false)
+}
+// Options with four bytes. SOL_SOCKET = 0xFFFF, IPPROTO_TCP = 6, IPPROTO_IPV6 = 41
+fn sys_net_set(fd: usize, level: usize, option: usize, value: u32) -> IoResult<()> { sys_net_done(w_setsockopt(fd, level, option, address(&value), 4)) }
+fn sys_net_get(fd: usize, level: usize, option: usize) -> IoResult<u32> {
+    let mut value = 0u32;
+    let mut len = 4u32;
+    sys_net_done(w_getsockopt(fd, level, option, address(&mut value), address(&mut len)))?;
+    Ok(value)
+}
+// SO_RCVTIMEO and SO_SNDTIMEO count milliseconds.
+fn sys_net_set_timeout(fd: usize, read: bool, dur: Option<Duration>) -> IoResult<()> {
+    let ms = match dur { Some(d) => d.as_nanos().div_ceil(1000000).min(0xFFFFFFFF) as u32, None => 0 };
+    if ms == 0 && dur.is_some() { return Err(io_message(ErrorKind::InvalidInput, "cannot set a 0 duration timeout")); }
+    sys_net_set(fd, 0xFFFF, if read { 0x1006 } else { 0x1005 }, ms)
+}
+fn sys_net_get_timeout(fd: usize, read: bool) -> IoResult<Option<Duration>> {
+    let ms = sys_net_get(fd, 0xFFFF, if read { 0x1006 } else { 0x1005 })?;
+    Ok(if ms == 0 { None } else { Some(Duration::from_millis(ms as u64)) })
+}
+fn sys_net_set_nodelay(fd: usize, nodelay: bool) -> IoResult<()> { sys_net_set(fd, 6, 1, nodelay as u32) }
+fn sys_net_get_nodelay(fd: usize) -> IoResult<bool> { Ok(sys_net_get(fd, 6, 1)? != 0) }
+fn sys_net_set_ttl(fd: usize, ttl: u32) -> IoResult<()> { sys_net_set(fd, 0, 4, ttl) }
+fn sys_net_get_ttl(fd: usize) -> IoResult<u32> { sys_net_get(fd, 0, 4) }
+fn sys_net_set_broadcast(fd: usize, broadcast: bool) -> IoResult<()> { sys_net_set(fd, 0xFFFF, 32, broadcast as u32) }
+fn sys_net_get_broadcast(fd: usize) -> IoResult<bool> { Ok(sys_net_get(fd, 0xFFFF, 32)? != 0) }
+fn sys_net_take_error(fd: usize) -> IoResult<Option<IoError>> {
+    let code = sys_net_get(fd, 0xFFFF, 0x1007)?;
+    Ok(if code == 0 { None } else { Some(IoError::from_raw_os_error(code as i32)) })
+}
+// FIONBIO
+fn sys_net_set_nonblocking(fd: usize, nonblocking: bool) -> IoResult<()> {
+    let mut on = nonblocking as u32;
+    sys_net_done(w_ioctlsocket(fd, 0x8004667E, address(&mut on)))
+}
+fn sys_net_only_v6() -> i32 { 27 }
+fn sys_net_loop_v4() -> i32 { 11 }
+fn sys_net_ttl_v4() -> i32 { 10 }
+fn sys_net_loop_v6() -> i32 { 11 }
+fn sys_net_set_ip_option(fd: usize, v6: bool, option: i32, value: u32) -> IoResult<()> { sys_net_set(fd, if v6 { 41 } else { 0 }, option as usize, value) }
+fn sys_net_ip_option(fd: usize, v6: bool, option: i32) -> IoResult<u32> { sys_net_get(fd, if v6 { 41 } else { 0 }, option as usize) }
+// IP_ADD_MEMBERSHIP = 12 and IP_DROP_MEMBERSHIP = 13, and the same for IPv6
+fn sys_net_membership_v4(fd: usize, join: bool, group: &Ipv4Addr, interface: &Ipv4Addr) -> IoResult<()> {
+    let request = [group.octets(), interface.octets()];
+    sys_net_done(w_setsockopt(fd, 0, if join { 12 } else { 13 }, address(&request), 8))
+}
+fn sys_net_membership_v6(fd: usize, join: bool, group: &Ipv6Addr, interface: u32) -> IoResult<()> {
+    let mut request = [0u8; 20];
+    request[..16].copy_from_slice(&group.octets());
+    store_u32(address(&mut request[..]) + 16, interface);
+    sys_net_done(w_setsockopt(fd, 41, if join { 12 } else { 13 }, address(&request), 20))
+}
+// ADDRINFOA: ai_socktype at 8, ai_addrlen at 16, ai_addr at 32, ai_next at 40
+fn sys_net_resolve(host: &str, port: u16) -> IoResult<Vec<SocketAddr>> {
+    if host.as_bytes().contains(&0) { return Err(io_message(ErrorKind::InvalidInput, "file name contained an unexpected NUL byte")); }
+    sys_net_begin()?;
+    let mut name = host.as_bytes().to_vec();
+    name.push(0);
+    let mut hints = [0u64; 6];
+    store_i32(address(&mut hints) + 8, 1);
+    let mut first = 0usize;
+    if w_getaddrinfo(address(&name[..]), 0, address(&hints), address(&mut first)) as u32 != 0 { return Err(IoError::last_os_error()); }
+    let mut out = Vec::new();
+    let mut at = first;
+    while at != 0 {
+        if let Ok(mut a) = sys_unpack_addr(load_usize(at + 32), load_u32(at + 16)) { a.set_port(port); out.push(a); }
+        at = load_usize(at + 40);
+    }
+    w_freeaddrinfo(first);
+    Ok(out)
+}

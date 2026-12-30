@@ -21,6 +21,9 @@ fn main() {
     let start = Instant::now();
     println!("{:?} {:?}", (start + Duration::from_nanos(1)) - start, start.checked_add(Duration::MAX).is_none());
     println!("{:?} {:?}", start.checked_sub(Duration::from_secs(1 << 40)).is_none(), start.checked_add(Duration::from_secs(1 << 40)).is_some());
+    // Steps of 100 ns are usual. Rust goes back 146 years and the time since the computer was started.
+    for n in [0, 1, 99, 100, 1_000_000] { println!("{:?}", start.checked_duration_since(start + Duration::from_nanos(n)).is_some()); }
+    for y in [100, 146, 150, 500] { println!("{y} {:?}", start.checked_sub(Duration::from_secs(y * 365 * 86_400)).is_some()); }
     for ms in [0, 1, 2, 5, 20] {
         let d = Duration::from_millis(ms);
         let start = Instant::now();

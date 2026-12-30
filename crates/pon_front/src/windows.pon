@@ -1,6 +1,10 @@
 // What Windows does in another way than `unix.pon`: the rules of paths, permissions, the names of variables, and how the
 // parts of the system look with `{:?}`. Its calls stand in `sys_windows.pon`.
 type SysFd = usize;
+// What the system says of a file when it lists a folder. It stays so when the file changes, or goes.
+type SysKind = Metadata;
+fn sys_entry_metadata(e: &DirEntry) -> IoResult<Metadata> { Ok(e.dtype.clone()) }
+fn sys_entry_type(e: &DirEntry) -> IoResult<FileType> { Ok(e.dtype.file_type()) }
 
 pub const MAIN_SEPARATOR: char = '\\';
 pub const MAIN_SEPARATOR_STR: &str = "\\";
@@ -425,6 +429,17 @@ where I: IntoIterator<Item = T>, T: AsRef<OsStr>
     Ok(OsString { bytes: out })
 }
 
+// One step of the clock in the wrong direction counts as none.
+fn instant_since(t: Instant, earlier: Instant) -> Option<Duration> {
+    match t.time.duration_since(earlier.time) {
+        Ok(d) => Some(d),
+        Err(e) => {
+            let mut steps = 0u64;
+            w_QueryPerformanceFrequency(address(&mut steps));
+            if e.duration() <= Duration::from_nanos(1000000000 / steps.max(1)) { Some(Duration::ZERO) } else { None }
+        }
+    }
+}
 // Times of the day count in steps of 100 ns from 1601 on, and there is nothing before.
 fn time_steps(t: SystemTime) -> i128 { time_nanos(t) / 100 + 116444736000000000 }
 fn time_shift(t: SystemTime, nanos: i128) -> Option<SystemTime> {

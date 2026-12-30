@@ -1,5 +1,6 @@
 """windows.py build PON FOLDER [PART/OF]    ordinary programs and bench as .exe for Windows, on any computer
 windows.py run FOLDER                  on Windows: each of them against rustc there, output and exit code
+windows.py native PON FOLDER           on Windows: Pon there writes the same programs, byte for byte, and `pon run` does the same
 windows.py edges FOLDER                on Windows: arguments, variables, console, closed pipes; the first part of `build` has them
 
 usage/, trial/, large/, ordinary/ of programs/ and the programs of crates/pon_fuzz/bench, in both modes.
@@ -40,11 +41,27 @@ def build(pon, folder, part='1/1'):
         return name, 'built', ''
     return one, files[part - 1::of]
 
+def go(*command, stdin='', seconds=60):
+    try: p = subprocess.run(command, input=stdin.encode(), capture_output=True, timeout=seconds)
+    except subprocess.TimeoutExpired: return 'no end', b'', ''
+    return p.returncode & 0xffffffff, p.stdout, p.stderr.decode('utf8', 'replace')
+
+def native(pon, folder):
+    pon = os.path.abspath(pon)
+    def one(name):
+        args, stdin = json.load(open(f'{folder}/{name}.json'))
+        for mode, ours, _ in MODES:
+            there, here = f'{folder}/{name}.{mode}.exe', f'{folder}/{name}.{mode}.n.exe'
+            if not os.path.exists(there): return name, 'refused', ''
+            p = go(pon, 'build', *ours, f'{folder}/{name}.rs', '-o', here)
+            if p[0]: return name, 'WRONG', f'{mode}: {p[2][:300]}'
+            if open(there, 'rb').read() != open(here, 'rb').read(): return name, 'WRONG', f'{mode}: another program than the one from Linux'
+            want, got = go(os.path.abspath(there), *args, stdin=stdin), go(pon, 'run', *ours, f'{folder}/{name}.rs', '--', *args, stdin=stdin)
+            if want != got: return name, 'WRONG', f'{mode}: alone {want[0]} {want[1][-100:]} {want[2][-200:]!r}, `pon run` {got[0]} {got[1][-100:]} {got[2][-200:]!r}'
+        return name, 'same', ''
+    return one, sorted(os.path.basename(f)[:-5] for f in glob.glob(folder + '/*.json'))
+
 def run(folder):
-    def go(*command, stdin='', seconds=60):
-        try: p = subprocess.run(command, input=stdin.encode(), capture_output=True, timeout=seconds)
-        except subprocess.TimeoutExpired: return 'no end', b'', ''
-        return p.returncode & 0xffffffff, p.stdout, p.stderr.decode('utf8', 'replace')
     def panic(err):
         m = re.search(r'panicked at [^\n]*?:(\d+:\d+):\r?\n(.*)', err, re.S)
         return m and (m[1], re.sub(r'(?m)^note: .*$', '', m[2]).strip())
@@ -117,12 +134,18 @@ def edges(folder):
     def read(exe):
         (h, inp), n = console('CONIN$'), w.DWORD()
         typed = 'aé漢\r\rx\x1a\r'
-        keys = (Key * (2 * len(typed)))(*[Key(1, 0, d, 1, 13 if c == '\r' else 0, 0, c, 0) for c in typed for d in (1, 0)])
-        k.WriteConsoleInputW(h, keys, len(keys), n)
-        try: p = subprocess.run([exe], stdin=inp, stdout=subprocess.PIPE, timeout=10).stdout
-        except subprocess.TimeoutExpired: p = 'waits'
-        k.FlushConsoleInputBuffer(h); os.close(inp)
-        return p
+        all = []
+        # Characters of two halves, one of them where what is read at once ends, and halves alone
+        for typed in [typed, '😀\r\x1a\r', 'a' * 2729 + '😀b\r\x1a\r', 'a' * 1023 + '😀\r\x1a\r', 'x\ud83dy\r\x1a\r', 'x\ude00\r\x1a\r', '\ud83d\x1a\r\x1a\r']:
+            b = typed.encode('utf-16-le', 'surrogatepass')
+            units = [chr(b[i] | b[i + 1] << 8) for i in range(0, len(b), 2)]
+            keys = (Key * (2 * len(units)))(*[Key(1, 0, d, 1, 13 if c == '\r' else 0, 0, c, 0) for c in units for d in (1, 0)])
+            for i in range(0, len(keys), 1000): k.WriteConsoleInputW(h, ctypes.byref(keys, i * ctypes.sizeof(Key)), min(1000, len(keys) - i), n)
+            try: all.append(subprocess.run([exe], stdin=inp, stdout=subprocess.PIPE, timeout=10).stdout)
+            except subprocess.TimeoutExpired: all.append('waits')
+            k.FlushConsoleInputBuffer(h)
+        os.close(inp)
+        return all
     def piped(exe): return [quiet(exe, input=i) for i in (b'', b'a', b'a\r\nb\n\nc', b'a\xff\nb', b'x' * 20000 + b'\n' + b'y' * 9000)]
     def parts(a, b): n = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), 0); return a[max(0, n - 60):][:300], b[max(0, n - 60):][:300]
     how = {'args': [args], 'vars': [variables], 'lost': [lost], 'deep': [quiet], 'abort': [quiet], 'text': [quiet, text], 'read': [piped, read]}
@@ -142,7 +165,7 @@ def edges(folder):
     return bad
 
 if sys.argv[1] == 'edges': sys.exit(edges(sys.argv[2]) > 0)
-one, jobs = {'build': build, 'run': run}[sys.argv[1]](*sys.argv[2:])
+one, jobs = {'build': build, 'run': run, 'native': native}[sys.argv[1]](*sys.argv[2:])
 with ThreadPoolExecutor(os.cpu_count()) as pool: results = list(pool.map(one, jobs))
 count, bad = collections.Counter(), 0
 for name, what, why in results:

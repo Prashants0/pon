@@ -20,7 +20,9 @@ builds it with a code generator, an optimizer and a linker of its own. It does n
 You need [Rust](https://rustup.rs) 1.100 or newer to build Pon itself, and one of these:
 
 - a Mac with an Apple chip (M1 or newer) and Apple's command line tools (`xcode-select --install`),
-- Linux on a 64-bit ARM or Intel/AMD computer, with glibc (Debian, Ubuntu, Fedora, Amazon Linux and others).
+- Linux on a 64-bit ARM or Intel/AMD computer, with glibc (Debian, Ubuntu, Fedora, Amazon Linux and others),
+- Windows 10 or newer on an Intel/AMD computer, with the C++ build tools that Rust asks for. Pon has no background
+  process there yet, so each command compiles everything.
 
 ```sh
 git clone https://github.com/Prashants0/pon
@@ -65,7 +67,7 @@ fn greets_by_name() {
 | `pon run --release hello.pon` | the same with optimized code |
 | `pon test hello.pon` | runs the `#[test]` functions |
 | `pon build --release hello.pon -o hello` | writes a program that runs without Pon |
-| `pon build --target aarch64-unknown-linux-gnu hello.pon -o hello` | writes a program for Linux, on a Mac too (`x86_64-unknown-linux-gnu` for Intel/AMD); `x86_64-pc-windows-msvc` for Windows, without networking and other programs yet |
+| `pon build --target aarch64-unknown-linux-gnu hello.pon -o hello` | writes a program for Linux, on a Mac too (`x86_64-unknown-linux-gnu` for Intel/AMD); `x86_64-pc-windows-msvc` for Windows |
 | `pon stop` | ends the background process |
 
 The first command starts a small background process that remembers what is compiled already, so only what you
@@ -107,7 +109,7 @@ An error with the code `unsupported` means that Rust has it but Pon does not yet
 | structs, enums, `match`, generics, traits, `dyn`, closures, iterators | macros of your own (`macro_rules!`) |
 | ownership, borrowing and lifetimes, checked as in Rust | threads, `async`, `unsafe` |
 | `Vec`, `String`, `HashMap`, `BTreeMap`, `VecDeque`, `BinaryHeap`, `Rc`, `RefCell` | several files, packages |
-| all number types, formatting, `Result` and `?`, constants, modules in the file | Windows, Macs with Intel chips |
+| all number types, formatting, `Result` and `?`, constants, modules in the file | Macs with Intel chips, Windows on ARM |
 | files and folders, time, networking (TCP and UDP), other programs, arguments, standard input and output, tests | the web |
 
 Everything on the right is planned. A few things differ from Rust on purpose, for example that a panic runs no

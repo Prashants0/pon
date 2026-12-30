@@ -3,10 +3,10 @@
 use crate::engine::{Engine, Real, Snapshot, Stats, TestInfo};
 use crate::report;
 use crate::sys::{self, Queue};
-use pon_ir::{CompiledFn, Diag, Platform, Runtime};
+use pon_ir::{CompiledFn, Diag, Platform, Program, Runtime};
+use pon_link::fd::{AsRawFd, OwnedFd, RawFd};
 use pon_link::{Exit, Image, Standby, StandbyPool, Stdio};
 use std::fmt::Write;
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -80,10 +80,24 @@ fn runtime(platform: Platform) -> &'static [(Runtime, CompiledFn)] {
         Box::leak(pon_codegen::runtime_for(platform).into_boxed_slice())
     }
 }
-fn test_runtime() -> &'static [(Runtime, CompiledFn)] {
+/// A panic writes its message to `report` once more.
+#[cfg(windows)]
+fn test_runtime(report: RawFd) -> Vec<(Runtime, CompiledFn)> { pon_codegen::runtime_reporting(report as u32) }
+/// The same number in every test.
+#[cfg(unix)]
+fn test_runtime(_: RawFd) -> &'static [(Runtime, CompiledFn)] {
     static R: OnceLock<Vec<(Runtime, CompiledFn)>> = OnceLock::new();
     R.get_or_init(|| pon_codegen::runtime_reporting(pon_link::REPORT_FD as u32))
 }
+
+#[cfg(unix)]
+fn load(p: &Program) -> Result<Image, String> { Image::load(p) }
+#[cfg(unix)]
+fn pack(p: &Program) -> Result<Vec<u8>, String> { Image::pack(p) }
+#[cfg(windows)]
+fn load(p: &Program) -> Result<Image, String> { Image::load(p, &pon_codegen::shims_for(Platform::host())) }
+#[cfg(windows)]
+fn pack(p: &Program) -> Result<Vec<u8>, String> { Image::pack(p, &pon_codegen::shims_for(Platform::host())) }
 
 fn failed(req: &Request, code: &str, message: &str) -> Done {
     let text = report::plain(req.json, code, message, Some(&req.file));
@@ -167,10 +181,11 @@ pub fn execute(
                         pon_ir::CFn::Spawn | pon_ir::CFn::Open | pon_ir::CFn::Openat
                     ))
                 );
-                if run_target.as_ref().is_some_and(|rt| rt.client ||
+                // On Windows a program is a file in any case.
+                if cfg!(windows) || run_target.as_ref().is_some_and(|rt| rt.client ||
                     prog.funcs.iter().any(|f| f.code.relocs.iter().any(|r| needs_client(r.target)))) {
                     let t = Instant::now();
-                    let binary = Image::pack(prog)?;
+                    let binary = pack(prog)?;
                     return Ok((LaunchKind::Client(binary), t.elapsed()));
                 }
                 if let Some(rt) = run_target
@@ -181,7 +196,7 @@ pub fn execute(
                     }
                 }
                 let t = Instant::now();
-                let mut image = Image::load(prog)?;
+                let mut image = load(prog)?;
                 image.set_process(&req.process);
                 Ok((LaunchKind::Image(image), t.elapsed()))
             });
@@ -230,6 +245,8 @@ pub fn run_packed(req: &Request, bytes: &[u8]) -> Done {
 impl ProgramRun {
     fn local(self, req: &Request) -> Done {
         sys::kill_kids_on_signal();
+        #[cfg(windows)]
+        sys::leave_keys_to_program();
         match self.start([0, 1, 2], None) {
             Err(e) => cannot_run(req, &e),
             Ok((pid, started)) => {
@@ -256,7 +273,7 @@ impl ProgramRun {
     pub fn finish(mut self, exit: Result<Exit, String>, started: Instant) -> Done {
         self.times.add("run", started.elapsed());
         let (code, mut err) = match exit {
-            Ok(Exit::Code(c)) => (c, String::new()),
+            Ok(Exit::Code(c)) => (c, exception_text(c).map_or(String::new(), |t| format!("pon: the program was ended by {t}\n"))),
             Ok(Exit::Signal(s)) => (128 + s, format!("pon: {}\n", signal_text(s))),
             Err(e) => (2, format!("pon: cannot get the program's result: {e}\n")),
         };
@@ -268,6 +285,19 @@ impl ProgramRun {
 fn signal_text(s: i32) -> String {
     let why = if s == 10 || s == 11 { ", usually a stack overflow from recursion that is too deep" } else { "" };
     format!("the program was killed by signal {s}{why}")
+}
+
+/// Windows ends a program with the number of the exception that nobody handled.
+fn exception_text(code: i32) -> Option<String> {
+    let why = match code as u32 {
+        0xC000_00FD => ", a stack overflow, usually from recursion that is too deep",
+        0xC000_0409 => ", as `abort` does",
+        // Somebody pressed Ctrl+C.
+        0xC000_013A => return None,
+        0xC000_0000..0xD000_0000 => "",
+        _ => return None,
+    };
+    cfg!(windows).then(|| format!("exception {code:#x}{why}"))
 }
 
 // ------------------------------------------------------------ tests
@@ -318,7 +348,7 @@ fn verdict(expected: Option<&str>, exit: Result<Exit, String>, report: Capture) 
         },
         (_, Ok(Exit::Code(0))) if expected.is_none() => return Verdict::Passed,
         (_, Ok(Exit::Code(0))) => "it did not panic, as `#[should_panic]` wants".into(),
-        (_, Ok(Exit::Code(c))) => format!("exit code {c}"),
+        (_, Ok(Exit::Code(c))) => exception_text(c).unwrap_or_else(|| format!("exit code {c}")),
         (_, Ok(Exit::Signal(s))) => signal_text(s),
         (_, Err(e)) => format!("no result: {e}"),
     })
@@ -393,13 +423,14 @@ impl TestRun {
 
     fn start(&mut self, test: usize, queue: &Queue, cwd: Option<RawFd>) -> Result<(), String> {
         let text = |e: std::io::Error| e.to_string();
-        let image = Image::load(&self.snapshot.program(self.tests[test].sym, &self.file, test_runtime()))?;
         if self.null.is_none() {
-            self.null = Some(std::fs::File::open("/dev/null").map_err(text)?.into());
+            self.null = Some(std::fs::File::open(if cfg!(windows) { "NUL" } else { "/dev/null" }).map_err(text)?.into());
         }
         let (out_r, out_w) = sys::new_pipe().map_err(text)?;
         let (err_r, err_w) = sys::new_pipe().map_err(text)?;
         let (report_r, report_w) = sys::new_pipe().map_err(text)?;
+        let runtime = test_runtime(report_w.as_raw_fd());
+        let image = load(&self.snapshot.program(self.tests[test].sym, &self.file, &runtime))?;
         for p in [&out_r, &err_r, &report_r] {
             sys::set_nonblocking(p);
             queue.watch_read(p.as_raw_fd()).map_err(text)?;
@@ -561,6 +592,8 @@ pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
                     match ev {
                         sys::Event::Readable(fd) => { run.on_readable(fd); }
                         sys::Event::Exited(pid) => { run.on_exit(pid); }
+                        // Writing and signals matter to the background process only.
+                        #[cfg(unix)]
                         _ => {}
                     }
                 }

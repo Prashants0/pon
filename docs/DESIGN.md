@@ -532,9 +532,12 @@ writes programs for the others, without tools of theirs. Everything before the c
 `sys_darwin.pon` and `sys_linux.pon`, and what both have in common in `unix.pon`. A program gives the same output everywhere. One case where rustc itself differs between machines:
 `min` and `max` of `-0.0` and `0.0`. Pon takes `-0.0` as the smaller one on every machine.
 
-Windows 10 and newer on x86-64 (`x86_64-pc-windows-msvc`) is being built: programs in both modes, written on a Mac or on Linux,
-with input, output, files, paths, arguments, environment, clocks and memory. Other programs and networking are missing, and Pon itself does
-not run there yet.
+Windows 10 and newer on x86-64 (`x86_64-pc-windows-msvc`) has all of the library that the other systems have. Programs for it can be
+written on any computer, with the same bytes.
+- Pon itself works there without a background process (`background_windows.rs`): each command does its work alone.
+- `pon run` and `pon test` write the program as a file into a new folder in the one for temporary files, start it and remove it
+  (`pon_link/src/image_windows.rs`). A job ends all of them if Pon is ended. `pon test` builds the number of a pipe into the program, to
+  which a panic writes its message once more. `sys_windows.rs` waits for pipes and processes as the queue of the other systems does.
 - The library has its own files there: `windows.pon` for the rules of paths and how things look, `sys_windows.pon` for the calls. Texts of the
   system are UTF-16; an `OsString` keeps them as UTF-8 in which half of a pair may stand alone, as Rust does.
 - `pon_link/src/pe.rs` writes the executable itself. It needs only `kernel32.dll` and `ucrtbase.dll`, which belong to Windows.
@@ -543,6 +546,9 @@ not run there yet.
   only those that it uses. Code that Windows calls (a handler for faults, the start of a thread) will need one for the other direction.
 - `stdout` and `stdin` are buffers of our own, laid out as those of glibc: the C library of Windows cannot send lines out as they end.
 - The section `.pdata` tells the system about frames: every function of ours keeps `rbp`, so one description of 8 bytes does for all.
+- Other programs: `sys_windows.pon` finds the file, quotes the arguments (batch files have rules of their own) and gives the child only the
+  three handles meant for it. Our ends of its pipes are overlapped, so that `output` can read two at once without threads.
+- Networking: `sys_windows_net.pon` stands for `sys_net.pon`. A program that uses it needs `ws2_32.dll` too.
 - The stack has 8 MiB, as on Linux; programs of rustc have 1 MiB there.
 - The manifest in each program asks for UTF-8 in every function of the system with narrow text. Windows before 1903 does not know that.
 

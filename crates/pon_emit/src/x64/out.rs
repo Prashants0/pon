@@ -351,6 +351,7 @@ impl X64Out {
         }
 
         CompiledFn {
+            frames: vec![],
             callers: std::mem::take(&mut self.callers),
             unwind: vec![],
             code: Code::X64(std::mem::take(&mut self.code)),

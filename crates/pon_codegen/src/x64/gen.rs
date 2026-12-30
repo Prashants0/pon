@@ -219,6 +219,7 @@ impl XGen {
 
         CompiledFn {
             unwind: std::mem::take(&mut self.unwind),
+            frames: vec![],
             callers: std::mem::take(&mut self.callers),
             code: Code::X64(std::mem::take(&mut self.code)),
             relocs: std::mem::take(&mut self.relocs),

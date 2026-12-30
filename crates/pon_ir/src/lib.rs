@@ -396,10 +396,11 @@ macro_rules! of_windows {
         CFn::WaitForMultipleObjects | CFn::GetExitCodeProcess | CFn::TerminateProcess | CFn::CreateNamedPipeW |
         CFn::CreateEventW | CFn::ResetEvent | CFn::GetOverlappedResult | CFn::CancelIo | CFn::GetSystemDirectoryW |
         CFn::GetWindowsDirectoryW | CFn::SetHandleInformation | CFn::WSAStartup | CFn::WSASocketW |
-        CFn::WSADuplicateSocketW | CFn::WSAPoll | CFn::WsClose | CFn::WsBind | CFn::WsListen | CFn::WsAccept |
+        CFn::WSADuplicateSocketW | CFn::WsSelect | CFn::WsClose | CFn::WsBind | CFn::WsListen | CFn::WsAccept |
         CFn::WsConnect | CFn::WsShutdown | CFn::WsSetOption | CFn::WsGetOption | CFn::WsLocal | CFn::WsPeer |
         CFn::WsRecv | CFn::WsSend | CFn::WsRecvFrom | CFn::WsSendTo | CFn::WsControl | CFn::WsLookup |
-        CFn::WsLookupFree | CFn::GetCommandLineW | CFn::CreateWaitableTimerExW | CFn::SetWaitableTimer | CFn::Sleep
+        CFn::WsLookupFree | CFn::GetCommandLineW | CFn::CreateWaitableTimerExW | CFn::SetWaitableTimer | CFn::Sleep |
+        CFn::QueryPerformanceFrequency | CFn::GetFileAttributesW
     };
 }
 
@@ -806,10 +807,10 @@ pub enum CFn { Pow, Sin, Cos, Tan, Atan2, Exp, Ln, Log2, Log10, Malloc, Realloc,
     GetFileType, GetEnvironmentVariableW, GetEnvironmentStringsW, FreeEnvironmentStringsW, CompareStringOrdinal,
     CreateProcessW, WaitForSingleObject, WaitForMultipleObjects, GetExitCodeProcess, TerminateProcess,
     CreateNamedPipeW, CreateEventW, ResetEvent, GetOverlappedResult, CancelIo, GetSystemDirectoryW,
-    GetWindowsDirectoryW, SetHandleInformation, WSAStartup, WSASocketW, WSADuplicateSocketW, WSAPoll, WsClose,
+    GetWindowsDirectoryW, SetHandleInformation, WSAStartup, WSASocketW, WSADuplicateSocketW, WsSelect, WsClose,
     WsBind, WsListen, WsAccept, WsConnect, WsShutdown, WsSetOption, WsGetOption, WsLocal, WsPeer, WsRecv, WsSend,
     WsRecvFrom, WsSendTo, WsControl, WsLookup, WsLookupFree,
-    GetCommandLineW, CreateWaitableTimerExW, SetWaitableTimer, Sleep,
+    GetCommandLineW, CreateWaitableTimerExW, SetWaitableTimer, Sleep, QueryPerformanceFrequency, GetFileAttributesW,
 }
 impl CFn {
     /// Where Windows has this function, its name there, and how many arguments it takes. Our code gives them all as
@@ -861,7 +862,7 @@ impl CFn {
             CFn::GetWindowsDirectoryW => (Kernel32, "GetWindowsDirectoryW", 2),
             CFn::SetHandleInformation => (Kernel32, "SetHandleInformation", 3),
             CFn::WSAStartup => (Ws2, "WSAStartup", 2), CFn::WSASocketW => (Ws2, "WSASocketW", 6),
-            CFn::WSADuplicateSocketW => (Ws2, "WSADuplicateSocketW", 3), CFn::WSAPoll => (Ws2, "WSAPoll", 3),
+            CFn::WSADuplicateSocketW => (Ws2, "WSADuplicateSocketW", 3), CFn::WsSelect => (Ws2, "select", 5),
             CFn::WsClose => (Ws2, "closesocket", 1), CFn::WsBind => (Ws2, "bind", 3),
             CFn::WsListen => (Ws2, "listen", 2), CFn::WsAccept => (Ws2, "accept", 3),
             CFn::WsConnect => (Ws2, "connect", 3), CFn::WsShutdown => (Ws2, "shutdown", 2),
@@ -873,10 +874,12 @@ impl CFn {
             CFn::GetCommandLineW => (Kernel32, "GetCommandLineW", 0),
             CFn::CreateWaitableTimerExW => (Kernel32, "CreateWaitableTimerExW", 4),
             CFn::SetWaitableTimer => (Kernel32, "SetWaitableTimer", 6), CFn::Sleep => (Kernel32, "Sleep", 1),
+            CFn::QueryPerformanceFrequency => (Kernel32, "QueryPerformanceFrequency", 1),
+            CFn::GetFileAttributesW => (Kernel32, "GetFileAttributesW", 1),
             _ => return None,
         })
     }
-    pub const ALL: [CFn; 225] = [
+    pub const ALL: [CFn; 227] = [
         CFn::Pow, CFn::Sin, CFn::Cos, CFn::Tan, CFn::Atan2, CFn::Exp, CFn::Ln, CFn::Log2, CFn::Log10,
         CFn::Malloc, CFn::Realloc, CFn::Free, CFn::Memcpy, CFn::Memmove, CFn::Memset, CFn::Memcmp,
         CFn::Calloc, CFn::Write, CFn::Exit, CFn::Strtod,
@@ -900,11 +903,11 @@ impl CFn {
         CFn::CompareStringOrdinal, CFn::CreateProcessW, CFn::WaitForSingleObject, CFn::WaitForMultipleObjects,
         CFn::GetExitCodeProcess, CFn::TerminateProcess, CFn::CreateNamedPipeW, CFn::CreateEventW, CFn::ResetEvent,
         CFn::GetOverlappedResult, CFn::CancelIo, CFn::GetSystemDirectoryW, CFn::GetWindowsDirectoryW,
-        CFn::SetHandleInformation, CFn::WSAStartup, CFn::WSASocketW, CFn::WSADuplicateSocketW, CFn::WSAPoll,
+        CFn::SetHandleInformation, CFn::WSAStartup, CFn::WSASocketW, CFn::WSADuplicateSocketW, CFn::WsSelect,
         CFn::WsClose, CFn::WsBind, CFn::WsListen, CFn::WsAccept, CFn::WsConnect, CFn::WsShutdown, CFn::WsSetOption,
         CFn::WsGetOption, CFn::WsLocal, CFn::WsPeer, CFn::WsRecv, CFn::WsSend, CFn::WsRecvFrom, CFn::WsSendTo,
         CFn::WsControl, CFn::WsLookup, CFn::WsLookupFree,
-        CFn::GetCommandLineW, CFn::CreateWaitableTimerExW, CFn::SetWaitableTimer, CFn::Sleep,
+        CFn::GetCommandLineW, CFn::CreateWaitableTimerExW, CFn::SetWaitableTimer, CFn::Sleep, CFn::QueryPerformanceFrequency, CFn::GetFileAttributesW,
     ];
     /// Parameter types and result. The results of Memcpy, Memmove and Memset
     /// repeat the first argument and are dropped. Only the sign of Memcmp's counts.
@@ -1095,7 +1098,7 @@ pub enum Target {
     Win(WinFn),
 }
 /// See `pon_codegen::shims_for`.
-pub const WIN_STATE: usize = 216 + 4096 + 8192 + 8 + 5 * 1024 + 8;
+pub const WIN_STATE: usize = 216 + 4096 + 8192 + 8 + 2 * 2732 + 3 * 1024 + 8;
 /// A library of Windows.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Dll { Kernel32, Ucrt, Ws2 }
@@ -1172,6 +1175,8 @@ pub struct CompiledFn {
     /// Byte offsets from function entry. Return PC and its cold continuation.
     pub unwind: Vec<(u32, u32)>,
     pub callers: Vec<Caller>,
+    /// For routines on x86-64 that have a frame only in a part of their code: from where to where, `u32::MAX` for the end.
+    pub frames: Vec<(u32, u32)>,
     pub code: Code, pub relocs: Vec<Reloc>, pub strs: Vec<Vec<u8>>, pub tables: Vec<Arc<Table>> }
 
 /// Everything needed to lay out a program, in order.

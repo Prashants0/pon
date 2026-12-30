@@ -186,10 +186,11 @@ impl Debug for DirBuilder {
     }
 }
 
+// A link that is `regular` too is one to a folder on Windows, which knows both kinds. Such links are not equal.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct FileType { directory: bool, regular: bool, link: bool }
 impl FileType {
-    pub fn is_file(&self) -> bool { self.regular }
+    pub fn is_file(&self) -> bool { self.regular && !self.link }
     pub fn is_dir(&self) -> bool { self.directory }
     pub fn is_symlink(&self) -> bool { self.link }
 }
@@ -216,7 +217,7 @@ impl Metadata {
 pub fn metadata<P: AsRef<Path>>(p: P) -> IoResult<Metadata> { sys_stat(Some(p.as_ref()), 0, true) }
 pub fn symlink_metadata<P: AsRef<Path>>(p: P) -> IoResult<Metadata> { sys_stat(Some(p.as_ref()), 0, false) }
 pub struct ReadDir { handle: usize, parent: PathBuf }
-pub struct DirEntry { parent: PathBuf, name: OsString, dtype: u8 }
+pub struct DirEntry { parent: PathBuf, name: OsString, dtype: SysKind }
 impl Drop for ReadDir {
     fn drop(&mut self) {
         if self.handle != 0 {
@@ -239,10 +240,8 @@ impl Iterator for ReadDir {
 impl DirEntry {
     pub fn file_name(&self) -> OsString { self.name.clone() }
     pub fn path(&self) -> PathBuf { self.parent.as_path().join(&self.name) }
-    pub fn metadata(&self) -> IoResult<Metadata> { symlink_metadata(self.path()) }
-    pub fn file_type(&self) -> IoResult<FileType> {
-        if self.dtype == 0 { Ok(self.metadata()?.file_type()) } else { Ok(sys_type(self.dtype)) }
-    }
+    pub fn metadata(&self) -> IoResult<Metadata> { sys_entry_metadata(self) }
+    pub fn file_type(&self) -> IoResult<FileType> { sys_entry_type(self) }
 }
 
 fn extension_at(bytes: &[u8]) -> usize {
@@ -398,7 +397,7 @@ impl Debug for File {
 }
 impl Debug for FileType {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
-        write!(f, "FileType {{ is_file: {}, is_dir: {}, is_symlink: {}, .. }}", self.regular, self.directory, self.link)
+        write!(f, "FileType {{ is_file: {}, is_dir: {}, is_symlink: {}, .. }}", self.is_file(), self.directory, self.link)
     }
 }
 

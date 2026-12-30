@@ -1,5 +1,6 @@
 //! Runs the real `pon` command against a background process of its own, in a
 //! private socket directory that is stopped and checked at the end.
+#![cfg(unix)]
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};

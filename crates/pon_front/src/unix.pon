@@ -1,6 +1,12 @@
 // What Linux and macOS have in common and Windows does in another way: the rules of paths, permissions, the names
 // of variables, and how the parts of the system look with `{:?}`.
 type SysFd = i32;
+// What the system says of a file when it lists a folder: `d_type`, 0 if it does not know.
+type SysKind = u8;
+fn sys_entry_metadata(e: &DirEntry) -> IoResult<Metadata> { symlink_metadata(e.path()) }
+fn sys_entry_type(e: &DirEntry) -> IoResult<FileType> {
+    if e.dtype == 0 { Ok(e.metadata()?.file_type()) } else { Ok(sys_type(e.dtype)) }
+}
 // The same for one of the three standard streams.
 fn sys_is_terminal_at(n: i32) -> bool { sys_is_terminal(n) }
 
@@ -385,6 +391,7 @@ where I: IntoIterator<Item = T>, T: AsRef<OsStr>
     Ok(OsString { bytes: out })
 }
 
+fn instant_since(t: Instant, earlier: Instant) -> Option<Duration> { t.time.duration_since(earlier.time).ok() }
 fn time_shift(t: SystemTime, nanos: i128) -> Option<SystemTime> { time_from_nanos(time_nanos(t) + nanos) }
 impl Debug for SystemTime {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("SystemTime").field("tv_sec", &self.seconds).field("tv_nsec", &self.nanos).finish() }

@@ -33,14 +33,19 @@ const CODE: i32 = INPUT + INPUT_ROOM;
 /// A text in UTF-16, on its way from the system.
 const WIDE: i32 = CODE + 8;
 const WIDE_ROOM: i32 = 1024;
+/// As many as Rust asks a console for at once.
+const READ_ROOM: i32 = 2730;
+/// The first half of a character that came at the end of what a console gave.
+const HALF: i32 = WIDE + 2 * READ_ROOM;
 /// The last text that `strerror` gave.
-const MESSAGE: i32 = WIDE + 2 * WIDE_ROOM;
+const MESSAGE: i32 = HALF + 4;
 const MESSAGE_ROOM: i32 = 3 * WIDE_ROOM + 8;
 const _: () = assert!(MESSAGE + MESSAGE_ROOM == WIN_STATE as i32);
 const UTF8: i32 = 65001;
 const INVALID_HANDLE: i32 = 6;
 const NO_UNICODE: i32 = 1113;
 const BROKEN_PIPE: i32 = 109;
+const OPERATION_ABORTED: i32 = 995;
 // Fields of a stream.
 const AT: i32 = 8;
 const STOP: i32 = 16;
@@ -199,7 +204,8 @@ fn standard(a: &mut XAsm) -> usize {
     a.skip_jcc(Cc::BE)
 }
 
-/// write(edi: 1 or 2, rsi, rdx) that goes on until all is written: `rdx`, or -1 with `errno`. A console gets UTF-16.
+/// write(edi: 1, 2 or a handle, rsi, rdx) that goes on until all is written: `rdx`, or -1 with `errno`. A console gets UTF-16.
+/// No handle is 1 or 2. `pon test` gives one to the program for the messages of panics.
 /// As in Rust, everything goes well where there is no such stream, and a console takes nothing but UTF-8, whose
 /// characters may come in parts.
 fn write() -> CompiledFn {
@@ -245,9 +251,13 @@ fn write() -> CompiledFn {
     a.addr(RAX, Target::Argv);
     lea(a.buf(), true, RAX, Mem::index(RAX, RDI, 3, PARTS - 8));
     mov_mr(a.buf(), true, Mem::base(RSP, PENDING), RAX);
+    mov_rr(a.buf(), false, RAX, RDI);
+    alu_ri(a.buf(), Alu::Cmp, false, RDI, 2);
+    let handle = a.skip_jcc(Cc::A);
     mov_imm32(a.buf(), false, RCX, -10);
     alu_rr(a.buf(), Alu::Sub, false, RCX, RDI);
     let absent = standard(&mut a);
+    a.land(handle);
     mov_rr(a.buf(), true, R13, RAX);
     mov_rr(a.buf(), true, RCX, RAX);
     lea(a.buf(), true, RDX, Mem::base(RSP, DONE));
@@ -570,7 +580,8 @@ fn fgetc() -> CompiledFn {
     let mut a = XAsm::default();
     push(a.buf(), RBX);
     push(a.buf(), R12);
-    alu_ri(a.buf(), Alu::Sub, true, RSP, 104);
+    push(a.buf(), R13);
+    alu_ri(a.buf(), Alu::Sub, true, RSP, 112);
     a.addr(RBX, Target::Argv);
     mov_rm(a.buf(), true, RAX, Mem::base(RBX, IN + AT));
     alu_rm(a.buf(), Alu::Cmp, true, RAX, Mem::base(RBX, IN + STOP));
@@ -607,9 +618,21 @@ fn fgetc() -> CompiledFn {
     mov_mi(a.buf(), false, Mem::base(RSP, CONTROL + 4), 0);
     mov_mi(a.buf(), false, Mem::base(RSP, CONTROL + 8), 1 << 26);
     mov_mi(a.buf(), false, Mem::base(RSP, CONTROL + 12), 0);
+    // r13 = 1 if the last time left half a character, which goes before what comes now
+    movzx_rm16(a.buf(), R13, Mem::base(RBX, HALF));
+    mov_mr16(a.buf(), Mem::base(RBX, WIDE), R13);
+    mov_mi(a.buf(), false, Mem::base(RBX, HALF), 0);
+    test_rr(a.buf(), false, R13, R13);
+    let none = a.skip_jcc(Cc::E);
+    mov_imm32(a.buf(), false, R13, 1);
+    a.land(none);
+    let again = a.here();
+    alu_rr(a.buf(), Alu::Xor, false, RCX, RCX);
+    call(&mut a, kernel("SetLastError"));
     mov_rr(a.buf(), true, RCX, R12);
-    lea(a.buf(), true, RDX, Mem::base(RBX, WIDE));
-    mov_imm32(a.buf(), false, R8, WIDE_ROOM);
+    lea(a.buf(), true, RDX, Mem::index(RBX, R13, 1, WIDE));
+    mov_imm32(a.buf(), false, R8, READ_ROOM);
+    alu_rr(a.buf(), Alu::Sub, false, R8, R13);
     lea(a.buf(), true, R9, Mem::base(RSP, COUNT));
     lea(a.buf(), true, RAX, Mem::base(RSP, CONTROL));
     mov_mr(a.buf(), true, Mem::base(RSP, 32), RAX);
@@ -618,14 +641,33 @@ fn fgetc() -> CompiledFn {
     a.back_jcc(Cc::E, failed);
     mov_rm(a.buf(), false, R9, Mem::base(RSP, COUNT));
     test_rr(a.buf(), false, R9, R9);
-    let end3 = a.skip_jcc(Cc::E);
-    alu16_mi8(a.buf(), Alu::Cmp, Mem::index(RBX, R9, 1, WIDE - 2), 26);
+    let some = a.skip_jcc(Cc::NE);
+    // Somebody pressed Ctrl-C, and we are still here.
+    call(&mut a, kernel("GetLastError"));
+    alu_ri(a.buf(), Alu::Cmp, false, RAX, OPERATION_ABORTED);
+    a.back_jcc(Cc::E, again);
+    alu_rr(a.buf(), Alu::Xor, false, R9, R9);
+    let counted = a.skip_jmp();
+    a.land(some);
+    lea(a.buf(), true, RAX, Mem::index(RBX, R13, 1, WIDE));
+    alu16_mi8(a.buf(), Alu::Cmp, Mem::index(RAX, R9, 1, -2), 26);
     let whole = a.skip_jcc(Cc::NE);
+    alu_ri(a.buf(), Alu::Sub, false, R9, 1);
+    a.land(whole);
+    a.land(counted);
+    alu_rr(a.buf(), Alu::Add, false, R9, R13);
+    let end3 = a.skip_jcc(Cc::E);
+    movzx_rm16(a.buf(), RAX, Mem::index(RBX, R9, 1, WIDE - 2));
+    mov_rr(a.buf(), false, RCX, RAX);
+    alu_ri(a.buf(), Alu::And, false, RCX, 0xFC00);
+    alu_ri(a.buf(), Alu::Cmp, false, RCX, 0xD800);
+    let whole = a.skip_jcc(Cc::NE);
+    mov_mr(a.buf(), false, Mem::base(RBX, HALF), RAX);
     alu_ri(a.buf(), Alu::Sub, false, R9, 1);
     let end4 = a.skip_jcc(Cc::E);
     a.land(whole);
     mov_imm32(a.buf(), false, RCX, UTF8);
-    alu_rr(a.buf(), Alu::Xor, false, RDX, RDX);
+    mov_imm32(a.buf(), false, RDX, 0x80); // WC_ERR_INVALID_CHARS
     lea(a.buf(), true, R8, Mem::base(RBX, WIDE));
     lea(a.buf(), true, RAX, Mem::base(RBX, INPUT));
     mov_mr(a.buf(), true, Mem::base(RSP, 32), RAX);
@@ -634,6 +676,8 @@ fn fgetc() -> CompiledFn {
     mov_mi(a.buf(), true, Mem::base(RSP, 56), 0);
     call(&mut a, kernel("WideCharToMultiByte"));
     mov_mr(a.buf(), false, Mem::base(RSP, COUNT), RAX);
+    test_rr(a.buf(), false, RAX, RAX);
+    a.back_jcc(Cc::E, failed);
 
     a.land(read);
     mov_rm(a.buf(), false, RCX, Mem::base(RSP, COUNT));
@@ -647,7 +691,8 @@ fn fgetc() -> CompiledFn {
     mov_mr(a.buf(), true, Mem::base(RBX, IN + AT), RCX);
     movzx_rm8(a.buf(), RAX, Mem::base(RAX, 0));
     let out = a.here();
-    alu_ri(a.buf(), Alu::Add, true, RSP, 104);
+    alu_ri(a.buf(), Alu::Add, true, RSP, 112);
+    pop(a.buf(), R13);
     pop(a.buf(), R12);
     pop(a.buf(), RBX);
     ret(a.buf());

@@ -82,18 +82,16 @@ fn frames(rva: usize, codes: &[(usize, &CompiledFn)]) -> (Vec<u8>, usize) {
     let mut table: Vec<[usize; 3]> = vec![];
     // Version 1, the size of the beginning, two steps, `rbp`: [4] rbp = rsp, [1] push rbp
     let mut kinds: Vec<Vec<u8>> = vec![vec![1, 4, 2, 5, 4, 3, 1, 0x50]];
-    for &(at, code) in codes {
-        let code = code.code.x64();
-        // Some routines take a frame only on a rare way, or one of two.
-        let mut from = 0;
-        while let Some(i) = code[from..].windows(4).position(|w| w == FRAME) {
-            if from > 0 { table.last_mut().unwrap()[1] = at + from - 4 + i }
-            table.push([at + from + i, at + code.len(), 0]);
-            from += i + 4;
-            // In a function of a program these bytes may be a part of something else, if it does not begin with them.
-            if from == 4 { break }
+    for &(at, of) in codes {
+        let code = of.code.x64();
+        if !of.frames.is_empty() {
+            for (k, &(from, to)) in of.frames.iter().enumerate() {
+                let next = of.frames.get(k + 1).map_or(code.len(), |f| f.0 as usize);
+                table.push([at + from as usize, at + next.min(to as usize), 0]);
+            }
+            continue
         }
-        if from > 0 { continue }
+        if code.starts_with(&FRAME) { table.push([at, at + code.len(), 0]); continue }
         let mut steps: Vec<u16> = vec![];
         let mut n = 0;
         loop {

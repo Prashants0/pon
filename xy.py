@@ -46,15 +46,35 @@ tests={
 'consolein':r'''fn main(){let mut s=String::new();println!("{:?}",std::io::stdin().read_line(&mut s)); println!("{} {}",s.contains("😀"),s.contains("�"));}''',
 'frame':tests['frame'],'stdin':tests['stdin']
 }
+tests={k:v for k,v in tests.items() if k in ['instant','link','consolein']}
+tests['entry']=open('entry.rs').read()
+for f in pathlib.Path('programs/usage').glob('w0[78]*rs'):tests[f.stem]=f.read_text(encoding='utf8')
+tests.update({
+'proc':r'''use std::process::{Command,Stdio};use std::{env,fs};
+fn main(){let a:Vec<_>=env::args().skip(1).collect();if !a.is_empty(){println!("{:?} {:?} {:?}",a,env::var("Key"),env::current_dir().unwrap().file_name());return;}
+let me=env::current_exe().unwrap();fs::create_dir("sub").unwrap();fs::copy(&me,"sub/other.exe").unwrap();
+for x in ["other","other.exe","./other","sub/other","sub/other.exe","missing.","a\0b"]{
+let r=Command::new(x).current_dir("sub").env("Path","sub").env("key","v").env("KEY","w").args(["x y\\","",r#"a\\"q"#,"é"]).output();println!("{} {:?}",x,r.map(|o|o.stdout).map_err(|e|(e.kind(),e.raw_os_error())));}
+for key in ["","KEY","k=e","k\0x"]{println!("{:?}",Command::new(&me).env(key,"v").arg("a").output().map(|o|o.status.code()).map_err(|e|(e.kind(),e.raw_os_error())));}
+for n in [259,65536,-1,-2147483648]{let mut p=Command::new("cmd").args(["/d","/c",&format!("exit {n}")]).stdout(Stdio::null()).spawn().unwrap();let s=p.wait().unwrap();println!("{s} {:?} {:?} {:?}",s.code(),p.try_wait(),p.kill());}
+}''',
+'batch':r'''use std::{process::Command,fs};fn main(){fs::write("a b.cmd","@echo off\r\necho [%1] [%2]\r\n").unwrap();for x in ["","hi","a b\\","a b\\\\","x\\","x\tb","x%PATH%","x\"y","a\r","x\n","x\0","a!","🐧"]{let r=Command::new("./a b.cmd").args([x,"end"]).output();println!("{:?}",r.map(|o|o.stdout).map_err(|e|(e.kind(),e.to_string())));}}''',
+'pipes':r'''use std::{env,process::{Command,Stdio},io::{Read,Write}};fn main(){if env::args().count()>1{let mut a=Vec::new();std::io::stdin().read_to_end(&mut a).unwrap();for _ in 0..16{std::io::stdout().write_all(&a).unwrap();std::io::stderr().write_all(&a).unwrap();}return;}let mut p=Command::new(env::current_exe().unwrap()).arg("x").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();p.stdin.take().unwrap().write_all(&vec![65;262144]).unwrap();let o=p.wait_with_output().unwrap();println!("{} {} {}",o.status,o.stdout.len(),o.stderr.len());}''',
+'sock':r'''use std::net::{UdpSocket,TcpListener,TcpStream,Shutdown};use std::io::{Read,Write};use std::time::Duration;
+fn main(){for addr in ["127.0.0.1:0","[::1]:0"]{let u=UdpSocket::bind(addr).unwrap();for n in [0,1,1000001,1999999,2500001]{println!("{:?} {:?}",u.set_read_timeout(Some(Duration::from_nanos(n))),u.read_timeout());}
+let mut b=[0;32];u.set_nonblocking(true).unwrap();println!("{:?}",u.recv(&mut b));println!("{:?}",u.send_to(&vec![0;66000],u.local_addr().unwrap()));
+let l=TcpListener::bind(addr).unwrap();let mut a=TcpStream::connect(l.local_addr().unwrap()).unwrap();let(mut c,_)=l.accept().unwrap();println!("{:?} {:?}",a.set_ttl(42),a.ttl());println!("{:?}",a.shutdown(Shutdown::Read));println!("{:?} {:?}",a.read(&mut b),a.peek(&mut b));println!("{:?}",a.shutdown(Shutdown::Both));println!("{:?} {:?}",a.write(b"x"),c.read(&mut b));}}''',
+'handles':r'''use std::process::Command;fn main(){for _ in 0..80{let _=Command::new("cmd").args(["/d","/c","exit 0"]).output().unwrap();}println!("done");std::thread::sleep(std::time::Duration::from_millis(600));}''',
+})
+
 for name,src in tests.items():
  f='out/'+name+'.rs'
  for mode in ['debug','release']:
   exe='out/'+name+mode+'.exe'
-  if os.name!='nt':
+  if True:
    open(f,'w').write(src)
-   r=sp.run(['target/debug/pon','build','--no-daemon','--target','x86_64-pc-windows-msvc',f,'-o',exe]+(['--release'] if mode=='release' else []))
+   r=sp.run(['target/debug/pon.exe','build','--no-daemon','--target','x86_64-pc-windows-msvc',f,'-o',exe]+(['--release'] if mode=='release' else []))
    print(name,mode,r.returncode)
-   continue
   if not os.path.isfile(exe):print('refused',name,mode);continue
   sp.run(['rustc','--edition=2024',f,'-o','out/r.exe']+(['-O'] if mode=='release' else []),check=True)
   def run(x,args):
@@ -93,9 +113,17 @@ for name,src in tests.items():
     opts['stdout']=con
    if name=='pipe':
     rd,wr=os.pipe();os.close(rd);opts['stdout']=wr
-   p=sp.Popen('prog '+args,executable=os.path.abspath(x),env=dict(os.environ,BAD='a\ud800',XY='é🤖',EMPTY='',ü='漢'),**opts)
+   p=sp.Popen('prog '+args,executable=os.path.abspath(x),env=dict(os.environ,XY='é🤖',EMPTY='',ü='漢'),**opts)
+   if name=='handles':
+    import ctypes as ct,time
+    counts=[]
+    while p.poll() is None:
+     n=ct.c_ulong()
+     ct.windll.kernel32.GetProcessHandleCount(ct.c_void_p(int(p._handle)),ct.byref(n))
+     counts.append(n.value);time.sleep(.03)
+    print('handles',x,max(counts or [0]),counts[-5:])
    if name=='pipe':os.close(wr)
-   try:out,err=p.communicate(None if name=="consolein" else b"a\x1ab\r\n",timeout=5)
+   try:out,err=p.communicate(None if name=="consolein" else b"a\x1ab\r\n",timeout=30)
    except sp.TimeoutExpired:p.kill();return -1,b"timeout",b""
    if name=='console':
     buf=ctypes.create_unicode_buffer(3)
@@ -105,7 +133,7 @@ for name,src in tests.items():
   for args in (['"" a "b c" d\\\\ "😀"', 'a\ud800', 'a"""b"c', 'a\tb', 'a\rb','"a""b"'] if name=='args' else ['']):
    a,b=run('out/r.exe',args),run(exe,args)
    print("==",name,mode,ascii(args),a[0],b[0],"DIFF" if a!=b else "OK",flush=True)
-   if a!=b:
+   if a!=b or a[0]!=0:
     import itertools
     rows=[(i,x,y) for i,(x,y) in enumerate(itertools.zip_longest((a[1] or a[2]).splitlines(),(b[1] or b[2]).splitlines())) if x!=y]
     for row in rows[:24]:print("mismatch",row)

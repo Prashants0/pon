@@ -99,7 +99,7 @@ impl Out {
             self.push(B);
             unwind = Platform::host().unwind_sites(&self.code, pop);
         }
-        CompiledFn { callers: self.callers.clone(), unwind, code: Code::Arm64(self.code.clone()), relocs: self.relocs.clone(), strs: std::mem::take(&mut self.strs), tables: f.tables.clone() }
+        CompiledFn { callers: self.callers.clone(), unwind, frames: vec![], code: Code::Arm64(self.code.clone()), relocs: self.relocs.clone(), strs: std::mem::take(&mut self.strs), tables: f.tables.clone() }
     }
 
     fn emit(&mut self, f: &Func, cfg: &Cfg, is: &Isel, ra: &Ra, frame: Option<u32>) -> bool {

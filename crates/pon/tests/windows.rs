@@ -8,7 +8,7 @@ const SOURCE: &str = r#"
 static NAMES: [&str; 3] = ["one", "two", "three"];
 fn main() {
     let n = std::env::args().count();
-    println!("{} {:.3} {}", NAMES[n], 1.5f64.sin(), i64::MIN);
+    println!("{} {:.3} {} {}", NAMES[n], 1.5f64.sin(), i64::MIN, n as f64 / 3.0);
     if n == 2 { eprintln!("two"); std::process::exit(7); }
 }
 "#;
@@ -65,15 +65,22 @@ fn form_of_an_executable() {
         let (table, size) = (place(u32_at(&b, pe + 24 + 112 + 24)), u32_at(&b, pe + 24 + 112 + 28));
         let mut before = 0;
         let mut found = false;
+        // Numbers that are none are written in code without a frame, between parts that have one.
+        let nan = b.windows(10).position(|w| w == b"\x49\xB9NaN\0\0\0\0\0").unwrap() - sections[0][2] + sections[0][0];
+        let mut around = [0; 2];
         for at in (table..table + size).step_by(12) {
             let (from, to, how) = (u32_at(&b, at), u32_at(&b, at + 4), place(u32_at(&b, at + 8)));
             assert!(before <= from && from < to && b[how] == 1 && b[how + 2] > 0);
             // `push` of a register or `sub rsp`
             assert!(b[place(from)] & 0xF8 == 0x50 || b[place(from)..][..1] == [0x41] || b[place(from)..][..3] == [0x48, 0x83, 0xEC] || b[place(from)..][..3] == [0x48, 0x81, 0xEC]);
             found |= from == entry;
+            assert!(!(from..to).contains(&nan));
+            if to < nan { around[0] = to } else if around[1] == 0 { around[1] = from }
             before = to;
         }
         assert!(found && size % 12 == 0);
+        assert!(nan - around[0] < 32 && around[1] - nan < 128, "{nan} {around:?}");
+        assert_eq!((b[place(around[0]) - 1], &b[place(around[1])..][..4]), (0xC3, &b"\x55\x48\x89\xE5"[..]));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
