@@ -34,7 +34,7 @@ pub(super) enum How {
 type Steps = (u32, u32);
 struct Access { root: u32, steps: Steps, how: How, at: (u32, u32) }
 struct Loan {
-    root: u32, steps: Steps, mutable: bool, waits: bool, at: (u32, u32),
+    root: u32, steps: Steps, mutable: bool, waits: bool, shallow: bool, at: (u32, u32),
     /// After so many steps, there is a value with a `drop` that may use all that it leads to.
     within: Option<u32>,
 }
@@ -64,6 +64,9 @@ pub(super) struct Loans {
     outer: Vec<Outer>,
     /// The regions of what the result hides, which are for the caller too.
     pub hidden: Vec<u32>,
+    /// Regions in the type of something hidden whose bound says that it lasts for longer: whoever uses it, or asks how long it
+    /// lasts, asks nothing of them. In all else they are like others.
+    quiet: std::collections::HashSet<u32>,
     /// The regions of lifetimes that can be any, and where they are needed.
     pub any: Vec<(u32, (u32, u32))>,
 }
@@ -132,6 +135,8 @@ impl Loans {
         }
         all
     }
+    pub fn hush(&mut self, r: u32) { if r != ALWAYS && r < NOBODY { self.quiet.insert(r); } }
+    pub fn is_quiet(&self, r: u32) -> bool { !self.quiet.is_empty() && self.quiet.contains(&r) }
     pub fn owned_by(&mut self, r: u32, owner: u32) { self.owner[r as usize] = owner }
     pub fn flow(&mut self, from: u32, to: u32, at: (u32, u32)) { if from != to && from != NOBODY && to != NOBODY { self.edges.push((from, to, at)) } }
     /// How much has been asked for so far.
@@ -166,7 +171,7 @@ impl Loans {
     }
     pub fn loan(&mut self, r: u32, p: &Place, kind: Kind, at: (u32, u32)) -> u32 {
         let steps = self.add_steps(&p.steps[..p.called.map_or(p.steps.len(), |c| c as usize)]);
-        self.loans.push(Loan { root: p.root, steps, mutable: kind != Kind::Shared, waits: kind == Kind::Waiting, at, within: p.within.map(|w| w.1) });
+        self.loans.push(Loan { root: p.root, steps, mutable: !matches!(kind, Kind::Shared | Kind::Shallow), waits: kind == Kind::Waiting, shallow: kind == Kind::Shallow, at, within: p.within.map(|w| w.1) });
         let loan = self.loans.len() as u32 - 1;
         self.own.push((r, loan));
         loan
@@ -182,16 +187,25 @@ impl Loans {
         (from, from + steps.len() as u32)
     }
     fn steps(&self, (from, to): Steps) -> &[u32] { &self.steps[from as usize..to as usize] }
-    fn overlap(&self, l: &Loan, root: u32, steps: Steps) -> bool { l.root == root && self.steps(l.steps).iter().zip(self.steps(steps)).all(|(a, b)| meet(*a, *b)) }
+    fn overlap(&self, l: &Loan, root: u32, steps: Steps) -> bool {
+        if l.root != root { return false }
+        let (held, accessed) = (self.steps(l.steps), self.steps(steps));
+        // A shallow guard loan of a reference protects the reference itself.
+        // The pattern has separate loans for the places it uses behind it.
+        if l.shallow && accessed.get(held.len()) == Some(&DEREF) { return false }
+        held.iter().zip(accessed).all(|(a, b)| meet(*a, *b))
+    }
     /// Must the access not happen while the loan is active?
     fn forbids(&self, l: &Loan, a: &Access, begun: bool) -> bool {
         if !self.overlap(l, a.root, a.steps) { return false }
         match a.how {
             How::Read => l.mutable && (begun || !l.waits),
             How::Reserve => l.mutable,
-            How::Take | How::Move => true,
+            How::Take => true,
+            How::Move => !l.shallow,
             // What is behind a reference stays when the reference goes.
             How::Write | How::Dead => {
+                if a.how == How::Dead && l.shallow { return false }
                 let n = a.steps.1 - a.steps.0;
                 l.within.is_some_and(|w| w >= n) || !self.steps(l.steps).get(n as usize..).is_some_and(|rest| rest.contains(&DEREF))
             }
@@ -269,6 +283,9 @@ impl Flow<'_, '_, '_> {
             }
             starts.row_mut(b).copy_from_slice(&active);
         }
+        // The loans of each variable.
+        let mut of: Vec<(u32, u32)> = self.l.loans.iter().enumerate().map(|(l, loan)| (loan.root, l as u32)).collect();
+        of.sort_unstable();
         // Which loans are active, and which of the two-phase ones have begun.
         let mut entry = Table::new(2 * self.blocks.len(), count);
         let (mut change, words) = (true, entry.words);
@@ -278,7 +295,7 @@ impl Flow<'_, '_, '_> {
             for i in 0..self.order.len() {
                 let b = self.order[i] as usize;
                 self.enter(b, &entry, &starts, &mut s);
-                for e in self.blocks[b].start..self.blocks[b].end { self.advance(e, &kept, &mut s) }
+                for e in self.blocks[b].start..self.blocks[b].end { self.advance(e, (&kept, &of), &mut s) }
                 for t in self.blocks[b].to {
                     if t != NONE { for k in 0..2 { change |= entry.join(2 * t as usize + k, &s[k * words..][..words]) } }
                 }
@@ -308,7 +325,7 @@ impl Flow<'_, '_, '_> {
                     }
                     _ => {}
                 }
-                self.advance(e, &kept, &mut s);
+                self.advance(e, (&kept, &of), &mut s);
             }
         }
     }
@@ -318,7 +335,7 @@ impl Flow<'_, '_, '_> {
             for (i, w) in half.iter_mut().enumerate() { *w = entry.row(2 * b + k)[i] & starts.row(b)[i] }
         }
     }
-    fn advance(&self, e: u32, kept: &Table, s: &mut [u64]) {
+    fn advance(&self, e: u32, (kept, of): (&Table, &[(u32, u32)]), s: &mut [u64]) {
         let (active, begun) = s.split_at_mut(kept.words);
         match self.events[e as usize] {
             Event::Issue(l) => { put(active, l, true); put(begun, l, false) }
@@ -327,7 +344,7 @@ impl Flow<'_, '_, '_> {
                 let a = &self.l.accesses[a as usize];
                 // Whatever was borrowed from what was there is not there any more.
                 if a.how == How::Dead || a.how == How::Write && a.steps.0 == a.steps.1 {
-                    for (l, loan) in self.l.loans.iter().enumerate() { if loan.root == a.root { put(active, l as u32, false) } }
+                    for (_, l) in of[of.partition_point(|o| o.0 < a.root)..].iter().take_while(|o| o.0 == a.root) { put(active, *l, false) }
                 }
             }
             _ => {}
@@ -561,6 +578,8 @@ impl Flow<'_, '_, '_> {
                 (None, _) if constant => ("unsupported", borrow, "in a constant, `&` of a temporary value is only supported where the reference is itself a part of the value".into()),
                 (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && (n.start, n.end) == borrow && (n.op & PASS_MUT == 0 || self.is_empty(n.a)) && self.lasts_anyway(whole_of(self.p, n.a), 1)) =>
                     ("unsupported", borrow, "Rust keeps this value for ever, but Pon only does so where no statement or branch is in it; write the `&` right before the value, as in `{ f(); &2 }` instead of `&{ f(); 2 }`".into()),
+                (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && n.op & PASS_MUT == 0 && (n.start, n.end) == borrow && self.c.inner.iter().any(|i| i.node == n.a && i.keeps.is_empty())) =>
+                    ("unsupported", borrow, "Rust keeps a closure that uses no variables from around it for ever, but Pon does not; put it into a variable first, with `let`, or write a function".into()),
                 (Some(p), Some(g)) if returned => ("returns-local-reference", g, format!("this returns a reference to `{p}`, which is gone when the function ends; return the value itself")),
                 (None, Some(g)) if returned => ("returns-local-reference", g, "this returns a reference to a temporary value, which is gone when the function ends; return the value itself".into()),
                 (Some(p), _) if next.is_none() && reached.contains(&ALWAYS) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but a `'static` reference to it is needed here, which lasts for ever, as a literal does")),
@@ -573,6 +592,7 @@ impl Flow<'_, '_, '_> {
             self.diags.push(diag(code, at.0, at.1, m));
             return;
         }
+        if self.c.coarse.iter().any(|c| *c == borrow || *c == at) { return self.diags.push(diag("unsupported", at.0, at.1, format!("{}; put the part that it uses into a variable before it", super::MORE))) }
         let name = self.text(at);
         let since = if by_loop { String::new() } else { format!(" on line {}", self.line(borrow.0)) };
         let (code, m) = if how == How::Write {

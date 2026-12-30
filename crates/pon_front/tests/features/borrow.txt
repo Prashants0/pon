@@ -17,3 +17,6 @@ ok | use std::borrow::Cow; fn main() { let o: Cow<'_, str> = Cow::Owned(String::
 ok | use std::borrow::{Borrow, Cow}; fn take_str<S: Borrow<str>>(s: S) -> usize { s.borrow().len() } fn main() { let a: Cow<'_, str> = Cow::Borrowed("hello"); let b: Cow<'_, str> = Cow::Owned(String::from("world!")); println!("{} {}", take_str(a), take_str(b)); }
 ok | use std::borrow::Cow; fn need_send<T: Send + Sync>(_: T) {} fn main() { let c: Cow<'_, str> = Cow::Borrowed("ok"); need_send(c); }
 missing-trait | use std::borrow::Cow; use std::rc::Rc; fn need_send<T: Send>(_: T) {} fn main() { let r = Rc::new(1); let c: Cow<'_, Rc<i32>> = Cow::Borrowed(&r); need_send(c); }
+ok | use std::borrow::Cow; #[derive(Default, Debug)] struct S<'a> { c: Cow<'a, str>, v: Cow<'a, [i32]> } fn main() { let s = S::default(); println!("{:?} {}", s, matches!(s.c, Cow::Borrowed(_))); }
+bad-derive | use std::borrow::Cow; #[derive(Clone)] struct NoDef(i32); #[derive(Default)] struct Bad<'a> { c: Cow<'a, NoDef> } fn main() {}
+ok | use std::borrow::Cow; fn main() { let mut s = String::from("a"); let b = Cow::Borrowed("b"); let o: Cow<'_, str> = Cow::Owned(String::from("c")); let o2 = Cow::Owned(String::from("d")); s += &b; s += &o; s += &o2; let s2 = s + &b; let v = vec![Cow::Borrowed("x"), Cow::Owned(String::from("y"))]; let j: String = v.into_iter().collect(); println!("{s2} {j}"); }

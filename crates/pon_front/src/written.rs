@@ -2,6 +2,7 @@
 //! the bounds on those.
 use crate::item::{prim, text, unexpected};
 use crate::lex::{Lexer, T};
+use crate::marks::{self, Group};
 use crate::types::{FAULTS, Tv};
 use crate::modules::{Is, Modules, SEP, Space, Wrong, NOWHERE};
 use crate::{Prim, diag, diag_fix};
@@ -91,7 +92,7 @@ pub struct Generics {
     /// Those among them that are numbers, as in `const N: usize`, and of which type.
     pub numbers: Vec<(u8, Prim)>,
     pub bounds: Vec<Bound>,
-    /// Those that may have no size, like `str`: `T: ?Sized`.
+    /// Those that may have no size, like `str`: `T: ?Sized`. Also types that nothing is asked of, as in `where T::Item: {}`.
     pub loose: Vec<Type>,
     /// The first lives at least as long as the second.
     pub outlives: Vec<(Lt, Lt)>,
@@ -112,6 +113,13 @@ pub struct Around {
     pub of: Option<TraitRef>,
 }
 impl Generics {
+    /// Is this one of its lifetimes the same one for every call through a value? That is so if it belongs to the `impl`, or
+    /// if a bound is about it.
+    pub fn is_early(&self, i: usize) -> bool {
+        let l = FIRST + i as Lt;
+        i < self.around.as_ref().map_or(0, |a| a.gen_.lives.len()) || self.outlives.iter().any(|o| o.0 == l || o.1 == l) || self.lasting.iter().any(|t| t.1 == l)
+            || self.bounds.iter().any(|b| b.of.lives.contains(&l) || std::iter::once(&b.ty).chain(b.of.parts()).any(|t| t.lifetimes().contains(&l)))
+    }
     pub fn is_empty(&self) -> bool {
         let Generics { lives, types, numbers, bounds, loose, outlives, lasting, opaque, around } = self;
         lives.is_empty() && types.is_empty() && numbers.is_empty() && bounds.is_empty() && loose.is_empty() && outlives.is_empty() && lasting.is_empty() && opaque.is_empty() && around.is_none()
@@ -133,6 +141,8 @@ impl Len {
     }
 }
 
+/// The larger ones of what `Type::levels` gives.
+pub fn deeper(a: [u32; 2], b: [u32; 2]) -> [u32; 2] { [a[0].max(b[0]), a[1].max(b[1])] }
 impl Type {
     /// Go through the type and all that it is made of, but not into bounds.
     pub fn walk(&self, f: &mut impl FnMut(&Type)) { self.walk_if(&mut |t| { f(t); true }) }
@@ -232,11 +242,12 @@ impl Type {
     }
     /// Of how many types is it made?
     pub fn nodes(&self) -> usize { let mut n = 0; self.walk(&mut |_| n += 1); n }
-    /// Do more than `left` types stand in each other in it?
-    pub fn is_deeper(&self, left: usize) -> bool {
-        let mut any = false;
-        self.walk_if(&mut |t| std::ptr::eq(t, self) || { any |= left == 0 || t.is_deeper(left - 1); false });
-        any
+    /// How many types stand in each other in it, and how many closures? `made` says the latter of a closure.
+    pub fn levels(&self, made: &impl Fn(pon_ir::SymId) -> u32) -> [u32; 2] {
+        if let Type::Closure(i) = self { return [made(pon_ir::SymId(*i)); 2] }
+        let mut most = [0; 2];
+        self.walk_if(&mut |t| std::ptr::eq(t, self) || { most = deeper(most, t.levels(made)); false });
+        [most[0] + 1, most[1]]
     }
     /// How many parts of it are left open?
     pub fn open(&self) -> usize { let mut n = 0; self.walk(&mut |t| n += (*t == Type::Open || matches!(t, Type::Array(a) if a.1 == Len::Open)) as usize); n }
@@ -247,7 +258,7 @@ impl Type {
 }
 
 /// A path as it is written in types, without spaces.
-pub fn path(s: &[u8]) -> Box<str> { shown(s).chars().filter(|c| !c.is_whitespace()).collect::<String>().into() }
+pub fn path(s: &[u8]) -> Box<str> { shown(s).chars().filter(|c| !c.is_whitespace() && !c.is_ascii_control()).collect::<String>().into() }
 /// Write a path or only its last name. In the name of an item, `::` stands before its own name, and `SEP` between modules.
 fn write_path(out: &mut String, path: &str, whole: bool) {
     if !whole { return *out += last(path) }
@@ -287,6 +298,7 @@ pub fn unsettled<'g>(g: &'g Generics, this: &Type, of: Option<&TraitRef>, assoc:
             Type::Result(b) => { settles(&b.0, types, lives); settles(&b.1, types, lives) }
             Type::Of(o) => { for l in &o.lives { life(*l) } for a in &o.args { settles(a, types, lives) } }
             Type::Dyn(of) => { life(of.1); for a in of.0.parts() { settles(a, types, lives) } }
+            Type::Pointer(of) => for a in of.parts() { settles(a, types, lives) },
             _ => {}
         }
     }
@@ -428,8 +440,7 @@ fn absolute(s: &str, (mods, home): (&Modules, u16), this: Option<&str>, at: (u32
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum Link { #[default] No, Near, Apart }
 
-/// Deepest nesting of a written type.
-const MAX_NEST: u32 = 24;
+use crate::MAX_LEVELS as MAX_NEST;
 
 fn shown(s: &[u8]) -> std::borrow::Cow<'_, str> { String::from_utf8_lossy(s) }
 
@@ -449,7 +460,7 @@ impl Scope<'_> {
     /// The same for a type, of which those that the compiler knows have a short name.
     pub fn type_name(&self, name: Box<str>) -> Box<str> {
         let name = self.real(name);
-        if !(name.starts_with("std::") || name.starts_with("core::") || name.starts_with("alloc::")) { return name }
+        if !(name.starts_with("std::") || name.starts_with("core::")) { return name }
         let whole = name.split_once("::").map_or(String::new(), |(_, rest)| format!("std::{rest}"));
         let short = crate::names::plain(&whole);
         if short.len() < whole.len() { short.into() } else { name }
@@ -615,6 +626,7 @@ pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scop
         T::Star => "raw pointers are not supported; use `&T`, `&mut T`, `Box<T>`, or an index into a `Vec` instead",
         T::Not => "the type `!` is not supported; return `()` or the expected type, or use `std::convert::Infallible` in `Result`",
         T::Underscore => "the type `_` is not supported; leave the type out",
+        T::Open => return group(lx, diags, scope, nest, link),
         T::OtherKw if text(lx) == b"dyn" => return object(lx, diags, scope, nest, link),
         T::OtherKw | T::ItemKw if text(lx) == b"extern" => "`extern` is not supported; Pon has no FFI or C ABI, so there is no replacement",
         T::OtherKw | T::ItemKw if text(lx) == b"unsafe" => "`unsafe` is not supported; Pon has no unsafe code and no replacement for it",
@@ -625,6 +637,25 @@ pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scop
     skip_type(lx);
     diags.push(diag("unsupported", start, lx.prev_end.max(end), what.into()));
     None
+}
+
+/// A type that a macro got or gives, from its `Open`.
+#[cold]
+fn group(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, link: Link) -> Option<Type> {
+    let kind = marks::group(text(lx));
+    if !matches!(kind, Group::Type | Group::Path | Group::Call | Group::Calls | Group::Braces) { diags.push(unexpected(lx, "a type")); return None }
+    lx.next();
+    if link != Link::No { scope.link = Link::Apart }
+    let t = ty(lx, diags, true, scope, nest + 1)?;
+    group_ends(lx, diags)?;
+    Some(t)
+}
+/// The end of a group with a type or path, which does not go on after it.
+fn group_ends(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Option<()> {
+    if lx.tok != T::Close { diags.push(unexpected(lx, "the end of what the macro puts here")); return None }
+    lx.next();
+    if lx.tok == T::PathSep { diags.push(unexpected(lx, "the end of the type; what comes from a macro cannot go on, but `<$t>::Name` can")); return None }
+    Some(())
 }
 
 /// `dyn Trait + 'a`, with `dyn` as the current token.
@@ -641,7 +672,7 @@ fn object(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, l
             let (at, mark, group) = ((lx.start, lx.end), scope.bound.len(), lx.tok == T::LParen);
             if group { lx.next() }
             if lx.tok == T::For { declared_lives(lx, diags, scope)?; }
-            if !matches!(lx.tok, T::Ident | T::Up | T::SelfValue) { diags.push(unexpected(lx, "the name of a trait")); return None }
+            if !matches!(lx.tok, T::Ident | T::Up | T::SelfValue | T::Open) { diags.push(unexpected(lx, "the name of a trait")); return None }
             let of = trait_ref(lx, diags, scope, nest + 1)?;
             scope.bound.truncate(mark);
             if group { if lx.tok != T::RParen { diags.push(unexpected(lx, "`)`")); return None } lx.next() }
@@ -829,6 +860,14 @@ pub fn number(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &Scope) -> Option<Op
                 if depth == 0 { break }
             }
         }
+        T::Open if matches!(marks::group(text(lx)), Group::Expr | Group::Literal | Group::Block) => {
+            let mut depth = 0;
+            loop {
+                match lx.tok { T::Open => depth += 1, T::Close => depth -= 1, T::Eof | T::Bad => return Some(None), _ => {} }
+                lx.next();
+                if depth == 0 { break }
+            }
+        }
         T::Ident => {
             let i = scope.gen_.number(text(lx))?;
             lx.next();
@@ -837,6 +876,7 @@ pub fn number(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &Scope) -> Option<Op
         _ => return None,
     }
     let s = &lx.src[from as usize..lx.prev_end as usize];
+    let s = marks::bare(s);
     let s = s.strip_prefix(b"{").and_then(|s| s.strip_suffix(b"}")).unwrap_or(s).trim_ascii();
     Some(Some(Type::Number(Box::new(scope.number(s, (from, lx.prev_end), diags)))))
 }
@@ -865,6 +905,12 @@ pub fn trait_ref(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest:
     bound_trait(lx, diags, scope, nest, None)
 }
 fn bound_trait(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, subject: Option<&Type>) -> Option<TraitRef> {
+    if lx.tok == T::Open && marks::group(text(lx)) == Group::Path {
+        lx.next();
+        let t = bound_trait(lx, diags, scope, nest + 1, subject)?;
+        group_ends(lx, diags)?;
+        return Some(t);
+    }
     if !matches!(lx.tok, T::Ident | T::Up | T::SelfValue) { diags.push(unexpected(lx, "the name of a trait")); return None }
     let mut name: Box<str> = shown(text(lx)).into();
     lx.next();
@@ -990,10 +1036,12 @@ pub fn bounds(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u3
             T::Question => {
                 lx.next();
                 if text(lx) != b"Sized" { diags.push(unexpected(lx, "`Sized`")); return None }
+                let this = of.cloned().unwrap_or(Type::Param(0));
+                if scope.gen_.loose.contains(&this) { diags.push(diag("syntax", lx.start, lx.end, "`?Sized` stands here twice".into())); return None }
                 lx.next();
-                scope.gen_.loose.push(of.cloned().unwrap_or(Type::Param(0)));
+                scope.gen_.loose.push(this);
             }
-            T::Ident | T::For | T::LParen => {
+            T::Ident | T::For | T::LParen | T::Open => {
                 let mark = scope.bound.len();
                 let group = lx.tok == T::LParen;
                 if group { lx.next() }
@@ -1128,10 +1176,20 @@ fn clauses(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> bool {
             let mut list = vec![];
             let (before, says) = ((scope.gen_.lasting.len(), scope.gen_.loose.len()), (lx.start.saturating_sub(1), lx.start));
             if bounds(lx, diags, scope, 0, &mut list, Some(&t)).is_none() { return false }
-            // Nobody would look at such a type.
-            if list.is_empty() && before == (scope.gen_.lasting.len(), scope.gen_.loose.len()) && !matches!(t, Type::Param(_)) {
-                diags.push(diag("unsupported", says.0, says.1, "a type that nothing is asked of is not supported in a `where`; leave it out".into()));
+            let outer = scope.gen_.around.as_ref().map_or(0, |a| a.gen_.types.len());
+            if scope.gen_.loose.len() > before.1 && !matches!(t, Type::Param(i) if i as usize >= outer && &*scope.gen_.types[i as usize] != "Self") {
+                diags.push(diag("syntax", says.0, says.1, "`?Sized` can only be said of a type parameter, where that is declared".into()));
                 return false;
+            }
+            // `X: {}` only says that there is such a type, not even that it has a size: see `Types::enter`.
+            if list.is_empty() && before == (scope.gen_.lasting.len(), scope.gen_.loose.len()) && !matches!(t, Type::Param(_)) {
+                let mut plain = t.lifetimes().is_empty();
+                t.walk(&mut |t| plain &= !matches!(t, Type::Ref(..) | Type::RefMut(..) | Type::Str | Type::Slice(_) | Type::Dyn(_) | Type::Pointer(_)));
+                if !plain {
+                    diags.push(diag("unsupported", says.0, says.1, "a type that nothing is asked of is not supported in a `where` if it has references or no size; leave it out".into()));
+                    return false;
+                }
+                scope.gen_.loose.push(t.clone());
             }
             scope.gen_.bounds.extend(list.into_iter().map(|of| Bound { ty: t.clone(), of }));
             scope.bound.truncate(mark);
@@ -1173,7 +1231,7 @@ fn list(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32) -> 
         return None;
     }
     lx.next();
-    let len = &lx.src[from as usize..to as usize];
+    let len = marks::bare(&lx.src[from as usize..to as usize]);
     let len = match crate::item::simple_const(Prim::Usize as Tv, len) {
         Some(n) => Len::Value(n),
         None if len == b"_" && lx.open => Len::Open,

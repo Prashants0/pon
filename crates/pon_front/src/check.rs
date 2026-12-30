@@ -16,7 +16,7 @@ use crate::scan::insert;
 use crate::traits::{Trait, Want};
 use crate::types::*;
 use crate::{FnSig, Known, Prim, Sig, Sigs, consts, diag_fix, library, suggest};
-use pon_ir::{Fix, SymId, Ty};
+use pon_ir::{BinOp, Fix, SymId, Ty};
 
 /// What of a node has a type that is written, if not the type argument of that number.
 pub mod says {
@@ -162,6 +162,8 @@ pub struct Checked {
     pub says: Vec<(u32, u32, u32)>,
     /// Some reference is kept, so `flow` has to find out how long each one lasts.
     pub keeps: bool,
+    /// Where closures keep more of a variable than in Rust.
+    pub coarse: Vec<(u32, u32)>,
     /// Some pattern takes an array apart.
     pub splits: bool,
     /// Values of type `&mut dyn ..` that stay what they are, as nothing said which type is wanted.
@@ -233,6 +235,8 @@ pub struct Checker<'p, 'a, 's> {
     /// Calls of `concat` and `parse` on such: the node, the type of the elements or of the
     /// value, and that of the result or error.
     joins: Vec<(u32, Tv, Tv)>,
+    /// Large enums: how often a variant of theirs was asked for by its name, and a table of those.
+    ways: Vec<(SymId, u32, std::collections::HashMap<&'s [u8], usize>)>,
     /// All that can be known is, so numbers of any type get the usual one.
     last: bool,
     /// Methods with a result of which it was not known whether it holds a reference.
@@ -280,7 +284,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             sigs: tt.sigs, p, tt, ret, is_const: false,
             c: Checked {
                 tys: List::filled(ERR, n), parsed: n as u32, vars: Vars::default(), decls: List::with_room(16), pats, callees: Distinct::default(),
-                heads: Vec::new(), passes_mut: false, turned: NONE, needs_flow: false, changed: Vec::new(), keeps: false, splits: false, named: Vec::new(), calls: Vec::new(), inner: Vec::new(), asserts: Vec::new(), says: Vec::new(), stay: Vec::new(),
+                heads: Vec::new(), passes_mut: false, turned: NONE, needs_flow: false, changed: Vec::new(), keeps: false, coarse: Vec::new(), splits: false, named: Vec::new(), calls: Vec::new(), inner: Vec::new(), asserts: Vec::new(), says: Vec::new(), stay: Vec::new(),
             },
             outer,
             scope: List::with_room(16),
@@ -288,7 +292,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             diverges: false,
             heavy: false, owning: false, brief: NONE, exact: (0, 0), pointers: false,
             lits: List::with_room(16),
-            negs: Vec::new(), casts: Vec::new(), casting: false, cast_wants: Vec::new(), said: Vec::new(), waits: Vec::new(), joins: Vec::new(), last: false, late: Vec::new(), open: Vec::new(), arrays: Vec::new(),
+            negs: Vec::new(), casts: Vec::new(), casting: false, cast_wants: Vec::new(), said: Vec::new(), waits: Vec::new(), joins: Vec::new(), ways: Vec::new(), last: false, late: Vec::new(), open: Vec::new(), arrays: Vec::new(),
             made: Vec::new(), covers: Vec::new(), ranges: Vec::new(), same: Vec::new(), by_ref: false, by_mut: false, behind_and: false, guarded: false, spine: List::with_room(8), is_template: false, plan: None, keys: Vec::new(), ready: Vec::new(), seen: 0,
         }
     }
@@ -315,7 +319,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
 
     fn node(&self, n: u32) -> Node { self.p.nodes[n as usize] }
     fn span(&self, n: u32) -> (u32, u32) { let n = &self.p.nodes[n as usize]; (n.start, n.end) }
-    fn text(&self, (s, e): (u32, u32)) -> String { String::from_utf8_lossy(self.p.src(s, e)).into_owned() }
+    fn text(&self, (s, e): (u32, u32)) -> String { String::from_utf8_lossy(&self.p.piece(s, e)).into_owned() }
     /// A name that means nothing here, from which `modules::explain` sees why.
     fn unknown(&self, name @ [qs, qe, s, e, _]: [u32; NAME]) -> String {
         let (of, last) = self.real(name);
@@ -447,7 +451,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if self.tt.is_ref(found) { return self.wants_value(node, found, want) }
         let n = self.node(node);
         let mut msg = format!("expected `{}`, found `{}`", self.show(want), self.show(found));
-        if self.tt.called_as(want).is_some() && self.tt.called_as(found).is_some() && !self.tt.is_pointer(want) && !self.tt.is_pointer(found) { msg = "every closure has a type of its own, so this is not of the same type as the one before; say what they have in common, as in `let f: fn(i32) -> i32 = ..`".into() }
+        if self.tt.called_as(want).is_some() && self.tt.called_as(found).is_some() && !self.tt.is_pointer(want) && !self.tt.is_pointer(found) { msg = "every function and every closure has a type of its own, so this is not of the same type as the one before; say what they have in common, as in `let f: fn(i32) -> i32 = ..`".into() }
         else if self.show(want) == self.show(found) && self.show(want).contains("impl ") { msg = format!("what each function hides as `{}` is a type of its own, also for each type that it is called with, so this is not the type before", self.show(want)) }
         else if self.show(want) == self.show(found) {
             let m = format!("`{}` for other lifetimes is not supported here; write a closure that calls it, as in `|x| f(x)`", self.show(want));
@@ -500,7 +504,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
 
     /// A literal that `.0` makes a decimal number.
     fn plain_number(&self, n: Node) -> bool {
-        n.kind == K::Lit && n.op == NO_TY && self.p.src(n.start, n.end).iter().all(|c| c.is_ascii_digit() || *c == b'_')
+        n.kind == K::Lit && n.op == NO_TY && self.p.raw(n.start, n.end).iter().all(|c| c.is_ascii_digit() || *c == b'_')
     }
 
     /// Replace a node by a cast of it. `operand`: it sits beside an operator.
@@ -585,7 +589,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let n = self.node(last);
             let t = self.res(self.c.tys[last as usize]);
             let fits = t == self.ret || self.is_int_var(t) && is_int_ty(self.ret) || self.is_float(t) && self.is_float(self.ret);
-            let rest = &self.p.src(0, b.end)[n.end as usize..];
+            let rest = &self.p.raw(0, b.end)[n.end as usize..];
             if n.kind != K::Let && n.flags & SEMI != 0 && fits && rest.starts_with(b";") {
                 fix = Some(Fix { description: "remove `;`".into(), start: n.end, end: n.end + 1, replacement: String::new() });
             }
@@ -634,7 +638,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let n = &self.p.nodes[id as usize];
             if n.kind == K::Float {
                 if self.res(self.c.tys[id as usize]) == F32 {
-                    let mut s = self.p.src(n.start, n.end).trim_ascii();
+                    let text = self.p.piece(n.start, n.end);
+                    let mut s = text.trim_ascii();
                     while let Some(r) = s.strip_prefix(b"(").and_then(|r| r.strip_suffix(b")")) {
                         s = r.trim_ascii();
                     }
@@ -704,8 +709,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 self.report("unknown-type", at, "cannot tell for which types this is called; write them, as in `f::<i32>()`".into(), None);
                 break;
             }
+            if self.plan.is_none() { self.check_called(i) }
         }
-        if self.p.diags.is_empty() && self.tt.mut_str_maybe { self.check_mut_str() }
         if self.p.diags.is_empty() { self.cover() }
         if self.p.diags.is_empty() && self.plan.is_none() && !self.tt.frame.std && self.tt.is_strict() { self.well_formed() }
         if self.is_template || self.tt.custom_for_some() || !self.c.keeps && self.may_demand() { (self.c.keeps, self.c.needs_flow) = (true, true) }
@@ -764,22 +769,6 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     }
 
     #[cold]
-    #[inline(never)]
-    fn check_mut_str(&mut self) {
-        let mut_str = |c: &Self, t: Tv| {
-            if is_var(t) && ((t - VAR) as usize) >= c.tt.vars.0.len() { return false }
-            c.res(t) == STR
-        };
-        if !self.tt.defs.iter().any(|d| d.kind == Kind::RefMut && mut_str(self, d.elem)) { return }
-        let has_mut_str = |c: &Self, t: Tv| c.tt.any(&c.tt.vars, t, &|u| c.tt.get(u).is_some_and(|d| d.kind == Kind::RefMut && mut_str(c, d.elem)));
-        let at = (0..self.c.tys.len()).find(|&i| has_mut_str(self, self.c.tys[i])).map(|i| self.span(i as u32))
-            .or_else(|| self.c.decls.iter().find(|d| has_mut_str(self, d.ty)).map(|d| (d.start, d.end)));
-        if let Some(at) = at {
-            self.report("unsupported", at, "`&mut str` is not supported; use `&mut String`".into(), None);
-        }
-    }
-
-    #[cold]
     fn unknown_type(&mut self, n: u32) {
         let t = self.res(self.c.tys[n as usize]);
         if t == NEVER || is_var(t) && self.tt.vars.state(t) == ANY_NEVER {
@@ -790,17 +779,19 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     }
 
     fn declare(&mut self, name: (u32, u32), hash: u32, ty: Tv, mutable: bool, init: bool) -> u32 {
-        if self.sigs.any_consts() && !self.tt.frame.std && let Some((_, Sig::Const(_))) = self.global([0, 0, name.0, name.1, hash]) {
+        // A parameter can be a pattern, whose names come later.
+        let is_name = |s: &[u8]| s.iter().all(|c| *c == b'_' || *c >= 0x80 || c.is_ascii_alphanumeric());
+        if self.sigs.any_consts() && !self.tt.frame.std && is_name(self.p.raw(name.0, name.1)) && let Some((_, Sig::Const(_))) = self.global([0, 0, name.0, name.1, hash]) {
             let m = format!("`{}` is a constant or static, so a variable cannot have this name", self.text(name));
             self.report("reserved-name", name, m, None);
         }
-        if let Some(g) = self.tt.frame.of.and_then(|f| self.tt.generics_of(f)) && g.number(self.p.src(name.0, name.1)).is_some() {
+        if let Some(g) = self.tt.frame.of.and_then(|f| self.tt.generics_of(f)) && g.number(self.p.raw(name.0, name.1)).is_some() {
             self.report("reserved-name", name, format!("`{}` is a parameter that is a number, so a variable cannot have this name", self.text(name)), None);
         }
         let seen = !(self.sigs.any_values() || self.sigs.has_uses() || !self.p.uses.is_empty()) || self.tt.frame.std || self.is_variable(name, hash, ty, mutable);
         let i = self.c.decls.len() as u32;
         // One that stands for a whole pattern is as good as the value itself.
-        let mutable = mutable || !self.p.src(name.0, name.1).iter().all(|c| crate::lex::is_ident(*c));
+        let mutable = mutable || !self.p.raw(name.0, name.1).iter().all(|c| crate::lex::is_ident(*c));
         self.c.decls.push(Decl { start: name.0, end: name.1, hash, ty, mutable, init, mem: false, fixed: false });
         if seen { self.scope.push(i) }
         i
@@ -809,10 +800,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     /// The innermost declaration of a name.
     #[inline]
     fn find(&self, start: u32, end: u32, hash: u32) -> Option<u32> {
-        let name = self.p.src(start, end);
+        // A whole pattern, where that stands for the value.
+        let name = self.p.raw(start, end);
         let i = self.scope.iter().rev().copied().find(|&i| {
             let d = &self.c.decls[i as usize];
-            d.hash == hash && self.p.src(d.start, d.end) == name && self.p.sees(start, d.start)
+            d.hash == hash && self.p.raw(d.start, d.end) == name && self.p.sees(start, d.start)
         })?;
         if self.p.uses.is_empty() && self.p.inner.is_empty() && self.p.homes.is_empty() || !self.is_hidden(self.c.decls[i as usize].start, (start, end)) { Some(i) } else { None }
     }
@@ -821,7 +813,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     #[cold]
     #[inline(never)]
     fn is_hidden(&self, decl: u32, at: (u32, u32)) -> bool {
-        let name = self.p.src(at.0, at.1);
+        let name = self.p.raw(at.0, at.1);
         let between = |from, to| (from..to).contains(&at.0) && !(from..to).contains(&decl);
         if let Some((m, _)) = self.tt.modules() { return std::str::from_utf8(name).is_ok_and(|name| self.p.homes.iter().any(|h| between(h.0, h.1) && m.named(h.2, name, Space::Value).is_some())) }
         let is_value = |s: &Sig| match s { Sig::Fn(_) | Sig::Const(_) => true, Sig::Struct(s) => s.variants.is_none() && s.form != crate::Form::Named, _ => false };
@@ -975,12 +967,14 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                     self.report("mutable-constant", (n.start, n.end), "a constant cannot hold a `&mut` to a value that is made here; write `&`".into(), None);
                 }
                 self.p.nodes[id as usize].op |= if how == SOMETIMES && !self.tt.owns(&self.tt.vars, self.c.tys[of as usize]) { LASTS } else { how };
-                if of == n.a || matches!(self.node(of).kind, K::Ref | K::Deref) { self.extend(of, how) }
+                if of == n.a || matches!(self.node(of).kind, K::Ref | K::Deref | K::Call) { self.extend(of, how) }
             }
             // A `*` that is not written stands before one that is.
             K::Deref if matches!(self.node(n.a).kind, K::Ref | K::Deref) && self.node(n.a).start == n.start => self.extend(n.a, how),
             K::Block if n.c != NONE => self.extend(n.c, how),
             K::Object => self.extend(n.a, how),
+            // What became of `format_args!`.
+            K::Call if n.b as usize >= NAME && let [_, _, s, e, _] = self.name_before(n.b) && self.p.raw(s, e) == b"__formed" => for i in 0..n.c { self.extend(self.p.extra[(n.b + i) as usize], how) },
             K::If if n.c != NONE => { self.extend(n.b, part); self.extend(n.c, part) }
             K::Match => for i in 0..n.c { self.extend(self.p.extra[(n.b + 3 * i + 2) as usize], part) },
             K::Tuple | K::Variant | K::Array if n.op != VEC => for i in n.a..n.a + n.b { self.extend(self.p.extra[i as usize], how) },
@@ -1328,9 +1322,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let near = suggest(name, self.scope.iter().rev().map(|&d| {
             let d = &self.c.decls[d as usize];
-            self.p.src(d.start, d.end)
+            self.p.raw(d.start, d.end)
         }).chain(self.sigs.names(|s| matches!(s, Sig::Const(_)))));
-        let near = near.filter(|n| self.tt.is_near(n) || self.scope.iter().any(|&d| { let d = &self.c.decls[d as usize]; self.p.src(d.start, d.end) == n.as_bytes() }));
+        let near = near.filter(|n| self.tt.is_near(n) || self.scope.iter().any(|&d| { let d = &self.c.decls[d as usize]; self.p.raw(d.start, d.end) == n.as_bytes() }));
         let msg = format!("there is no variable `{}` here", self.unknown(path));
         self.report("unknown-variable", at, msg, near.map(|s| use_instead(at, s)));
         ERR
@@ -1340,7 +1334,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     /// this `impl`, if there is one of that name.
     fn inside(&self, name: &[u8], call: bool) -> Option<&'static str> {
         let owner = self.p.scope.owner?;
-        let this = self.scope.iter().any(|&d| { let d = self.c.decls[d as usize]; self.p.src(d.start, d.end) == b"self" });
+        let this = self.scope.iter().any(|&d| { let d = self.c.decls[d as usize]; self.p.raw(d.start, d.end) == b"self" });
         if let Some((_, Sig::Struct(s))) = self.sigs.lookup(owner) && this && !call && s.fields.iter().any(|f| f.name.as_bytes() == name) {
             return Some("self.");
         }
@@ -1381,7 +1375,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let env = p.env.iter().map(|t| self.tt.known(t)).collect();
             if let Some(f) = self.sigs.function(p.sym) { return self.constant_of(id, &call::Callee { sym: p.sym, f, env, says: vec![] }, (s, e)) }
         }
-        let one = qualifier.strip_prefix(b"std::").unwrap_or(qualifier);
+        // The module `std::char` has not all that the type has.
+        let one = match qualifier.strip_prefix(b"std::") {
+            Some(t) if prim(t).is_none() || crate::names::find(&format!("{}::{}", String::from_utf8_lossy(qualifier), String::from_utf8_lossy(name))).is_some() => t,
+            _ => qualifier,
+        };
         // What a number type has itself comes before what a trait gives it.
         let number = match self.p.types.get(qs as usize) {
             // `<T as Trait>` names the trait, whose type has no name here.
@@ -1410,8 +1408,12 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.set_constant128(id, bits);
             return t;
         }
-        if qualifier == b"std::time" && name == b"UNIX_EPOCH"
-            && let Some((sym, Sig::Const(_))) = instance::std_item("UNIX_EPOCH") {
+        if qualifier.starts_with(b"std::")
+            && let (Ok(q), Ok(nm)) = (std::str::from_utf8(qualifier), std::str::from_utf8(name))
+            && let Some(flat) = crate::names::find(&format!("{q}::{nm}"))
+            && !flat.is_empty()
+            && let Some((sym, Sig::Const(_))) = instance::std_item(flat)
+        {
             return self.named_constant(id, sym);
         }
         if qualifier == b"std::f64::consts" {
@@ -1470,7 +1472,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             ("Self", _) if let Some(t) = &self.p.scope.this => self.tt.resolve(t, "", At::Fn),
             ("Self", Some(owner)) => self.tt.named(owner),
             ("Self", None) => Err(Trouble::Report("unknown-type", "`Self` is only allowed inside `impl`".into(), None)),
-            (name, _) => { let name = self.here(name, at.0, Space::Type); self.tt.named(&name) }
+            (name, _) => {
+                let real = self.here(name, at.0, Space::Type);
+                // The module `std::f64`, which `use` brought, does not hide the type.
+                self.tt.named(if real.strip_prefix("std::") == Some(name) && (prim(name.as_bytes()).is_some() || name == "str") { name } else { &real })
+            }
         };
         r.map_err(|t| self.trouble(at, t)).ok()
     }
@@ -1494,8 +1500,13 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let owner = self.show(t);
         let what = if constant { "constant" } else { "function" };
         let shown = self.text(at);
+        if let Some(to) = self.has_led(t, self.p.src(at.0, at.1)) {
+            return self.report("unknown-function", at, format!("`{owner}` has no function `{shown}` itself, only what it leads to; {to}"), None);
+        }
         if self.in_rust(t, &shown) {
-            let m = if owner.starts_with("Option<") && matches!(&*shown, "None" | "Some")
+            let m = if shown == "from" && self.tt.kind(t) == Some(Kind::Vec) {
+                format!("`{shown}` through another name of a type with a lifetime in it is not supported; use `Vec::{shown}` and give the type on a `let` binding")
+            } else if owner.starts_with("Option<") && matches!(&*shown, "None" | "Some")
                 || owner.starts_with("Result<") && matches!(&*shown, "Ok" | "Err")
             {
                 let call = if shown == "None" { "" } else { "(..)" };
@@ -1772,6 +1783,22 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn text_operand(&mut self, node: u32, mut t: Tv) {
         while let Some((_, to)) = self.pointee(t) && self.is_reference(to) { self.star(node); t = to }
         if self.is_text(t) && t != STRING && t != STR { return }
+        let mut inner = t;
+        let has_ref = self.pointee(inner).is_some();
+        while let Some((_, next)) = self.pointee(inner) { inner = next }
+        let mut stepped = false;
+        while let Some(next) = self.tt.boxed(inner).or_else(|| self.shared_target(inner)) { inner = next; stepped = true }
+        if has_ref && stepped && (matches!(inner, STR | STRING) || self.is_open_var(inner)) {
+            if self.refer(node, t, REF_STR, true) {
+                let tail_ty = self.res(self.c.tys[self.tail(node) as usize]);
+                let mut cur = node;
+                while self.node(cur).kind == K::Block && self.node(cur).c != NONE {
+                    self.c.tys[cur as usize] = tail_ty;
+                    cur = self.node(cur).c;
+                }
+            }
+            return;
+        }
         let n = self.node(node);
         let msg = format!("expected `&str`, found `{}`", self.show(t));
         let fix = match t {
@@ -2196,8 +2223,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if t == ERR { return ERR }
         if n.op & PASS_MUT != 0 { self.will_change(n.a) }
         if t == STR {
-            if n.op != 0 { self.report("unsupported", (n.start, n.end), "`&mut str` is not supported; use `&mut String`".into(), None); return ERR }
-            return REF_STR;
+            return if n.op & PASS_MUT != 0 { self.tt.def(Kind::RefMut, STR, 0) } else { REF_STR };
         }
         // What refers to a list or text leads straight to its memory, not to the variable.
         let direct = to.is_some_and(|w| if self.is_reference(t) { !self.is_reference(w) && !self.is_unknown(w) } else { self.tt.is_unsized(w) }) && !matches!(self.tt.kind(t), Some(Kind::Array));
@@ -2262,7 +2288,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         for (i, ..) in &mut self.joins { if *i == id { *i = new } }
         for (w, ..) in &mut self.waits { if let Wait::Error(i, _) | Wait::Elements(i) = w && *i == id { *i = new } }
         for c in &mut self.c.calls { if c.node == id { c.node = new } }
-        for c in &mut self.c.inner { if c.node == id { c.node = new } }
+        if self.node(new).kind == K::Closure { for c in self.c.inner.iter_mut().rev() { if c.node == id { c.node = new; break } } }
         for c in &mut self.c.named { if c.0 == id { c.0 = new } }
         for s in &mut self.c.says { if s.0 == id { s.0 = new } }
     }
@@ -2327,7 +2353,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         // Already found to be what is in a `Box`.
         if n.c == NONE { return self.res(self.c.tys[id as usize]) }
         let name = self.p.src(n.b, n.c);
-        if !(self.tt.frame.std && matches!(name, b"at" | b"data" | b"own" | b"text")) { self.unbox(n.a); }
+        if !(self.tt.frame.std && matches!(name, b"at" | b"data" | b"own" | b"text" | b"heap" | b"full")) { self.unbox(n.a); }
         let t = self.single(n.a);
         if t == ERR { return ERR }
         if t == NEVER || self.is_unknown(t) { self.unknown_type(n.a); return ERR }
@@ -2486,11 +2512,28 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn array(&mut self, id: u32, n: Node, exp: Exp) -> Tv {
         self.arrays.push(id);
         let kind = if n.op == VEC { Kind::Vec } else { Kind::Array };
-        let elem = match self.wanted_elem(exp, kind) { Some(t) => t, None => self.new_var(ANY) };
+        let wanted = self.wanted_elem(exp, kind);
+        let mut elem = match wanted { Some(t) => t, None => self.new_var(ANY) };
+        let open = self.is_open_var(self.res(elem));
+        // The type of the first function, which the others are looked at with, also if there is a common one by then.
+        let mut like = None;
         for i in n.a..n.a + n.b {
             let e = self.p.extra[i as usize];
-            let t = self.expr(e, Exp::Has(elem));
-            self.coerce(e, t, elem);
+            let t = self.expr(e, Exp::Has(like.unwrap_or(elem)));
+            // Of a type that nothing is known of, only the list as a whole says what it is.
+            let first = like.is_none() && open && self.is_unknown(self.res(elem)) && self.tt.called_as(self.res(t)).is_some();
+            if first { elem = self.new_var(ANY); like = Some(t) }
+            if !first && let Some(like) = like {
+                let (f, w) = (self.res(t), self.res(elem));
+                // A block is of the type that is wanted of it, and does not turn into another one.
+                if self.node(e).kind == K::Block && f != NEVER { self.coerce(e, t, like); if f != self.res(like) { continue } }
+                if !self.tt.is_pointer(w) && self.differ_as_functions(f, w) {
+                    let before = self.p.extra[n.a as usize..i as usize].to_vec();
+                    if let Some(to) = self.both_called(&before, &[e], f, w) { elem = to; continue }
+                }
+            }
+            let block = self.node(e).kind == K::Block;
+            if self.coerce(e, t, elem) && i > n.a && self.res(elem) >= STRUCT && !block { self.lives_alike(e, t, elem); }
         }
         self.heavy |= n.op == VEC;
         self.tt.def(kind, elem, if n.op == VEC { 0 } else { n.b as u64 })
@@ -2573,7 +2616,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             // Name the likely mistake.
             let hidden = |d: &pon_ir::Diag| d.code == "unknown-variable" && self.scope.iter().any(|&v| {
                 let v = &self.c.decls[v as usize];
-                self.p.src(v.start, v.end) == self.p.src(d.start, d.end)
+                self.p.raw(v.start, v.end) == self.p.raw(d.start, d.end)
             });
             if let Some(i) = (before..self.p.diags.len()).find(|&i| hidden(&self.p.diags[i])) {
                 let d = &mut self.p.diags[i];
@@ -2587,7 +2630,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             Ok(v) => Some(closed_len(v)),
             Err((code, ..)) if code == "unsupported" && !self.is_template => {
                 let owner = self.p.scope.owner.unwrap_or("");
-                match consts::ran(self.tt, &self.text((n.start, n.end)), USIZE, (owner, crate::instance::NOBODY)) {
+                // It is read again, so the contexts of its names matter.
+                match consts::ran(self.tt, &String::from_utf8_lossy(self.p.raw(n.start, n.end)), USIZE, (owner, crate::instance::NOBODY)) {
                     Ok(v) => Some(closed_len(self.tt.keep_tree(USIZE, &v))),
                     Err((diags, t)) => {
                         for d in diags { self.report(d.code, (n.start + d.start, n.start + d.end), d.message, None) }
@@ -2859,8 +2903,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         // Unsigned numbers have no `abs`.
         if op == Some(builtin::INT_ABS) && is_int_ty(t) && !limit(t).1 { op = None }
         match op {
-            // These are also there for references, and then want one.
-            Some(op) if matches!(op, builtin::MIN | builtin::MAX) && self.tt.is_ref(whole) => {
+            // These are also there for references, and then want one. Not to floats, which are not `Ord`.
+            Some(op) if matches!(op, builtin::MIN | builtin::MAX) && self.tt.is_ref(whole) && !is_float_ty(t) => {
                 let n = self.node(n.a);
                 let fix = Fix { description: "use the number itself".into(), start: n.start, end: n.end, replacement: format!("(*{})", self.text((n.start, n.end))) };
                 self.report("type-mismatch", at, format!("`{}` of a reference compares references; use the number that it refers to", self.text(at)), (n.kind == K::Path).then_some(fix));
@@ -2960,7 +3004,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let mut fix = None;
         let hint = |at, text: &str| Some(insert(at, text, "say which number type"));
         if matches!(n.kind, K::Lit | K::Float) && n.flags & PAREN == 0 {
-            if self.p.src(n.start, n.end).last().is_some_and(u8::is_ascii_digit) { fix = hint(n.end, ty) }
+            if self.p.raw(n.start, n.end).last().is_some_and(u8::is_ascii_digit) { fix = hint(n.end, ty) }
         } else if n.kind == K::Path && n.c != NONE && !whole {
             let d = self.c.decls[n.c as usize];
             let declares = |l: &&Node| l.kind == K::Let && l.op == NO_TY && self.p.extra[l.a as usize] == d.start;
@@ -3019,7 +3063,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
         let op = match name {
             b"order" => special::ORDER, b"total" => special::TOTAL, b"default_of" => special::DEFAULT, b"cloned" => special::CLONED,
-            b"array_length" => special::ARRAY_LENGTH, b"kind_of" => special::KIND_OF, b"step" => special::STEP, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED,
+            b"array_length" => special::ARRAY_LENGTH, b"kind_of" => special::KIND_OF, b"step" => special::STEP, b"address" => special::ADDRESS, b"extent" => special::EXTENT, b"refer" => special::REFER, b"read" => special::READ, b"write" => special::WRITE, b"blank" => special::BLANK, b"zeroed" => special::ZEROED, b"copy" => special::COPY, b"ordering" => special::ORDERING, b"shown" => special::SHOWN, b"shown_debug" => special::SHOWN_DEBUG, b"hashed" => special::HASHED, b"dropped" => special::DROPPED, b"emptied" => special::EMPTIED, b"forget_val" => special::FORGET, b"discrim_of" => special::DISCRIM,
             _ => return None,
         };
         let mut of = self.ret;
@@ -3029,11 +3073,12 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         (self.heavy, self.c.keeps) = (true, true);
         Some(match op {
             special::ORDER => I32,
+            special::DISCRIM => Prim::I64 as Tv,
             special::TOTAL | special::SHOWN | special::SHOWN_DEBUG => self.ret,
             special::ORDERING => self.tt.named("Ordering").unwrap_or(ERR),
             special::ARRAY_LENGTH | special::KIND_OF | special::STEP | special::BLANK | special::ZEROED | special::COPY | special::DROPPED => {
                 let at = (n.b + n.c) as usize;
-                let of = if n.op == TYPED { self.written(BIG_TY, self.p.extra[at]) } else { None };
+                let of = if n.op == TYPED { self.written_as(BIG_TY, self.p.extra[at], None, op == special::KIND_OF) } else { None };
                 // Lowering finds the type there.
                 self.p.nodes[id as usize].a = self.c.tys.len() as u32;
                 self.p.nodes.push(Node { kind: K::Err, ..n });
@@ -3042,7 +3087,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             }
             special::ADDRESS | special::EXTENT => USIZE,
             special::REFER | special::READ => { self.made.push(id); self.new_var(ANY) }
-            special::WRITE | special::HASHED | special::EMPTIED => UNIT,
+            special::WRITE | special::HASHED | special::EMPTIED | special::FORGET => UNIT,
             _ => of,
         })
     }
@@ -3050,10 +3095,25 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     /// `Vec::new()`, `String::from(..)`, `std::process::exit(..)` and, for the
     /// library, operations on memory. None if it is none of these.
     fn special_call(&mut self, id: u32, n: Node, [qs, qe, s, e, _]: [u32; NAME]) -> Option<Tv> {
+        // Another name for `Vec` or `String`.
+        let other = self.other_name([qs, qe, s, e, 0]);
         // In `Vec::<i32>::new()` the type is written.
         let written = if qe == IN_TYPES { Some(&self.p.types[qs as usize].0) } else { None };
         let (q, name) = self.real([qs, qe, s, e, 0]);
-        let (q, name) = (match written { None => &*q, Some(crate::Type::Vec(_)) => b"Vec", Some(crate::Type::String) => b"String", _ => return None }, &*name);
+        let (mut q, name) = (match written { None => &*q, Some(crate::Type::Vec(_)) => b"Vec", Some(crate::Type::String) => b"String", _ if other.is_some() => b"", _ => return None }, &*name);
+        if let Some(t) = other {
+            // Rust asks for the lifetimes that it says only where a value is given.
+            if name == b"from" && self.tt.holds(&self.tt.vars, t) { return None }
+            q = if t == STRING { b"String" } else { b"Vec" };
+        }
+        // `from` is one of a trait.
+        if name == b"from" && !self.tt.frame.std && matches!(q, b"Vec" | b"String") && self.sigs.has_impls() && self.sigs.own_traits_with("from", self.tt.tests) {
+            let t = if q == b"String" { STRING } else if let Some(t) = other { t } else if qe == IN_TYPES { self.qualified([qs, qe, s, e, 0])? } else { let elem = self.new_var(ANY); self.tt.def(Kind::Vec, elem, 0) };
+            if self.program_has(t, name, (s, e)) {
+                for i in 0..n.c { self.any(self.p.extra[(n.b + i) as usize], Exp::None); }
+                return Some(ERR);
+            }
+        }
         let first = if n.c > 0 { self.p.extra[n.b as usize] } else { NONE };
         if self.tt.frame.std && q == b"lib" {
             let (sym, f) = library::named(name)?;
@@ -3077,7 +3137,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 self.coerce(a, t, want);
             }
             let node = &mut self.p.nodes[id as usize];
-            (node.kind, node.op) = (K::Raw, op as u8);
+            // Raw indices can exceed 199. Higher opcodes are reserved for
+            // special operations and atomics, so keep the index in a.
+            (node.kind, node.op, node.a) = (K::Raw, 0, op as u32);
             return Some(library::RAW[op].ret);
         }
         if name == b"from" && n.c == 1 && !self.is_const && matches!(q, b"Vec" | b"String") {
@@ -3097,16 +3159,13 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             (b"std::process", b"exit") => (0, 1),
             (b"std::process", b"abort") => (0, 0),
             // The library has more of them.
-            (b"Vec" | b"String", b"clone_from") => return None,
+            (b"Vec" | b"String", b"clone_from" | b"default" | b"from_iter") => return None,
             (b"Vec" | b"String", _) if crate::instance::std_item(&format!("{}::{}", String::from_utf8_lossy(q), String::from_utf8_lossy(name))).is_some() => return None,
+            (b"Vec" | b"String", _) if self.traits_with(name, false, s).iter().any(|t| !crate::is_std(t.0)) => return None,
             (b"Vec" | b"String", _) => {
                 let known = crate::rust_names::method(&String::from_utf8_lossy(q), &String::from_utf8_lossy(name));
                 let near = if known { None } else { suggest(name, [&b"new"[..], b"with_capacity", b"from"].into_iter()) };
                 let m = match (q, name) {
-                    (b"Vec", b"default") => "`Vec::default` is not supported; use `Vec::new()` instead".into(),
-                    (b"String", b"default") => "`String::default` is not supported; use `String::new()` instead".into(),
-                    (b"Vec", b"from_iter") => "`Vec::from_iter` is not supported; use `iter.into_iter().collect::<Vec<_>>()` instead".into(),
-                    (b"String", b"from_iter") => "`String::from_iter` is not supported; use `iter.into_iter().collect::<String>()` instead".into(),
                     _ => format!("`{}::{}` is not supported; there are `new`, `with_capacity` and `from`", String::from_utf8_lossy(q), self.text((s, e))),
                 };
                 self.report("unsupported", (s, e), m, near.map(|n| use_instead((s, e), n)));
@@ -3136,6 +3195,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.c.needs_flow = true;
             let t = self.any(first, Exp::None);
             let t = self.res(t);
+            if self.is_unknown(t) {
+                self.report("unsupported", (s, e), "what `String::from` is given here is not known yet; write a closure that says it, as in `|s: &str| String::from(s)`".into(), None);
+                return Some(ERR);
+            }
             if t != ERR && t != CHAR && t != REF_STR && !self.tt.get(t).is_some_and(|d| d.kind == Kind::Ref && self.res(d.elem) == STRING) {
                 let m = format!("expected a `&str` or `char` to make a `String` from, found `{}`", self.show(t));
                 self.report("type-mismatch", self.span(first), m, (t == STR).then(|| insert(self.node(first).start, "&", "borrow it")));
@@ -3159,6 +3222,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             }
         };
         if qe == IN_TYPES && q == b"Vec" && let Some(t) = self.qualified([qs, qe, s, e, 0]) && !self.unify(result, t) { self.mismatch(id, result, t, false) }
+        if let Some(t) = other && q == b"Vec" && !self.unify(result, t) { self.mismatch(id, result, t, false) }
         if qe == IN_TYPES && self.says(qs) { self.say(id, vec![(says::WHOLE, qs)]) }
         let node = &mut self.p.nodes[id as usize];
         (node.kind, node.op, node.a) = (kind, op, first);
@@ -3229,6 +3293,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     #[inline]
     fn called(&mut self, path @ [_, qe, s, e, hash]: [u32; NAME]) -> Option<(SymId, &'s FnSig)> {
         let (at, name) = ((s, e), self.p.src(s, e));
+        // What became of `format_args!`: no name that someone wrote has a mark.
+        if qe == 0 && name.starts_with(b"__formed") && s > 0 && crate::marks::is_mark(self.p.raw(s - 1, s)[0]) {
+            return match std::str::from_utf8(name).ok().and_then(instance::std_item) { Some((sym, Sig::Fn(f))) => Some((sym, f)), _ => None };
+        }
         if qe == 0 && self.find(s, e, hash).is_some() {
             self.report("not-a-function", at, format!("`{}` is a variable, not a function", self.text(at)), None);
             return None;
@@ -3344,7 +3412,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             if self.unify(b, to) { break }
             self.star(a);
             self.star(a);
-            t = if inner == STR { REF_STR } else { self.tt.def(target, inner, 0) };
+            t = self.tt.def(target, inner, 0);
             self.wrap(a, K::Ref, t);
             if target == Kind::RefMut { self.p.nodes[a as usize].op = PASS_MUT; self.will_change(self.node(a).a) }
         }
@@ -3393,9 +3461,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let want = self.tt.def(target, to, 0);
             return self.become_object(a, want, have, to);
         }
-        // Use the library Deref implementation to produce the byte slice and
+        // Use the library Deref / DerefMut implementation to produce the byte slice and
         // its length. The owner itself is a single-word reference.
-        if target == Kind::Ref && have != to && let (Some(h), Some(w)) = (self.tt.as_struct(have), self.tt.as_struct(to))
+        if (target == Kind::Ref || kind == Kind::RefMut) && have != to && let (Some(h), Some(w)) = (self.tt.as_struct(have), self.tt.as_struct(to))
             && instance::is_std(h.sym) && instance::is_std(w.sym)
             && matches!((self.sigs.name(h.sym), self.sigs.name(w.sym)), ("PathBuf", "Path") | ("OsString", "OsStr")) {
             if n.kind == K::Ref { self.fix_address(n.a); }
@@ -3403,6 +3471,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.wrap(a, K::Deref, to);
             self.shared_deref(a, self.node(a).a, have, to);
             self.wrap(a, K::Ref, want);
+            if target == Kind::RefMut { self.p.nodes[a as usize].op = PASS_MUT; self.will_change(self.node(a).a); }
             return true;
         }
         // Array unsizing applies directly to a reference. Deref coercion
@@ -3636,7 +3705,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         // An open type says nothing to the branches, and a cast does not reach them.
         let want = match exp { Exp::Has(t) if !self.is_unknown(self.res(t)) => Some(t), _ => None };
         let branch_exp = match exp { Exp::Elem(_) => exp, _ => want.map_or(Exp::None, Exp::Has) };
-        let mut ty = NEVER;
+        let (mut ty, mut functions) = (NEVER, false);
         // Whether every branch so far diverges, and whether that settles the whole.
         let (mut all, mut diverges) = (true, false);
         let mut cur = id;
@@ -3645,6 +3714,16 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let base = self.scope.len();
             self.diverges = false;
             self.condition(n.a);
+            // In a copy of the library's, what this type never does need not be looked at.
+            if self.plan.is_some() && self.tt.frame.std && let Some(k) = self.decided(n.a) {
+                let part = if k != 0 { n.b } else { n.c };
+                self.p.nodes[cur as usize] = Node { kind: if part == NONE { K::Unit } else { K::Block }, op: 0, flags: 0, a: 0, b: 0, c: part, ..n };
+                let t = if part == NONE { UNIT } else { self.expr(part, branch_exp) };
+                all &= self.diverges && n.c != NONE;
+                ty = if n.c == NONE { UNIT } else { self.branch(id, part, t, ty, want) };
+                self.c.tys[cur as usize] = ty;
+                break;
+            }
             diverges |= all && self.diverges;
             self.diverges = false;
             let t = self.expr(n.b, branch_exp);
@@ -3664,17 +3743,40 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 }
                 break;
             }
-            ty = self.branch(n.b, t, ty, want);
+            if want.is_none() && self.differ_as_functions(t, ty) { functions = true } else { ty = self.branch(id, n.b, t, ty, want) }
             let e = self.node(n.c);
             if e.kind == K::If && e.flags & PAREN == 0 { cur = n.c; continue }
             self.diverges = false;
             let t = self.expr(n.c, branch_exp);
             all &= self.diverges;
-            ty = self.branch(n.c, t, ty, want);
+            if want.is_none() && self.differ_as_functions(t, ty) { functions = true } else { ty = self.branch(id, n.c, t, ty, want) }
+            if functions { ty = self.chained(id) }
             break;
         }
         self.diverges = diverges || all;
         if ty == NEVER { self.assumed(exp) } else { ty }
+    }
+
+    /// The value of an expression that asks for nothing but `kind_of`.
+    fn decided(&self, id: u32) -> Option<u64> {
+        let n = self.node(id);
+        Some(match n.kind {
+            K::Lit => n.a as u64 | (n.b as u64) << 32,
+            K::Raw if n.op == special::KIND_OF => {
+                let t = self.c.tys[n.a as usize];
+                if self.tt.any(&self.tt.vars, t, &|t| t == ERR || is_var(t) || is_param(t)) { return None }
+                self.tt.kind_of(&self.tt.vars, t)
+            }
+            K::And => if self.decided(n.a)? == 0 { 0 } else { self.decided(n.b)? },
+            K::Or => if self.decided(n.a)? != 0 { 1 } else { self.decided(n.b)? },
+            K::Bin => {
+                let a = self.decided(n.a)?;
+                let b = self.decided(n.b)?;
+                const AND: u8 = BinOp::And as u8;
+                match n.op { AND => a & b, CMP => (a == b) as u64, op if op == CMP + 1 => (a != b) as u64, _ => return None }
+            }
+            _ => return None,
+        })
     }
 
     /// The condition of `if` or `while`.
@@ -3703,16 +3805,102 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.report("missing-else", (start, n.end), msg, None);
     }
 
-    /// Combine the type of one more branch with that of the earlier ones.
-    fn branch(&mut self, node: u32, t: Tv, so_far: Tv, want: Option<Tv>) -> Tv {
+    /// Has it a type of its own, or is it a pointer to a function?
+    fn is_function(&self, t: Tv) -> bool { self.tt.as_struct(t).is_some_and(|s| !s.object && s.closure.is_some()) }
+    /// The same function by its name is of one type, if its types can be the same.
+    fn differ_as_functions(&mut self, a: Tv, b: Tv) -> bool {
+        let (a, b) = (self.res(a), self.res(b));
+        a != b && self.is_function(a) && self.is_function(b) && !self.tt.fits_type(a, b)
+    }
+    /// Different functions, or closures that keep nothing, become pointers to functions: the values `before`, of type `w`
+    /// or `!`, and then those of type `f`. The callers know that they differ, and that `w` is no pointer.
+    #[cold]
+    fn both_called(&mut self, before: &[u32], after: &[u32], f: Tv, w: Tv) -> Option<Tv> {
+        let to = if self.tt.is_pointer(f) { f } else {
+            // It has the lifetimes of the first one, which the others must be good enough for.
+            let ((params, ret), other) = (self.tt.called_as(w)?, self.tt.called_as(f)?);
+            let _ = self.unify(other.0, params) && self.unify(other.1, ret);
+            let Ok(binds) = self.lives_of(w).and_then(|b| if b != 0 && (self.is_open(params) || self.is_open(ret)) { Err(Trouble::Blocked) } else { Ok(b) }) else {
+                let m = "the lifetimes of these functions are too involved for a type that nobody wrote; say it, as in `let f: fn(&str) -> &str = ..`";
+                self.report("unsupported", self.span(after[0]), m.into(), None);
+                return Some(ERR);
+            };
+            let binds = self.tt.number(binds);
+            self.tt.pointer(vec![params, ret, binds])
+        };
+        for &i in before.iter().chain(after) {
+            let t = self.res(self.c.tys[i as usize]);
+            if t != NEVER && (!self.coerce(i, t, to) || to == f && !self.lives_alike(i, t, to)) { return Some(ERR) }
+        }
+        Some(to)
+    }
+    /// The values of `if`, `else if` and `else` are functions. As in rustc, the last two come first, and then the one before.
+    #[cold]
+    fn chained(&mut self, mut id: u32) -> Tv {
+        let mut all = vec![];
+        loop {
+            let n = self.node(id);
+            all.push(n.b);
+            let e = self.node(n.c);
+            if e.kind != K::If || e.flags & PAREN != 0 { all.push(n.c); break }
+            id = n.c;
+        }
+        let mut to = NEVER;
+        for k in (0..all.len()).rev() {
+            let t = self.res(self.c.tys[all[k] as usize]);
+            if t == NEVER || t == to || self.is_function(t) && self.is_function(to) && !self.differ_as_functions(t, to) { continue }
+            to = if to == NEVER { t }
+                else if self.tt.is_pointer(t) && self.is_function(to) {
+                    for &i in &all[k + 1..] {
+                        let f = self.res(self.c.tys[i as usize]);
+                        if f != NEVER && !(self.coerce(i, f, t) && self.lives_alike(i, f, t)) { return ERR }
+                    }
+                    t
+                }
+                else if !self.tt.is_pointer(t) && self.differ_as_functions(to, t) && let Some(to) = self.both_called(&all[k..k + 1], &all[k + 1..], to, t) { to }
+                else if self.coerce(all[k], t, to) && self.lives_alike(all[k], t, to) { to } else { ERR };
+            if to == ERR { break }
+        }
+        to
+    }
+    /// The lifetimes that a function or closure of this type binds, see `Types::own_lives`.
+    fn lives_of(&mut self, t: Tv) -> Result<u64, Trouble> {
+        let Some(k) = self.c.inner.iter().rposition(|i| i.ty == t) else { return Ok(0) };
+        let i = self.c.inner[k].clone();
+        let made = self.c.calls.iter().rev().find(|c| c.node == i.body).map(|c| (c.sym, c.env.clone()));
+        self.tt.own_lives(self.p, &i, made)
+    }
+    /// Where several values become one pointer to a function, rustc takes only those that bind just the same lifetimes. A
+    /// closure can be good for more of them.
+    fn lives_alike(&mut self, node: u32, found: Tv, to: Tv) -> bool {
+        let (f, w) = (self.res(found), self.res(to));
+        if f == w || self.tt.in_copy || !self.tt.is_pointer(w) || self.tt.called_as(f).is_none() { return true }
+        let pointed = |c: &Self, t: Tv| c.tt.as_struct(t).and_then(|s| c.tt.number_of(c.tt.vars.find(s.args[2]))).unwrap_or(0);
+        let has = if self.tt.is_pointer(f) { Ok(pointed(self, f)) } else if self.c.inner.iter().rev().any(|i| i.named && i.ty == f) { self.lives_of(f) } else { return true };
+        if has.is_ok_and(|b| b == pointed(self, w)) { return true }
+        let m = format!("the lifetimes in this function are not linked just as in the `{}` before it; say the type of this one, or write a closure that calls it", self.show(w));
+        self.report("type-mismatch", self.span(node), m, None);
+        false
+    }
+    /// Combine the type of one more branch of `whole` with that of the earlier ones.
+    fn branch(&mut self, whole: u32, node: u32, t: Tv, so_far: Tv, want: Option<Tv>) -> Tv {
         if let Some(w) = want {
-            self.coerce(node, t, w);
+            // The value of a block has that type already when it leaves the block.
+            let block = self.node(node).kind == K::Block;
+            if self.coerce(node, t, w) && so_far != NEVER && w >= STRUCT && !block { self.lives_alike(node, t, w); }
             return if t == NEVER { so_far } else { w };
         }
         self.stays(node, self.res(t));
         if so_far == NEVER || t == NEVER { return if t == NEVER { so_far } else { t } }
         // Nothing says which type is wanted, so a `&mut` is not lent but moved.
         let (f, w) = (self.res(t), self.res(so_far));
+        if self.tt.called_as(w).is_some() {
+            if whole != NONE && let n = self.node(whole) && n.kind == K::Match && !self.tt.is_pointer(w) && self.differ_as_functions(f, w) {
+                let before: Vec<u32> = (0..n.c).map(|i| self.p.extra[(n.b + 3 * i + 2) as usize]).take_while(|i| *i != node).collect();
+                if let Some(to) = self.both_called(&before, &[node], f, w) { return to }
+            }
+            if self.tt.is_pointer(w) && f != NEVER { return if self.coerce(node, f, w) && self.lives_alike(node, f, w) { w } else { ERR } }
+        }
         // Earlier arms can forget auto traits without changing their vtable.
         if let (Some(x), Some(y)) = (self.tt.boxed(w), self.tt.boxed(f))
             && let (Some(a), Some(b)) = (self.tt.as_struct(x), self.tt.as_struct(y))
@@ -4060,7 +4248,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let (node, t) = if n.a == NONE { (id, UNIT) } else { (n.a, self.expr(n.a, want.map_or(Exp::None, Exp::Has))) };
             // The value may itself contain a break: `break break 1`.
             ty = self.loops[at].ty;
-            ty = self.branch(node, t, ty, l.want);
+            ty = self.branch(NONE, node, t, ty, l.want);
         }
         let reached = !self.diverges;
         let l = &mut self.loops[at];
@@ -4152,9 +4340,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     /// there is only one.
     #[cold]
     fn braces(&self, n: Node, a: (u32, u32)) -> Option<u32> {
-        let text = self.p.src(n.start, n.end);
-        let after = |at: u32| self.p.src(at, at + 1) == b"}";
-        if self.p.src(a.0 - 1, a.0) == b"{" && after(a.1) { return Some(a.1) }
+        let text = self.p.raw(n.start, n.end);
+        let after = |at: u32| self.p.raw(at, at + 1) == b"}";
+        if self.p.raw(a.0 - 1, a.0) == b"{" && after(a.1) { return Some(a.1) }
         let mut found = text.windows(2).enumerate().filter(|(_, w)| *w == b"{}").map(|(i, _)| n.start + i as u32 + 1);
         found.next().filter(|_| found.next().is_none())
     }
@@ -4163,13 +4351,13 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     fn printable(&mut self, at: (u32, u32), t: Tv, f: &Spec) {
         if self.is_open(t) { return self.waits.push((Wait::Print(*f), at, t)) }
         if matches!(f.radix, b'e' | b'E') {
-            if self.is_int(t) || self.is_float(t) || self.is_unknown(t) { return }
-            let m = format!("`{{:{}}}` is only for numbers, and this is `{}`", f.radix as char, self.show(t));
+            if self.is_int(t) || self.is_float(t) || self.is_unknown(t) || self.operates(radix_trait(f.radix), "fmt", &[t]).is_some() { return }
+            let m = format!("`{{:{}}}` is for numbers and what implements `std::fmt::{}`, and this is `{}`", f.radix as char, radix_trait(f.radix), self.show(t));
             return self.report("not-printable", at, m, None);
         }
         if f.radix != 0 {
-            if self.is_int(t) || self.is_unknown(t) { return }
-            let m = format!("`{{:{}}}` is only for integers, and this is `{}`", f.radix as char, self.show(t));
+            if self.is_int(t) || self.is_unknown(t) || !self.is_float(t) && self.operates(radix_trait(f.radix), "fmt", &[t]).is_some() { return }
+            let m = format!("`{{:{}}}` is for integers and what implements `std::fmt::{}`, and this is `{}`", f.radix as char, radix_trait(f.radix), self.show(t));
             return self.report("not-printable", at, m, None);
         }
         if !f.debug {
@@ -4239,6 +4427,10 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
     }
 }
 
+/// The trait for `{:x}` and the like.
+pub(crate) fn radix_trait(radix: u8) -> &'static str {
+    match radix { b'x' => "LowerHex", b'X' => "UpperHex", b'o' => "Octal", b'b' => "Binary", b'e' => "LowerExp", _ => "UpperExp" }
+}
 /// A fix that writes another name.
 fn use_instead(at: (u32, u32), name: String) -> Fix {
     Fix { description: format!("use `{name}`"), start: at.0, end: at.1, replacement: name }

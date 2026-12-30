@@ -62,7 +62,7 @@ pub const APART: u8 = 32;
 pub const HIDDEN: u32 = 0;
 
 impl<'a> Parser<'a> {
-    fn pat_node(&mut self, kind: P, start: u32, [a, b]: [u32; 2], flags: u8) -> u32 {
+    pub(super) fn pat_node(&mut self, kind: P, start: u32, [a, b]: [u32; 2], flags: u8) -> u32 {
         self.pats.push(Pat { start, end: self.lx.prev_end, a, b, c: NONE, kind, flags });
         self.pats.len() as u32 - 1
     }
@@ -77,7 +77,7 @@ impl<'a> Parser<'a> {
         self.nest += 1;
         if self.nest > MAX_NEST { self.too_deep(start); return self.pat_node(P::Err, start, [0; 2], 0) }
         if any && self.lx.tok == T::Or { self.lx.next() }
-        let first = self.one_pattern();
+        let first = if self.lx.tok == T::Open { self.group_pattern(any) } else { self.one_pattern() };
         let mut p = first;
         if self.lx.tok == T::Or && any {
             let base = self.tmp.len();
@@ -100,9 +100,6 @@ impl<'a> Parser<'a> {
 
     fn one_pattern(&mut self) -> u32 {
         let start = self.lx.start;
-        if self.lx.tok == T::LParen && self.interpolated(start) == Some(false) {
-            self.soft("macro",start,self.lx.end,"an expression fragment cannot bind a pattern".into(),None);
-        }
         match self.lx.tok {
             T::Underscore => { self.lx.next(); self.pat_node(P::Wild, start, [0; 2], 0) }
             T::And | T::AndAnd => {
@@ -117,7 +114,7 @@ impl<'a> Parser<'a> {
                 self.nest -= 1;
                 let of = self.pats[p as usize];
                 if bare && of.kind == P::Range {
-                    let fix = Fix { description: "put the range in parentheses".into(), start: of.start, end: of.end, replacement: format!("({})", String::from_utf8_lossy(self.src(of.start, of.end))) };
+                    let fix = Fix { description: "put the range in parentheses".into(), start: of.start, end: of.end, replacement: format!("({})", String::from_utf8_lossy(&self.piece(of.start, of.end))) };
                     self.soft("syntax", of.start, of.end, "a range after `&` needs parentheses".into(), Some(fix));
                 }
                 let p = self.pat_node(P::Ref, start, [p, 0], mutable as u8 * MUTABLE);
@@ -151,11 +148,11 @@ impl<'a> Parser<'a> {
                 if mutable { self.lx.next() }
                 self.binding(start, BY_REFERENCE | mutable as u8 * MUTABLE)
             }
-            T::Ident | T::SelfType | T::Up | T::SelfValue => self.named_pattern(),
+            T::Ident | T::SelfType | T::Up | T::SelfValue => self.named_pattern(false),
             T::Lt | T::Shl => { self.limit(); self.pat_node(P::Err, start, [0; 2], 0) }
             T::Int | T::Float | T::Str | T::Char | T::True | T::False | T::Minus => { let v = self.limit(); self.ranged(start, v) }
             T::DotDot => {
-                let next = self.lx.src[self.lx.pos..].trim_ascii_start().first().copied().unwrap_or(b')');
+                let next = self.lx.ahead().first().copied().unwrap_or(b')');
                 if text(&self.lx) == b".." && matches!(next, b')' | b',' | b'}' | b']' | b'|' | b'=') {
                     self.lx.next();
                     return self.pat_node(P::Rest, start, [0; 2], 0);
@@ -163,6 +160,7 @@ impl<'a> Parser<'a> {
                 self.ranged(start, NONE)
             }
             T::Const => self.bad_pattern("`const` blocks are not supported"),
+            T::Open => self.group_pattern(true),
             _ => { self.unexpected("a pattern"); self.pat_node(P::Err, start, [0; 2], 0) }
         }
     }
@@ -197,14 +195,15 @@ impl<'a> Parser<'a> {
     }
 
     /// A number, character, text or constant in a pattern.
-    fn limit(&mut self) -> u32 {
+    pub(super) fn limit(&mut self) -> u32 {
         match self.lx.tok {
             T::Int | T::Float | T::Str | T::Char | T::True | T::False => self.primary(),
             T::Minus => {
                 let start = self.lx.start;
                 self.lx.next();
-                if !matches!(self.lx.tok, T::Int | T::Float) { return self.unexpected("a number") }
+                if !matches!(self.lx.tok, T::Int | T::Float) && !self.begins_literal() { return self.unexpected("a number") }
                 let e = self.primary();
+                if !matches!(self.nodes[e as usize].kind, K::Lit | K::Float) { return self.unexpected("a number") }
                 if self.nodes[e as usize].kind == K::Lit { self.nodes[e as usize].flags |= NEGLIT }
                 let up = self.up(0, &[e]);
                 self.mk(K::Neg, 0, start, self.lx.prev_end, [e, 0, 0], up)
@@ -218,16 +217,17 @@ impl<'a> Parser<'a> {
                 (_, Some([.., s, e, hash])) => self.mk(K::Path, 0, s, e, [s, e, hash], Up { flags: 0, depth: 0 }),
                 (_, None) => self.err(self.lx.start, self.lx.end),
             },
+            T::Open => self.group_limit(),
             T::Lt | T::Shl => self.stop_unsupported("a path that begins with `<` is not supported in a pattern"),
             _ => self.unexpected("a constant"),
         }
     }
     /// What starts with a constant, or with the `..` before one: a range or that constant.
-    fn ranged(&mut self, start: u32, from: u32) -> u32 {
+    pub(super) fn ranged(&mut self, start: u32, from: u32) -> u32 {
         if self.lx.tok != T::DotDot { return self.pat_node(P::Value, start, [from, 0], 0) }
         let closed = match text(&self.lx) { b".." => 0, b"..=" => CLOSED, _ => { self.unexpected("`..` or `..=`"); 0 } };
         self.lx.next();
-        let open = !matches!(self.lx.tok, T::Int | T::Float | T::Str | T::Char | T::True | T::False | T::Minus | T::Ident | T::SelfType | T::Lt | T::Shl);
+        let open = !matches!(self.lx.tok, T::Int | T::Float | T::Str | T::Char | T::True | T::False | T::Minus | T::Ident | T::SelfType | T::Lt | T::Shl | T::Open);
         if open && (closed != 0 || from == NONE) { self.unexpected("the end of the range"); }
         let to = if open { NONE } else { self.limit() };
         self.pat_node(P::Range, start, [from, to], closed)
@@ -243,7 +243,7 @@ impl<'a> Parser<'a> {
         let mut of = if first == T::SelfType { self.scope.this.clone() } else { param.map(|i| Type::Param(i as u8)) };
         while self.lx.tok == T::PathSep {
             self.lx.next();
-            if self.lx.tok != T::Ident && !crate::written::goes_up(&self.lx, &crate::written::path(self.src(start, end))) { self.stop_unsupported("this kind of path is not supported"); return None }
+            if self.lx.tok != T::Ident && !crate::written::goes_up(&self.lx, &crate::written::path(&self.piece(start, end))) { self.stop_unsupported("this kind of path is not supported"); return None }
             if name[1] != 0 && let Some(t) = of.take() { of = Some(self.type_in(t, (start, name[2], end))?) }
             name[1] = end;
             (end, hash) = (self.lx.end, self.lx.hash);
@@ -258,15 +258,20 @@ impl<'a> Parser<'a> {
         Some(name)
     }
 
-    fn named_pattern(&mut self) -> u32 {
+    /// `whole`: it is a path from a macro.
+    pub(super) fn named_pattern(&mut self, whole: bool) -> u32 {
         let start = self.lx.start;
         let before = self.lx.tok;
-        if matches!(before, T::Up | T::SelfValue) && !self.lx.src[self.lx.pos..].trim_ascii_start().starts_with(b"::") {
+        if matches!(before, T::Up | T::SelfValue) && !self.lx.ahead().starts_with(b"::") {
             self.unexpected("a pattern");
             return self.pat_node(P::Err, start, [0; 2], 0);
         }
         let Some(name) = self.path() else { return self.pat_node(P::Err, start, [0; 2], 0) };
         let long = name[1] != 0;
+        if whole {
+            if self.lx.tok != T::Close { self.unexpected("the end of the path that the macro got"); return self.pat_node(P::Err, start, [0; 2], 0) }
+            self.lx.next();
+        }
         let special = !long && matches!(self.src(name[2], name[3]), b"None" | b"Some" | b"Ok" | b"Err");
         match self.lx.tok {
             T::LParen => {
@@ -284,7 +289,7 @@ impl<'a> Parser<'a> {
                 let v = self.mk(kind, 0, start, self.lx.prev_end, a, Up { flags: 0, depth: 0 });
                 self.ranged(start, v)
             }
-            _ if long || special || before == T::SelfType => {
+            _ if long || special || whole || before == T::SelfType => {
                 self.extra.extend(name);
                 let a = self.extra.len() as u32;
                 self.pat_node(P::Path, start, [a, 0], 0)
@@ -310,7 +315,7 @@ impl<'a> Parser<'a> {
             if self.lx.tok == T::Mut { how |= MUTABLE; self.lx.next() }
             if self.lx.tok != T::Ident { self.unexpected("a field name"); break }
             let field = [self.lx.start, self.lx.end, self.lx.hash];
-            if how == 0 && self.lx.src[self.lx.pos..].trim_ascii_start().first() != Some(&b':') { check_binding(&self.lx, &mut self.diags) }
+            if how == 0 && self.lx.ahead().first() != Some(&b':') { check_binding(&self.lx, &mut self.diags) }
             self.lx.next();
             let p = if how == 0 && self.lx.tok == T::Colon { self.lx.next(); self.pattern(true) } else {
                 let a = self.extra.len() as u32;
@@ -361,12 +366,14 @@ impl<'a> Parser<'a> {
                 self.join(&mut up, guard);
             }
             self.expect(T::FatArrow, "`=>`");
-            let blocky = matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match | T::Lifetime);
+            let mut blocky = matches!(self.lx.tok, T::LBrace | T::If | T::While | T::For | T::Loop | T::Match | T::Lifetime | T::Open);
             // As at the start of a statement, `{ .. } - 1` does not go on after the `}`.
             let body = if blocky {
                 let e = self.primary();
-                if matches!(self.lx.tok, T::Dot | T::Question) { let e = self.postfix(e); self.climb(e, 0) } else { e }
+                blocky = self.has_ended(e) && !matches!(self.lx.tok, T::Dot | T::Question);
+                if !blocky { let e = self.postfix(e); self.climb(e, 0) } else { e }
             } else { self.expr(0) };
+            self.whole_value(body);
             self.join(&mut up, body);
             self.tmp.extend([p, guard, body]);
             match self.lx.tok {
@@ -399,7 +406,7 @@ impl<'a> Parser<'a> {
         self.expect(T::Comma, "`,` and a pattern");
         // Rust's macros do not know that a pattern can begin so.
         let from = self.lx.start;
-        let half = self.src(from, self.lx.end) == b"..=";
+        let half = self.raw(from, self.lx.end) == b"..=";
         let p = self.pattern(true);
         if half { self.soft("syntax", from, self.lx.prev_end, "in `matches!`, a pattern that begins with `..=` needs parentheses".into(), None) }
         let mut up = self.up(CF, &[of]);
@@ -491,9 +498,10 @@ impl<'a> Parser<'a> {
 
     /// What stands after the value `init` of `let .. else { .. }`.
     fn let_else(&mut self, init: u32, up: &mut Up) -> u32 {
+        let whole = self.ends_whole();
         self.lx.next();
         let n = self.nodes[init as usize];
-        if n.flags & PAREN == 0 && (matches!(n.kind, K::And | K::Or) || self.src(n.start, n.end).ends_with(b"}")) {
+        if n.flags & PAREN == 0 && (matches!(n.kind, K::And | K::Or) || !whole && self.piece(n.start, n.end).ends_with(b"}")) {
             self.soft("syntax", n.start, n.end, "before `else`, this value needs parentheses".into(), None);
         }
         let other = self.block(false);

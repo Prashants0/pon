@@ -12,7 +12,7 @@ impl Checker<'_, '_, '_> {
     }
     /// The answer to whether `args[0]` has the trait of an operator, and what `function` of it gives. What
     /// that says of the types is taken over.
-    fn operates(&mut self, name: &str, function: &str, args: &[Tv]) -> Option<(SymId, Tv)> {
+    pub(super) fn operates(&mut self, name: &str, function: &str, args: &[Tv]) -> Option<(SymId, Tv)> {
         let (of, _) = self.sigs.look(&format!("::{name}"), true)?;
         let is = Trait { of, args: args.to_vec() };
         if !matches!(self.tt.attempt(|tt| tt.ask(&is, 0)), Answer::Yes(_)) { return None }
@@ -38,7 +38,7 @@ impl Checker<'_, '_, '_> {
     /// Borrow a value for as long as a call takes.
     pub(super) fn borrow(&mut self, id: u32, kind: Kind) {
         let t = self.res(self.c.tys[id as usize]);
-        let t = if t == STR { REF_STR } else { self.tt.def(kind, t, 0) };
+        let t = self.tt.def(kind, t, 0);
         self.wrap(id, K::Ref, t);
         let inner = self.node(id).a;
         if kind == Kind::RefMut { self.will_change(inner) }
@@ -51,11 +51,19 @@ impl Checker<'_, '_, '_> {
         let s = self.tt.as_struct(t)?;
         if !instance::is_std(s.sym) { return None }
         match self.sigs.name(s.sym) {
-            "Cow" | "Rc" | "Ref" | "RefMut" => s.args.first().map(|t| self.res(*t)),
+            "Cow" | "Rc" | "Ref" | "RefMut" | "LazyCell" | "PeekMut" => s.args.first().map(|t| self.res(*t)),
             _ => None,
         }
     }
     pub(super) fn shared_deref(&mut self, id: u32, base: u32, t: Tv, target: Tv) {
+        if self.tt.as_struct(t).is_some_and(|s| instance::is_std(s.sym) && self.sigs.name(s.sym) == "LazyCell")
+            && self.operates("Deref", "deref", &[t]).is_none()
+        {
+            let at = self.span(id);
+            let m = format!("`{}` does not implement `Deref`", self.show(t));
+            self.report("missing-trait", at, m, None);
+            return;
+        }
         let sym = instance::std_item("Deref::deref").unwrap().0;
         self.borrow(base, Kind::Ref);
         let call = self.add(self.node(id));

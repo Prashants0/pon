@@ -12,6 +12,8 @@ instantly after an edit.
    Pon may reject Rust it does not support, with a clear message, but must never
    run it differently.
    As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lose buffered output.
+   One order is not the same: where an iterator passes over several items at once (`skip`, `nth`, `step_by`, also from the
+   back), those whose `drop` can be seen may go in another order among themselves.
 2. **Targets on an Apple M4:** under 10 ms from a one-function edit to a result,
    and under 100 ms for a full build of 3,000 functions (27,000 lines).
 3. **No LLVM and no third-party crates.** `std` only; declare libc functions by hand.
@@ -337,13 +339,13 @@ such a trait has with a body (`ne`, `lt`, `max`, `nth`, `count`), so an `impl` t
 |---|---|
 | `pon_ir` | Shared data types only |
 | `pon_front` | Lexing, parsing, checking, lowering |
-| `pon_codegen` | IR to ARM64 |
-| `pon_link` | Mach-O files, code signatures, running from memory |
+| `pon_codegen` | IR to ARM64 and x86-64 |
+| `pon_link` | Mach-O files with their signatures, ELF files, running from memory |
 | `pon` | Command line, background process, incremental cache |
 | `pon_fuzz` | Random programs compared against rustc; speed tests |
 | `pon_ssa` | The optimizer's representation, a verifier, and interpreters that define what both representations mean |
 | `pon_opt` | `IrFn` to optimized SSA, including inlining |
-| `pon_emit` | Optimized SSA to ARM64: selection and register allocation |
+| `pon_emit` | Optimized SSA to ARM64 and x86-64 with selection and register allocation |
 
 ## Command line
 
@@ -369,11 +371,17 @@ If the header of an `impl` or a trait reaches a changed `use`, alias or constant
 the side before the edit and on that after it. Everything is redone if the first `mod`
 of a file appears or the last one goes, and for a few kinds of `impl` (`affected_by`).
 What a removed or changed item affects is asked for with the signatures from before the edit.
+`#[cfg(test)]` traits and `impl` blocks count only in tests for `check`, `run` and `build` (`Sigs::sees_tests`), but for all code in `rustc --test`.
+So `test` checks a file that has some a second time, in an engine of its own (`Engine::for_tests`) that sees them everywhere, and runs its code.
+That engine is brought up to date and reuses its code like the first, and remembers which tests passed.
 Quick code of library functions is made only for debug builds that run or are written, not by `check` or `--release`.
 While lowering, lists take the memory of earlier ones on the same thread (`list.rs`); they are always emptied first.
 The background process also keeps one process ready that has nothing to do yet: it gets the next
 program and starts it, which saves half of the time that starting a process takes.
-`test` reruns only tests that can reach a changed function.
+`test` does not rerun a test that passed if all that decides about it is as it was then (`Passed` in `engine.rs`): the functions
+that it can reach, its attributes, the limits of the system, and a time limit that is not shorter. One that can reach something outside of the program always runs.
+No test starts before the command knows that tests start, so none runs twice when the background process ends (`proto::TESTING`).
+Each test has a clock of its own that ends it (`sys::limit_children`), so the time limit is the same while the background process is busy.
 
 ## Optimizer
 
@@ -523,6 +531,45 @@ sizes up to 1024 or 4096 and units of 4, 16 or 32 KB; the size as an argument of
 
 Both kinds of programs import only the C functions they call: each import costs a start about 50,000 instructions.
 
+## Machines
+
+Pon runs on macOS and Linux (glibc 2.17 or newer) on ARM64 and x86-64. `pon build --target TRIPLE`
+writes programs for the other machines without their tools. The system calls stand in
+`sys_darwin.pon` and `sys_linux.pon`, and what both have in common in `unix.pon`. Both Mac architectures use the same Mach-O writer.
+It lays out segments and chained fixups in 16 KiB pages on Apple silicon and 4 KiB pages on Intel.
+The Intel Mac imports use the `$INODE64` versions of the Darwin file and directory functions
+so the same structure layouts work on both. The in-memory runner uses the host's page size and imports.
+
+One case where rustc itself differs between machines:
+`min` and `max` of `-0.0` and `0.0`. Pon takes `-0.0` as the smaller one on every machine.
+
+Windows 10 and newer on x86-64 (`x86_64-pc-windows-msvc`) has all of the library that the other systems have. Programs for it can be
+written on any computer, with the same bytes.
+- The background process is found at a named pipe (`place_windows.rs`), whose name has the user, the rights of the process (one of an
+  administrator is another one), PON_SOCKET_DIR and the build of the compiler in it. Windows gives a name to one process and takes it
+  back when that ends, so there is no file that could be left behind. Only the user may open it, and both ends look who is at the other one.
+  The command sends the text of the file along. A program is started by the command itself, tests by the background process, in the folder and with the
+  variables of the command (`daemon_windows.rs`). It has a console that nobody sees, for what tests start. It leaves the job of the command, and is not
+  started if that is forbidden and the job may wait for it. It cannot run from a copy of `pon.exe` without looking like malware, so it keeps that file in use.
+- `pon run` and `pon test` write the program as a file into a new folder in the one for temporary files, start it and remove it
+  (`pon_link/src/image_windows.rs`). A job ends all of them if Pon is ended. Every `pon test` has a folder of its own, where the command
+  that asks has its temporary files. Those of a killed Pon are removed by a later background process; it knows them by a number at the end of
+  the name and touches nothing else. `pon test` builds the number of a pipe into the program, to
+  which a panic writes its message once more. `sys_windows.rs` waits for pipes and processes as the queue of the other systems does.
+- The library has its own files there: `windows.pon` for the rules of paths and how things look, `sys_windows.pon` for the calls. Texts of the
+  system are UTF-16; an `OsString` keeps them as UTF-8 in which half of a pair may stand alone, as Rust does.
+- `pon_link/src/pe.rs` writes the executable itself. It needs only `kernel32.dll` and `ucrtbase.dll`, which belong to Windows.
+- Pon's code keeps the calling convention of System V there too, so both code generators, the runtime and the allocator are those of Linux.
+  Each `Import` is a small function of ours in `pon_codegen/src/x64/win.rs` that calls Windows in its own convention. A program gets
+  only those that it uses. Code that Windows calls (a handler for faults, the start of a thread) will need one for the other direction.
+- `stdout` and `stdin` are buffers of our own, laid out as those of glibc: the C library of Windows cannot send lines out as they end.
+- The section `.pdata` tells the system about frames: every function of ours keeps `rbp`, so one description of 8 bytes does for all.
+- Other programs: `sys_windows.pon` finds the file, quotes the arguments (batch files have rules of their own) and gives the child only the
+  three handles meant for it. Our ends of its pipes are overlapped, so that `output` can read two at once without threads.
+- Networking: `sys_windows_net.pon` stands for `sys_net.pon`. A program that uses it needs `ws2_32.dll` too.
+- The stack has 8 MiB, as on Linux; programs of rustc have 1 MiB there.
+- The manifest in each program asks for UTF-8 in every function of the system with narrow text. Windows before 1903 does not know that.
+
 ## Testing a change
 
 Run `./quick.sh` from the repository root for a warm check on Apple silicon.
@@ -569,30 +616,34 @@ the name of the file.
 
 ## Declarative macros
 
-Switched off for users: `macro_rules!` is `unsupported` unless the variable `PON_OWN_MACROS` is set. Two reviews found
-programs that ran differently from Rust without a sign, because expansion makes text that is read again. It comes back
-when expansion hands the parser tokens that know where they come from. What follows describes the version that is off.
+`macros.rs` works on trees of tokens and hands the parser tokens, never text to be read again. A file without a macro of
+its own takes no other way than before: a search for `!` after certain words decides that.
 
-Before scanning items, look for a possible macro definition or a built-in
-that needs expansion. Skip top-level function bodies without a bang. Walk them in source order with a stack of visible definitions
-and expand outer calls first. Match arms in order. A fragment consumes a whole
-syntactic unit. Repetitions give captures one index per nesting level and use
-those same indices when emitting tokens. Keep expression operands grouped and
-mark their invisible delimiters so the parser can distinguish them from
-parentheses the author wrote. A side table records expansion origins for
-locals, labels and implicit format arguments. Substituted tokens retain their
-original context. Item names, fields and methods use their spelling alone.
+- **Reading.** The file becomes trees, in which a bracket holds what is in it. Bodies of functions without a `!` are left out.
+- **Matching** (`macros/rules.rs`) follows rustc's `macro_parser`: all ways through a pattern at once, and a fragment only when
+  no other way is left; more than one is an error. The real parser says where a fragment ends (`parse::fragment`).
+  Items, types and paths have a small grammar of their own for this (`parse/grammar.rs`), also those in the blocks of other
+  fragments: it knows what rustc knows before names have a meaning, so what a macro throws away is read completely too. If
+  a token can begin a fragment and what follows is none, that is an error and no reason to try the next rule. What
+  Pon's parser does not know is `unsupported`, for the same reason.
+- **Output** goes into the text of the file in place of the call, as tokens with marks between them (`marks.rs`): groups
+  without brackets for fragments and calls, contexts, and which tokens are of the file. The parser takes a group as one thing of its kind.
+  So whatever is cut out of the text keeps all of that. Only the cold path of the lexer sees marks.
+- **Names.** Each expansion adds a mark to the tokens of the macro, so a context is a list of expansions. A name means a local with the
+  same context; where the macro was defined in the function, a `DEFINED` token says for which contexts the last mark goes
+  away there. Locals, labels and names in format strings compare in one function, `Parser::sees`. Items, fields and methods
+  compare by their spelling, as in Rust. Contexts are numbered in each function as they come, so that an edit elsewhere does not change it.
+- **Items in blocks.** Each expansion has its own `fn`, `const` or `static` in a block (`macros/inner.rs`). The file has them side by
+  side, so they get a number where the name is there more than once. If it is not sure what a name there means, it is refused.
+- **Places.** A table leads from each token back to the file; what a macro made has the place of the outermost call. The place of an
+  expression is joined from those of its parts while it is parsed, as in rustc (`parse/group.rs`): left side, operator, right side.
+  The first part that a macro made decides; if all are of the file, it is the first of them there. What was a `$x:ident`, a
+  `path` or a `block` counts as made by the macro, also a whole fragment on the left; an `expr`, `literal` or `tt` on the right
+  counts as what is in it. Without marks in the text nothing of this runs. `Map::positions` replaces the places in the IR and
+  `Map::report` those of errors. The engine compares places as well as text before it uses old code again.
 
-The engine keeps both the original source and the expansion with a map back to
-the caller. Diagnostics use original offsets. Runtime positions are relative
-to the original function. The ordinary item comparison sees expanded text, so
-changing a definition changes the items it generates and a change to one
-invocation leaves unrelated functions reusable. No expansion cache survives
-an edit independently of the source.
+Refused with a message: rules for attributes and `derive`, `${..}`, `$$`, `macro` 2.0, attributes before a call that change something,
+a macro that is only for tests and is called elsewhere, types and traits declared in a function by several expansions, names that Rust calls ambiguous, and too much or too deep expansion.
 
-Run `cargo test -p pon_front --test features -- --exact macros macro_helpers`
-for the tables. Run
-`cargo test -p pon_front --test macro_fragments -- --ignored --nocapture`
-to compare arm selection and refusals against rustc for every fragment kind.
-Use `cargo test -p pon --test e2e macro_oracle -- --ignored`
-for the separate debug and release comparisons with rustc.
+`cargo test -p pon_front --test features macro` runs the tables, `cargo test -p pon_front --test macro_fragments -- --ignored`
+compares for every kind of fragment which rule fits with rustc, and `cargo test -p pon --test e2e macro_oracle -- --ignored` compares runs.

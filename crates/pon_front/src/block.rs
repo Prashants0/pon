@@ -10,6 +10,7 @@ use crate::types::*;
 use crate::written::{ANON, BOUND, FIRST, Generics, LINK, Lt, STATIC};
 use crate::{flow, AliasSig, FnSig, ImplSig, Known, Prim, Sig, Sigs, StructSig, TraitSig, Type, diag, lex};
 use pon_ir::SymId;
+use std::collections::{HashMap, HashSet};
 
 /// Check the item `sym`, whose header the lexer has reached.
 pub fn check(p: &mut Parser, tt: &mut Types, sym: SymId, text: &str) {
@@ -19,11 +20,53 @@ pub fn check(p: &mut Parser, tt: &mut Types, sym: SymId, text: &str) {
     let at = (start, p.lx.prev_end.max(start));
     let (wrong, r) = look(tt, sym, sig, at);
     if let Sig::Impl(_) = sig { tt.sigs.keep_fits(sym, wrong.is_empty() && r.is_ok() && !tt.blocked && !tt.is_over()) }
-    if let (Err(Trouble::Cycle(_)), Sig::Alias(_)) = (&r, sig) && tt.is_itself(sym) {
-        p.diags.push(diag("recursive-type", at.0, at.1, "an alias is only another name for a type, and this one stands for itself; let a struct or enum hold what repeats".into()));
+    match r {
+        Err(Trouble::Cycle(_)) if let Sig::Alias(a) = sig => {
+            tt.blocked = true;
+            // Of a circle that this only leads to, those in it tell.
+            match circle(tt, sym, a) {
+                Some(true) => p.diags.push(diag("recursive-type", at.0, at.1, format!("`{}` is only another name, so it cannot stand in its own type; declare a struct for that", tt.sigs.name(sym)))),
+                Some(false) => {}
+                None => tt.goes_on(Over::Chain),
+            }
+        }
+        Err(t) => tt.report(t, at, text.as_bytes(), &mut p.diags),
+        Ok(()) => {}
     }
-    if let Err(t) = r { tt.report(t, at, text.as_bytes(), &mut p.diags) }
     p.diags.extend(wrong.into_iter().map(|(code, m)| diag(code, at.0, at.1, m)));
+}
+/// The aliases in this one.
+fn inside<'s>(tt: &Types<'s>, a: &'s AliasSig) -> Vec<(SymId, &'s AliasSig)> {
+    let mut found = vec![];
+    a.ty.walk(&mut |t| {
+        let name = match t { Type::Named(n) => n, Type::Of(of) => &of.name, _ => return };
+        if let Some((sym, Sig::Alias(a))) = tt.look(name) { found.push((sym, a)) }
+    });
+    found
+}
+/// Do the names of types in this one lead back to it? Not farther than types may go: for each alias of a long chain
+/// that would be all of the others.
+fn in_itself<'s>(tt: &Types<'s>, sym: SymId, a: &'s AliasSig) -> bool {
+    let (mut now, mut met) = (inside(tt, a), HashSet::new());
+    for _ in 0..crate::MAX_LEVELS {
+        let mut next = vec![];
+        for (s, a) in now { if s == sym { return true } if met.insert(s) { next.extend(inside(tt, a)) } }
+        if next.is_empty() { break }
+        now = next;
+    }
+    false
+}
+/// Do they lead in any circle, and is it in that itself?
+fn circle<'s>(tt: &Types<'s>, sym: SymId, a: &'s AliasSig) -> Option<bool> {
+    let inside = |a| inside(tt, a);
+    // The way to where it looks now, and whether it is done with one.
+    let (mut way, mut done, mut any) = (vec![(sym, inside(a))], HashMap::from([(sym, false)]), None);
+    while let Some((at, rest)) = way.last_mut() {
+        let Some((next, a)) = rest.pop() else { done.insert(*at, true); way.pop(); continue };
+        if next == sym { return Some(true) }
+        match done.get(&next) { Some(false) => any = Some(false), Some(true) => {} None => { done.insert(next, false); way.push((next, inside(a))) } }
+    }
+    any
 }
 /// See `Sigs::fits`.
 pub fn fits(sym: SymId, sigs: &Sigs) -> bool {
@@ -39,7 +82,7 @@ fn look<'s>(tt: &mut Types<'s>, sym: SymId, sig: &'s Sig, at: (u32, u32)) -> (Ve
     let r = match sig {
         Sig::Trait(t) => c.is_trait(sym, t),
         Sig::Impl(s) => c.is_impl(sym, s),
-        Sig::Alias(a) => c.is_alias(a),
+        Sig::Alias(a) => c.is_alias(sym, a),
         _ => Ok(()),
     };
     (c.wrong, r)
@@ -91,11 +134,14 @@ impl View<'_> {
 impl<'s> Block<'_, 's> {
     fn say(&mut self, code: &'static str, m: String) { self.wrong.push((code, m)) }
 
-    fn is_alias(&mut self, a: &AliasSig) -> Result<(), Trouble> {
+    fn is_alias(&mut self, sym: SymId, a: &AliasSig) -> Result<(), Trouble> {
+        // With arguments, it could grow until that is what is wrong.
+        if in_itself(self.tt, sym, a) { return Err(Trouble::Cycle(sym)) }
         if !self.tt.frame.std && let Some(t) = self.tt.leaves(&a.ty, false) { return Err(t) }
-        let is = if a.ty == Type::Str || matches!(a.ty, Type::Slice(_) | Type::Dyn(_)) { self.tt.resolve_unsized(&a.ty) } else { self.tt.resolve(&a.ty, "", At::Field) };
-        if let Err(Trouble::Cycle(_)) = is { self.say("recursive-type", "what this names leads back to it, or goes through too many others".into()); return Ok(()) }
-        is?;
+        self.tt.resolve_unsized(&a.ty)?;
+        // Whoever uses the name is one level further away.
+        let env = self.tt.frame.env.clone();
+        self.tt.with(sym, env)?;
         let Some(g) = &a.generics else { return Ok(()) };
         for (i, name) in g.types.iter().enumerate() {
             let mut used = g.is_number(i);
@@ -146,6 +192,9 @@ impl<'s> Block<'_, 's> {
         if !is_std(sym) && let Some(t) = self.tt.leaves(&s.around.this, true) { return Err(t) }
         let trait_ = self.tt.sigs.name(is.of);
         let Some(t) = self.tt.trait_sig(is.of) else { return Ok(()) };
+        if !is_std(sym) && is_std(is.of) && trait_ == "IsTerminal" {
+            return Err(Trouble::Report("unsupported", "IsTerminal cannot be implemented outside std".into(), None));
+        }
         if instance::calls(is.of).is_some() { return Err(Trouble::Report("unsupported", format!("`{trait_}` cannot be implemented; use a method, or a closure"), None)) }
         self.may_implement(&is)?;
         self.is_by_name(sym, &is, s)?;
@@ -334,9 +383,10 @@ impl<'s> Block<'_, 's> {
                 return self.say("conflicting-impls", clash);
             }
         }
-        let others: Vec<SymId> = self.tt.sigs.impls_of(is.of, true)
+        let others: Vec<SymId> = self.tt.sigs.impls_for(is.of, true, self.tt.only_owner(is), self.tt.heads(&is.args))
             .filter(|o| *o != sym && (is_std(*o) || self.tt.sigs.order(*o) < self.tt.sigs.order(sym)))
             .collect();
+        let calls = self.tt.sigs.impls_by_call();
         for o in others {
             let Some(other) = self.tt.impl_sig(o) else { continue };
             if self.tt.attempt(|tt| overlap(tt, (sym, s), (o, other))) {
@@ -344,6 +394,10 @@ impl<'s> Block<'_, 's> {
                 other.around.this.write_named(&mut n, &other.around.gen_.types);
                 let m = format!("{clash}, by `impl {} for {n}`", self.tt.sigs.name(is.of));
                 return self.say("conflicting-impls", m);
+            }
+            // Those that differ only in this are one type when code is made.
+            if !calls.is_empty() && [sym, o].iter().any(|i| calls.contains(i)) && self.tt.attempt(|tt| { tt.in_copy = true; let both = overlap(tt, (sym, s), (o, other)); tt.in_copy = false; both }) {
+                return self.say("unsupported", format!("`{trait_}` for `{this}` and another `impl` for function types that differ only in their lifetimes is not supported; wrap one of them in a struct"));
             }
         }
     }
@@ -704,7 +758,7 @@ fn bounds_can_hold<'s>(tt: &mut Types<'s>, bounds: &[Trait], depth: u32) -> bool
         }
     }
     // With those only for tests: `pon test` has them all at once.
-    let impls: Vec<SymId> = tt.sigs.impls_of(b.of, true).collect();
+    let impls: Vec<SymId> = tt.sigs.impls_for(b.of, true, tt.only_owner(b), tt.heads(&b.args)).collect();
     for imp in impls {
         let Some(sig) = tt.impl_sig(imp) else { continue };
         let ok = tt.attempt(|tt| {
@@ -729,11 +783,17 @@ fn overlap<'s>(tt: &mut Types<'s>, a: (SymId, &'s ImplSig), b: (SymId, &'s ImplS
     bounds_can_hold(tt, &bounds, 0)
 }
 
+/// Is there `fn(A)` or `dyn Fn(A)` in what the header names?
+pub(crate) fn by_call(s: &ImplSig, has: impl Fn(&Type) -> bool) -> bool { has(&s.around.this) || s.of.args.iter().any(has) }
+fn is_call(t: &Type) -> bool { match t { Type::Pointer(_) => true, Type::Dyn(of) => of.0.is_call(), _ => false } }
+pub(crate) fn has_call(t: &Type) -> bool { let mut any = false; t.walk(&mut |t| any |= is_call(t)); any }
+pub(crate) fn names_call(sigs: &Sigs, t: &Type, depth: u32) -> bool { names(sigs, t, depth, &is_call) }
 /// Is there an associated type in it, also by an alias?
-fn follows(sigs: &Sigs, t: &Type, depth: u32) -> bool {
+fn follows(sigs: &Sigs, t: &Type, depth: u32) -> bool { names(sigs, t, depth, &|t| matches!(t, Type::Assoc(_))) }
+fn names(sigs: &Sigs, t: &Type, depth: u32, is: &dyn Fn(&Type) -> bool) -> bool {
     let t = instance::expand_alias(sigs, false, t);
-    let mut any = matches!(*t, Type::Assoc(_));
+    let mut any = is(&t);
     // An alias without an end is reported where it stands.
-    if depth < 100 { t.walk_if(&mut |part| std::ptr::eq(part, &*t) || { any = any || follows(sigs, part, depth + 1); false }) }
+    if depth < 100 { t.walk_if(&mut |part| std::ptr::eq(part, &*t) || { any = any || names(sigs, part, depth + 1, is); false }) }
     any
 }

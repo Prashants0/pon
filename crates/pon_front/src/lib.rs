@@ -22,6 +22,7 @@ pub mod macros;
 mod library;
 mod list;
 mod lower;
+mod marks;
 mod modules;
 mod names;
 mod object;
@@ -34,6 +35,7 @@ mod scan;
 mod traits;
 mod types;
 mod written;
+pub use instance::set_target;
 use instance::is_std;
 pub use modules::{path as item_path, short as item_short};
 use list::List;
@@ -97,6 +99,9 @@ pub struct StructSig {
 
 /// In `StructSig::derives`: there is a `#[derive()]`, but nothing in it. That still makes a difference for names.
 pub const NOTHING_DERIVED: u16 = 1 << 15;
+/// In `StructSig::derives`: `Clone` is derived where `Copy` is known to be, and there is no type parameter. Then `clone`
+/// copies the value as it is, without asking what is in it.
+pub const CLONE_COPIES: u16 = 1 << 14;
 /// Traits that the compiler itself knows, in the order of their bits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Known { Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Display,
@@ -301,7 +306,8 @@ fn owner(name: &str) -> &str { if name.ends_with('>') { "" } else { name.rfind("
 /// Names and declarations of all items. `SymId`s are never reused or changed by
 /// later `set` calls, so a daemon can keep one table for its whole life.
 pub struct Sigs {
-    origins: Option<Box<macros::hygiene::Table>>,
+    /// The text of the file is what macros made, see `marks`.
+    pub marked: bool,
     /// Those of the library come first, without a name here.
     syms: Vec<Sym>,
     /// Every name, one after another.
@@ -326,6 +332,8 @@ pub struct Sigs {
     known_impls_without: std::sync::OnceLock<instance::Impls>,
     /// How many traits and `impl` blocks are there only for tests.
     for_tests: u32,
+    /// See `see_tests`.
+    all_tests: bool,
 }
 struct Sym { start: u32, end: u32, hash: u32, order: u32, sig: Option<Sig>, is_test: bool, /** Is it known only to tests, or only in a function? */ testing: bool, inner: bool, helpers: Helpers, /** See `Sig::is_quiet`. */ quiet: bool }
 
@@ -364,7 +372,7 @@ impl Sigs {
         s
     }
     /// An empty table in which the numbers start at 0.
-    fn for_library() -> Self { Sigs { origins: None, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, check_only: false, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0 } }
+    fn for_library() -> Self { Sigs { marked: false, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, check_only: false, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0, all_tests: false } }
 
     /// Id for `name`, allocated on first use.
     pub fn intern(&mut self, name: &str) -> SymId {
@@ -457,7 +465,7 @@ impl Sigs {
         self.forget_plans();
     }
     /// Does what a function without `#[cfg(test)]` can use depend on whether it is a test?
-    pub(crate) fn sees_tests(&self, sym: SymId) -> bool { self.for_tests == 0 || is_std(sym) || self.syms.get(sym.0 as usize).is_none_or(|s| s.testing) }
+    pub(crate) fn sees_tests(&self, sym: SymId) -> bool { self.for_tests == 0 || self.all_tests || is_std(sym) || self.syms.get(sym.0 as usize).is_none_or(|s| s.testing) }
     /// Is it there only for tests?
     pub(crate) fn is_testing(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.testing) }
     fn is_inner(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.inner) }
@@ -517,6 +525,10 @@ impl Sigs {
     /// For a one-shot check whose lowered functions will never be emitted.
     /// A daemon keeps its functions for later builds and needs their positions.
     pub fn omit_call_sites(&mut self) { self.check_only = true }
+    /// Check ordinary functions as `rustc --test` does too: with the traits and `impl` blocks that are there only for tests.
+    pub fn see_tests(&mut self) { self.all_tests = true }
+    /// Are there any of those?
+    pub fn has_some_for_tests(&self) -> bool { self.for_tests > 0 }
     pub(crate) fn is_library(&self) -> bool { self.library }
 
     fn any_consts(&self) -> bool { self.consts > 0 }
@@ -717,6 +729,8 @@ impl TraitSig {
 /// Reports duplicate names, anything at top level that is not supported, and
 /// unbalanced braces.
 pub fn scan(src: &str) -> Result<Vec<Item>, Vec<Diag>> { scan::scan(src, false) }
+/// The same for what `macros::expand` made. `Sigs::marked` must say so too.
+pub fn scan_made(src: &str) -> Result<Vec<Item>, Vec<Diag>> { scan::scan_made(src, false, true) }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Lowered {
@@ -930,7 +944,7 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
                         say(name, tt.said_twice(tt.bounds_of(sym)).or_else(|| tt.ill_formed_bounds(tt.bounds_of(sym))));
                         if tt.is_strict() { for (f, at) in tt.as_struct(t).map_or(vec![], |s| tt.fields_of(s).iter().map(|f| f.ty).collect()).into_iter().zip(&at) { say(at.ty, tt.ill_formed(f)) } }
                         // Only for what a field asks to last for ever: the rest follows by itself.
-                        if p.diags.is_empty() && let Some(Sig::Struct(s)) = sigs.signature(sym) && let Some(g) = &s.generics && let Err((code, m)) = flow::formed(&mut tt, sym, flow::Header::Fields(s, g), name) { p.diags.push(diag(code, name.0, name.1, m)) }
+                        if p.diags.is_empty() && !tt.blocked && let Some(Sig::Struct(s)) = sigs.signature(sym) && let Some(g) = &s.generics && let Err((code, m)) = flow::formed(&mut tt, sym, flow::Header::Fields(s, g), name) { p.diags.push(diag(code, name.0, name.1, m)) }
                     }
                 }
             }
@@ -958,7 +972,7 @@ fn lowered(text: &str, item: &Item, sigs: &Sigs) -> Result<Lowered, Vec<Diag>> {
 fn begin<'t>(text: &'t str, name: &'t str, sig: &Sig, sigs: &'t Sigs) -> (parse::Parser<'t>, Option<item::Start>, item::Attrs, u32) {
     let owner = Some(owner(name)).filter(|o| !o.is_empty());
     let mut p = parse::Parser::new(text, owner);
-    if let Some(table) = &sigs.origins { p.origins = table.get(name); }
+    p.lx.marked = sigs.marked;
     // The library is in none of the modules, whatever their names mean.
     let mods = sigs.at(name).filter(|_| !name.starts_with("::"));
     if let Sig::Fn(FnSig { generics: Some(g), .. }) = sig && let Some(a) = &g.around {
@@ -988,14 +1002,15 @@ fn copy(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Lowered> {
 }
 fn copied(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Result<Lowered, Vec<Diag>>> {
     let sig = sigs.signature(of)?;
-    let Sig::Fn(FnSig { body: Some(body), .. }) = sig else { return None };
+    let Sig::Fn(f @ FnSig { body: Some(body), .. }) = sig else { return None };
     let plan = sigs.plan(of)?;
     let name = if is_std(of) { format!("::{}", sigs.name(of)) } else { sigs.name(of).to_string() };
-    let built = body.text.strip_suffix(';').filter(|_| is_std(of)).map(|head| format!("{head}{}", instance::built(sigs.name(of))));
+    let built = body.text.strip_suffix(';').filter(|_| is_std(of) && !f.is_constant()).map(|head| format!("{head}{}", instance::built(sigs.name(of))));
     let (p, start, _, line) = begin(built.as_deref().unwrap_or(&body.text), &name, sig, sigs);
     if !matches!(start, Some(item::Start::Fn | item::Start::Const)) { return None }
     let mut tt = types::Types::new(sigs);
-    tt.in_copy = true;
+    // Already the types that it is made for may be met here first, and their fields are seen as in the function.
+    (tt.in_copy, tt.home) = (true, p.scope.mods.map_or(0, |m| m.1));
     let env: Vec<types::Tv> = args.iter().map(|t| tt.known(t)).collect();
     if env.first().is_some_and(|t| tt.is_object(*t)) && let Some(k) = tt.place_in_table(of, &env) { return lower::through_table(sym, k, tt).map(Ok) }
     tt.frame = types::Frame { env, std: is_std(of), bounds: tt.bounds_of(of), of: Some(of) };
@@ -1119,15 +1134,18 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
         }
         let wrong = wrong.or_else(|| Some((h.name, tt.ill_formed_header(sig.generics.as_deref()?)?)));
         if let Some((at, m)) = wrong { p.diags.push(diag("missing-trait", at.0, at.1, m)) }
+        if !matches!(mode, Mode::Template) && p.diags.is_empty() && let Some(g) = sig.generics.as_deref().filter(|g| !g.bounds.is_empty() || !g.loose.is_empty() || !g.lasting.is_empty()) && let Err(t) = tt.where_types(sym, g) {
+            tt.report(t, h.name, p.lx.src, &mut p.diags);
+        }
         if p.diags.is_empty() {
             let block = sig.generics.as_ref().and_then(|g| g.around.as_ref()).filter(|a| a.of.is_none() && a.this != Type::Param(0) && tt.block_demands(a));
             let own = tt.function_demands(&sig, h.constant);
             for of in block.map(|a| flow::Header::Block(a)).into_iter().chain(own.then_some(flow::Header::Function(&sig))) {
-                if p.diags.is_empty() && let Err((code, m)) = flow::formed(tt, sym, of, h.name) { p.diags.push(diag(code, h.name.0, h.name.1, m)) }
+                if p.diags.is_empty() && !tt.blocked && let Err((code, m)) = flow::formed(tt, sym, of, h.name) { p.diags.push(diag(code, h.name.0, h.name.1, m)) }
             }
         }
     }
-    if p.diags.is_empty() && let Err(n) = tt.elided(&sig) {
+    if p.diags.is_empty() && !matches!(mode, Mode::Copy(_)) {
         let mut all = vec![];
         tt.lifetimes(&sig.ret, &mut all);
         for g in sig.generics.iter().filter(|g| !g.opaque.is_empty()) {
@@ -1136,9 +1154,12 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
                 for t in of.args.iter().chain(of.assoc.iter().map(|a| &a.1)) { tt.lifetimes(t, &mut all) }
             }
         }
-        if all.contains(&written::ANON) { p.diags.push(item::no_lifetime(n, h.ret_at)) }
+        if all.contains(&written::ANON) && let Err(n) = tt.elided(&sig) { p.diags.push(item::no_lifetime(n, h.ret_at)) }
     }
     if p.diags.is_empty() && !tt.frame.std && !matches!(mode, Mode::Copy(_)) && let Some(t) = if h.constant { tt.leaves(&sig.ret, false) } else { tt.result_leaves(&sig) } { tt.report(t, h.ret_at, p.lx.src, &mut p.diags) }
+    // The header of an `impl` for a trait is looked at by itself.
+    if p.diags.is_empty() && !tt.frame.std && !matches!(mode, Mode::Copy(_)) && let Some(a) = sig.generics.as_ref().and_then(|g| g.around.as_ref()) && a.of.is_none()
+        && let Type::Of(of) = &a.this && let Some(t) = of.args.iter().find_map(|t| tt.leaves(t, true)) { tt.report(t, h.name, p.lx.src, &mut p.diags) }
     if p.diags.is_empty() && lower::by_address(tt, &types::Vars::default(), &params, ret).is_none() {
         let m = "the parameters of this function need more than 8 registers; put some of them together in a struct".into();
         p.diags.push(diag("unsupported", h.name.0, h.name.1, m));
@@ -1206,6 +1227,7 @@ fn of_value(text: &str, ty: types::Tv, owner: &str, outer: &types::Types) -> Res
 }
 fn of_value_in<'s>(text: &str, ty: types::Tv, owner: &str, outer: &types::Types<'s>, tt: &mut types::Types<'s>) -> Result<Lowered, Vec<Diag>> {
     let mut p = parse::Parser::new(text, Some(owner).filter(|o| !o.is_empty()));
+    p.lx.marked = tt.sigs.marked;
     p.scope.mods = outer.modules();
     let e = p.only_expr();
     if p.fatal { return Err(finish(p.diags)) }
@@ -1230,6 +1252,9 @@ fn sigs_fixed(sigs: &Sigs, sym: SymId) -> Option<bool> { sigs.function(sym)?.fix
 
 /// Reports beyond this many are dropped.
 const MAX_DIAGS: usize = 50;
+/// How many types, declarations or implementations may stand in each other, the same as in Rust. `robustness.rs` sees
+/// that a thread has room for that.
+pub(crate) const MAX_LEVELS: u32 = 128;
 
 fn finish(mut diags: Vec<Diag>) -> Vec<Diag> {
     diags.sort_by_key(|d| (d.start, d.end));

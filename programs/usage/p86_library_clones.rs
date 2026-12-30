@@ -1,0 +1,6 @@
+#[derive(Copy)] struct C(u8); impl Clone for C { fn clone(&self) -> Self { println!("clone {}", self.0); *self } fn clone_from(&mut self, o: &Self) { println!("from"); *self = *o } }
+#[derive(Copy, Clone, Debug)] struct D(u8, u8); #[derive(Copy, Clone)] struct E(C, u8); #[derive(Copy, Clone)] struct G<T>(T);
+#[derive(Copy, PartialEq)] struct Q; impl Clone for Q { fn clone(&self) -> Q { println!("q"); Q } }
+fn main() { println!("a"); let _ = [C(1), C(2)].repeat(3); println!("b"); let _ = [C(1)].repeat(0); println!("c"); let _ = [E(C(4), 1)].repeat(2); println!("d"); let _ = [G(C(4))].repeat(2); println!("e"); let _ = [(C(5), 1)].repeat(2); println!("f"); let _ = [[C(5), C(6)]].repeat(2); println!("g"); let _ = [Some(C(7))].repeat(2);
+    let r = [D(1, 2)].repeat(3); println!("{r:?}"); let _ = [Q].repeat(3); println!("{:?}", ["a", "b"].repeat(2)); println!("{:?}", [(); 3].repeat(5).len());
+    let mut a = [C(1), C(2)]; a.clone_from_slice(&[C(3), C(4)]); println!("{}", a[1].0); let mut e = [E(C(1), 1)]; e.clone_from_slice(&[E(C(2), 1)]); let mut v = vec![C(9)]; v.extend_from_slice(&[C(8)]); v.extend(&[C(7)]); let _ = v.to_vec(); let _ = v.clone(); v.clone_from(&vec![C(6)]); v.resize(3, C(5)); v.extend_from_within(..1); let _ = vec![C(4); 3]; let _ = [C(3); 2]; let mut f = [C(1), C(1)]; f.fill(C(2)); v.insert(0, C(1)); let _ = [[C(1)], [C(2)]].concat(); }

@@ -221,7 +221,7 @@ type-mismatch | fn f(s: String, n: char) { let s: String = s + «n»; } | fn f(s
 bad-loop | fn f(s: String) { for c in «s» { } } | fn f(s: String) { for c in s.chars() { } }
 unknown-field | fn f(s: String) { for c in s.«chars» { } }
 type-mismatch | fn f(s: String) { for c in s.chars() { if c == «"a"» { } } } | fn f(s: String) { for c in s.chars() { if c == 'a' { } } }
-unsupported | fn f(s: String) { let c = s.«encode_utf16»().count(); }
+unsupported | fn f(s: String) { let c = s.«capacity»(); }
 unknown-type | fn f(v: Vec<i32>) { let n = v.iter().«sum»(); }
 type-mismatch | fn f(v: Vec<i32>) { let mut v2 = v; v2[0] = «"a"»; }
 type-mismatch | fn f(mut v: Vec<String>) { v[0] = «"a"»; } | fn f(mut v: Vec<String>) { v[0] = "a".to_string(); }

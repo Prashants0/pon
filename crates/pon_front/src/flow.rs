@@ -21,7 +21,7 @@ use crate::{AliasSig, FnSig, ImplSig, Known, Sig, StructSig, TraitSig, Type, dia
 use loans::{ALWAYS, EACH, How, LOOP, Loans};
 use pon_ir::{Diag, Fix, SymId};
 use regions::{Anon, EVER, Facts, NO, Names, Val, Way};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 mod capture;
@@ -64,6 +64,7 @@ struct Place {
     /// from the root, none of them through a reference.
     within: Option<(Tv, u32)>,
 }
+const MORE: &str = "a closure before this keeps a whole variable here, of which Rust may keep only what the closure uses";
 impl Place {
     fn new(root: u32, steps: Vec<u32>) -> Place {
         Place { root, steps, called: None, exclusive: false, frozen: false, shared: false, via: vec![], whole: NO, val: NO, ty: ERR, within: None }
@@ -76,6 +77,8 @@ enum Kind {
     Mut,
     /// Rust's two-phase borrow: only reads the place until the call begins.
     Waiting,
+    /// Rust's shallow fake borrow for places tested by match patterns across a guard.
+    Shallow,
 }
 /// Something that a call, operator or loop holds. For the walk in full, `val` is what it holds: a
 /// value of type `ty`, or with `by` a reference to one, which is a `&mut` if that is true.
@@ -169,6 +172,9 @@ struct Flow<'p, 'a, 's> {
     in_body: bool,
     /// Only what a closure keeps counts, see `kept_in`.
     only_kept: bool,
+    /// What `each_slot` is at is one of those that nobody asks for, see `Loans::quiet`. And which these are in each hidden type.
+    quiet: bool,
+    veils: Vec<(Tv, Rc<[bool]>)>,
     /// The types that are looked at must be well formed, and nothing follows from them.
     strict: bool,
     /// Regions of the header that must be the same for what it names. See `equate`.
@@ -180,11 +186,13 @@ struct Flow<'p, 'a, 's> {
     /// While the parameters of a function that hides something are looked at: the lifetimes that they leave out.
     left_out: Option<Vec<u32>>,
     /// Which call of a function with type parameters a node is.
-    calls: HashMap<u32, usize>,
+    calls: Rc<HashMap<u32, usize>>,
     /// `Checked::says`, in order.
-    says: Vec<(u32, u32, u32)>,
-    /// Shallowest visit to each impl with these exact types and regions.
-    checked_bounds: HashMap<generic::Bounds, u32>,
+    says: Rc<Vec<(u32, u32, u32)>>,
+    /// Each impl that was visited with these exact types and regions.
+    checked_bounds: HashSet<generic::Bounds>,
+    /// What was found for `projected`: the regions of the type with this name in a trait.
+    projections: HashMap<(generic::Bounds, Box<str>), Vec<u32>>,
     /// What is known of the lifetimes of declared types.
     known: Vec<(SymId, Rc<Facts>)>,
     /// How many lifetimes that are new ones for each call have a number.
@@ -218,12 +226,14 @@ pub type Head<'h> = (SymId, &'h FnSig, Tv);
 pub fn check(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, body: u32, first_line: u32, plan: Option<&Plan>) {
     // Pattern projections depend on the checked shape of the scrutinee.
     if !p.diags.is_empty() && (!p.pats.is_empty() || !c.inner.is_empty()) { return }
+    tt.settle_found();
     if !c.inner.is_empty() {
         capture::closures(p, c, tt, head, plan, first_line);
     }
     if plan.is_some() || tt.is_over() { return }
-    let mut f = walk(p, c, tt, head, body, first_line, c.keeps, None);
-    if f.clash { f = walk(p, c, tt, head, body, first_line, true, None) }
+    let known = listed(c);
+    let mut f = walk(p, c, tt, head, body, first_line, c.keeps, None, known.clone());
+    if f.clash { f = walk(p, c, tt, head, body, first_line, true, None, known) }
     let mut diags = f.diags;
     // After other errors, only what does not depend on them is worth telling.
     if !p.diags.is_empty() { diags.retain(|d| matches!(d.code, "missing-mut" | "immutable-reference")) }
@@ -231,17 +241,24 @@ pub fn check(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, body: 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (sym, ret): (SymId, Tv), body: u32, first_line: u32, full: bool, within: Option<Within>) -> Flow<'p, 'a, 's> {
+fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (sym, ret): (SymId, Tv), body: u32, first_line: u32, full: bool, within: Option<Within>, listed: Listed) -> Flow<'p, 'a, 's> {
     let sure = if is_constant(tt, sym) { p.nodes.iter().filter_map(|n| divides(p, n)).min().unwrap_or(u32::MAX) } else { 0 };
     Flow {
         p, c, body, tt, diags: vec![], paths: vec![], path_of: vec![], events: vec![], blocks: vec![], order: vec![],
         dead: true, borrows: vec![], loops: vec![], told: vec![], moves: vec![],
-        full, clash: false, l: Loans::default(), held: vec![], sym, lives: vec![], rigid: vec![], ret: (NO, ret), hides: vec![], in_body: false, early: vec![], only_kept: false, strict: false, only_ever: false, promises: vec![], left_out: None, known: vec![], each: 0, declared_here: None, within,
-        checked_bounds: HashMap::new(),
-        calls: c.calls.iter().enumerate().map(|(i, c)| (c.node, i)).collect(),
-        says: { let mut all = c.says.clone(); all.sort_unstable(); all },
+        full, clash: false, l: Loans::default(), held: vec![], sym, lives: vec![], rigid: vec![], ret: (NO, ret), hides: vec![], in_body: false, early: vec![], only_kept: false, quiet: false, veils: vec![], strict: false, only_ever: false, promises: vec![], left_out: None, known: vec![], each: 0, declared_here: None, within,
+        checked_bounds: HashSet::new(),
+        projections: HashMap::new(),
+        calls: listed.0, says: listed.1,
         sure, temp: c.decls.len() as u32, late: vec![], last: vec![], scope: vec![], lasting: vec![], guarded: vec![], first_line,
     }
+}
+/// What every walk of a function looks things up in: `Flow::calls` and `Flow::says`.
+type Listed = (Rc<HashMap<u32, usize>>, Rc<Vec<(u32, u32, u32)>>);
+fn listed(c: &Checked) -> Listed {
+    let mut says = c.says.clone();
+    says.sort_unstable();
+    (Rc::new(c.calls.iter().enumerate().map(|(i, c)| (c.node, i)).collect()), Rc::new(says))
 }
 fn is_constant(tt: &Types, sym: SymId) -> bool { sym == crate::instance::NOBODY || crate::sigs_fixed(tt.sigs, sym) == Some(true) }
 /// Where the code begins that only runs in some cases because of this node.
@@ -266,7 +283,7 @@ pub struct Method<'h, 's> {
 /// What the function of an `impl` asks for that does not follow from what the trait says.
 pub fn asks_more<'s>(tt: &mut Types<'s>, sym: SymId, m: &Method<'_, 's>) -> Result<Option<String>, String> {
     let (p, c) = (Parser::new("", None), Checked::default());
-    let mut f = start(&p, &c, tt, (sym, ERR), NONE, 0, true, None);
+    let mut f = start(&p, &c, tt, (sym, ERR), NONE, 0, true, None, Listed::default());
     f.dead = false;
     let what = f.method_asks(m);
     match f.diags.first() { Some(d) => Err(d.message.clone()), None => Ok(what) }
@@ -275,7 +292,7 @@ pub fn asks_more<'s>(tt: &mut Types<'s>, sym: SymId, m: &Method<'_, 's>) -> Resu
 /// parameters. Or else what is wrong.
 pub fn formed(tt: &mut Types, sym: SymId, of: Header, at: (u32, u32)) -> Result<(), (&'static str, String)> {
     let (p, c) = (Parser::new("", None), Checked::default());
-    let mut f = start(&p, &c, tt, (sym, ERR), NONE, 0, true, None);
+    let mut f = start(&p, &c, tt, (sym, ERR), NONE, 0, true, None, Listed::default());
     f.dead = false;
     if f.header_formed(&of, at) { return Ok(()) }
     if let Some(d) = f.diags.iter().find(|d| d.code == "unsupported") { return Err(("unsupported", d.message.clone())) }
@@ -287,13 +304,17 @@ pub fn formed(tt: &mut Types, sym: SymId, of: Header, at: (u32, u32)) -> Result<
     })))
 }
 
-fn walk<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, head: Head, body: u32, first_line: u32, full: bool, within: Option<Within>) -> Flow<'p, 'a, 's> {
-    let mut f = start(p, c, tt, (head.0, head.2), body, first_line, full, within);
-    for (i, d) in c.decls.iter().enumerate() {
+fn walk<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, head: Head, body: u32, first_line: u32, full: bool, within: Option<Within>, listed: Listed) -> Flow<'p, 'a, 's> {
+    let mut f = start(p, c, tt, (head.0, head.2), body, first_line, full, within, listed);
+    // The body of a closure has to do with few of the variables, and there may be many closures.
+    let decls = f.within.as_ref().map(|w| w.decls.clone()).unwrap_or_else(|| (0..c.decls.len() as u32).collect());
+    f.path_of = f.within.as_mut().map(|w| std::mem::take(&mut w.room.0)).unwrap_or_default();
+    f.path_of.resize(c.decls.len(), NONE);
+    for i in decls {
+        let d = &c.decls[i as usize];
         let t = f.tt.vars.settle(d.ty);
         let tracked = !d.init || !f.tt.is_copy(&f.tt.vars, t) && (full || !f.tt.is_ref(t));
-        f.path_of.push(if tracked { f.paths.len() as u32 } else { NONE });
-        if tracked { f.paths.push(Path { decl: i as u32, field: NONE, first: NONE, next: NONE }) }
+        if tracked { f.path_of[i as usize] = f.paths.len() as u32; f.paths.push(Path { decl: i, field: NONE, first: NONE, next: NONE }) }
     }
     let entry = f.label();
     f.blocks[entry as usize].used = true;
@@ -362,7 +383,7 @@ impl Flow<'_, '_, '_> {
         }
         let named = self.lives.clone();
         // `T::A` gets its number where it is first met.
-        for (t, _) in sig.generics.iter().flat_map(|g| &g.lasting).filter(|l| !matches!(l.0, Type::Param(_) | Type::Opaque(_))) { let _ = self.tt.resolve_unsized(t); }
+        for t in sig.generics.iter().flat_map(|g| g.lasting.iter().map(|l| &l.0).chain(&g.loose)).filter(|t| !matches!(t, Type::Param(_) | Type::Opaque(_))) { let _ = self.tt.resolve_unsized(t); }
         for i in 0..self.tt.params.len() {
             // The first parameter that has something of this type.
             let of = |p: &Type| { let mut has = false; p.walk(&mut |t| has |= matches!(t, Type::Param(k) if self.tt.frame.env.get(*k as usize) == Some(&(PARAM + i as u32)))); has };
@@ -462,13 +483,18 @@ impl Flow<'_, '_, '_> {
         let own = if let Some(s) = self.last.iter().find(|s| s.0 == v) { s.1 } else {
             let (is_decl, own) = ((v as usize) < self.c.decls.len(), self.regions_for(held.n as usize, NONE));
             let at = if is_decl { let d = &self.c.decls[v as usize]; (d.start, d.end) } else { (0, 0) };
-            for i in 0..held.n { self.l.flow(self.l.pool[(held.at + i) as usize], self.l.pool[(own.at + i) as usize], at) }
+            for i in 0..held.n {
+                let [from, to] = [held.at, own.at].map(|at| self.l.pool[(at + i) as usize]);
+                if self.l.is_quiet(from) { self.l.hush(to) }
+                self.l.flow(from, to, at)
+            }
             self.last.push((v, own));
             own
         };
-        for i in 0..own.n { self.event(Event::End(self.l.pool[(own.at + i) as usize], v)) }
+        self.asks_at_end(own, v);
         self.event(Event::Gone(v));
     }
+    fn asks_at_end(&mut self, own: Val, v: u32) { for i in 0..own.n { let r = self.l.pool[(own.at + i) as usize]; if !self.l.is_quiet(r) { self.event(Event::End(r, v)) } } }
     fn unwind(&mut self, base: usize) { self.kill(base); self.scope.truncate(base) }
     /// The program panics or stops here. Then too everything goes away.
     fn stop(&mut self) {
@@ -573,7 +599,7 @@ impl Flow<'_, '_, '_> {
 
     fn node(&self, id: u32) -> Node { self.p.nodes[id as usize] }
     fn span(&self, id: u32) -> (u32, u32) { let n = &self.p.nodes[id as usize]; (n.start, n.end) }
-    fn text(&self, (s, e): (u32, u32)) -> String { String::from_utf8_lossy(self.p.src(s, e)).into_owned() }
+    fn text(&self, (s, e): (u32, u32)) -> String { String::from_utf8_lossy(&self.p.piece(s, e)).into_owned() }
     fn is_place(&self, id: u32) -> bool { matches!(self.node(id).kind, K::Path | K::Field | K::Index | K::Deref) }
     fn is_ref(&self, id: u32) -> bool { self.tt.is_ref(self.c.ty(id)) }
     /// Is it a reference that a method made from its receiver, or the like?
@@ -671,6 +697,7 @@ impl Flow<'_, '_, '_> {
             if self.within.as_ref().is_some_and(|w| w.record) && self.is_place(id) {
                 let mut p = self.find(id, false);
                 self.into_target(&mut p);
+                p.frozen = change;
                 self.access(Access::Read, &p, self.span(id));
                 return p;
             }
@@ -678,6 +705,7 @@ impl Flow<'_, '_, '_> {
             let mut p = Place { whole: v, val: v, ty: t, ..Place::new(NONE, vec![]) };
             // Without the loans, what a literal refers to belongs to nobody.
             if self.full { self.into_target(&mut p) } else { (p.shared, p.ty) = (true, STR) }
+            p.frozen = change;
             return p;
         }
         let is_ref = self.tt.is_ref(t);
@@ -751,7 +779,11 @@ impl Flow<'_, '_, '_> {
     /// Note a use of a place, or check it against the borrows on the stack.
     fn access(&mut self, how: Access, p: &Place, at: (u32, u32)) {
         if !self.full {
-            self.clash |= !self.dead && self.borrows.iter().any(|b| (how != Access::Read || b.kind == Kind::Mut) && overlap(&b.place, p));
+            self.clash |= !self.dead && self.borrows.iter().any(|b| match b.kind {
+                Kind::Shallow => matches!(how, Access::Write | Access::Borrow),
+                Kind::Mut => true,
+                Kind::Shared | Kind::Waiting => how != Access::Read,
+            } && overlap(&b.place, p));
             return;
         }
         self.note(match how { Access::Read => How::Read, Access::Write => How::Write, Access::Borrow => How::Take, Access::Move => How::Move }, p, at);
@@ -804,7 +836,7 @@ impl Flow<'_, '_, '_> {
         if self.full {
             if p.steps.is_empty() {
                 // The old value goes away.
-                if p.whole != NO && (p.root as usize) < self.c.decls.len() && self.ends_late(t) { for i in 0..p.whole.n { self.event(Event::End(self.l.pool[(p.whole.at + i) as usize], p.root)) } }
+                if p.whole != NO && (p.root as usize) < self.c.decls.len() && self.ends_late(t) { self.asks_at_end(p.whole, p.root) }
                 self.hand_over(value, p.whole, t, at)
             } else {
                 self.uses(value, at);
@@ -992,8 +1024,11 @@ impl Flow<'_, '_, '_> {
             K::Print => {
                 let args = n.a as usize..(n.a + n.b) as usize;
                 let p = self.p;
-                if n.op == print::ARGS { return self.arguments_of(&p.extra[args], self.c.ty(id), at) }
-                self.look_at(&p.extra[args], at);
+                if n.op == print::ARGS { return self.arguments_of(n, self.c.ty(id), at) }
+                let base = self.borrows.len();
+                self.look_on(&p.extra[args]);
+                self.printed(n);
+                self.release(base, NO, at);
                 if n.op == print::PANIC { self.stop() }
             }
             K::And | K::Or => {
@@ -1124,7 +1159,8 @@ impl Flow<'_, '_, '_> {
         self.defines(r);
         let to = self.regions_of(r)[0];
         for v in &p.via { self.l.flow(*v, to, at) }
-        self.relate(p.val, r.inner(), p.ty, kind != Kind::Shared, at);
+        for (a, b) in self.regions_of(p.val).to_vec().into_iter().zip(self.regions_of(r.inner()).to_vec()) { if self.l.is_quiet(a) { self.l.hush(b) } }
+        self.relate(p.val, r.inner(), p.ty, !matches!(kind, Kind::Shared | Kind::Shallow), at);
         let mut loan = NONE;
         if p.root != NONE && !p.shared {
             loan = self.l.loan(to, p, kind, at);
@@ -1344,11 +1380,31 @@ impl Flow<'_, '_, '_> {
         self.asks(ids, &[Known::Debug, Known::Display]);
         self.release(base, NO, at);
     }
+    /// The arguments of the text `n`, which `look_on` has borrowed, are asked for what writes them.
+    fn printed(&mut self, n: Node) {
+        let p = self.p;
+        self.asks(&p.extra[n.a as usize..(n.a + n.b) as usize], &[Known::Debug, Known::Display]);
+        if !self.full || self.dead { return }
+        for i in n.a + n.b..n.a + n.b + n.c {
+            let piece = p.extra[i as usize];
+            if piece & crate::parse::PIECE != 0 { continue }
+            let (k, radix) = (piece & ((1 << crate::parse::SPEC) - 1), p.specs[(piece >> crate::parse::SPEC) as usize].radix);
+            let mut t = self.tt.vars.settle(self.c.ty(p.extra[(n.a + k) as usize]));
+            if radix == 0 || t < STRUCT { continue }
+            let of = &self.borrows[self.borrows.len() - (n.b - k) as usize];
+            let (all, at) = (self.regions_of(of.val).to_vec(), of.at);
+            let mut run = &all[all.len().saturating_sub(self.slots(t))..];
+            while self.tt.is_ref(t) { (t, run) = (self.tt.vars.settle(self.behind_type(t)), run.get(1..).unwrap_or(&[])) }
+            let Some((of, _)) = crate::instance::std_item(crate::check::radix_trait(radix)) else { continue };
+            if t >= STRUCT { self.proven(&crate::traits::Trait { of, args: vec![t] }, &[run.to_vec()], at, 0); }
+        }
+    }
     /// What `write!` hands on, of type `t`: something that leads to all of these.
-    fn arguments_of(&mut self, ids: &[u32], t: Tv, at: (u32, u32)) -> Val {
+    fn arguments_of(&mut self, n: Node, t: Tv, at: (u32, u32)) -> Val {
         let base = self.borrows.len();
-        self.look_on(ids);
-        self.asks(ids, &[Known::Debug, Known::Display]);
+        let p = self.p;
+        self.look_on(&p.extra[n.a as usize..(n.a + n.b) as usize]);
+        self.printed(n);
         // The quick walk sees them until the call around this one.
         if !self.full || self.dead { return NO }
         let r = self.fresh(t, NONE);
@@ -1356,7 +1412,7 @@ impl Flow<'_, '_, '_> {
         let to = self.regions_of(r)[0];
         for i in base..self.borrows.len() {
             let val = self.borrows[i].val;
-            for from in self.regions_of(val).to_vec() { self.l.flow(from, to, at) }
+            for from in self.regions_of(val).to_vec() { if !self.l.is_quiet(from) { self.l.flow(from, to, at) } }
         }
         self.use_from(base, at);
         self.borrows.truncate(base);
@@ -1394,17 +1450,19 @@ impl Flow<'_, '_, '_> {
         }
     }
     fn borrow(&mut self, place: Place, kind: Kind, at: (u32, u32)) {
-        let look = kind == Kind::Shared;
+        let look = matches!(kind, Kind::Shared | Kind::Shallow);
         let kind = match kind { Kind::Waiting if place.called.is_some() => Kind::Mut, Kind::Shared if place.exclusive && !self.full => Kind::Mut, k => k };
-        self.need(&place, at);
+        if kind != Kind::Shallow { self.need(&place, at) }
         // What is only looked at through a `&mut` in it has been checked there.
         if !look { self.writable(&place, at) }
         let (mut val, mut loan) = (NO, NONE);
         if self.full {
-            self.note(match kind { Kind::Shared => How::Read, Kind::Waiting => How::Reserve, Kind::Mut => How::Take }, &place, at);
+            if kind != Kind::Shallow {
+                self.note(match kind { Kind::Shared => How::Read, Kind::Waiting => How::Reserve, Kind::Mut => How::Take, Kind::Shallow => unreachable!() }, &place, at);
+            }
             val = self.regions_for(1 + place.val.n as usize, NONE);
             loan = self.lend(&place, kind, at, val);
-        } else {
+        } else if kind != Kind::Shallow {
             self.access(if kind == Kind::Shared { Access::Read } else { Access::Borrow }, &place, at);
         }
         let ty = place.ty;
@@ -1789,6 +1847,7 @@ impl Flow<'_, '_, '_> {
         // The last one before the use, or in a loop the last of all.
         let moves = || self.moves.iter().rev().filter(|m| m.0 == decl);
         self.diags.push(match moves().find(|m| m.1.1 <= at.0).or(moves().next()) {
+            Some(&(_, m, _)) if self.c.coarse.contains(&m) => diag("unsupported", at.0, at.1, format!("{MORE}; leave `{name}` out of it, or put the part that it uses into a variable before it")),
             Some(&(_, m, _)) if self.tt.is_ref(self.tt.vars.settle(d.ty)) => {
                 let msg = format!("`{name}` was moved before this, because a `&mut` cannot be copied; pass on `&mut *{name}` there");
                 diag_fix("use-after-move", at.0, at.1, msg, Some(insert(m.0, "&mut *", "borrow what it refers to again")))
