@@ -133,7 +133,7 @@ recursive-type | mod a { pub type T = crate::b::T; } mod b { pub type T = crate:
 unknown-method | mod a { pub struct S(pub i32); pub mod c { pub trait P { fn p(&self) -> i32 { 7 } } impl P for super::S {} } } fn main() { println!("{}", a::S(5).p() + { use a::c::*; a::S(5).p() }); }
 unknown-method | trait Q {} mod a { pub trait P { fn p(&self) -> i32 { 7 } } impl P for i32 {} } fn main() { { use a::P; println!("{}", 1i32.p()); } println!("{}", 1i32.p()); }
 ok | mod a { pub trait P { fn p(&self) -> i32 { 7 } } impl P for i32 {} pub trait Q { fn p(&self) -> i32 { 8 } } impl Q for i32 {} } fn main() { let x = { use a::P; 1i32.p() }; let y = { use a::Q; 1i32.p() }; println!("{x} {y}"); }
-rust unsupported | mod a { pub struct S; pub trait P { fn p(&self) -> i32 { 7 } } impl P for S {} } struct B(a::S); impl std::ops::Deref for B { type Target = a::S; fn deref(&self) -> &a::S { &self.0 } } mod b { pub trait P { fn p(&self) -> i32 { 8 } } impl P for super::B {} } fn main() { use a::P; let b = B(a::S); println!("{} {}", b.p(), { use b::P; b.p() }); }
+ok | mod a { pub struct S; pub trait P { fn p(&self) -> i32 { 7 } } impl P for S {} } struct B(a::S); impl std::ops::Deref for B { type Target = a::S; fn deref(&self) -> &a::S { &self.0 } } mod b { pub trait P { fn p(&self) -> i32 { 8 } } impl P for super::B {} } fn main() { use a::P; let b = B(a::S); println!("{} {}", b.p(), { use b::P; b.p() }); }
 missing-trait | fn main() { let mut s = String::new(); { use std::fmt::Write; write!(s, "a").unwrap(); } write!(s, "b").unwrap(); println!("{s}"); }
 ok | fn main() { let mut s = String::new(); { use std::fmt::Write; write!(s, "a").unwrap(); let mut f = |x: i32| write!(s, "{x}").unwrap(); f(1); } println!("{s}"); }
 unknown-function | mod a { pub trait P { fn p(&self) -> i32 { 7 } } impl P for i32 {} } fn main() { let x = { use a::P; i32::p(&1) }; println!("{x} {}", i32::p(&1)); }
@@ -546,7 +546,7 @@ reserved-name | #[derive(Clone, Copy)] enum i32 { V } use i32::V; fn main(){ let
 ambiguous | #[derive(Clone)] struct S; trait T {} #[derive(Clone)] enum Box { V } fn main(){ use Box::V; let _=V; println!("ok") }
 ambiguous | #[derive()] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
 ok | #[cfg(all())] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
-unsupported | #[cfg_attr(all(), derive(Clone))] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
+ambiguous | #[cfg_attr(all(), derive(Clone))] enum H { V, Z } mod o { #[derive(Clone, Copy)] pub enum H { V, W } #[derive(Clone)] pub struct S; pub fn f() -> i32 { 1 } } use o::*; use H::V; fn main(){ let _=V; println!("ok") }
 ambiguous | fn g(){} mod H { pub fn V() {} } fn main(){ #[derive(Clone, Copy)] enum H { V } use H::V; let _=V; println!("ok") }
 ambiguous | enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } { use H::V; let _=V; } println!("ok") }
 ok | enum H { A } fn main(){ #[derive(Clone, Copy)] enum H { V, Z } { enum H { V } use H::V; let _=V; } println!("ok") }
@@ -608,9 +608,9 @@ ok | mod o { #[derive(Clone)] pub struct T(pub i32); impl T { pub fn r(&self) ->
 rust unsupported | mod o { pub struct T(pub i32); impl T { pub fn r(&self) -> i32 { 1 } } } mod c { #[derive(Clone)] struct T { a: i32 } pub(crate) use crate::o::*; } mod b { use crate::c::*; pub fn g() -> i32 { T(4).r() } } fn main(){ println!("{}", b::g()) }
 rust unsupported | mod o { #[derive(Clone)] pub struct T(pub i32); impl T { pub fn r(&self) -> i32 { 1 } } } mod c { #[derive(Clone)] struct T { a: i32 } pub(crate) use crate::o::*; } mod b { use crate::c::*; pub fn g() -> i32 { T(4).r() } } fn main(){ println!("{}", b::g()) }
 ok | pub const N: usize = 2; mod b { pub struct W<const N: usize>(pub [i32; N]); impl<const N: usize> W<N> { pub fn f(&self) -> [i32; N] { let y: [i32; N] = self.0; y } } } fn main(){ println!("{:?}", b::W([1,2,3]).f()) }
-rust unsupported | pub fn size_of<T>() -> usize { 9 } mod b { pub struct W(pub [i32; size_of::<u16>()]); } fn main(){ println!("{:?}", b::W([1,2]).0) }
+ok | pub fn size_of<T>() -> usize { 9 } mod b { pub struct W(pub [i32; size_of::<u16>()]); } fn main(){ println!("{:?}", b::W([1,2]).0) }
 unknown-name | pub struct S; mod b { pub struct W(pub [i32; size_of::<S>()]); } fn main(){}
-rust unsupported | mod b { pub struct W(pub [i32; size_of::<u16>()]); } fn main(){ println!("{:?}", b::W([1,2]).0) }
+ok | mod b { pub struct W(pub [i32; size_of::<u16>()]); } fn main(){ println!("{:?}", b::W([1,2]).0) }
 unknown-name | pub const fn f() -> usize { 2 } mod b { pub struct W(pub [i32; f()]); } fn main(){ println!("{:?}", b::W([1,2]).0) }
 unknown-name | pub struct S; impl S { pub const N: usize = 2; } mod b { pub struct W(pub [i32; S::N]); } fn main(){ println!("{:?}", b::W([1,2]).0) }
 unknown-name | pub mod m { pub const N: usize = 2; } mod b { pub struct W(pub [i32; m::N]); } fn main(){ println!("{:?}", b::W([1,2]).0) }
@@ -618,8 +618,8 @@ ok | pub struct Vec2; pub const usize: usize = 2; mod b { pub struct W(pub [i32;
 ok | pub const N: usize = 2; mod b { pub struct W; impl W { const N: usize = 3; pub fn f() -> [i32; Self::N] { [1; 3] } } } fn main(){ println!("{:?}", b::W::f()) }
 unknown-name | pub const N: usize = 2; mod b { pub fn f() -> i32 { fn g() -> [i32; N] { [1; 2] } g()[0] } } fn main(){ println!("{:?}", b::f()) }
 rust reserved-name | pub const N: usize = 2; mod b { pub fn f() -> i32 { let x: [i32; { let N = 3; N }] = [1; 3]; x[0] } } fn main(){ println!("{:?}", b::f()) }
-rust unsupported | mod b { pub fn f() -> i32 { let x: [i32; std::mem::size_of::<i16>()] = [1; 2]; x[0] } } fn main(){ println!("{:?}", b::f()) }
-rust unsupported | mod mem { pub fn size_of<T>() -> usize { 1 } } mod b { use std::mem; pub fn f() -> i32 { let x: [i32; mem::size_of::<i16>()] = [1; 2]; x[0] } } fn main(){ println!("{:?}", b::f()) }
+ok | mod b { pub fn f() -> i32 { let x: [i32; std::mem::size_of::<i16>()] = [1; 2]; x[0] } } fn main(){ println!("{:?}", b::f()) }
+ok | mod mem { pub fn size_of<T>() -> usize { 1 } } mod b { use std::mem; pub fn f() -> i32 { let x: [i32; mem::size_of::<i16>()] = [1; 2]; x[0] } } fn main(){ println!("{:?}", b::f()) }
 unknown-name | pub const N: usize = 2; mod b { pub fn f() -> [i32; if true { N } else { 1 }] { [1; 2] } } fn main(){ println!("{:?}", b::f()) }
 ok | pub enum T { V { n: i32 }, P(i32), Z } mod a { mod T {} pub fn f() -> i32 { use crate::T::{self as L}; let x = L::P(3); match x { L::V { n } => n, L::P(k) => k, L::Z => 0 } } } fn main(){ println!("{}", a::f()) }
 ok | pub struct T; impl T { pub fn n() -> i32 { 4 } pub const C: i32 = 5; } mod a { mod T { pub fn n() -> i32 { 9 } } use crate::T as L; pub fn f() -> i32 { L::n() + L::C } } fn main(){ println!("{}", a::f()) }

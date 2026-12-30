@@ -698,6 +698,8 @@ fn object(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u32, l
         if lx.tok != T::Plus || link == Link::Near { break }
     }
     let Some(of) = found else { diags.push(diag("syntax", start, lx.prev_end, "`dyn` needs the name of a trait".into())); return None };
+    // `Any` is for what lasts for ever, so in Rust its `dyn` does if nothing else is written.
+    if last(&of.name) == "Any" && life.is_none() { life = Some(STATIC) }
     // In a body the compiler finds out how long what is in a `Box` lasts.
     Some(Type::Dyn(Box::new((of, life.unwrap_or(if link == Link::No && lx.open && !scope.signature { ANON } else { LINK }), markers))))
 }
@@ -1081,7 +1083,7 @@ pub fn generics(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> boo
             } else if list.len() >= 32 {
                 diags.push(diag("unsupported", s, e, "more than 32 type parameters or lifetimes are not supported".into()));
                 return false;
-            } else if !life && (prim(name).is_some() || matches!(name, b"String" | b"Vec" | b"Option" | b"Result" | b"str")) {
+            } else if !life && (prim(name).is_some() || matches!(name, b"String" | b"Vec" | b"Option" | b"Result" | b"str" | b"std" | b"core")) {
                 diags.push(diag("reserved-name", s, e, format!("`{}` is the name of a built-in type", shown(name))));
             }
             list.push(shown(name).into());

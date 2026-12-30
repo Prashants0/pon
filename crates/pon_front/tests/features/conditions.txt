@@ -1,0 +1,252 @@
+// `#[cfg(..)]`, `#[cfg_attr(..)]` and `cfg!(..)`. What depends on the machine is in tests/e2e.rs of `pon`.
+ok | #[cfg(all())] fn sep() -> char { '/' } #[cfg(any())] fn sep() -> char { '\\' } fn main() { println!("{}", sep()); }
+ok | #[cfg(debug_assertions)] const D: bool = true; #[cfg(not(debug_assertions))] const D: bool = false; fn main() { println!("{D}"); }
+ok | #[cfg(not(debug_assertions))]\Nfn f() -> i32 { 1 }\N#[cfg(debug_assertions)]\Nfn f() -> i32 { 2 }\Nfn main() { println!("{}", f()); }
+ok | const N: usize = if cfg!(debug_assertions) { 3 } else { 4 }; fn main() { let a = [0; N]; println!("{}", a.len()); }
+ok | static S: &str = if cfg!(all()) { "u" } else { "w" }; fn main() { println!("{S}"); }
+ok | fn main() { let v = vec![0; if cfg!(debug_assertions) { 2 } else { 5 }]; println!("{}", v.len()); }
+ok | #[cfg(not(test))] fn f() -> i32 { 1 } #[cfg(test)] fn f() -> i32 { 2 } fn main() { println!("{}", f()); }
+ok | fn main() { println!("{}", cfg!(test)); if cfg!(test) { println!("t"); } else { println!("p"); } }
+ok | #[cfg(feature = "x")] mod a { pub fn f() { nonsense(); } } #[cfg(not(feature = "x"))] mod a { pub fn f() -> i32 { 3 } } fn main() { println!("{}", a::f()); }
+ok | #[cfg(any())] extern "system" { fn GetLastError() -> u32; } fn main() { println!("a"); }
+ok | #[cfg(any())] fn f() -> u32 { unsafe { GetLastError() } } #[cfg(all())] fn f() -> u32 { 7 } fn main() { println!("{}", f()); }
+ok | #[cfg(any())] mod win { use super::*; pub unsafe fn g(p: *const u8) -> u8 { *p } pub fn h() { let x = 5; unsafe { g(&x as *const u8); } } } fn main() { println!("a"); }
+ok | struct P { x: i32, #[cfg(any())] y: Nope, #[cfg(all())] z: i32 } fn main() { let p = P { x: 1, #[cfg(any())] y: 2, #[cfg(all())] z: 3 }; println!("{} {}", p.x, p.z); }
+ok | #[derive(Debug, Clone, PartialEq, Default)] struct P { #[cfg(any())] y: Nope, x: i32, #[cfg(all())] z: i32 } fn main() { println!("{:?} {}", P::default(), P { x: 1, z: 2 } == P { x: 1, z: 2 }.clone()); }
+ok | #[derive(Debug)] struct P(i32, #[cfg(any())] Nope, #[cfg(all())] u8); fn main() { println!("{:?}", P(1, #[cfg(any())] 5, 2)); }
+ok | #[derive(Debug, Clone, Copy)] enum E { A, #[cfg(any())] B, C, #[cfg(all())] D } fn main() { println!("{:?} {} {}", E::C, E::C as i32, E::D as i32); }
+ok | enum E { A { #[cfg(any())] q: Nope, x: i32 }, #[cfg(any())] B(Nope) } fn main() { match (E::A { x: 4 }) { E::A { x } => println!("{x}"), #[cfg(any())] E::B(_) => {} } }
+ok | fn f(a: i32, #[cfg(any())] b: Nope, #[cfg(all())] c: i32) -> i32 { a + c } fn main() { println!("{}", f(1, #[cfg(any())] 3, #[cfg(all())] 5)); }
+ok | fn f(x: i32) -> i32 { match x { #[cfg(any())] 1 => 10, #[cfg(all())] 1 => 20, #[cfg(any())] _ => 1, _ => 30 } } fn main() { println!("{} {}", f(1), f(2)); }
+ok | fn f(x: i32) -> &'static str { match x { 1 => "a", #[cfg(all())] 2 => { "b" } #[cfg(any())] 3 => { "c" } _ => "d" } } fn main() { println!("{} {}", f(2), f(3)); }
+ok | fn main() { #[cfg(any())] let x = nope(); #[cfg(all())] let x = 5; println!("{x}"); }
+ok | fn main() { #[cfg(any())] { nope(); } #[cfg(all())] { println!("u"); } #[cfg(not(debug_assertions))] println!("r"); #[cfg(debug_assertions)] println!("d"); }
+ok | fn f() -> i32 { #[cfg(any())] { return 1; } #[cfg(all())] { 2 } } fn main() { println!("{}", f()); }
+ok | fn f() -> i32 { #[cfg(any())] return 1; #[cfg(all())] return 2; } fn main() { println!("{}", f()); }
+ok | fn f() -> i32 { #[cfg(all())] { 1 } #[cfg(any())] { 2 } } fn main() { println!("{}", f()); }
+ok | fn f() -> i32 { let mut x = 1; #[cfg(debug_assertions)] { x += 10; } #[cfg(any())] for i in 0..3 { x += i; } x } fn main() { println!("{}", f()); }
+ok | fn f(v: &mut Vec<i32>) { v.push(1); #[cfg(debug_assertions)] v.push(2); #[cfg(not(debug_assertions))] v.push(3); } fn main() { let mut v = vec![]; f(&mut v); println!("{v:?}"); }
+ok | fn main() { let v = [1, #[cfg(any())] 2, #[cfg(all())] 3, 4]; println!("{v:?}"); let t = (1, #[cfg(all())] 'a', #[cfg(any())] 'b'); println!("{t:?}"); }
+ok | fn main() { let t = (#[cfg(any())] 1, 2,); println!("{t:?}"); }
+rust unsupported | fn main() { let t = (#[cfg(any())] 1, 2); println!("{t:?}"); }
+ok | struct S; impl S { #[cfg(all())] fn f(&self) -> i32 { 1 } #[cfg(any())] fn f(&self) -> i32 { 2 } #[cfg(all())] const N: i32 = 4; } fn main() { println!("{} {}", S.f(), S::N); }
+ok | trait T { #[cfg(any())] fn g(&self); fn f(&self) -> i32 { 1 } #[cfg(all())] fn h(&self) -> i32; } impl T for i32 { #[cfg(any())] fn g(&self) {} #[cfg(all())] fn h(&self) -> i32 { 5 } } fn main() { println!("{} {}", 1.f(), 1.h()); }
+ok | #[cfg(all())] impl std::fmt::Display for S { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "S") } } struct S; fn main() { println!("{S}"); }
+ok | #[cfg_attr(debug_assertions, derive(Debug))] #[cfg_attr(not(debug_assertions), derive(Debug))] struct S { x: i32 } fn main() { println!("{:?}", S { x: 1 }); }
+ok | #[cfg_attr(all(), derive(Debug, Clone))] struct S { x: i32 } fn main() { println!("{:?}", S { x: 1 }.clone()); }
+ok | #[cfg_attr(any(), derive(Nope))] #[derive(Debug)] struct S { x: i32 } fn main() { println!("{:?}", S { x: 1 }); }
+ok | #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))] #[derive(Debug)] struct S { #[cfg_attr(feature = "serde", serde(rename = "y"))] x: i32 } fn main() { println!("{:?}", S { x: 1 }); }
+ok | #[cfg_attr(all(), cfg(any()))] fn f() -> i32 { 1 } #[cfg_attr(all(), cfg(all()))] fn f() -> i32 { 2 } fn main() { println!("{}", f()); }
+ok | #[cfg_attr(all(), inline, must_use)] fn f() -> i32 { 1 } fn main() { println!("{}", f()); }
+rust unsupported | #[cfg_attr(all(), derive(Debug), derive(Clone))] struct S; fn main() { println!("{:?}", S.clone()); }
+rust unsupported | #[cfg_attr(all(), cfg_attr(debug_assertions, derive(Debug)), cfg_attr(not(debug_assertions), derive(Debug)))] struct S; fn main() { println!("{:?}", S); }
+ok | #![cfg_attr(debug_assertions, allow(dead_code))] #![allow(unused)] #![warn(clippy::all)] fn main() { let x = 1; println!("a"); }
+ok | #![cfg(all())] fn main() { println!("a"); }
+rust unsupported | #![cfg(any())] fn main() { println!("a"); }
+ok | #![deny(clippy::unwrap_used)] #![forbid(unsafe_code)] fn main() { println!("a"); }
+ok | #![recursion_limit = "256"] fn main() { println!("a"); }
+rust unsupported | #![feature(never_type)] fn main() { println!("a"); }
+rust unsupported | #![no_std] fn main() { println!("a"); }
+ok | #![crate_type = "bin"] fn main() { println!("a"); }
+ok | #[cfg(all())] macro_rules! m { () => { 1 } } #[cfg(any())] macro_rules! m { () => { 2 } } fn main() { println!("{}", m!()); }
+ok | macro_rules! m { ($e:expr) => { $e + 1 } } #[cfg(any())] m!(1); fn main() { #[cfg(any())] m!(nope); #[cfg(all())] println!("{}", m!(2)); }
+ok | macro_rules! log { ($($t:tt)*) => { println!($($t)*) } } fn main() { #[cfg(debug_assertions)] log!("d {}", 1); #[cfg(not(debug_assertions))] log!("r {}", 2); }
+ok | macro_rules! f { () => { #[cfg(all())] fn g() -> i32 { 1 } #[cfg(any())] fn g() -> i32 { 2 } } } f!(); fn main() { println!("{}", g()); }
+ok | macro_rules! f { ($($i:item)*) => { $(#[cfg(any())] $i)* } } f! { fn g() -> i32 { 1 } } fn g() -> i32 { 3 } fn main() { println!("{}", g()); }
+ok | fn main() { let x: Option<i32> = None; #[cfg(all())] println!("before"); x.unwrap(); }
+ok | fn main() { let x: Option<i32> = None; #[cfg(any())] nope(); x.unwrap(); }
+ok | fn main() { let x: Option<i32> = None; #[cfg_attr(all(), allow(unused))] let y = 1; #[allow(unused)] x.expect("no"); }
+rust unsupported | fn main() { #[cfg(any())] let e = "é"; let x: Option<i32> = None; x.unwrap(); }
+ok | fn main() {\N    #[cfg(any())] let e = "é";\N    let x: Option<i32> = None; x.unwrap();\N}
+ok | fn main() { let a = [1, 2]; let i = if cfg!(debug_assertions) { 7 } else { 8 }; println!("{}", a[i]); }
+ok | fn main() { if cfg!(all()) && !cfg!(any()) { println!("{}", cfg!(target_pointer_width = "64")); } }
+ok | #[cfg(foo)] fn f() -> i32 { 1 } #[cfg(not(foo))] fn f() -> i32 { 2 } fn main() { println!("{}", f()); }
+ok | #[cfg(foo = "bar")] fn f() {} #[cfg(true)] fn f() -> i32 { 2 } #[cfg(false)] fn f() -> i32 { 3 } fn main() { println!("{}", f()); }
+unsupported | #[cfg] fn main() { println!("a"); }
+unsupported | #[cfg()] fn main() { println!("a"); }
+unsupported | #[cfg(not())] fn main() { println!("a"); }
+unsupported | #[cfg_attr] fn main() { println!("a"); }
+ok | #[cfg_attr(all(),)] fn main() { println!("a"); }
+unsupported | #[cfg_attr(all(), nonsense)] fn main() { println!("a"); }
+ok | #[cfg_attr(any(), nonsense)] fn main() { println!("a"); }
+unsupported | #[cfg_attr(any(), 1)] fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { let x = ; } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f() { x y } fn main() { println!("a"); }
+unsupported | #[cfg(any())] fn f(x) {} fn main() { println!("a"); }
+unsupported | #[cfg(any())] struct S { x } fn main() { println!("a"); }
+ok | #[cfg(any())] #[nonsense] fn f() {} fn main() { println!("a"); }
+ok | #[nonsense] #[cfg(any())] fn f() {} fn main() { println!("a"); }
+ok | #[cfg(any())] /// doc\Nfn f() {} fn main() { println!("a"); }
+ok | /// doc\N#[cfg(any())]\N/// more\Nfn f() {}\Nfn main() { println!("a"); }
+unsupported | fn f(x: i32) -> i32 { if x > 1 { 1 } else { 2 } #[cfg(any())] ; } fn main() { println!("{}", f(1)); }
+unsupported | fn main() { let x = 1 + #[cfg(all())] 2; println!("{x}"); }
+unsupported | fn main() { let mut a = 1; #[cfg(all())] a = 2; println!("{a}"); }
+ok | fn main() { let mut a = 1; #[cfg(all())] { a = 2; } println!("{a}"); }
+ok | fn main() { let c = |x: i32, #[cfg(any())] y: Nope| x + 1; println!("{}", c(1)); }
+ok | struct P { x: i32, #[cfg(any())] y: i32 } fn main() { let P { x, #[cfg(any())] y } = P { x: 1 }; println!("{x}"); }
+ok | fn g<T, #[cfg(any())] U>(x: T) -> T { x } fn main() { println!("{}", g(1)); }
+ok | struct S { #[allow(dead_code)] a: i32, #[deprecated] b: i32 } fn main() { let s = S { a: 1, b: 2 }; println!("{}", s.a); }
+ok | fn f(#[allow(unused)] x: i32) -> i32 { #[allow(clippy::let_and_return)] let y = 3; #[allow(unused_must_use)] y } fn main() { println!("{}", f(1)); }
+ok | fn main() { match 1 { #[allow(unreachable_patterns)] 1 => println!("a"), #[rustfmt::skip] _ => println!("b") } }
+unsupported | #[deny(unused)] fn f() { let x = 1; } fn main() { f(); }
+unsupported | #![deny(warnings)] fn f() {} fn main() { println!("a"); }
+ok | #[track_caller] fn f(x: Option<i32>) -> i32 { x.unwrap() } fn main() { f(None); }
+ok | #[cfg(all())] #[track_caller] fn f(x: Option<i32>) -> i32 { x.unwrap() } fn main() { println!("{}", f(Some(1))); }
+ok | fn main() { #[cfg(test)] mod t { fn x() { nope(); } } println!("a"); }
+ok | fn main() { #[cfg(any())] fn g() -> i32 { 1 } #[cfg(all())] fn g() -> i32 { 2 } #[cfg(all())] const K: i32 = 7; println!("{} {K}", g()); }
+ok | fn main() { #[cfg(any())] use nope::x; #[cfg(all())] use std::cmp::max; println!("{}", max(1, 2)); }
+ok | #[cfg(all())] use std::cmp::max as m; #[cfg(any())] use std::cmp::min as m; fn main() { println!("{}", m(1, 2)); }
+ok | #[cfg(test)] mod tests { use super::*; #[test] fn a() { assert_eq!(f(), 1); } } #[cfg(all())] fn f() -> i32 { 1 } fn main() { println!("{}", f()); }
+ok | #[test] #[cfg(any())] fn a() { nope(); } fn main() { println!("a"); }
+ok | #[test] #[cfg_attr(any(), ignore)] fn a() { } fn main() { println!("a"); }
+ok | fn main() { let s = stringify!(cfg!(test)); println!("{s}"); }
+ok | fn main() { println!("{}", std::cfg!(debug_assertions)); let x = core::cfg!(test); println!("{x}"); }
+ok | macro_rules! cfg { ($t:tt) => { 5 } } fn main() { println!("{}", cfg!(test)); }
+ok | fn f(x: u8) -> u8 { #[cfg(debug_assertions)] println!("checking"); x + 1 } fn main() { println!("{}", f(255)); }
+ok | #[cfg(panic = "unwind")] fn main() { println!("u"); } #[cfg(panic = "abort")] fn main() { println!("a"); }
+ok | fn main() { #[cfg(all())] #[allow(unused)] let x = 1; #[cfg(all())] #[cfg(any())] let y = nope(); println!("a"); }
+ok | fn main() { let v: Vec<i32> = vec![#[cfg(all())] 1, 2]; println!("{}", v.len()); }
+ok | fn main() { println!("{}", { #[cfg(all())] { 3 } #[cfg(any())] { 4 } }); }
+ok | macro_rules! s { ($(#[$m:meta])* struct $n:ident { $($(#[$f:meta])* $x:ident : $t:ty),* }) => { $(#[$m])* struct $n { $($(#[$f])* $x: $t),* } } } s! { #[derive(Debug)] struct P { #[allow(dead_code)] a: i32, #[cfg(any())] b: Nope, #[cfg(all())] c: u8 } } fn main() { println!("{:?}", P { a: 1, c: 2 }); }
+ok | macro_rules! f { () => { #[cfg(debug_assertions)] println!("d"); #[cfg(not(debug_assertions))] println!("r"); } } fn main() { f!(); }
+ok | macro_rules! f { ($e:expr) => { { #[cfg(any())] nope(); #[cfg(all())] { $e } } } } fn main() { println!("{}", f!(3)); }
+rust unknown-function | macro_rules! f { ($n:ident) => { #[cfg(test)] mod $n { fn a() { nope(); } } } } f!(a); fn main() { println!("a"); }
+ok | macro_rules! f { ($n:ident) => { #[cfg(not(test))] fn $n() -> i32 { 1 } #[cfg(test)] fn $n() -> i32 { 2 } } } f!(a); fn main() { println!("{}", a()); }
+ok | macro_rules! f { ($($i:item)*) => { $(#[cfg(all())] $i)* } } f! { fn g() -> i32 { 1 } struct S; impl S { fn h(&self) -> i32 { 2 } } } fn main() { println!("{} {}", g(), S.h()); }
+unsupported | macro_rules! f { ($s:stmt) => { #[cfg(all())] $s } } fn main() { f!(let x = 1); println!("a"); }
+unsupported | macro_rules! f { ($e:expr) => { #[cfg(all())] $e } } fn main() { let x = f!(1); println!("{x}"); }
+ok | macro_rules! f { ($($v:ident $e:expr),*) => { fn g(x: i32) -> i32 { match x { $(#[cfg(all())] $e => 1,)* #[cfg(any())] 9 => 2, _ => 3 } } } } f!(a 1, b 2); fn main() { println!("{} {} {}", g(1), g(2), g(9)); }
+ok | macro_rules! f { () => { cfg!(test) } } fn main() { println!("{}", f!()); }
+ok | macro_rules! f { () => { cfg!(debug_assertions) } } const D: bool = f!(); fn main() { println!("{} {}", f!(), D); }
+rust unsupported | fn main() { assert!(!cfg!(test), "x"); assert!(cfg!(not(test))); println!("ok"); }
+rust unsupported | fn main() { assert!(cfg!(test)); }
+ok | fn main() { let v: Vec<i32> = Vec::new(); #[cfg(debug_assertions)] println!("{}", v.len()); let x = v[if cfg!(test) { 1 } else { 0 }]; println!("{x}"); }
+ok | fn f() -> Result<i32, String> { #[cfg(any())] g()?; #[cfg(all())] h()?; Ok(1) } fn h() -> Result<(), String> { Err("h".into()) } fn main() { println!("{:?}", f()); }
+unsupported | #[cfg(all())] mod a; fn main() {}
+ok | #[cfg(any())] mod a; fn main() { println!("a"); }
+ok | #[cfg(any())] #[path = "x.rs"] mod a; fn main() { println!("a"); }
+ok | #[cfg(any())] #[link(name = "kernel32")] unsafe extern "system" { pub fn GetTickCount() -> u32; static X: i32; } fn main() { println!("a"); }
+ok | #[cfg(any())] async fn f() {} fn main() { println!("a"); }
+ok | #[cfg(any())] fn f() { let p: *const u8 = std::ptr::null(); let q = unsafe { *p }; let r = p as usize; } fn main() { println!("a"); }
+rust unsupported | #[cfg(any())] union U { a: i32 } fn main() { println!("a"); }
+ok | #[cfg(any())] thread_local! { static A: i32 = 1; } fn main() { println!("a"); }
+ok | #[cfg(any())] fn f() { asm!("nop" : : : ); } fn main() { println!("a"); }
+ok | #[cfg(any())] impl<T> A<T> for B where T: C { type D = E<T>; const F: usize = 1; fn g(self: Box<Self>) {} } fn main() { println!("a"); }
+unsupported | #[cfg(version("1.50"))] fn f() -> i32 { 1 } fn main() { println!("a"); }
+ok | #[cfg(not(miri))] fn f() -> i32 { 1 } #[cfg(doc)] fn f() -> i32 { 2 } #[cfg(doctest)] fn f() -> i32 { 3 } #[cfg(clippy)] fn f() -> i32 { 3 } fn main() { println!("{}", f()); }
+ok | #[cfg(proc_macro)] fn f() {} fn main() { println!("a"); }
+unsupported | #[cfg(overflow_checks)] fn f() {} fn main() { println!("a"); }
+unsupported | #[cfg(target_thread_local)] fn f() {} fn main() { println!("a"); }
+ok | #[cfg(true)] fn f() {} #[cfg(not(true))] fn f() {} fn main() { println!("{} {}", cfg!(true), cfg!(false)); }
+ok | fn main() { let x = 3; #[cfg(debug_assertions)] let x = x + 1; let y = x * 2; println!("{y}"); }
+ok | fn main() { let mut n = 0; while n < 3 { n += 1; #[cfg(all())] if n == 2 { continue; } #[cfg(any())] break; println!("{n}"); } }
+ok | #[cfg_attr(all(), repr(u8))] #[derive(Clone, Copy)] enum E { A = 3 } fn main() { println!("{} {}", E::A as u8, std::mem::size_of::<E>()); }
+ok | #[cfg(all())]fn f(){println!("f")}#[cfg(any())]fn f(){println!("g")}fn main(){f();#[cfg(all())]f();#[cfg(any())]f();}
+ok | fn main() { let t = (1, #[cfg(any())] 2); println!("{t:?}"); }
+ok | fn f() -> (i32, i32) { (#[cfg(all())] 1, #[cfg(any())] 5, 2,) } fn main() { println!("{:?}", f()); }
+rust unsupported | fn main() { let s = "a\\N   b"; #[cfg(any())] let s = "x\Ny"; println!("{s}"); let v: Vec<i32> = vec![]; #[cfg(any())] { let q = "é"; } v[0]; }
+unsupported | macro_rules! w { ($n:ident) => { fn $n() -> i32 { 1 } } }\N#![cfg_attr(any(), allow(unused))]\Nw!(g); fn main() { println!("{}", g()); #[cfg(any())] { nope } }
+
+// Conditions that are not on stable (zd02 to zd04)
+unsupported | fn main(){println!("{}",cfg!(overflow_checks));}
+unsupported | fn main(){println!("{}",cfg!(ub_checks));}
+unsupported | fn main(){println!("{}",cfg!(contract_checks));}
+unsupported | fn main(){println!("{}",cfg!(target_thread_local));}
+rust unsupported | fn main(){println!("{}",cfg!(target_has_atomic_equal_alignment));}
+unsupported | fn main(){println!("{}",cfg!(target_has_atomic_load_store));}
+rust unsupported | fn main(){println!("{}",cfg!(target_has_atomic_primitive_alignment));}
+unsupported | fn main(){println!("{}",cfg!(sanitize));}
+unsupported | fn main(){println!("{}",cfg!(version));}
+rust unsupported | fn main(){println!("{}",cfg!(accessible));}
+unsupported | fn main(){println!("{}",cfg!(relocation_model));}
+unsupported | fn main(){println!("{}",cfg!(sanitizer_cfi_generalize_pointers));}
+unsupported | fn main(){println!("{}",cfg!(sanitizer_cfi_normalize_integers));}
+unsupported | fn main(){println!("{}",cfg!(fmt_debug));}
+rust unsupported | fn main(){println!("{}",cfg!(emscripten_wasm_eh));}
+unsupported | fn main(){println!("{}",cfg!(target_has_reliable_f16));}
+unsupported | fn main(){println!("{}",cfg!(target_has_reliable_f16_math));}
+unsupported | fn main(){println!("{}",cfg!(target_has_reliable_f128));}
+unsupported | fn main(){println!("{}",cfg!(target_has_reliable_f128_math));}
+unsupported | fn main(){println!("{}",cfg!(target_object_format));}
+ok | fn main(){println!("{}",cfg!(target_has_atomic));}
+ok | fn main(){println!("{}",cfg!(target_abi));}
+ok | fn main(){println!("{}",cfg!(target_feature));}
+ok | fn main(){println!("{}",cfg!(panic));}
+ok | fn main(){println!("{}",cfg!(doc));}
+ok | fn main(){println!("{}",cfg!(doctest));}
+ok | fn main(){println!("{}",cfg!(miri));}
+ok | fn main(){println!("{}",cfg!(clippy));}
+unsupported | fn main(){println!("{}",cfg!(overflow_checks="a"));}
+unsupported | fn main(){println!("{}",cfg!(ub_checks="a"));}
+unsupported | fn main(){println!("{}",cfg!(contract_checks="a"));}
+unsupported | fn main(){println!("{}",cfg!(target_thread_local="a"));}
+rust unsupported | fn main(){println!("{}",cfg!(target_has_atomic_equal_alignment="a"));}
+unsupported | fn main(){println!("{}",cfg!(target_has_atomic_load_store="a"));}
+rust unsupported | fn main(){println!("{}",cfg!(target_has_atomic_primitive_alignment="a"));}
+unsupported | fn main(){println!("{}",cfg!(sanitize="a"));}
+unsupported | fn main(){println!("{}",cfg!(version="a"));}
+ok | fn main(){println!("{}",cfg!(accessible="a"));}
+unsupported | fn main(){println!("{}",cfg!(relocation_model="a"));}
+unsupported | fn main(){println!("{}",cfg!(sanitizer_cfi_generalize_pointers="a"));}
+unsupported | fn main(){println!("{}",cfg!(sanitizer_cfi_normalize_integers="a"));}
+unsupported | fn main(){println!("{}",cfg!(fmt_debug="a"));}
+rust unsupported | fn main(){println!("{}",cfg!(emscripten_wasm_eh="a"));}
+unsupported | fn main(){println!("{}",cfg!(target_has_reliable_f16="a"));}
+unsupported | fn main(){println!("{}",cfg!(target_has_reliable_f16_math="a"));}
+unsupported | fn main(){println!("{}",cfg!(target_has_reliable_f128="a"));}
+unsupported | fn main(){println!("{}",cfg!(target_has_reliable_f128_math="a"));}
+unsupported | fn main(){println!("{}",cfg!(target_object_format="a"));}
+ok | fn main(){println!("{}",cfg!(target_has_atomic="a"));}
+ok | fn main(){println!("{}",cfg!(target_abi="a"));}
+rust unsupported | fn main(){println!("{}",cfg!(target_feature="a"));}
+ok | fn main(){println!("{}",cfg!(panic="a"));}
+ok | fn main(){println!("{}",cfg!(doc="a"));}
+ok | fn main(){println!("{}",cfg!(doctest="a"));}
+ok | fn main(){println!("{}",cfg!(miri="a"));}
+ok | fn main(){println!("{}",cfg!(clippy="a"));}
+rust unsupported | fn main(){println!("{}",cfg!(target_compact));}
+rust unsupported | fn main(){println!("{}",cfg!(r#unix));}
+rust unsupported | fn main(){println!("{}",cfg!(r#target_os="macos"));}
+rust unsupported | fn main(){println!("{}",cfg!(r#not(unix)));}
+rust unsupported | fn main(){println!("{}",cfg!(r#any(r#unix)));}
+rust unsupported | fn main(){println!("{}",cfg!(r#true));}
+rust unsupported | fn main(){println!("{}",cfg!(r#test));}
+rust unsupported | fn main(){println!("{}",cfg!(r#fn));}
+unsupported | fn main(){println!("{}",cfg!(r#self));}
+unsupported | fn main(){println!("{}",cfg!(r #unix));}
+unsupported | fn main(){println!("{}",cfg!(r# unix));}
+unsupported | fn main(){println!("{}",cfg!(r#ub_checks));}
+rust unsupported | #[r#cfg(unix)] fn main(){println!("{}",1);}
+rust unsupported | #[cfg(r#unix)] fn main(){println!("{}",1);}
+rust unsupported | #[cfg(not(r#unix))] fn main(){println!("{}",2);} #[cfg(r#unix)] fn main(){println!("{}",1);}
+rust unsupported | #[cfg(r#test)] fn f(){} fn main(){println!("{}",1);}
+unsupported | fn main(){println!("{}",cfg!(r#version));}
+ok | fn main(){println!("{}",cfg!(unix="a"));}
+rust unsupported | fn main(){println!("{}",r#cfg!(unix));}
+rust unsupported | fn main(){println!("{}",cfg!(target_os=r"macos"));}
+rust unsupported | fn main(){println!("{}",cfg!(target_os=r#"macos"#));}
+rust unsupported | fn main(){println!("{}",cfg!(target_os="mac\x6fs"));}
+always-fails | #[cfg(unix)] fn g() {} fn f(x: i32) -> i32 { x / 0 } fn main() {}
+always-fails | #[cfg_attr(test, allow(unconditional_panic))] fn f(x: i32) -> i32 { x / 0 } fn main() {}
+always-fails | fn f(x: i32) { debug_assert!(x / 0 == 1); } fn main() {}
+always-fails | fn f(x: i32) { debug_assert_eq!(1, x / 0); } fn main() {}
+always-fails | fn main() { let s = format_args!("{}", 1 / 0).to_string(); }
+always-fails | fn main() { println!("{}", 255u8 + 1); }
+always-fails | macro_rules! m { ($e:expr) => { 1 / $e } } fn f() -> i32 { m!(0) } fn main() {}
+always-fails | macro_rules! m { ($e:expr) => { fn f() -> i32 { 1 / $e } } } #[allow(unconditional_panic)] m!(0); fn main() {}
+ok | #[allow(unconditional_panic)] mod m { pub fn f(x: i32) -> i32 { x / 0 } } fn main() { m::f(1); }
+ok | #[cfg(not(debug_assertions))] fn f(x: i32) -> i32 { x / 0 } fn main() {}
+ok | #[cfg(not(test))] #[allow(unconditional_panic)] fn f(x: i32) -> i32 { x / 0 } fn main() {}
+ok | #[cfg(unix)] fn g() {} #[allow(unconditional_panic, dead_code)] fn f(x: i32) -> i32 { x / 0 } fn main() {}
+ok | fn f(x: i32) -> i32 { if false { x / 0 } else { 1 } } fn main() {}
+ok | fn main() { #[cfg(unix)] #[allow(unconditional_panic)] fn f(x: i32) -> i32 { x / 0 } println!("{}", 2); }
+ok | fn main() { #[cfg(windows)] mod a { pub fn f() -> i32 { 1 } } #[cfg(not(windows))] mod a { pub fn f() -> i32 { 2 } } println!("{}", a::f()); }
+ok | fn main() { mod a { #[cfg(test)] pub fn f() -> i32 { 1 } #[cfg(not(test))] pub fn f() -> i32 { 2 } } println!("{}", a::f()); }
+ok | fn main() { mod m { macro_rules! k { () => { 3 } } pub(crate) use k; } println!("{}", m::k!()); }
+ok | fn main() { mod m { macro_rules! k { () => { 3 } } pub(crate) use k; } use m::k; println!("{}", k!()); }
+ok | fn main() { mod m { pub fn f() -> i32 { 1 } } fn g() -> i32 { mod m { pub fn f() -> i32 { 2 } } m::f() } println!("{} {}", m::f(), g()); }
+ok | macro_rules! m { ($e:expr) => { #[allow(unconditional_panic)] fn f() -> i32 { 1 / $e } } } m!(0); fn main() {}
+ok | mod m { pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); mod m { pub fn f() -> i32 { 2 } } }
+rust unsupported | fn f(x: i32) -> i32 { if !cfg!(debug_assertions) { x / 0 } else { 1 } } fn main() {}
+unsupported | fn f(x: i32) -> i32 { if cfg!(debug_assertions) { x / 0 } else { 1 } } fn main() {}
+ok | #[cfg_attr(not(windows), allow(unconditional_panic))] fn f(x: i32) -> i32 { x / 0 } fn main() {}

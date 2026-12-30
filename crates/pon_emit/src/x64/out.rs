@@ -7,6 +7,7 @@ use crate::cfg::{Cfg, End};
 use crate::check::{Ev, Trace};
 use crate::isel::{Con, FLOAT, Isel, K, Mi, Place, STORES, T_BOUNDS, Trap};
 use crate::ra::{AT_START, BEFORE, Loc, Move, REMAT, Ra, SLOT};
+use crate::table::{Edge, Tables};
 use crate::x64::{INT_ARG_REGS, MemAt, PARAM_STACK, PacketAddr, XOp};
 use crate::NONE;
 use pon_codegen::x64::atomic;
@@ -98,6 +99,11 @@ pub struct X64Out {
     labels: Vec<usize>,
     fwd: Vec<u32>,
     edge_at: Vec<(u32, u32)>,
+    tables: Tables,
+    /// Where the address of a table is, and which one.
+    table_at: Vec<(usize, u32)>,
+    /// Where the moves of edges from tables are.
+    table_sides: Vec<(Edge, usize)>,
     panics: Vec<Tail>,
 
     // Frame layout (all offsets negative from rbp)
@@ -105,6 +111,9 @@ pub struct X64Out {
     callee_regs: Vec<u8>,
     saved_bytes: i32,
     spill_base: i32, // rbp - spill_base - 8 * (slot + 1)
+    /// Places of 16 bytes among them, and by how many words they are moved to be at multiples of 16.
+    wide_slots: (u32, u32),
+    wide_by: i32,
     call_at_off: i32,
     slot_offs: Vec<i32>,
     out_arg_space: i32,
@@ -136,6 +145,8 @@ impl X64Out {
         self.stubs.clear();
         self.divisions.clear();
         self.panics.clear();
+        self.table_at.clear();
+        self.table_sides.clear();
         self.labels.clear();
         self.labels.resize(cfg.blocks.len(), usize::MAX);
         self.pend.clear();
@@ -162,6 +173,8 @@ impl X64Out {
 
         self.plan_frame(f, is, ra);
         self.forward(cfg, is, ra);
+        let edges = &self.edge_at;
+        self.tables.find(cfg, is, ra, None, false, |(b, k)| { let (from, to) = edges[b as usize * 2 + k]; from != to });
 
         if self.framed {
             self.prologue();
@@ -240,6 +253,10 @@ impl X64Out {
                 [p] if cfg.succs(p).len() == 2 => Some((p, (cfg.blocks[p as usize].succ[1] == b) as u32)),
                 _ => None,
             };
+            if self.tables.gone[b as usize] {
+                for k in 0..2 { self.table_edge(cfg, (b, k)); }
+                continue;
+            }
             if self.fwd[b as usize] != b {
                 if let Some((p, k)) = sunk {
                     self.note(Ev::Rename(p, k));
@@ -250,7 +267,7 @@ impl X64Out {
             let next = cfg.order[n + 1..]
                 .iter()
                 .copied()
-                .find(|&c| self.fwd[c as usize] == c)
+                .find(|&c| self.fwd[c as usize] == c && !self.tables.gone[c as usize])
                 .filter(|&c| flushed || !cfg.blocks[c as usize].cold)
                 .unwrap_or(NONE);
             if x.lp != NONE && !x.cold && std::mem::take(&mut inner[x.lp as usize]) {
@@ -276,6 +293,11 @@ impl X64Out {
                 }
                 let mi = &is.code[i as usize];
                 self.held = 0;
+                let table = self.tables.at[b as usize];
+                if table != NONE {
+                    if mi.k == K::Branch { self.table_jump(cfg, is, ra, b, i); continue; }
+                    if i >= self.tables.list[table as usize].cut { continue; }
+                }
                 match mi.k {
                     K::Op => self.emit_op(is, ra, mi, i),
                     K::Slot => self.emit_slot(is, ra, mi, i),
@@ -342,6 +364,15 @@ impl X64Out {
             let dst = self.labels[self.fwd[to as usize] as usize];
             debug_assert!(dst != usize::MAX);
             patch_rel32(&mut self.code, at, dst);
+        }
+
+        for (at, n) in std::mem::take(&mut self.table_at) {
+            let (sides, labels, fwd) = (&self.table_sides, &self.labels, &self.fwd);
+            let to = self.tables.list[n as usize].plan.to.iter().map(|e| match sides.iter().find(|s| s.0 == *e) {
+                Some(s) => s.1,
+                None => labels[fwd[cfg.blocks[e.0 as usize].succ[e.1] as usize] as usize],
+            });
+            table_words(&mut self.code, at, to);
         }
 
         for (n, &at) in self.str_of.iter().enumerate() {
@@ -447,6 +478,8 @@ impl X64Out {
             || cleanup();
 
         self.spill_base = self.saved_bytes;
+        self.wide_slots = ra.wide_slots;
+        self.wide_by = (self.spill_base / 8 + ra.wide_slots.0 as i32) % 2;
         let mut off = -(self.saved_bytes + (ra.slots as i32) * 8);
 
         if has_call_at {
@@ -540,9 +573,14 @@ impl X64Out {
 
     #[inline]
     fn spill_mem(&self, slot: Loc) -> Mem {
-        let k = (slot - SLOT) as i32;
+        let mut k = (slot - SLOT) as i32;
+        // The lower address is that of the second word.
+        if self.is_wide(slot) { k += 1 + self.wide_by; }
         Mem::base(RBP, -(self.spill_base + (k + 1) * 8))
     }
+
+    #[inline]
+    fn is_wide(&self, slot: Loc) -> bool { (self.wide_slots.0..self.wide_slots.1).contains(&(slot - SLOT)) }
 
     #[inline]
     fn place_off(&self, p: Place) -> i32 {
@@ -806,10 +844,58 @@ impl X64Out {
         self.jump(x.succ[k], next);
     }
 
+    /// Control may take this edge, from the end of a table's block or one that is gone.
+    fn table_edge(&mut self, cfg: &Cfg, (b, k): Edge) {
+        let to = cfg.blocks[b as usize].succ[k];
+        if self.on_the_side(cfg, (b, k)) {
+            self.table_side((b, k));
+            self.note(Ev::Side(b, k as u32));
+        } else {
+            self.to_edge(to, (cfg.preds(to).len() > 1).then_some((b, k as u32)));
+        }
+    }
+    /// Does this edge need moves that cannot be where it leads to?
+    fn on_the_side(&self, cfg: &Cfg, (b, k): Edge) -> bool {
+        let (from, to) = self.edge_at[b as usize * 2 + k];
+        from != to && cfg.preds(cfg.blocks[b as usize].succ[k]).len() > 1
+    }
+    fn table_side(&mut self, e: Edge) {
+        if self.sides.iter().any(|s| (s.b, s.k) == e) || self.table_sides.iter().any(|s| s.0 == e) {
+            return;
+        }
+        self.sides.push(Side { at: usize::MAX, at2: usize::MAX, b: e.0, k: e.1 });
+    }
+
+    /// Instead of the branch `i` at the end of `b`.
+    fn table_jump(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra, b: u32, i: u32) {
+        let n = self.tables.at[b as usize];
+        let t = &self.tables.list[n as usize];
+        let (v, bits, from, last, other) = (t.v, t.bits, t.plan.from, t.plan.to.len() as i32 - 1, t.plan.other);
+        let r = self.read_gpr(is, ra, v, i, SCRATCH_G0);
+        let (at, table) = table_jump(&mut self.code, bits, r, from, last, SCRATCH_G0, SCRATCH_G1);
+        if self.on_the_side(cfg, other) {
+            self.sides.push(Side { at, at2: usize::MAX, b: other.0, k: other.1 });
+        } else {
+            self.fixes.push(Fix { at, to: cfg.blocks[other.0 as usize].succ[other.1] });
+        }
+        self.table_at.push((table, n));
+        for j in 0..=last as usize {
+            let to = &self.tables.list[n as usize].plan.to;
+            let e = to[j];
+            if (j == 0 || to[j - 1] != e) && self.on_the_side(cfg, e) {
+                self.table_side(e);
+            }
+        }
+        for k in 0..2 {
+            self.table_edge(cfg, (b, k));
+        }
+    }
+
     fn side_blocks(&mut self, cfg: &Cfg, ra: &Ra) {
         for Side { at, at2, b, k } in std::mem::take(&mut self.sides) {
             let here = self.here();
-            patch_rel32(&mut self.code, at, here);
+            if !self.table_at.is_empty() { self.table_sides.push(((b, k), here)); }
+            if at != usize::MAX { patch_rel32(&mut self.code, at, here); }
             if at2 != usize::MAX {
                 patch_rel32(&mut self.code, at2, here);
             }
@@ -872,7 +958,9 @@ impl X64Out {
                 REMAT => self.make(dst, c),
                 s if s >= SLOT => {
                     let m = self.spill_mem(s);
-                    if is_fp(dst) {
+                    if self.is_wide(s) {
+                        movdqu_rm(&mut self.code, (dst - FLOAT) as u8, m);
+                    } else if is_fp(dst) {
                         movsd_rm(&mut self.code, (dst - FLOAT) as u8, m);
                     } else {
                         mov_rm(&mut self.code, true, dst as u8, m);
@@ -889,6 +977,18 @@ impl X64Out {
         }
         // Store to stack slot `dst`.
         let m = self.spill_mem(dst);
+        if self.is_wide(dst) {
+            let from = if src >= SLOT {
+                self.hold(FLOAT + SCRATCH_X1 as Loc, false);
+                let sm = self.spill_mem(src);
+                movdqu_rm(&mut self.code, SCRATCH_X1, sm);
+                SCRATCH_X1
+            } else {
+                (src - FLOAT) as u8
+            };
+            movdqu_mr(&mut self.code, m, from);
+            return;
+        }
         if src >= SLOT {
             self.hold(SCRATCH_G1 as Loc, false);
         }
@@ -1681,6 +1781,63 @@ impl X64Out {
                 }
                 self.finish_xmm(m.d, dl, xd);
             }
+            XOp::VecBin { op: bin, ty } => {
+                let op = match bin {
+                    BinOp::Add => FpOp::Add,
+                    BinOp::Sub => FpOp::Sub,
+                    BinOp::Mul => FpOp::Mul,
+                    BinOp::Div => FpOp::Div,
+                    _ => unreachable!(),
+                };
+                let comm = matches!(bin, BinOp::Add | BinOp::Mul);
+                let single = ty.lane() == Ty::F32;
+                self.vec_two(is, ra, m, i, comm, |code, a, b| fp_vec_rr(code, op, single, a, b));
+            }
+            XOp::Join { ty } => {
+                let of: fn(&mut Vec<u8>, u8, u8) = if ty == Ty::F32x2 { unpcklps } else { unpcklpd };
+                self.vec_two(is, ra, m, i, false, of);
+            }
+            XOp::JoinMem { at } => {
+                let mem = self.mem_at(is, ra, m, i, at);
+                let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
+                let (dl, xd) = self.target_xmm(ra, m.d, i);
+                if xd != xa { movaps_rr(&mut self.code, xd, xa); }
+                movhpd_rm(&mut self.code, xd, mem);
+                self.finish_xmm(m.d, dl, xd);
+            }
+            XOp::VecSqrt { ty } => {
+                let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
+                let (dl, xd) = self.target_xmm(ra, m.d, i);
+                fp_vec_rr(&mut self.code, FpOp::Sqrt, ty.lane() == Ty::F32, xd, xa);
+                self.finish_xmm(m.d, dl, xd);
+            }
+            XOp::VecNeg { ty } => {
+                let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
+                let (dl, xd) = self.target_xmm(ra, m.d, i);
+                if xd != xa { movaps_rr(&mut self.code, xd, xa); }
+                if ty.lane() == Ty::F32 {
+                    mov_imm32(&mut self.code, false, SCRATCH_G1, i32::MIN);
+                    mov_xg(&mut self.code, false, SCRATCH_X1, SCRATCH_G1);
+                    shufps(&mut self.code, SCRATCH_X1, SCRATCH_X1, 0);
+                } else {
+                    mov_imm64(&mut self.code, SCRATCH_G1, 1u64 << 63);
+                    mov_xg(&mut self.code, true, SCRATCH_X1, SCRATCH_G1);
+                    unpcklpd(&mut self.code, SCRATCH_X1, SCRATCH_X1);
+                }
+                xorps_rr(&mut self.code, xd, SCRATCH_X1);
+                self.finish_xmm(m.d, dl, xd);
+            }
+            XOp::Half { ty, high } => {
+                let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
+                let (dl, xd) = self.target_xmm(ra, m.d, i);
+                if xd != xa { movaps_rr(&mut self.code, xd, xa); }
+                match ty {
+                    _ if !high => {}
+                    Ty::F32 => shufps(&mut self.code, xd, xd, 0x55),
+                    _ => unpckhpd(&mut self.code, xd, xd),
+                }
+                self.finish_xmm(m.d, dl, xd);
+            }
             XOp::FpCmp { op: cmp, single } => {
                 let (dl, rd) = self.target_gpr(ra, m.d, i);
                 let ucomi_ab = |s: &mut Self, lhs_v, rhs_v| {
@@ -1972,6 +2129,24 @@ impl X64Out {
         }
     }
 
+    /// An operation of two registers of 16 bytes; it changes the first one.
+    fn vec_two(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, comm: bool, op: impl Fn(&mut Vec<u8>, u8, u8)) {
+        let xa = self.read_xmm(is, ra, m.a, i, SCRATCH_X0);
+        let xb = if m.b == m.a { xa } else { self.read_xmm(is, ra, m.b, i, SCRATCH_X1) };
+        let (dl, xd) = self.target_xmm(ra, m.d, i);
+        if xd != xb || xa == xb {
+            if xd != xa { movaps_rr(&mut self.code, xd, xa); }
+            op(&mut self.code, xd, if xa == xb { xd } else { xb });
+        } else if comm {
+            op(&mut self.code, xd, xa);
+        } else {
+            if xa != SCRATCH_X0 { movaps_rr(&mut self.code, SCRATCH_X0, xa); }
+            op(&mut self.code, SCRATCH_X0, xb);
+            movaps_rr(&mut self.code, xd, SCRATCH_X0);
+        }
+        self.finish_xmm(m.d, dl, xd);
+    }
+
     fn emit_store_imm(&mut self, ty: Ty, mem: Mem, imm: i32) {
         match ty.size() {
             1 => mov_mi8(&mut self.code, mem, imm as i8),
@@ -1985,7 +2160,9 @@ impl X64Out {
     fn emit_load_mem(&mut self, ra: &Ra, d: u32, i: u32, ty: Ty, mem: Mem) {
         if ty.is_float() {
             let (dl, xd) = self.target_xmm(ra, d, i);
-            if ty == Ty::F32 {
+            if ty.size() == 16 {
+                movdqu_rm(&mut self.code, xd, mem);
+            } else if ty == Ty::F32 {
                 movss_rm(&mut self.code, xd, mem);
             } else {
                 movsd_rm(&mut self.code, xd, mem);
@@ -2007,7 +2184,9 @@ impl X64Out {
     }
 
     fn emit_store_xmm(&mut self, ty: Ty, mem: Mem, x: u8) {
-        if ty == Ty::F32 {
+        if ty.size() == 16 {
+            movdqu_mr(&mut self.code, mem, x);
+        } else if ty == Ty::F32 {
             movss_mr(&mut self.code, mem, x);
         } else {
             movsd_mr(&mut self.code, mem, x);
@@ -3594,6 +3773,9 @@ fn ty_from_u32(v: u32) -> Ty {
         x if x == Ty::Usize as u32 => Ty::Usize,
         x if x == Ty::F32 as u32 => Ty::F32,
         x if x == Ty::F64 as u32 => Ty::F64,
+        x if x == Ty::F32x2 as u32 => Ty::F32x2,
+        x if x == Ty::F32x4 as u32 => Ty::F32x4,
+        x if x == Ty::F64x2 as u32 => Ty::F64x2,
         _ => unreachable!("invalid Ty discriminant {v}"),
     }
 }

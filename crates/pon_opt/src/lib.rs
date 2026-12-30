@@ -24,6 +24,7 @@ mod inline;
 mod lend;
 mod lower;
 mod mem;
+mod pairs;
 mod peel;
 mod print;
 mod promote;
@@ -79,11 +80,15 @@ pub mod pass {
     pub const SOON: u32 = 524288;
     /// Fewer tests for a number that is to be one of several.
     pub const AMONG: u32 = 1048576;
-    pub const ALL: [(u32, &str); 21] = [
+    /// Read memory only behind the branch that asks for what is there.
+    pub const LATE: u32 = 2097152;
+    /// The same operation on several floating-point numbers at once.
+    pub const PAIRS: u32 = 4194304;
+    pub const ALL: [(u32, &str); 23] = [
         (INLINE, "inline"), (ROTATE, "rotate"), (SIMPLIFY, "simplify"), (RANGES, "ranges"), (CLEAN, "clean"),
         (SELECT, "select"), (HOIST, "hoist"), (DIVISION, "division"), (STRENGTH, "strength"), (TAIL, "tail"),
         (PROMOTE, "promote"), (MEMORY, "memory"), (CARRY, "carry"), (PEEL, "peel"),
-        (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"), (SOON, "soon"), (AMONG, "among"),
+        (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"), (SOON, "soon"), (AMONG, "among"), (LATE, "late"), (PAIRS, "pairs"),
     ];
 }
 
@@ -214,6 +219,7 @@ fn run<'a>(
         if round == 0 && on(pass::CARRY) && on(pass::PROMOTE) && carry::carry(&mut func, &lent, &ranges) { trace("carry", &func) }
     }
     clean::unmark(&mut func);
+    if on(pass::LATE) && clean::late(&mut func) { trace("late", &func) }
     if on(pass::SELECT) && select::select(&mut func, &lent, &ranges) { trace("select", &func) }
     // On ARM64 one instruction adds a test to the one before it.
     let x64 = !matches!(platform, Platform::MacArm64 | Platform::LinuxArm64);
@@ -246,6 +252,7 @@ fn run<'a>(
     if on(pass::THREAD) && thread::tails(&mut func) { layout = None; trace("tails", &func) }
     if on(pass::THREAD) && !o.overflow_checks && thread::states(&mut func) { layout = None; clean::dead(&mut func); trace("states", &func) }
     if on(pass::GROUP) && !o.overflow_checks && group::group(&mut func, x64) { layout = None; trace("group", &func) }
+    if on(pass::PAIRS) && !o.overflow_checks && pairs::pairs(&mut func, &lent, x64) { trace("pairs", &func) }
     if on(pass::SOON) && clean::soon(&mut func) { trace("soon", &func) }
     cfg::finish(&mut func, layout);
     trace("finish", &func);

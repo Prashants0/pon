@@ -47,7 +47,7 @@ unknown-field | fn main() { let f = main; f.x = 3; let y = f.x; }
 unknown-constant | struct S; fn main() { let f = S::foo; let g = main.foo; S.main(); }
 unknown-method | enum E { A(i32) } fn main() { let f = E::A; f.foo(); E::A.foo(); Some.foo(); Some::foo(); }
 unknown-method | trait T { fn a(&self); } fn f(x: &dyn T) { x.foo(); x.foo; } fn main() { let b: Box<dyn Fn()> = Box::new(|| ()); b.foo(); b.foo; }
-rust unsupported | fn main() { println!("{}", std::any::type_name::<i32>()); }
+ok | fn main() { println!("{}", std::any::type_name::<i32>()); }
 unknown-method | fn f<T>(x: T) { x.foo(); T::foo(); x.foo; } fn main() { f(1); }
 missing-trait | struct S; fn main() { let x: i32 = "ab".parse::<S>(); }
 unknown-method | fn main() { let x = (1, 2); x.foo(); x.foo; x.7; [1].foo; "a".foo; 1.foo; (|| 1).foo; ().foo(); }
@@ -85,7 +85,7 @@ ok | fn main() { let x = Some(String::from("hi")); match x { Some(_) if { drop(x
 ok | fn main() { let x = (Some(String::from("hi")), Some(String::from("lo"))); match x { (Some(_), _) if { drop(x.0); false } => println!("a"), (_, Some(_)) => println!("b"), _ => (), } }
 assign-while-borrowed | fn main() { let mut x = Some(String::from("hi")); match x { Some(_) if { x = None; false } => (), _ => (), } }
 borrow-conflict | fn main() { let mut x = Some(String::from("hi")); match x { Some(_) if { let _r = &mut x; false } => (), _ => (), } }
-use-after-move | fn main() { let x = Some(String::from("hi")); match x { Some(ref s) if { drop(x); s.is_empty() } => (), _ => (), } }
+borrow-conflict | fn main() { let x = Some(String::from("hi")); match x { Some(ref s) if { drop(x); s.is_empty() } => (), _ => (), } }
 use-after-move | fn main() { let x = Some(String::from("hi")); match x { Some(_) if { drop(x); false } => (), Some(y) => drop(y), None => (), } }
 // A guard protects the reference itself and the matched field. Other fields remain usable (xk01).
 ok | struct T { c: Option<u8>, w: i64 } fn f(t:&mut T)->i64 { let r=&mut t.w; match t.c { ref mut a if true => { let _=a; } _=>{} } *r } fn main(){println!("{}",f(&mut T{c:None,w:3}));}

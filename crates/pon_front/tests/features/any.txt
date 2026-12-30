@@ -1,0 +1,33 @@
+// Values of any type: std::any; texts of other kinds joined.
+borrowed-too-short | use std::any::Any; fn main() { let x = 3; let r = &x; let a: &dyn Any = &r; println!("{}", a.is::<i32>()); }
+unknown-method | use std::any::Any; fn main() { println!("{}", 5.is::<i32>()); }
+borrowed-too-short | use std::any::Any; fn f<T>(t: T) -> Box<dyn Any> { Box::new(t) } fn main() { f(1); }
+ok | use std::any::Any; fn f<T: 'static>(t: T) -> Box<dyn Any> { Box::new(t) } fn main() { println!("{}", f(1).is::<i32>()); }
+borrowed-too-short | use std::any::Any; fn f<'a>(s: &'a str) -> Box<dyn Any> { Box::new(s) } fn main() { f("a"); }
+borrowed-too-short | use std::any::Any; fn f<'a>(a: &'a dyn Any) -> Option<&'a &'a str> { a.downcast_ref::<&'a str>() } fn main() { println!("{:?}", f(&"a")); }
+ok | use std::any::Any; fn f<'a>(a: &'a dyn Any) -> Option<&'a &'static str> { a.downcast_ref() } fn main() { println!("{:?}", f(&"a")); }
+unknown-method | use std::error::Error; fn main() { let e: Box<dyn Error> = "a".into(); println!("{}", e.error_key()); }
+not-in-trait | use std::error::Error; #[derive(Debug)] struct E; impl std::fmt::Display for E { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } } impl Error for E { fn error_key(&self) -> usize { 3 } } fn main() {}
+ok | use std::error::Error; #[derive(Debug)] struct E; impl std::fmt::Display for E { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { Ok(()) } } impl Error for E {} trait ErrorKey { fn error_key(&self) -> i32; } impl ErrorKey for E { fn error_key(&self) -> i32 { 3 } } fn main() { println!("{}", E.error_key()); let e: &dyn Error = &E; println!("{}", e.is::<E>()); }
+borrowed-too-short | use std::error::Error; fn f(e: &dyn Error) -> bool { e.is::<std::fmt::Error>() } fn main() { println!("{}", f(&std::fmt::Error)); }
+borrowed-too-short | use std::error::Error; fn f<'a>(e: &'a (dyn Error + 'a)) -> bool { e.is::<std::fmt::Error>() } fn main() { println!("{}", f(&std::fmt::Error)); }
+missing-trait | use std::error::Error; fn main() { let e: Box<dyn Error> = "a".into(); println!("{}", e.is::<i32>()); }
+ok | use std::error::Error; fn main() { let e: Box<dyn Error> = "a".into(); println!("{}", e.source().is_some_and(|s| s.is::<std::fmt::Error>())); }
+ok | use std::any::*; fn main() { let a = |x: i32| x; let b = |x: i32| x; println!("{} {}", a.type_id() == b.type_id(), a.type_id() == a.type_id()); }
+ok | use std::any::*; fn g<T: 'static>(t: T) -> TypeId { (|| 1).type_id() } fn main() { println!("{} {}", g(1) == g(2), g(1) == g(1u8)); }
+ok | use std::any::*; fn main() { let f: fn(i32) -> i32 = |x| x; let b: Box<dyn Any> = Box::new(f); println!("{}", b.is::<fn(i32) -> i32>()); }
+ok | use std::any::*; fn k() {} fn main() { let b: Box<dyn Any> = Box::new(k); println!("{}", b.is::<fn()>()); }
+ok | use std::any::*; fn main() { println!("{} {}", TypeId::of::<dyn Fn(i32) -> i32>() == TypeId::of::<dyn Fn(i32)>(), TypeId::of::<Box<dyn Fn() + Send>>() == TypeId::of::<Box<dyn Fn()>>()); }
+rust unsupported | use std::any::*; fn main() { println!("{}", TypeId::of::<dyn Fn(&str)>() == TypeId::of::<dyn Fn(&'static str)>()); }
+ok | use std::any::*; struct S; mod m { pub struct S; } fn f() -> TypeId { struct S; TypeId::of::<S>() } fn g() -> TypeId { struct S; TypeId::of::<S>() } fn main() { let a = [TypeId::of::<S>(), TypeId::of::<m::S>(), f(), g()]; for x in a { for y in a { print!("{} ", x == y); } } println!(); }
+ok | use std::any::*; fn main() { let a = [TypeId::of::<str>(), TypeId::of::<&str>(), TypeId::of::<String>(), TypeId::of::<[u8]>(), TypeId::of::<[u8; 3]>(), TypeId::of::<[u8; 4]>(), TypeId::of::<&mut u8>(), TypeId::of::<&u8>(), TypeId::of::<u8>(), TypeId::of::<(u8,)>(), TypeId::of::<()>(), TypeId::of::<Option<u8>>(), TypeId::of::<Result<u8, ()>>(), TypeId::of::<Box<u8>>(), TypeId::of::<usize>(), TypeId::of::<u64>(), TypeId::of::<char>(), TypeId::of::<Vec<u8>>()]; println!("{}", a.iter().collect::<std::collections::HashSet<_>>().len()); }
+ok | use std::any::*; struct L<'a>(&'a str); struct N<const K: usize>; enum E<A, B> { X(A), Y(B) } trait Tr { type O; } fn main() { println!("{} {} {} {}", type_name::<L>(), type_name::<N<4>>(), type_name::<E<i32, L>>(), type_name::<dyn Tr<O = u8>>()); }
+rust unsupported | use std::any::*; fn main() { struct In; println!("{}", type_name::<In>()); }
+ok | use std::any::*; fn main() { let v: Vec<Box<dyn Any>> = vec![Box::new(1), Box::new("a")]; println!("{v:?} {}", v[1].downcast_ref::<&str>().unwrap()); let b = &v[0]; println!("{} {}", b.type_id() == TypeId::of::<i32>(), (**b).type_id() == TypeId::of::<i32>()); }
+borrow-conflict | use std::any::Any; fn main() { let mut b: Box<dyn Any> = Box::new(1); let a = b.downcast_ref::<i32>(); *b.downcast_mut::<i32>().unwrap() = 2; println!("{a:?}"); }
+rust unsupported | use std::any::Any; trait A: Any { fn n(&self) -> i32; } struct K; impl A for K { fn n(&self) -> i32 { 1 } } fn main() { let b: Box<dyn A> = Box::new(K); let a: Box<dyn Any> = b; println!("{}", a.is::<K>()); }
+wrong-lifetime | use std::any::Any; trait A: Any { fn n(&self) -> i32; } struct K<'a>(&'a i32); impl<'a> A for K<'a> { fn n(&self) -> i32 { 1 } } fn main() {}
+unknown-method | fn main() { let v = vec![std::borrow::Cow::Borrowed("a")]; println!("{}", v.join_texts(",")); }
+ok | use std::borrow::Cow; fn main() { let v: Vec<Cow<str>> = vec!["a".into(), "b".into()]; let s = String::from("-"); println!("{}", v.join(&s)); }
+ok | use std::borrow::Cow; fn main() { let v: Vec<Cow<str>> = vec!["a".into(), String::from("b").into()]; let s = String::from("-"); println!("{} {} {}", v.join(&s[..]), v.concat(), v[..1].join("x")); let e: [Cow<str>; 0] = []; println!("{:?}", e.join("a")); let r: Vec<std::rc::Rc<str>> = vec!["x".into(), "y".into()]; println!("{}", r.join("+")); let b: [Box<str>; 1] = ["q".into()]; println!("{}{}", b.join(""), b.concat()); let w: Vec<String> = v.iter().map(|x| x.to_uppercase()).collect(); println!("{}", w.join("")); }
+type-mismatch | use std::borrow::Cow; fn main() { let v: Vec<Cow<str>> = vec!["a".into()]; println!("{}", v.join('c')); }

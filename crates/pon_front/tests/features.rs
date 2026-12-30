@@ -6,8 +6,12 @@ use common::*;
 
 // Not a counted array, so that two branches can add tables without a conflict.
 const FILES: &[(&str, &str)] = &[
+    ("own_get_beside_lists", include_str!("features/own_get_beside_lists.txt")),
+    ("always_fails_shortcuts", include_str!("features/always_fails_shortcuts.txt")),
     ("own_first", include_str!("features/own_first.txt")),
     ("hashers", include_str!("features/hashers.txt")),
+    ("any", include_str!("features/any.txt")),
+    ("library2", include_str!("features/library2.txt")),
     // Not in the folder: `changed.rs` makes its programs from what is there, and with these it comes to an old fault of macros,
     // which the work on macros repairs.
     ("watched", include_str!("watched.txt")),
@@ -91,6 +95,8 @@ const FILES: &[(&str, &str)] = &[
     ("late", include_str!("features/late.txt")),
     ("left_early", include_str!("features/left_early.txt")),
     ("never_ends", include_str!("features/never_ends.txt")),
+    ("guard_bindings", include_str!("features/guard_bindings.txt")),
+    ("guard_places", include_str!("features/guard_places.txt")),
     ("trait_lives", include_str!("features/trait_lives.txt")),
     ("dyn_lives", include_str!("features/dyn_lives.txt")),
     ("names", include_str!("features/names.txt")),
@@ -119,6 +125,9 @@ const FILES: &[(&str, &str)] = &[
     ("for_tests", include_str!("features/for_tests.txt")),
     ("modules_library", include_str!("features/modules_library.txt")),
     ("attributes", include_str!("features/attributes.txt")),
+    ("attributes2", include_str!("features/attributes2.txt")),
+    ("built_in", include_str!("features/built_in.txt")),
+    ("conditions", include_str!("features/conditions.txt")),
     ("repr", include_str!("features/repr.txt")),
     ("macro_items", include_str!("features/macro_items.txt")),
     ("macro_names", include_str!("features/macro_names.txt")),
@@ -175,6 +184,7 @@ const FILES: &[(&str, &str)] = &[
     ("behind_parameters", include_str!("features/behind_parameters.txt")),
     ("lint_scopes", include_str!("features/lint_scopes.txt")),
     ("range_ends", include_str!("features/range_ends.txt")),
+    ("own_deref", include_str!("features/own_deref.txt")),
 ];
 
 #[test]

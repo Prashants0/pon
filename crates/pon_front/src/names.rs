@@ -10,6 +10,7 @@ use std::borrow::Cow;
 /// place, so what has the name of something else gets another there, which stands after a `=`.
 /// `!`: something that the compiler itself recognises by its path.
 const MODULES: &[(&str, &str)] = &[
+    ("std::any", "Any TypeId type_name type_name_of_val"),
     ("std::clone", "Clone"),
     ("std::cmp", "Ordering Reverse PartialEq Eq PartialOrd Ord max min max_by min_by max_by_key min_by_key"),
     ("std::default", "Default"),
@@ -36,7 +37,7 @@ const MODULES: &[(&str, &str)] = &[
     ("std::collections", "BTreeMap BTreeSet HashMap HashSet BinaryHeap VecDeque LinkedList TryReserveError"),
     ("std::boxed", "Box"),
     ("std::collections::vec_deque", "VecDeque Iter=DequeIter IterMut=DequeIterMut IntoIter=DequeIntoIter Drain=DequeDrain"),
-    ("std::collections::linked_list", "LinkedList Iter=LinkedIter IterMut=LinkedIterMut IntoIter=LinkedIntoIter"),
+    ("std::collections::linked_list", "LinkedList Iter=LinkedIter IterMut=LinkedIterMut IntoIter=LinkedIntoIter ExtractIf=LinkedExtractIf"),
     ("std::collections::binary_heap", "BinaryHeap PeekMut Iter=HeapIter IntoIter=HeapIntoIter Drain=HeapDrain"),
     ("std::collections::btree_map", "BTreeMap Entry=BTreeEntry VacantEntry=BTreeVacant OccupiedEntry=BTreeOccupied Iter=BTreeIter IterMut=BTreeIterMut IntoIter=BTreeIntoIter Keys=BTreeKeys Values=BTreeValues ValuesMut=BTreeValuesMut IntoKeys=BTreeIntoKeys IntoValues=BTreeIntoValues Range=BTreeRange RangeMut=BTreeRangeMut ExtractIf=BTreeExtractIf"),
     ("std::collections::btree_set", "BTreeSet Iter=BTreeSetIter IntoIter=BTreeSetIntoIter Range=BTreeSetRange ExtractIf=BTreeSetExtractIf Union=BTreeUnion Intersection=BTreeIntersection Difference=BTreeDifference SymmetricDifference=BTreeSymmetricDifference"),
@@ -58,12 +59,12 @@ const MODULES: &[(&str, &str)] = &[
     ("std::iter", "Iterator IntoIterator DoubleEndedIterator ExactSizeIterator Extend FromIterator Sum Product Map Filter FilterMap Inspect Enumerate Zip Chain Rev Take Skip StepBy TakeWhile SkipWhile MapWhile Scan FlatMap Flatten Peekable Fuse Cycle Copied Cloned Once Empty Repeat RepeatWith RepeatN OnceWith FromFn Successors repeat_n once_with once empty repeat repeat_with from_fn successors zip chain FusedIterator"),
     ("std::marker", "Copy Sized Send Sync PhantomData"),
     ("std::hint", "black_box spin_loop cold_path select_unpredictable"),
-    ("std::mem", "drop swap=mem_swap replace=mem_replace take=mem_take forget=mem_forget needs_drop discriminant Discriminant"),
+    ("std::mem", "drop swap=mem_swap replace=mem_replace take=mem_take forget=mem_forget needs_drop size_of size_of_val align_of align_of_val discriminant Discriminant"),
     ("std::net", "IpAddr Ipv4Addr Ipv6Addr SocketAddr SocketAddrV4 SocketAddrV6 ToSocketAddrs TcpStream TcpListener UdpSocket Shutdown AddrParseError Incoming"),
     ("std::num", "TryFromIntError ParseIntError ParseFloatError IntErrorKind Wrapping Saturating NonZeroU8 NonZeroU16 NonZeroU32 NonZeroU64 NonZeroU128 NonZeroUsize NonZeroI8 NonZeroI16 NonZeroI32 NonZeroI64 NonZeroI128 NonZeroIsize NonZero FpCategory"),
     ("std::option", "Option! Iter=OptionIter IterMut=OptionIterMut IntoIter=OptionIntoIter"),
     ("std::ops", "Add Sub Mul Div Rem BitAnd BitOr BitXor Shl Shr Neg Not AddAssign SubAssign MulAssign DivAssign RemAssign BitAndAssign BitOrAssign BitXorAssign ShlAssign ShrAssign Fn FnMut FnOnce Range RangeInclusive RangeFrom RangeTo RangeToInclusive RangeFull RangeBounds Bound ControlFlow Index IndexMut Deref DerefMut Drop"),
-    ("std::process", "exit! abort! ExitCode ExitStatus Command Stdio Output Child ChildStdin ChildStdout ChildStderr id=process_id"),
+    ("std::process", "exit! abort! ExitCode ExitStatus Command CommandArgs CommandEnvs Stdio Output Child ChildStdin ChildStdout ChildStderr id=process_id"),
     ("std::ptr", "eq=ptr_eq"),
     ("std::rc", "Rc Weak"),
     ("std::cell", "Cell RefCell Ref RefMut BorrowError BorrowMutError OnceCell LazyCell"),
@@ -95,7 +96,7 @@ macro_rules! prelude {
         pub fn is_prelude(name: &str) -> bool { matches!(name, $($name)|*) }
     };
 }
-prelude!("Box", "Clone", "Copy", "Sized", "Send", "Sync", "PartialEq", "Eq", "PartialOrd", "Ord", "Default", "Fn", "FnMut", "FnOnce", "ToString", "ToOwned", "Iterator", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator", "Extend", "FromIterator", "From", "Into", "AsMut", "AsRef", "TryFrom", "TryInto", "Drop", "drop");
+prelude!("Box", "Clone", "Copy", "Sized", "Send", "Sync", "PartialEq", "Eq", "PartialOrd", "Ord", "Default", "Fn", "FnMut", "FnOnce", "ToString", "ToOwned", "Iterator", "IntoIterator", "DoubleEndedIterator", "ExactSizeIterator", "Extend", "FromIterator", "From", "Into", "AsMut", "AsRef", "TryFrom", "TryInto", "Drop", "drop", "size_of", "size_of_val", "align_of", "align_of_val");
 
 fn all() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> { MODULES.iter().flat_map(of_module) }
 /// How many names the library has.
@@ -332,6 +333,10 @@ fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Impor
             name = String::from_utf8_lossy(&lx.src[at.0 as usize..at.1 as usize]).into_owned();
             lx.next();
         } else if matches!(&*name, "crate" | "self" | "super") { diags.push(diag("syntax", at.0, at.1, format!("this needs a name; write `self as name`"))); return None }
+        // `std::println!` means the macro of Rust everywhere, and `core` has not all that `std` has.
+        if matches!(&*name, "std" | "core") && (path != "std" || name == "std" && word == "core" || itself && at.1 - at.0 != 4) {
+            diags.push(diag("reserved-name", at.0, at.1, format!("`{name}` is the standard library; choose another name")));
+        }
         out.push(Import { name: name.into(), at, path: path.into(), itself });
         return Some(());
     }

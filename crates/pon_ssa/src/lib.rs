@@ -101,6 +101,12 @@ pub enum Op {
     Float { op: FloatOp, a: Value },
     /// Fused multiply-add: `a * b + c` with a single rounding (`F32` or `F64`).
     Fma { a: Value, b: Value, c: Value },
+    /// Two values side by side, `a` in the lower half: a vector of the type `Ty::twice` of theirs.
+    /// Of vectors there are besides this: Load, Store, Neg, Bin and `FloatOp::Sqrt`, which do the same to every number
+    /// in them. A vector is used only in the block that makes it, before any call that stands behind it.
+    Join { a: Value, b: Value },
+    /// One half of a vector.
+    Half { a: Value, high: bool },
     /// Unary integer bit operation. LeadingZeros/TrailingZeros/CountOnes have node
     /// type U32; SwapBytes/ReverseBits have the same type as `a`.
     Bit { op: BitOp, a: Value },
@@ -211,9 +217,9 @@ impl Op {
         match *self {
             Op::Param | Op::Const(_) | Op::PrintStr(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) => {}
             Op::Bin { a, b, .. } | Op::Cmp { a, b, .. } | Op::MulHi { a, b }
-            | Op::Rotate { a, b, .. } | Op::DivUnchecked { a, b } | Op::RemUnchecked { a, b } => { f(a); f(b) }
+            | Op::Rotate { a, b, .. } | Op::DivUnchecked { a, b } | Op::RemUnchecked { a, b } | Op::Join { a, b } => { f(a); f(b) }
             Op::Not(a) | Op::Neg { a, .. } | Op::Cast(a) | Op::Bits(a) | Op::PrintVal(a) | Op::PrintFixed { a, .. }
-            | Op::Float { a, .. } | Op::Bit { a, .. } | Op::Load { addr: a, .. } => f(a),
+            | Op::Float { a, .. } | Op::Bit { a, .. } | Op::Half { a, .. } | Op::Load { addr: a, .. } => f(a),
             Op::Store { addr, a, .. } => { f(addr); f(a) }
             Op::Vector { a, b, c, .. } => { f(a); f(b); f(c) }
             Op::Packet { a, b, .. } => { f(a); if let Some(x) = b { f(x) } }

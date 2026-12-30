@@ -12,10 +12,11 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 pub trait Stages: Sync {
     type Sigs: Sync;
     fn new_sigs(&self) -> Self::Sigs;
+    fn writer_modes(&self, _sigs: &Self::Sigs) -> [bool; 2] { [false; 2] }
     fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId;
     fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>);
     /// `made`: the text is what macros made.
-    fn made(&self, _sigs: &mut Self::Sigs, _made: bool) {}
+    fn made(&self, _sigs: &mut Self::Sigs, _made: bool, _file: &str) {}
     fn set_marks(&self, _sigs: &mut Self::Sigs, _sym: SymId, _item: &Item) {}
     /// Record an item's source position order in the current file.
     fn set_order(&self, _sigs: &mut Self::Sigs, _sym: SymId, _order: u32) {}
@@ -76,6 +77,7 @@ impl Real {
 }
 impl Stages for Real {
     type Sigs = pon_front::Sigs;
+    fn writer_modes(&self, sigs: &Self::Sigs) -> [bool; 2] { sigs.writer_modes() }
     fn new_sigs(&self) -> Self::Sigs {
         crate::install_pre();
         pon_front::set_target(self.platform);
@@ -83,7 +85,7 @@ impl Stages for Real {
     }
     fn intern(&self, sigs: &mut Self::Sigs, name: &str) -> SymId { sigs.intern(name) }
     fn set(&self, sigs: &mut Self::Sigs, sym: SymId, sig: Option<Sig>) { sigs.set(sym, sig) }
-    fn made(&self, sigs: &mut Self::Sigs, made: bool) { sigs.marked = made }
+    fn made(&self, sigs: &mut Self::Sigs, made: bool, file: &str) { sigs.marked = made; sigs.name_program(file) }
     fn set_marks(&self, sigs: &mut Self::Sigs, sym: SymId, item: &Item) { sigs.set_marks(sym, item) }
     fn set_order(&self, sigs: &mut Self::Sigs, sym: SymId, order: u32) { sigs.set_order(sym, order) }
     fn scan(&self, src: &str, made: bool) -> Result<Vec<Item>, Vec<Diag>> { if made { pon_front::scan_made(src) } else { pon_front::scan(src) } }
@@ -93,7 +95,7 @@ impl Stages for Real {
     fn compile(&self, f: &IrFn) -> CompiledFn { pon_codegen::compile_fn_for(f, self.platform) }
     fn is_provided(&self, sym: SymId, sigs: &Self::Sigs) -> bool { pon_front::is_provided(sym, sigs) }
     fn provide(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Provided> {
-        let make = || pon_front::provide(sym, sigs).map(|low| Provided { ir: Arc::new(low.ir), callees: low.callees, uses: low.uses });
+        let make = || pon_front::provide_for_driver(sym, sigs).map(|low| Provided { ir: Arc::new(low.ir), callees: low.callees, uses: low.uses });
         if self.platform != Platform::host() { return make(); }
         // The library is the same for every program, so this and its code are made once per process.
         static LIBRARY: [OnceLock<Option<Provided>>; pon_front::LIBRARY as usize] = [const { OnceLock::new() }; pon_front::LIBRARY as usize];
@@ -261,6 +263,16 @@ pub struct Engine<S: Stages> {
     pending: Vec<SymId>,
     /// See the function of this name.
     pub for_tests: Option<Box<Engine<S>>>,
+    /// Where the file is, and the variables that its author sees, if that is known.
+    pub outside: pon_front::macros::Outside,
+    /// The way to build that `#[cfg(..)]` asks for: with `--release`, and `rustc --test`.
+    pub release: bool,
+    testing: bool,
+    /// Has the file `#[cfg(..)]` or the like that is only read by taking parts out? Then `written` is all of it,
+    /// and `apart` says whether other parts are there for tests.
+    strips: bool,
+    apart: bool,
+    written: Option<String>,
 }
 
 /// `total` and `redone` count functions only.
@@ -295,17 +307,25 @@ impl Engine<Real> {
     /// Is there a trait or an `impl` that is there only for tests? Then ordinary functions can mean something else for
     /// `rustc --test`, or nothing, so `for_tests` runs the tests.
     pub fn needs_another(&mut self) -> bool {
-        if !self.sigs.has_some_for_tests() { self.for_tests = None }
-        self.sigs.has_some_for_tests()
+        let needs = self.apart || self.sigs.has_some_for_tests();
+        if !needs { self.for_tests = None }
+        needs
     }
+    /// Does the program name variables of `Outside` that nobody has given yet? Then nothing here is of the last text.
+    pub fn asks(&self) -> bool { self.outside.asked.load(Relaxed) }
+    /// Is another text checked for tests than for the program?
+    pub fn is_apart(&self) -> bool { self.apart }
     /// The engine that checks this file, which has no errors, as `rustc --test` does, and what it did.
     pub fn for_tests(&mut self, file: &str) -> (&mut Self, Stats) {
         let src = self.source().to_string();
         let engine = self.for_tests.get_or_insert_with(|| {
             let mut engine = Self::new(Real::HOST);
             engine.sigs.see_tests();
+            engine.testing = true;
             Box::new(engine)
         });
+        engine.outside = self.outside.clone();
+        (engine.release, engine.strips) = (self.release, self.strips);
         let stats = engine.update_file(src, true, file);
         (engine, stats)
     }
@@ -316,7 +336,8 @@ impl<S: Stages> Engine<S> {
         let sigs = stages.new_sigs();
         Engine {
             stages, sigs, src: None, expansion: None, map: None, items: vec![], fns: vec![], index: HashMap::default(),
-            broken: None, generation: 0, pending: vec![], for_tests: None,
+            broken: None, generation: 0, pending: vec![], for_tests: None, outside: Default::default(),
+            release: false, testing: false, strips: false, apart: false, written: None,
         }
     }
 
@@ -333,11 +354,59 @@ impl<S: Stages> Engine<S> {
         self.update_file(src, compile_debug, "")
     }
     pub fn update_file(&mut self, src: String, compile_debug: bool, file: &str) -> Stats {
+        let mut src = src;
+        let mut before = None;
+        if !self.strips {
+            (self.written, self.apart) = (None, false);
+            let stats = self.update_text(src, compile_debug, file);
+            if self.outside.asked.load(Relaxed) { return stats }
+            let fine = self.broken.is_none() && self.fns.iter().all(|f| f.diags.is_empty());
+            // What an attribute says that the rest of the compiler does not know is an error so far.
+            if fine || !self.source().contains('#') && !self.source().contains("cfg!") { return stats }
+            src = self.source().to_string();
+            before = Some(stats);
+        }
+        let found = match pon_front::stripped(&src, self.release, self.testing) {
+            // A macro may have made some.
+            Ok(None) if before.is_some() && self.expansion.is_some() => Ok(Some((src.clone(), false))),
+            found => found,
+        };
+        match found {
+            Err(d) if d.code == "syntax" && before.is_none() => { self.strips = false; self.update_file(src, compile_debug, file) }
+            Ok(None) => {
+                self.strips = false;
+                before.unwrap_or_else(|| self.update_file(src, compile_debug, file))
+            }
+            Ok(Some((text, apart))) => {
+                (self.strips, self.apart) = (true, apart);
+                let mut stats = self.update_text(text, compile_debug, file);
+                self.written = Some(src);
+                if let Some(b) = before { stats.redone = stats.redone.max(b.redone); stats.scan_ns += b.scan_ns; stats.compile_ns += b.compile_ns }
+                stats
+            }
+            Err(d) => {
+                let all = if before.is_some() { pon_front::clearer(self.diags(), d) } else { vec![d] };
+                (self.expansion, self.written, self.broken) = (None, None, Some((src, all)));
+                before.unwrap_or_default()
+            }
+        }
+    }
+    fn update_text(&mut self, src: String, compile_debug: bool, file: &str) -> Stats {
         self.expansion = None;
-        let src = match pon_front::macros::expand_file(&src, file) {
+        let expanded = pon_front::macros::expand_file(&src, file, &self.outside);
+        // The same text comes again with them.
+        if self.outside.asked.load(Relaxed) { return Stats::default() }
+        let src = match expanded {
             Ok(None) => src,
-            Ok(Some((expanded, map))) => {
+            Ok(Some((mut expanded, map))) => {
                 self.expansion = Some((src, Arc::new(map)));
+                if self.strips && (expanded.contains('#') || expanded.contains("cfg")) {
+                    match pon_front::stripped_made(&expanded, self.release, self.testing) {
+                        Ok(None) => {}
+                        Ok(Some((text, apart))) => { self.apart |= apart; expanded = text }
+                        Err(d) => { self.broken = Some((expanded, vec![d])); return Stats::default() }
+                    }
+                }
                 expanded
             }
             Err(ds) => {
@@ -416,8 +485,9 @@ impl<S: Stages> Engine<S> {
         for &o in &changed_old { redo_all |= self.stages.affects(&self.sigs, &old_items[o], &mut old_words, &mut extra_syms); }
         let old_words: Vec<(String, Option<(SymId, String)>)> = old_words.into_iter().map(|(w, of)| (w.into(), of.map(|(s, n)| (s, n.into())))).collect();
 
+        let writers = (!old_items.is_empty()).then(|| self.stages.writer_modes(&self.sigs));
         // Update signatures, noting every name that was added, removed or changed.
-        self.stages.made(&mut self.sigs, self.expansion.is_some());
+        self.stages.made(&mut self.sigs, self.expansion.is_some(), file);
         let mut changed_sigs: HashSet<SymId, Fast> = HashSet::default();
         let mut changed_new: Vec<usize> = vec![];
         let mut redo = vec![];
@@ -507,6 +577,11 @@ impl<S: Stages> Engine<S> {
         redo.sort_unstable();
         redo.dedup();
         for &i in &changed_new { redo_all |= self.stages.affects(&self.sigs, &items[i], &mut words, &mut extra_syms); }
+        // Compare after names and imports have settled on each side of the edit.
+        redo_all |= writers.is_some_and(|old| old != self.stages.writer_modes(&self.sigs));
+        let trait_edit = || changed_old.iter().any(|&i| matches!(old_items[i].sig, Sig::Trait(_)))
+            || changed_new.iter().any(|&i| matches!(items[i].sig, Sig::Trait(_)));
+        let redo_provided = redo_all || !old_extras.is_empty() && trait_edit() && pon_front::library_methods_changed(&old_items, &items);
         changed_sigs.extend(extra_syms);
         let changed: Vec<SymId> = changed_sigs.iter().copied().collect();
         changed_sigs.extend(self.stages.leading(&self.sigs, &items, &src, &changed).into_iter().map(|i| fns[i].sym));
@@ -579,7 +654,7 @@ impl<S: Stages> Engine<S> {
             for &i in &redo {
                 if !self.items[i].is_fn() { changed_sigs.insert(fns[i].sym); }
             }
-            self.add_provided(&mut fns, old_extras, (redo_all, &changed_sigs), (&redone, map.is_some() || old_map.is_some()), compile_debug);
+            self.add_provided(&mut fns, old_extras, (redo_provided, &changed_sigs), (&redone, map.is_some() || old_map.is_some()), compile_debug);
         }
         self.fns = fns;
         let redone = redo.iter().filter(|&&i| self.items[i].is_fn()).count();
@@ -886,12 +961,33 @@ impl<S: Stages> Engine<S> {
         if out.is_empty() && let Some(f) = self.fns[self.items.len()..].iter().find(|f| !f.done) {
             if let Some(why) = self.stages.lost(&self.sigs) { return internal(&why) }
             let (name, mut d) = self.stages.unmade(f.sym, &self.sigs);
-            let at = self.items.iter().find(|i| Some(&*i.name) == name).map_or((0, 0), |i| (i.start, i.end));
+            let mut at = self.items.iter().find(|i| Some(&*i.name) == name).map_or((0, 0), |i| (i.start, i.end));
+            // For one of the library, the place in it says nothing: what counts is where the program calls it.
+            if name.is_none() && d.end != 0 && let Some(called) = self.calls_it(f.sym) { (at, d.start, d.end) = (called, 0, 0) }
             (d.start, d.end, d.fix) = (at.0 + d.start, if d.end == 0 { at.1 } else { at.0 + d.end }, None);
             out.push(d);
         }
         out.sort_by_key(|d| (d.start, d.end));
         out
+    }
+
+    /// Where the program calls a function that is not its own: its name there, else the item that needs it.
+    fn calls_it(&self, sym: SymId) -> Option<(u32, u32)> {
+        let (mut all, mut i) = (vec![sym], 0);
+        while i < all.len() {
+            let needs = |f: &&FnState| f.callees.iter().chain(&f.uses).any(|s| *s == all[i]);
+            let found: Vec<SymId> = self.fns.iter().filter(needs).map(|f| self.stages.origin(f.sym, &self.sigs).unwrap_or(f.sym)).collect();
+            if let Some(item) = found.iter().find_map(|s| self.items.get(*self.index.get(s)? as usize)) {
+                let text = &self.source()[item.start as usize..item.end as usize];
+                let name = self.stages.label(all[i], &self.sigs);
+                let word = |i: &usize| !text[..*i].ends_with(|c: char| c.is_alphanumeric() || c == '_') && !text[*i + name.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_');
+                let at = text.match_indices(&*name).map(|m| m.0).find(word).filter(|_| !name.is_empty());
+                return Some(at.map_or((item.start, item.end), |i| (item.start + i as u32, item.start + (i + name.len()) as u32)));
+            }
+            for s in found { if !all.contains(&s) { all.push(s) } }
+            i += 1;
+        }
+        None
     }
 
     /// Items for tests are known only to tests.
@@ -943,7 +1039,7 @@ impl<S: Stages> Engine<S> {
 
     /// The most recent source text passed to `update_owned` (including broken scans).
     pub fn source(&self) -> &str {
-        self.expansion.as_ref().map(|(s, _)| s.as_str()).or_else(|| self.broken.as_ref().map(|(s, _)| s.as_str())).or(self.src.as_deref()).unwrap_or("")
+        self.written.as_deref().or_else(|| self.expansion.as_ref().map(|(s, _)| s.as_str())).or_else(|| self.broken.as_ref().map(|(s, _)| s.as_str())).or(self.src.as_deref()).unwrap_or("")
     }
 
     /// Record that a test, as it was then, passed with the code of `generation`, which may be an old one.
@@ -1058,7 +1154,7 @@ impl<S: Stages> Engine<S> {
 type Compiled = Result<(Option<CompiledFn>, Lowered), Vec<Diag>>;
 
 /// What `Sigs::set_marks` keeps of an item.
-fn marks(i: &Item) -> (bool, bool, u8) { (i.is_test, i.testing, i.allows) }
+fn marks(i: &Item) -> (bool, bool, u16) { (i.is_test, i.testing, i.allows) }
 
 /// `fns` are what was known of the items.
 fn compile_all<S: Stages>(stages: &S, sigs: &S::Sigs, src: &str, items: &[Item], fns: &[FnState], redo: &[usize], compile_debug: bool) -> Vec<Compiled> {

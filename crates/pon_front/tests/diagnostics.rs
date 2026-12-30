@@ -161,7 +161,7 @@ fn several_independent_errors() {
 
 #[test]
 fn no_follow_on_errors() {
-    check("use std::rc::Rc; struct User { name: «Rc<dyn std::any::Any>», age: u32 } struct Db { users: Vec<User>, best: Option<u32> } fn oldest(db: &Db) -> u32 { db.users.iter().map(|u| u.age).max().unwrap_or(0) } fn find(db: &Db, i: usize) -> u32 { db.users.get(i).map(|u| u.age).unwrap_or(1) } fn take(db: &mut Db) -> u32 { db.best.take().unwrap_or(2) } fn main() { let mut db = Db { users: vec![User { name: Rc::new(3), age: 3 }], best: None }; println!(\"{} {} {}\", oldest(&db), find(&db, 0), take(&mut db)); }", &["unsupported"], "");
+    check("use std::rc::Rc; struct User { name: «Rc<std::cell::RefCell<dyn std::fmt::Debug>>», age: u32 } struct Db { users: Vec<User>, best: Option<u32> } fn oldest(db: &Db) -> u32 { db.users.iter().map(|u| u.age).max().unwrap_or(0) } fn find(db: &Db, i: usize) -> u32 { db.users.get(i).map(|u| u.age).unwrap_or(1) } fn take(db: &mut Db) -> u32 { db.best.take().unwrap_or(2) } fn main() { let mut db = Db { users: vec![User { name: Rc::new(std::cell::RefCell::new(3)), age: 3 }], best: None }; println!(\"{} {} {}\", oldest(&db), find(&db, 0), take(&mut db)); }", &["unsupported"], "");
     check("struct S { w: u16 } fn f(s: S) { let _ = s.«size»().min(4); let x = s.«size»(); let _ = x.max(1); }", &["unknown-method", "unknown-method"], "!");
     // One mistake, used many times.
     check("fn f() -> i32 { let a = «b»; let c = a + 1; if a > c { return a; } a.wrapping_add(c) }", &["unknown-variable"], "");
@@ -178,8 +178,7 @@ fn unsupported_features_are_named() {
         ("fn f() { let a = 1.0f16; }", "f16"),
 
         ("fn f() { let a = const { 5 + 1 }; }", "`const`"),
-        ("#[track_caller] fn f() {}", "#[test]"),
-        ("fn f() { println!(\"{:x?}\", 1); }", "{:x?}"),
+        ("#[target_feature(enable = \"neon\")] fn f() {}", "#[test]"),
         ("fn f(v: &Vec<i32>) -> usize { v.capacity() }", "capacity"),
         ("fn f() { let a = c\"x\"; }", "C strings"),
     ] {
@@ -195,29 +194,24 @@ fn unsupported_refusals_give_help() {
         ("fn f(p: *const i32) { let _ = p; }", "use `&T`"),
         ("async fn f() -> i32 { 1 }", "synchronous functions"),
         ("extern \"C\" fn f() -> i32 { 1 }", "no FFI or C ABI"),
-        ("#![recursion_limit = \"99\"]\nfn f() {}", "others have no replacement"),
-        ("#[deny(unused)] fn f() {}", "other attributes have no replacement"),
-        ("fn f(#[allow(unused)] x: i32) {}", "move `#[allow(..)]` to the enclosing function"),
-        ("struct S { #[inline] a: i32 }", "other attributes have no replacement"),
+        ("#![feature(x)]\nfn f() {}", "leave it out"),
+        ("#[deny(unused)] fn f() {}", "Pon has no warnings"),
+        ("fn f(#[path = \"x\"] x: i32) {}", "leave it out"),
+        ("struct S { #[path = \"x\"] a: i32 }", "other attributes have no replacement"),
         ("#[derive(Serialize)] struct S(i32);", "write an `impl` by hand"),
         ("use std::sync::Arc; fn f() { let _ = Arc::new(1); }", "use `std::rc::Rc` instead"),
         ("use std::sync::Mutex; fn f() { let _ = Mutex::new(1); }", "use `std::cell::RefCell`"),
         ("fn f() { let _ = std::thread::spawn(|| 1); }", "run the work sequentially instead"),
-        ("fn f() -> usize { std::mem::size_of::<i32>() }", "there is no replacement"),
+        ("fn f() { let _ = std::mem::transmute::<i32, u32>(3); }", "there is no replacement"),
         ("use std::thread::spawn; fn f() { let _ = spawn(|| 1); }", "single-threaded"),
         ("use std::pin::Pin; fn f() {}", "Pon has no `Pin`"),
-        ("use std::any::Any; fn f(x: &dyn Any) { let _ = x; }", "use an `enum` or a `dyn` trait instead"),
         ("fn f() -> i32 { std::mem::zeroed() }", "there is no replacement"),
-        ("fn f() -> bool { cfg!(unix) }", "only supported as `cfg!(debug_assertions)`"),
-        ("fn f() { let _ = include_str!(\"a.txt\"); }", "use a string literal or `std::fs::read_to_string` instead"),
-        ("fn f() { let _ = cfg!(test); }", "for the rest there is"),
         ("fn f() { let _ = const { 1 + 2 }; }", "declare a `const NAME: T = ..;` item"),
         ("fn f() -> ! { panic!() }", "return `()` or the expected type"),
         ("fn f(v: &[i32]) -> impl Iterator<Item = impl Copy> { v.iter().copied() }", "use a concrete type"),
-        ("fn f() { println!(\"{:x?}\", 1); }", "use `{:?}`"),
         ("use std::collections::HashMap; fn f(m: &HashMap<i32, i32>) -> usize { m.capacity() }", "leave it out"),
         ("fn f() { let _ = Option::<i32>::None; }", "write `None` directly"),
-        ("use std::ops::Deref; struct W(Vec<i32>); impl Deref for W { type Target = Vec<i32>; fn deref(&self) -> &Vec<i32> { &self.0 } } fn f(w: W) -> usize { w.len() }", "import `std::ops::Deref` or `DerefMut` and call `.deref().len(..)` or `.deref_mut().len(..)` instead"),
+        ("use std::ops::Deref; struct W(Box<W>); impl Deref for W { type Target = W; fn deref(&self) -> &W { &self.0 } } fn f(w: W) { w.f() }", "import `std::ops::Deref` or `DerefMut` and call `.deref().f(..)` or `.deref_mut().f(..)` instead"),
         ("enum E {}", "no direct replacement"),
         ("struct P<T = i32>(T);", "remove `= ..` and write the type arguments"),
         ("trait T { type Item<X>; }", "put the parameter on the trait or method instead"),

@@ -242,7 +242,7 @@ syntax | fn f(){ /// a\Rb\N f(); }
 syntax | fn f(){ println!("a\Rb"); }
 bad-escape | fn f(){ println!("a\x80"); }
 bad-escape | fn f(){ println!("a\u{d800}"); }
-rust unsupported | fn f(){ println!("a\u{0_041}\0"); }
+ok | fn f(){ println!("a\u{0_041}\0"); }
 bad-escape | fn f(){ println!("a\q"); }
 ok | ﻿fn f(){ }
 ok | #!/usr/bin/env x\Nfn f(){ }
@@ -328,7 +328,7 @@ type-mismatch | fn f(x:u32){ return 1 }
 ok | fn f(x:u32){;;;}
 missing-semicolon | fn f(x:u32){ let x = x; ; let y }
 ok | fn f(x:u32)->u32{ let y = {let z = 5; z}; y + x; y }
-rust unsupported | fn f(x:u32){ println! ("a"); println!["a"]; println!{"a"} println!{"a"}; }
+ok | fn f(x:u32){ println! ("a"); println!["a"]; println!{"a"} println!{"a"}; }
 ok | fn f(x:u32){ println!("{x}", ); println!("{}", x = 1); }
 ok | fn f(x:u32){ println!("{y}", y = 1); }
 not-printable | fn f(x:u32){ println!("{f}"); }
@@ -1304,7 +1304,7 @@ ok | struct W<T>(T); type F = fn(u8); impl Clone for W<F> { fn clone(&self) -> S
 conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Eq> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
 conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: std::fmt::Debug> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
 conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Send> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
-unsupported | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: std::any::Any> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
+conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: std::any::Any> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
 conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: PartialEq<F0>> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
 conflicting-impls | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: IntoIterator> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
 ok | type F0 = fn(i32); trait Tr { fn go(&self); } impl<X: Fn(u32)> Tr for X { fn go(&self) {} } impl Tr for fn(i32) { fn go(&self) {} } fn main() {}
@@ -1433,7 +1433,7 @@ unknown-type | fn f(x: alloc::rc::Rc<u8>) {} fn main() { }
 syntax | fn f(x: ::alloc::string::String) {} fn main() { }
 rust unsupported | extern crate alloc; use alloc::rc::Rc; fn main() { println!("{}", Rc::new(1)); }
 rust unsupported | extern crate alloc; fn main() { let v = alloc::vec::Vec::<u8>::new(); }
-rust unsupported | use ::core::cell::Cell; fn main() { println!("{}", core::mem::size_of::<Cell<u8>>()); }
+ok | use ::core::cell::Cell; fn main() { println!("{}", core::mem::size_of::<Cell<u8>>()); }
 unknown-path | mod a { use alloc::rc::Rc; pub fn f() { println!("{}", Rc::new(1)); } } fn main() { a::f(); }
 unknown-type | mod a { pub fn f() { let v = alloc::vec::Vec::<u8>::new(); } } fn main() { a::f(); }
 unknown-type | mod a { pub fn f(x: alloc::rc::Rc<u8>) { } } fn main() { }

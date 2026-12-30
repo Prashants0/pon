@@ -67,7 +67,7 @@ impl Drop for Env {
         while !self.daemons().is_empty() && start.elapsed() < Duration::from_secs(3) { std::thread::sleep(Duration::from_millis(10)); }
         let left = self.daemons();
         for p in &left { kill("-KILL", *p); }
-        let _ = fs::remove_dir_all(&self.root);
+        for dir in [&self.root, &self.sockets] { let _ = fs::remove_dir_all(dir); }
         if !std::thread::panicking() { assert!(left.is_empty(), "background processes survived `pon stop`: {left:?}"); }
     }
 }
@@ -1017,7 +1017,9 @@ fn crash_while_a_program_runs() {
 
 #[test]
 fn crash_before_the_answer_means_doing_it_directly() {
-    let e = Env::new();
+    let mut e = Env::new();
+    // The path of a socket has room for 103 bytes only, and the folder for temporary files can be as long as that.
+    e.sockets = Path::new("/tmp").canonicalize().unwrap().join(format!("{}s", e.root.file_name().unwrap().display()));
     e.write("a.pon", HELLO);
     e.pon("run a.pon");
     kill("-KILL", e.daemon());
@@ -2765,9 +2767,33 @@ fn main() {
         52 => { let f = <Grid as Index<(usize, usize)>>::index; let _ = f(&grid, (9, 0)); }
         53 => { let f = Option::unwrap; let _ = f(None::<i32>); }
         54 => { let _ = run_fn(<Grid as Index<(usize, usize)>>::index, &grid); }
+        55 => { let _ = "界"; let _ = plus(i32::MAX); }
+        56 => { let _ = passes(&[1, 2],
+            2); }
+        57 => { let _ = passes::<u8>(&[], 0); }
+        58 => { let k = Kept { v: vec![1] }; let _ = k.at(0) + k
+            .at(1); }
+        59 => { let _ = Kept::of(k as u32 - 59); }
+        60 => { let _ = down(3); }
+        61 => { let _ = inside(2); }
+        62 => { let _: Vec<i32> = [1, i32::MAX].iter().map(|x| plus(*x)).collect(); }
         _ => {}
     }
 }
+#[track_caller] fn plus(x: i32) -> i32 { x + 1 }
+#[track_caller] fn passes<T: Copy>(v: &[T], i: usize) -> T {
+    let last = *v.last().unwrap();
+    if i == 9 { last } else { v[i] }
+}
+struct Kept { v: Vec<i32> }
+impl Kept {
+    #[track_caller] fn at(&self, i: usize) -> i32 { passes(&self.v, i) }
+    #[track_caller] const fn of(n: u32) -> u32 { if n == 0 { panic!("none") } 7 / n }
+}
+#[track_caller] fn down(n: u32) -> u32 { if n == 0 { unreachable!("end {}", n) } down(n - 1) + 1 }
+#[track_caller] fn inside(n: i32) -> i32 { let f = |x: i32| {
+    assert_eq!(x, n); x };
+    f(1) }
 "#;
     let parse = |stderr: &str| -> (String, String) {
         let rest = stderr.split_once("panicked at ").expect(stderr).1;
@@ -2790,7 +2816,7 @@ fn main() {
         assert!(build.status.success(), "{build:?}");
         let pb = e.pon(pflags);
         assert_eq!(pb.code, Some(0), "{pb:?}");
-        for k in 0..55 {
+        for k in 0..63 {
             let ro = Command::new(e.path(rbin)).arg(k.to_string()).output().unwrap();
             let po = Command::new(e.path(pbin)).arg(k.to_string()).output().unwrap();
             assert_eq!(po.status.code(), ro.status.code(), "k={k} release={release}");
@@ -2999,6 +3025,207 @@ fn main() {
     for line in elf_info.lines().filter(|l| l.contains("Name: GLIBC_2.27") || l.contains("Name: GLIBC_2.29")) {
         assert!(line.contains("Flags: WEAK"), "expected WEAK version flag on:\n{line}\nfull:\n{elf_info}");
     }
+}
+
+/// `#[cfg(..)]`, `cfg_attr` and `cfg!(..)` say the same as in rustc on this machine, for each way to build.
+#[test]
+fn each_way_to_build_has_its_own_program() {
+    let e = Env::new();
+    let src = r##"#![allow(dead_code)]
+#[cfg(debug_assertions)] const MODE: &str = "debug";
+#[cfg(not(debug_assertions))] const MODE: &str = "release";
+const FAST: bool = cfg!(not(debug_assertions));
+#[cfg(unix)] fn system() -> &'static str { "unix" }
+#[cfg(windows)] fn system() -> &'static str { "windows" }
+struct S { a: i32, #[cfg(debug_assertions)] seen: i32, #[cfg(any(target_os = "linux", target_os = "macos"))] b: i32 }
+enum E { A, #[cfg(test)] Test(i32), #[cfg(all(not(test), target_pointer_width = "64"))] B }
+#[cfg_attr(all(), derive(Debug, Clone))] #[cfg_attr(any(), derive(Nothing))] struct T { x: u8 }
+macro_rules! named { ($n:ident, $v:expr) => { #[cfg(debug_assertions)] fn $n() -> (i32, bool) { ($v, cfg!(test)) } #[cfg(not(debug_assertions))] fn $n() -> (i32, bool) { (-$v, cfg!(test)) } } }
+named!(made, 7);
+fn all(#[cfg(any())] gone: Nothing, x: i32) -> i32 { x }
+fn answer() -> i32 { if cfg!(test) { 1 } else { 2 } }
+fn what(e: &E) -> i32 { match e { E::A => 1, #[cfg(test)] E::Test(n) => *n, #[cfg(not(test))] E::B => 3 } }
+fn main() {
+    let s = S { a: 1, #[cfg(debug_assertions)] seen: 2, #[cfg(any(target_os = "linux", target_os = "macos"))] b: 3 };
+    #[cfg(debug_assertions)] println!("seen {}", s.seen);
+    #[cfg(target_os = "linux")] { println!("linux {}", s.b); }
+    #[cfg(target_os = "macos")] println!("macos {}", s.b);
+    #[cfg(windows)] println!("windows");
+    let v = [1, #[cfg(target_arch = "aarch64")] 64, #[cfg(target_arch = "x86_64")] 86, #[cfg(target_endian = "big")] 0];
+    #[cfg(not(test))] println!("{}", what(&E::B));
+    println!("{} {MODE} {FAST} {} {:?} {:?} {:?}", s.a, system(), v, T { x: 1 }.clone(), made());
+    println!("{} {} {}", all(#[cfg(any())] nothing(), 5), cfg!(target_family = "unix"), cfg!(feature = "x"));
+    println!("{} {}", what(&E::A), answer());
+    assert!(cfg!(debug_assertions), "not in {}", MODE);
+    let none: Option<i32> = None; #[cfg(all(unix, not(unix)))] let none = Some(1);
+    none.unwrap();
+}
+#[test] fn for_tests() { assert_eq!((answer(), what(&E::Test(5)), made().1), (1, 5, true)); }
+"##;
+    e.write("ways.rs", src);
+    let rust = |more: &[&str]| {
+        let r = Command::new("rustc").current_dir(e.path(".")).args(["--edition=2024", "-Awarnings", "ways.rs", "-o", "reference"]).args(more).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let r = Command::new(e.path("reference")).output().unwrap();
+        let err = String::from_utf8_lossy(&r.stderr).into_owned();
+        (r.status.code(), String::from_utf8_lossy(&r.stdout).into_owned(), err.split("panicked at ").nth(1).map(|p| p.split("\nnote").next().unwrap().to_string()))
+    };
+    let pon = |args: &str| { let r = e.pon(args); (r.code, r.out, r.err.split("panicked at ").nth(1).map(|p| p.split("\nnote").next().unwrap().trim_end().to_string())) };
+    let (debug, release) = (rust(&[]), rust(&["-O"]));
+    assert_eq!((debug.0, release.0, rust(&["--test"]).0), (Some(101), Some(101), Some(0)));
+    assert_ne!(debug.1, release.1);
+    // The background process changes from one to the other and back.
+    for _ in 0..2 {
+        assert_eq!(pon("run ways.rs"), debug);
+        assert_eq!(pon("run ways.rs --release"), release);
+        let r = e.pon("test ways.rs");
+        assert!(r.code == Some(0) && r.out.starts_with("ok: "), "{r:?}");
+        assert_eq!(e.pon("check ways.rs").code, Some(0));
+    }
+    assert_eq!(pon("run ways.rs --no-daemon"), debug);
+    assert_eq!(pon("run ways.rs --release --no-daemon"), release);
+    assert!(e.pon("test ways.rs --no-daemon").out.starts_with("ok: 1 passed"));
+    // An edit is seen in each; then one that is wrong only for tests, and one only in `--release`.
+    e.write("ways.rs", &src.replace("{ 2 }", "{ 4 }"));
+    assert_eq!(pon("run ways.rs").1, debug.1.replace("1 2\n", "1 4\n"));
+    assert_eq!(pon("run ways.rs --release").1, release.1.replace("1 2\n", "1 4\n"));
+    e.write("ways.rs", &src.replace("E::Test(n) => *n", "E::Test(n) => n"));
+    assert_eq!(pon("run ways.rs"), debug);
+    for c in ["test", "check"] {
+        let r = e.pon(&format!("{c} ways.rs"));
+        assert!(r.code == Some(1) && r.err.contains("error[type-mismatch]") && r.err.contains("this is so only for `test`"), "{r:?}");
+    }
+    e.write("ways.rs", &src.replace("MODE: &str = \"release\"", "MODE: &str = 1"));
+    assert_eq!(pon("run ways.rs"), debug);
+    let r = e.pon("run ways.rs --release");
+    assert!(r.code == Some(1) && r.err.contains("error[type-mismatch]") && r.err.contains("ways.rs:3:"), "{r:?}");
+    // Without any of it, and with it again.
+    e.write("ways.rs", "fn main() { println!(\"plain\"); }");
+    assert_eq!(pon("run ways.rs --release").1, "plain\n");
+    e.write("ways.rs", src);
+    assert_eq!(pon("run ways.rs"), debug);
+}
+
+/// What is asked for is the machine that the program is for.
+#[test]
+fn conditions_are_those_of_the_target() {
+    let e = Env::new();
+    e.write("t.rs", "#[cfg(target_os = \"linux\")] const T: &str = \"[made for linux]\";\n#[cfg(target_os = \"macos\")] const T: &str = \"[made for macos]\";\n#[cfg(windows)] const T: &str = \"[made for windows]\";\n#[cfg(target_arch = \"x86_64\")] const A: &str = \"[on x86_64]\";\n#[cfg(target_arch = \"aarch64\")] const A: &str = \"[on aarch64]\";\nfn main() { println!(\"{T}{A}\"); }\n");
+    for (target, os, arch) in [("aarch64-apple-darwin", "macos", "aarch64"), ("aarch64-unknown-linux-gnu", "linux", "aarch64"), ("x86_64-unknown-linux-gnu", "linux", "x86_64"), ("x86_64-pc-windows-msvc", "windows", "x86_64")] {
+        let r = e.pon(&format!("build t.rs --target {target} -o made"));
+        assert_eq!(r.code, Some(0), "{target}: {r:?}");
+        let made = [e.path("made"), e.path("made.exe")].into_iter().find_map(|p| { let b = fs::read(&p).ok()?; fs::remove_file(p).unwrap(); Some(b) }).unwrap();
+        let has = |t: &str| made.windows(t.len()).any(|w| w == t.as_bytes());
+        for o in ["linux", "macos", "windows"] { assert_eq!(has(&format!("[made for {o}]")), o == os, "{target} {o}"); }
+        for a in ["x86_64", "aarch64"] { assert_eq!(has(&format!("[on {a}]")), a == arch, "{target} {a}"); }
+    }
+}
+
+/// `include_str!` and `include_bytes!` read beside the file, again after each change, wherever `pon` is called.
+#[test]
+fn files_are_taken_in() {
+    let e = Env::new();
+    fs::create_dir_all(e.path("in/deep")).unwrap();
+    e.write("in/a.txt", "one\n\"two\" {x} é\n");
+    e.write("in/deep/b.bin", "\u{1}\u{2}abc");
+    e.write("in/p.rs", "const TEXT: &str = include_str!(\"a.txt\");\nstatic B: &[u8; 5] = include_bytes!(\"deep/b.bin\");\nmacro_rules! m { ($f:literal) => { include_str!($f) } }\nfn main() { print!(\"{TEXT}\"); println!(\"{:?} {}\", B, B.len()); println!(\"{} {} {}\", m!(\"a.txt\").len(), include_str!(\"../in/deep/b.bin\").len(), file!()); println!(\"{}\", module_path!()); println!(\"{} {} {}\", a::b::f(), concat!(module_path!(), \"::\", line!()), std::line!()); a::log(); mod inner { pub mod deep { pub fn f() -> &'static str { module_path!() } } pub fn f() -> &'static str { mod inner { pub fn f() -> &'static str { module_path!() } } inner::f() } } println!(\"{} {}\", inner::f(), inner::deep::f()); }\nmacro_rules! log { ($($a:tt)*) => { println!(\"{} {}: {}\", module_path!(), line!(), format!($($a)*)) } }\nmod a { pub mod b { pub fn f() -> &'static str { module_path!() } } pub fn log() { log!(\"up {}\", 1); } }\n");
+    let rust = |dir: &str, file: &str| {
+        let r = Command::new("rustc").current_dir(e.path(dir)).args(["--edition=2024", "-Awarnings", file, "-o", e.path("reference").to_str().unwrap()]).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        String::from_utf8(Command::new(e.path("reference")).output().unwrap().stdout).unwrap()
+    };
+    for mode in ["", " --release", " --no-daemon"] { let r = e.pon(&format!("run in/p.rs{mode}")); assert_eq!(r.out, rust(".", "in/p.rs"), "{}", r.err); }
+    let r = finish(e.cmd("run p.rs").current_dir(e.path("in")).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    assert_eq!(r.out, rust("in", "p.rs"), "{}", r.err);
+    e.write("in/a.txt", "changed");
+    let r = e.pon("run in/p.rs");
+    assert_eq!(r.out, rust(".", "in/p.rs"), "{}", r.err);
+    assert!(r.out.starts_with("changed"));
+    fs::remove_file(e.path("in/a.txt")).unwrap();
+    let r = e.pon("run in/p.rs");
+    assert!(r.code == Some(1) && r.err.contains("a.txt"), "{r:?}");
+    // A link: the files are those next to it, not where it leads to. And what looks like `{x}` in how a character is written.
+    e.write("in/deep/m.rs", "fn main() { println!(\"{}\", include_str!(\"n.txt\")); println!(\"{:?}\", include_str!(\"n.txt\")); }\n");
+    e.write("in/deep/n.txt", "far");
+    e.write("in/n.txt", "\u{feff}near \u{200b}\u{1b}");
+    std::os::unix::fs::symlink("deep/m.rs", e.path("in/m.rs")).unwrap();
+    for file in ["in/m.rs", "in/deep/m.rs", "in/deep/../m.rs"] {
+        let want = rust(".", file);
+        for mode in ["", " --release", " --no-daemon"] { let r = e.pon(&format!("run {file}{mode}")); assert_eq!(r.out, want, "{file}{mode} {}", r.err); }
+    }
+}
+
+/// `{:x?}` is only for the value it is written for, whoever writes that.
+#[test]
+fn hexadecimal_debug_stays_with_its_value() {
+    let e = Env::new();
+    e.write("x.rs", r#"use std::fmt;
+struct P(i32);
+impl fmt::Debug for P { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { fmt::Debug::fmt(&self.0, f) } }
+struct D(u128);
+impl fmt::Debug for D { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "{:?},", self.0)?; fmt::Debug::fmt(&self.0, f) } }
+#[derive(Debug)] struct Q { a: i32, p: P, d: Option<D> }
+fn main() {
+    println!("{:?} {:x?} {:?} {:#X?}", P(255), P(255), P(255), P(255));
+    println!("{:x?} {:?} {}", D(255), D(255), format!("{:?} {:X?} {:?}", P(171), D(171), P(171)));
+    let q = Q { a: 255, p: P(254), d: Some(D(10)) };
+    println!("{:x?} {:?} {:#?} {:#x?}", q, q, q, q);
+    println!("{:08x?} {:08.3?} {:+?} {:?}", P(255), P(255), P(255), vec![P(11)]);
+    eprintln!("{:?} {:x?} {:?}", P(255), P(255), P(255));
+    println!("{:?}", P(255));
+}
+"#);
+    let r = Command::new("rustc").current_dir(e.path(".")).args(["--edition=2024", "-Awarnings", "x.rs", "-o", "reference"]).output().unwrap();
+    assert!(r.status.success(), "{r:?}");
+    let want = Command::new(e.path("reference")).output().unwrap();
+    for mode in ["", " --release"] {
+        let r = e.pon(&format!("run x.rs --no-daemon{mode}"));
+        assert_eq!((r.out, r.err), (String::from_utf8(want.stdout.clone()).unwrap(), String::from_utf8(want.stderr.clone()).unwrap()));
+    }
+}
+
+/// `env!` and `option_env!` see the variables of each command, and what it compiled before with others is not taken.
+#[test]
+fn variables_of_each_command() {
+    let e = Env::new();
+    e.write("v.rs", "const A: &str = env!(\"PON_A\", \"say who\");\nfn main() { println!(\"{A} {:?} {}\", option_env!(\"PON_B\"), concat!(env!(\"PON_A\"), \"!\")); }\n#[test] fn t() { assert_eq!(option_env!(\"PON_B\"), Some(\"b\")); }\n");
+    let with = |command: &str, a: Option<&str>, b: Option<&str>| {
+        let mut c = e.cmd(command);
+        for (name, value) in [("PON_A", a), ("PON_B", b)] { match value { Some(v) => c.env(name, v), None => c.env_remove(name) }; }
+        finish(c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
+    };
+    for mode in ["", " --release", " --no-daemon"] {
+        for (a, b, out) in [("x", None, "x None x!\n"), ("y=\"é\"\n", Some(""), "y=\"é\"\n Some(\"\") y=\"é\"\n!\n"), ("x", Some("b"), "x Some(\"b\") x!\n")] {
+            let r = with(&format!("run v.rs{mode}"), Some(a), b);
+            assert_eq!((r.out.as_str(), r.code), (out, Some(0)), "{mode}: {}", r.err);
+        }
+    }
+    for mode in ["", " --no-daemon"] {
+        assert_eq!(with(&format!("check v.rs{mode}"), Some("x"), None).code, Some(0));
+        let r = with(&format!("check v.rs{mode}"), None, None);
+        assert!(r.code == Some(1) && r.err.contains("say who") && !r.err.contains("no background"), "{r:?}");
+        assert_eq!(with(&format!("test v.rs{mode}"), Some("x"), Some("b")).code, Some(0));
+        assert_eq!(with(&format!("test v.rs{mode}"), Some("x"), Some("c")).code, Some(1));
+        assert_eq!(with(&format!("test v.rs{mode}"), Some("x"), Some("b")).code, Some(0));
+        assert_eq!(with(&format!("build v.rs -o v{mode}"), Some("z"), None).code, Some(0));
+        assert_eq!(String::from_utf8(Command::new(e.path("v")).env("PON_A", "other").output().unwrap().stdout).unwrap(), "z None z!\n");
+    }
+    // Nothing runs before the variables are there, also if a program can be made without them.
+    e.write("o.rs", "fn main() { println!(\"{:?}\", option_env!(\"PON_A\")); std::fs::OpenOptions::new().append(true).create(true).open(\"ran\").unwrap(); let n = std::fs::read(\"ran\").unwrap().len(); std::fs::write(\"ran\", vec![b'x'; n + 1]).unwrap(); }\n#[test] fn t() { main(); assert_eq!(option_env!(\"PON_A\"), Some(\"b\")); }\n");
+    let mut runs = 0;
+    for mode in ["", " --release", "", " --no-daemon"] {
+        for a in ["a", "b", "b", "a"] {
+            let r = with(&format!("run o.rs{mode}"), Some(a), None);
+            runs += 1;
+            assert_eq!((r.out, r.code), (format!("Some(\"{a}\")\n"), Some(0)), "{mode} {}", r.err);
+            assert_eq!(fs::read(e.path("ran")).unwrap().len(), runs, "{mode} {a}");
+        }
+    }
+    for (a, code) in [("b", 0), ("c", 1), ("b", 0)] { assert_eq!(with("test o.rs", Some(a), None).code, Some(code)) }
+    assert_eq!(fs::read(e.path("ran")).unwrap().len(), runs + 3);
+    // It stays with the background process.
+    let r = with("check v.rs --time", Some("x"), None);
+    assert!(r.err.contains("(background process)"), "{r:?}");
 }
 
 #[cfg(target_os = "macos")]
