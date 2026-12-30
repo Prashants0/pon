@@ -1406,7 +1406,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 return ERR;
             };
             self.set_constant128(id, bits);
-            return t;
+            return consts::float_number_type(name).filter(|_| is_float_ty(t)).unwrap_or(t);
         }
         if qualifier.starts_with(b"std::")
             && let (Ok(q), Ok(nm)) = (std::str::from_utf8(qualifier), std::str::from_utf8(name))
@@ -1536,6 +1536,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         if let Some(d) = self.tt.get(t).filter(|d| d.kind == Kind::Ref) {
             let behind = self.res(d.elem);
             // rustc finds out what this gives only after it chose a type for the number.
+            if self.number_in(behind).is_some() && !self.last { return self.put_off(id) }
             if is_var(behind) {
                 let star = self.star_fix(n.a, t);
                 self.report("unsupported", (n.start, n.end), "the type of the number behind this reference is not known yet; write a `*` before it".into(), star);
@@ -1597,12 +1598,17 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         for (id, out) in std::mem::take(&mut self.open) {
             let n = self.node(id);
             let ty = |c: &Self, i: u32| c.res(c.c.tys[i as usize]);
-            let (l, r) = (ty(self, n.a), ty(self, n.b));
+            let l = ty(self, n.a);
+            let r = if matches!(n.kind, K::Neg | K::Not) { l } else { ty(self, n.b) };
             // What a number without a type gives is only known once it has one, not by what the result is used for.
-            let both = self.number_in(l).is_some() && self.number_in(r).is_some() || matches!(n.op, 8 | 9) && self.number_in(r).is_some();
+            let both = self.number_in(l).is_some() && (self.number_in(r).is_some() || matches!(n.kind, K::Neg | K::Not)) || matches!(n.op, 8 | 9) && self.number_in(r).is_some();
             if !all && (self.is_open_var(l) || self.is_open_var(r) || both) { self.open.push((id, out)); continue }
             let heavy = self.heavy;
             let t = match n.kind {
+                K::Neg | K::Not => {
+                    if let Some((t, default)) = self.number_in(l) { self.unify(t, default); }
+                    self.unary_of(id, n, self.res(l))
+                }
                 K::Bin if self.is_open_var(l) && l == r && n.op >= CMP => BOOL,
                 K::Bin => self.operator(id, n.op, "", (n.start, n.end), (n.a, l), (n.b, r)),
                 _ => { self.compound(id, n, l, r); continue }
@@ -3152,7 +3158,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             (b"std::process", b"exit") => (0, 1),
             (b"std::process", b"abort") => (0, 0),
             // The library has more of them.
-            (b"Vec" | b"String", b"clone_from" | b"default" | b"from_iter" | b"into_iter" | b"extend" | b"eq" | b"ne" | b"cmp" | b"partial_cmp" | b"as_ref" | b"deref") => return None,
+            (b"Vec" | b"String", b"clone_from" | b"default" | b"from_str" | b"from_iter" | b"into_iter" | b"extend" | b"eq" | b"ne" | b"cmp" | b"partial_cmp" | b"as_ref" | b"deref") => return None,
             (b"Vec" | b"String", _) if crate::instance::std_item(&format!("{}::{}", String::from_utf8_lossy(q), String::from_utf8_lossy(name))).is_some() => return None,
             (b"Vec" | b"String", _) if self.traits_with(name, false, s).iter().any(|t| !crate::is_std(t.0)) => return None,
             (b"Vec" | b"String", _) => {

@@ -2958,7 +2958,7 @@ impl Types<'_> {
                     "Reverse" | "Saturating" | "Scan" | "Skip" | "SkipWhile" | "SliceRSplit" | "SliceRSplitMut" | "SliceRSplitN" | "SliceRSplitNMut" | "SliceSplit" | "SliceSplitInclusive" | "SliceSplitInclusiveMut" | "SliceSplitMut" | "SliceSplitN" | "SliceSplitNMut" | "Splice" | "Split" | "SplitTerminator" | "SplitInclusive" | "SplitAsciiWhitespace" | "SplitN" | "SplitWhitespace" | "Stdin" |
                     "Stdout" | "StepBy" | "StrEscapeDebug" | "StrEscapeDefault" | "StrEscapeUnicode" | "Successors" | "Take" | "TakeWhile" | "TextError" | "ToLowercase" |
                     "ToUppercase" | "TryFromCharError" | "TryFromIntError" | "TryFromSliceError" | "Utf8Error" |
-                    "VarError" | "VecDeque" | "Walk" | "Windows" | "Wrapping" | "Zip" => {}
+                    "Utf8Chunk" | "Utf8Chunks" | "VarError" | "VecDeque" | "Walk" | "Windows" | "Wrapping" | "Zip" => {}
                     _ => return No,
                 }
             }

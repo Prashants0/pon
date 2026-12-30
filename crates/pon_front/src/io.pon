@@ -108,6 +108,9 @@ impl IoError {
         IoError { code: None, kind, message: None, custom: Some(msg.into()) }
     }
     pub fn other<S: Into<Box<dyn Error + Send + Sync>>>(msg: S) -> Self { Self::new(ErrorKind::Other, msg) }
+    pub fn get_ref(&self) -> Option<&(dyn Error + Send + Sync + 'static)> { match &self.custom { Some(e) => Some(&**e), None => None } }
+    pub fn get_mut(&mut self) -> Option<&mut (dyn Error + Send + Sync + 'static)> { match &mut self.custom { Some(e) => Some(&mut **e), None => None } }
+    pub fn into_inner(self) -> Option<Box<dyn Error + Send + Sync>> { self.custom }
 }
 impl From<ErrorKind> for IoError {
     fn from(kind: ErrorKind) -> Self { IoError { code: None, kind, message: None, custom: None } }

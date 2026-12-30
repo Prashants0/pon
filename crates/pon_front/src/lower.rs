@@ -436,12 +436,10 @@ fn help(mut l: Lower, sym: SymId, t: Tv, which: Helper) -> Option<Lowered> {
             l.ret = Ty::Bool;
             let failed = l.label();
             l.fail = Some(failed);
-            let old = l.deep(Local(0), t);
             l.debug_fields(Place::Zero, b, t, How::by(Local(0), true));
             let v = l.constant(Ty::Bool, 0);
             l.end(Term::Return(Some(v)));
             l.place_label(failed);
-            l.back_to(Local(0), old);
             let v = l.constant(Ty::Bool, 1);
             l.end(Term::Return(Some(v)));
         }

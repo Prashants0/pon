@@ -26,6 +26,8 @@ pub(super) struct How {
     /// Nothing went to that `Formatter` yet.
     fresh: bool,
 }
+/// A part of a value that has begun.
+enum Part { Simple(Held), Custom { room: Place, old: Option<Label>, failed: Label } }
 impl How {
     pub(super) const fn plain(debug: bool) -> How {
         How { spec: Spec { debug, plus: false, alternate: false, zero: false, radix: 0, align: 0, fill: None, width: 0, digits: None, wide: 0, exact: 0 }, wide: None, exact: None, by: None, fresh: false }
@@ -846,13 +848,11 @@ impl Lower<'_, '_, '_> {
         let Held::Local(f) = self.keep_as(f, Ty::Usize) else { return NO_VALUE };
         let failed = self.label();
         self.fail = Some(failed);
-        let old = self.deep(f, inner);
         let how = How::by(f, debug);
         match what { Ok(p) => self.show_at(Place::Zero, p, inner, how), Err(v) => self.show(Place::Zero, Shown::List(v), if of == REF_STR { STR } else { inner }, how) }
         self.ready(f);
         self.fail = None;
         let failed = self.was_reached(failed);
-        self.back_to(f, old);
         let v = self.flag(failed);
         self.formatted(v, t, to)
     }
@@ -862,35 +862,45 @@ impl Lower<'_, '_, '_> {
         let callee = self.sigs.make(Made::Copy { of, args: vec![] });
         self.run(callee, args, ret)
     }
-    /// Where the `Formatter` `f` writes to, if that may be somewhere else where a `fmt` of the program in a value of type `t` fails.
-    pub(super) fn deep(&mut self, f: Local, t: Tv) -> Option<Held> {
-        if !self.tt.custom(&self.c.vars, t, Known::Debug) { return None }
-        let f = self.emit(Inst::Get(f));
-        let out = self.word(Place::Val(f, 0), 0);
-        Some(self.keep_as(out, Ty::Usize))
-    }
-    pub(super) fn back_to(&mut self, f: Local, old: Option<Held>) {
-        let Some(old) = old else { return };
-        let args = vec![self.emit(Inst::Get(f)), self.take(old)];
-        self.run_std("fmt_unwind", args, Ty::Unit);
-    }
     /// Everything that `f` has got goes out, before something of the program follows.
     fn ready(&mut self, f: Local) {
         let f = self.emit(Inst::Get(f));
         let failed = self.run_std("fmt_ready", vec![f], Ty::Bool);
         self.unless_failed(failed)
     }
-    /// Begin a part of a value that `{:#?}` gives lines of its own. `custom`: a `fmt` of the program takes part.
-    fn part_begins(&mut self, f: Local, args: [Value; 2], custom: bool) -> Value {
-        if !custom { return self.run_by(f::item, f, &args, Ty::Usize) }
-        let f = self.emit(Inst::Get(f));
-        self.run_std("fmt_item", vec![f, args[0], args[1]], Ty::Usize)
+    /// Begin a part of a value that `{:#?}` gives lines of its own. If a `fmt` of the program takes
+    /// part, `room` is where a `Formatter` for the part can be. Gives the one that the part goes to.
+    fn part_begins(&mut self, f: Local, args: [Value; 2], room: Option<Place>) -> (Local, Part) {
+        let Some(room) = room else {
+            let start = self.run_by(f::item, f, &args, Ty::Usize);
+            return (f, Part::Simple(self.keep_as(start, Ty::Usize)));
+        };
+        let args = vec![self.emit(Inst::Get(f)), args[0], args[1], self.address(room)];
+        let at = self.run_std("fmt_item", args, Ty::Usize);
+        let by = self.new_local(Ty::Usize);
+        self.emit(Inst::Set(by, at));
+        let zero = self.constant(Ty::Usize, 0);
+        let failed = self.emit(Inst::Cmp { op: CmpOp::Eq, ty: Ty::Usize, a: at, b: zero });
+        self.unless_failed(failed);
+        let failed = self.label();
+        (by, Part::Custom { room, old: self.fail.replace(failed), failed })
     }
-    fn part_ends(&mut self, f: Local, start: Value, custom: bool) {
-        if !custom { self.run_by(f::item_done, f, &[start], Ty::Unit); return }
-        let args = vec![self.emit(Inst::Get(f)), start, self.constant(Ty::Bool, 0)];
+    fn part_ends(&mut self, by: Local, part: Part) {
+        let (room, old, failed) = match part {
+            Part::Simple(start) => { let start = self.take(start); self.run_by(f::item_done, by, &[start], Ty::Unit); return }
+            Part::Custom { room, old, failed } => (room, old, failed),
+        };
+        self.fail = old;
+        let failed = self.was_reached(failed);
+        let args = vec![self.emit(Inst::Get(by)), self.address(room), self.flag(failed)];
         let failed = self.run_std("fmt_item_done", args, Ty::Bool);
         self.unless_failed(failed)
+    }
+    /// The words of a `FmtPart` of std.pon, if one is needed for the parts of something.
+    fn room_for_part(&mut self, custom: bool) -> Option<Place> {
+        if !custom { return None }
+        self.slots.push(Slot { size: 96, align: 8 });
+        Some(Place::Slot(SlotId(self.slots.len() as u32 - 1), 0))
     }
     pub(super) fn write_error(&mut self, at: Value, len: Value) {
         self.run(f::write_stderr, vec![at, len], Ty::Unit);
@@ -1295,20 +1305,19 @@ impl Lower<'_, '_, '_> {
             let name = self.p.strs.len() as u32;
             self.p.strs.push(text);
             self.put_by(by, name);
-            let custom = self.tt.custom(&self.c.vars, t, Known::Debug);
+            let custom = count > 0 && self.tt.custom(&self.c.vars, t, Known::Debug);
+            let room = self.room_for_part(custom);
             for i in 0..count {
                 let (p, ty) = self.field(p, t, first + i);
                 let args = [self.constant(Ty::Bool, (i == 0) as u64), self.constant(Ty::U32, 1 + named as u64)];
-                let start = self.part_begins(by, args, custom);
-                let start = self.keep_as(start, Ty::Usize);
+                let (by, part) = self.part_begins(by, args, room);
                 if named {
                     let text = format!("{}: ", self.tt.as_struct(t).map_or("", |s| self.tt.fields_of(s)[(first + i) as usize].name));
                     self.p.strs.push(text);
                     self.put_by(by, self.p.strs.len() as u32 - 1);
                 }
-                self.show_at(out, p, self.c.vars.settle(ty), f);
-                let start = self.take(start);
-                self.part_ends(by, start, custom);
+                self.show_at(out, p, self.c.vars.settle(ty), How { by: Some(by), ..f });
+                self.part_ends(by, part);
             }
             if count > 0 {
                 let args = [self.constant(Ty::U32, 1 + named as u64), self.constant(Ty::Bool, (count == 1 && self.tt.kind(t) == Some(Kind::Tuple)) as u64)];
@@ -1432,18 +1441,17 @@ impl Lower<'_, '_, '_> {
         let e = self.layout(elem);
         let v = self.steady(v, CF);
         let custom = self.tt.custom(&self.c.vars, elem, Known::Debug);
+        let room = self.room_for_part(custom);
         let open = self.string("[");
         self.put_by(f, open);
         self.each(Held::Num(0), self.held(v.len), |l, i| {
             let (a, b) = (l.emit(Inst::Get(i)), l.constant(Ty::Usize, 0));
             let args = [l.emit(Inst::Cmp { op: CmpOp::Eq, ty: Ty::Usize, a, b }), l.constant(Ty::U32, 0)];
-            let start = l.part_begins(f, args, custom);
-            let start = l.keep_as(start, Ty::Usize);
+            let (by, part) = l.part_begins(f, args, room);
             let p = l.at_index(v.at, i, e);
             let p = l.stable(p, CF);
-            l.show_at(Place::Zero, p, elem, how);
-            let start = l.take(start);
-            l.part_ends(f, start, custom);
+            l.show_at(Place::Zero, p, elem, How { by: Some(by), ..how });
+            l.part_ends(by, part);
         });
         let close = self.string("]");
         self.put_by(f, close);

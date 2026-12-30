@@ -532,7 +532,18 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             c.says.extend(self.named_type(name, false, t).map(|i| (says::AROUND, i)));
             return Some(c);
         }
+        // `<[T]>::split_off_first(&mut part)`, which the library has in a trait of `&[T]`.
+        if self.tt.kind(t) == Some(Kind::Slice) && is_part_off_name(short) {
+            for (of, kind) in [("PartOff", Kind::Ref), ("PartOffMut", Kind::RefMut)] {
+                let Some(of) = instance::std_item(of).map(|f| f.0) else { continue };
+                let Some((sym, f)) = self.trait_method(of, short) else { continue };
+                let elem = self.tt.get(t)?.elem;
+                let env = vec![self.tt.def(kind, t, 0), elem];
+                return Some(self.fresh(sym, f, env, typed, at));
+            }
+        }
         let mut all = self.of_traits(t, short, at.0);
+        if !self.tt.frame.std { all.retain(|a| !self.is_part_off(a.0)) }
         if let [a, b, ..] = &all[..] { self.ambiguous(short, a.0, b.0, at); return None }
         if let Some((of, c)) = all.pop() {
             if short == b"as_mut" && !self.tt.frame.std && matches!(self.tt.kind(t), Some(Kind::String | Kind::Str)) { self.report("unsupported", at, NO_STR.into(), None); return None }
@@ -963,6 +974,8 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// Has the type itself a method of this name in Rust, which Pon does not have? It would go before that of a trait.
     fn lacks(&self, t: Tv, name: &[u8], by_path: bool) -> bool {
         if self.tt.frame.std { return false }
+        // The traits that stand for these are looked at where Rust looks at the methods.
+        if is_part_off_name(name) && !matches!(self.tt.kind(t), Some(Kind::Vec)) { return false }
         let Ok(name) = std::str::from_utf8(name) else { return false };
         let has = |of: &str| crate::rust_names::method(of, name);
         [Some(t), self.pointee(t).map(|p| p.1)].into_iter().flatten().any(|t| {
@@ -1146,4 +1159,5 @@ impl<'p, 's> Checker<'_, 'p, 's> {
 #[derive(PartialEq)]
 enum Seen { All, ByTrait, No }
 /// Is this built-in method one of a trait in Rust?
+fn is_part_off_name(name: &[u8]) -> bool { matches!(name, b"split_off" | b"split_off_first" | b"split_off_last" | b"split_off_mut" | b"split_off_first_mut" | b"split_off_last_mut") }
 fn of_a_trait(name: &str) -> bool { matches!(name, "clone" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "cmp" | "partial_cmp" | "to_string" | "to_owned" | "max" | "min" | "clamp") }
