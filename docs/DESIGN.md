@@ -378,7 +378,10 @@ Quick code of library functions is made only for debug builds that run or are wr
 While lowering, lists take the memory of earlier ones on the same thread (`list.rs`); they are always emptied first.
 The background process also keeps one process ready that has nothing to do yet: it gets the next
 program and starts it, which saves half of the time that starting a process takes.
-`test` reruns only tests that can reach a changed function.
+`test` does not rerun a test that passed if all that decides about it is as it was then (`Passed` in `engine.rs`): the functions
+that it can reach, its attributes, the limits of the system, and a time limit that is not shorter. One that can reach something outside of the program always runs.
+No test starts before the command knows that tests start, so none runs twice when the background process ends (`proto::TESTING`).
+Each test has a clock of its own that ends it (`sys::limit_children`), so the time limit is the same while the background process is busy.
 
 ## Optimizer
 

@@ -205,7 +205,9 @@ impl Daemon {
             Step::Test(run) => {
                 self.standby = None;
                 self.want_standby = false;
+                if !run.is_done() { proto::frame(&mut c.out, proto::TESTING, &[]); }
                 c.job = Job::Tests { run, cwd, path };
+                c.flush(&self.queue);
             }
             Step::Run(run) => {
                 match run.start(io, Some(cwd.as_raw_fd())) {
@@ -245,7 +247,8 @@ impl Daemon {
     fn advance_tests(&mut self) {
         for c in &mut self.conns {
             let Job::Tests { run, cwd, .. } = &mut c.job else { continue };
-            if c.gone { continue; }
+            // None starts before it is said that they do: who does not know runs them again if we end.
+            if c.gone || c.sent < c.out.len() { continue; }
             run.on_time();
             run.start_more(&self.queue, Some(cwd.as_raw_fd()));
             if !run.is_done() { continue; }
@@ -253,7 +256,7 @@ impl Daemon {
             if let Some((_, engine)) = self.files.iter_mut().find(|(p, _)| Some(p) == path.as_ref()) {
                 // Each has numbers of its own. If the other one is a newer one, its generations are too.
                 let engine = if run.another { engine.for_tests.as_deref_mut() } else { Some(engine) };
-                if let Some(engine) = engine { for sym in run.passed() { engine.record_pass(sym, run.generation); } }
+                if let Some(engine) = engine { run.record(engine) }
             }
             c.answer(run.finish(), &self.queue);
         }

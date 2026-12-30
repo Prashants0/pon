@@ -17,6 +17,8 @@ pub const ERR: u8 = b'E';
 pub const BINARY: u8 = b'B';
 /// The program has started; carries its process id.
 pub const STARTED: u8 = b'S';
+/// Tests start now.
+pub const TESTING: u8 = b'T';
 /// Last frame; carries the exit code.
 pub const EXIT: u8 = b'X';
 

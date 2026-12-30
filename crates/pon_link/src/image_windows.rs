@@ -96,7 +96,7 @@ impl Image {
     pub fn spawn_local(&self, io: Stdio, _: &Path) -> Result<i32, String> { self.spawn(io) }
     pub fn spawn_at(&self, _: Stdio, _: RawFd) -> Result<i32, String> { Err("there is no background process on Windows".into()) }
     /// The program was built to write its report to `report`, so it needs this very number.
-    pub fn spawn_reporting(&self, io: Stdio, report: RawFd, _: Option<RawFd>, _: u32) -> Result<i32, String> {
+    pub fn spawn_reporting(&self, io: Stdio, report: RawFd, _: Option<RawFd>, _: u64) -> Result<i32, String> {
         // SAFETY: the handle is open, and only its flags change.
         if unsafe { SetHandleInformation(report as isize as Handle, 1, 1) } == 0 { return Err(last("SetHandleInformation")) }
         let r = self.spawn(io);
@@ -156,6 +156,9 @@ fn remove(file: &Path) {
         if !matches!(std::fs::remove_file(file), Err(e) if e.kind() != std::io::ErrorKind::NotFound) { return }
     }
 }
+
+/// None that anybody can change with a shell.
+pub fn limits_of(_: &[u8]) -> &[u8] { &[] }
 
 /// The handle of a program that was started here and not waited for.
 pub fn process(pid: i32) -> Option<isize> { kids().iter().find(|k| k.pid == pid).map(|k| k.process) }

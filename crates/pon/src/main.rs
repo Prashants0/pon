@@ -63,8 +63,10 @@ ERRORS go to stderr as text:
 
 TESTS
   Each test runs in its own process and fails if it panics, crashes or exceeds the time limit.
-  Tests that passed before and use nothing that changed since are skipped, but not those that can reach
-  files, variables, the clock or anything else outside of the program. Those with `#[ignore]` are not run.
+  Tests that passed before are skipped if nothing changed since that they use, neither their attributes nor
+  the limits of the system, and the time limit is not shorter. But not those that can reach files, variables,
+  the clock or anything else outside of the program. Those with `#[ignore]` are not run.
+  If the background process stops in the middle, there is an error with the code "interrupted" and no result.
   With --json:
   {"type":"test","name":STR,"status":"passed"|"failed"|"timed-out"|"ignored","reason":STR|null,"file":STR,
    "line":N,"ms":N,"stdout":STR,"stderr":STR}
@@ -109,8 +111,8 @@ fn pon() {
     #[cfg(target_os = "macos")]
     if mode.as_deref() == Some(std::ffi::OsStr::new("__image")) {
         let fd = raw.next().and_then(|s| s.to_str()?.parse().ok()).unwrap_or(-1);
-        let Some(secs) = raw.next().and_then(|s| s.to_str()?.parse().ok()) else { std::process::exit(126) };
-        sys::alarm(secs);
+        let Some(micros) = raw.next().and_then(|s| s.to_str()?.parse().ok()) else { std::process::exit(126) };
+        sys::alarm_micros(micros);
         pon_link::Image::run_fresh(fd);
     }
     #[cfg(unix)]
