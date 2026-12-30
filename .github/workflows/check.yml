@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: native-${{ github.ref }}
+  group: extra-${{ github.ref }}
   cancel-in-progress: true
 env:
   RUST: 1.100.1
@@ -25,3 +25,4 @@ jobs:
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
       - run: cargo build -p pon
       - run: python -u xy.py
+      - run: python -u native.py
