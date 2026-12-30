@@ -1,6 +1,6 @@
 //! The same operation on several numbers at once. PON_CASES, PON_SEED.
 mod common;
-use common::{compare, random::Rng, run_ir, run_ssa};
+use common::{End, compare, random::Rng, run_ir, run_ssa};
 use pon_ir::*;
 use pon_opt::{Options, Use, optimize_in_program_for, pass};
 use pon_ssa::{Func, Op};
@@ -14,17 +14,20 @@ fn front(src: &str) -> (Vec<IrFn>, SymId) {
     pon_front::complete(&mut funcs, &sigs);
     (funcs, sigs.intern("work"))
 }
+/// Steps for one run of a program
+const FUEL: u64 = 1_000_000;
 /// The function `work` on ARM64 and on x86-64, after the first one gave the right answers with it.
 fn best(src: &str, inputs: &[Vec<u64>]) -> [Func; 2] {
     let (fns, work) = front(src);
     // Without inlining, so that it stays apart.
     let o = Options { overflow_checks: false, passes: !pass::INLINE };
-    for o in [o, Options { passes: u32::MAX, ..o }, Options { passes: pass::PAIRS, ..o }] { compare(&fns, fns[0].sym, inputs, o, 50_000).unwrap_or_else(|e| panic!("{e}\n{src}")); }
+    for o in [o, Options { passes: u32::MAX, ..o }, Options { passes: pass::PAIRS, ..o }] { compare(&fns, fns[0].sym, inputs, o, FUEL).unwrap_or_else(|e| panic!("{e}\n{src}")); }
     [Platform::LinuxArm64, Platform::LinuxX64].map(|p| {
         let map: HashMap<SymId, Func> = fns.iter().map(|f| (f.sym, optimize_in_program_for(f, &|s| fns.iter().find(|f| f.sym == s), &|_| Use::default(), o, p).func)).collect();
         for f in map.values() { pon_ssa::verify::verify(f).unwrap_or_else(|e| panic!("{e}\n{src}\n{}", pon_opt::print(f))); }
         for a in inputs {
-            let (want, got) = (run_ir(&fns, fns[0].sym, a, false, 50_000), run_ssa(&map, fns[0].sym, a, 400_000, &HashMap::new()));
+            let (want, got) = (run_ir(&fns, fns[0].sym, a, false, FUEL), run_ssa(&map, fns[0].sym, a, FUEL * 8, &HashMap::new()));
+            assert_ne!(want.1, End::GaveUp, "too few steps to compare anything\n{src}");
             assert_eq!((&want.0, &want.1), (&got.0, &got.1), "{a:?}\n{src}\n{}", map.values().map(pon_opt::print).collect::<String>());
         }
         map[&work].clone()
@@ -43,7 +46,8 @@ fn count(f: &Func) -> (usize, usize, usize, usize) {
     )
 }
 /// `body` works on three arrays; all of their numbers and what it returns are compared.
-fn arrays(ty: &str, body: &str) -> [(usize, usize, usize, usize); 2] {
+fn arrays(ty: &str, body: &str) -> [(usize, usize, usize, usize); 2] { arrays_of(ty, body).map(|f| count(&f)) }
+fn arrays_of(ty: &str, body: &str) -> [Func; 2] {
     // The sign of what is no number is nobody's business.
     let table = |k: f64| (0..16).map(|i| format!("{:.2}{ty}", i as f64 * k + 0.25)).collect::<Vec<_>>().join(", ");
     let (p, q) = (table(0.5), table(-1.75));
@@ -63,7 +67,7 @@ fn main_(s: u64) -> u64 {{
 fn bits(x: {ty}) -> u64 {{ if x != x {{ 1 }} else {{ x.to_bits() as u64 }} }}
 fn work(a: &mut [{ty}; 16], b: &mut [{ty}; 16], c: &mut [{ty}; 16], i: usize, t: {ty}) -> {ty} {{ {body} }}
 ");
-    best(&src, &[vec![0], vec![1], vec![0x1234_5678_9abc_def0], vec![u64::MAX], vec![987_654_321_123]]).map(|f| count(&f))
+    best(&src, &[vec![0], vec![1], vec![0x1234_5678_9abc_def0], vec![u64::MAX], vec![987_654_321_123]])
 }
 
 #[test]
@@ -190,3 +194,108 @@ fn shape(r: &mut Rng, depth: usize, vars: usize) -> String {
     }
 }
 fn shape_of_lane(r: &mut Rng, vars: usize) -> String { let k = r.below(4).to_string(); shape(r, 2, vars).replace('#', &k).replace('@', "Q") }
+
+/// Does the parameter of a block hold a vector?
+fn stays(f: &Func) -> bool { f.blocks.iter().flat_map(|b| &b.params).any(|&p| f.ty(p).is_vector()) }
+/// `turn` is what a loop over `j` does to the sums `x`, `y`, `z` and `n`.
+fn summed(ty: &str, turn: &str) -> [bool; 2] {
+    arrays_of(ty, &format!("
+        let mut x = 0.0{ty}; let mut y = 0.0{ty}; let mut z = t; let mut n = 0.0{ty};
+        let mut j = 0usize;
+        while j < 13 {{ {turn} j += 1; }}
+        c[i] = x; c[(i + 1) % 16] = y; c[(i + 2) % 16] = z; n")).map(|f| { println!("{}", pon_opt::print(&f)); stays(&f) })
+}
+#[test]
+fn sums_side_by_side() {
+    for ty in ["f64", "f32"] {
+        assert_eq!(summed(ty, "x += a[j]; y += a[j + 1];"), [true; 2]);
+        // Behind a branch, with more than one way on
+        assert_eq!(summed(ty, "if b[j] > t { x += a[j]; y += a[j + 1]; z += a[j + 2]; }"), [true; 2]);
+        assert_eq!(summed(ty, "if b[j] < t { j += 2; continue; } x += a[j]; y += a[j + 1];"), [true; 2]);
+        assert_eq!(summed(ty, "if b[j] < t { x = b[j + 1] - x; y = b[j + 2] - y; } x -= a[j]; y -= a[j + 1]; if b[j] > 9.0 { break; } x *= t; y *= t;"), [true; 2]);
+        // What is added was loaded before the loop wrote there: loading it again would give something else.
+        for write in ["a[j] = t;", "a[j + 1] = t;", "a[i] = 7.0;", "if b[j] > t { a[j + 1] = b[j]; }"] {
+            summed(ty, &format!("let p = a[j]; let q = a[j + 1]; {write} x += p; y += q;"));
+            summed(ty, &format!("let p = a[j]; let q = a[j + 1]; let r = a[j + 2]; {write} if b[j] > 1.0 {{ x -= p; y -= q; z -= r; }}"));
+        }
+        // One of them is looked at, they are not alike, or each comes from the other one.
+        assert_eq!(summed(ty, "x += a[j]; y += a[j + 1]; if y > 9.0 { n += 1.0; }"), [false; 2]);
+        assert_eq!(summed(ty, "x += a[j]; y -= a[j + 1];"), [false; 2]);
+        assert_eq!(summed(ty, "let o = x; x = y + a[j]; y = o + a[j + 1];"), [false; 2]);
+        // Each with itself
+        for step in ["x -= x * b[j]; y -= y * b[j + 1];", "x = (x + a[j]) * (x - t); y = (y + a[j + 1]) * (y - t);", "x *= x; y *= y;"] { assert_eq!(summed(ty, step), [false; 2]) }
+        // The second loop takes what the first one made.
+        assert_eq!(summed(ty, "x += a[j]; y += a[j + 1]; j += 1; } j = 0; while j < 9 { z -= x; n -= y; z *= b[j]; n *= b[j + 1];"), [true; 2]);
+        // No register for vectors survives a call.
+        assert_eq!(summed(ty, &format!("x += a[j]; y += a[j + 1]; n += bits(b[j]) as {ty};")), [false; 2]);
+    }
+}
+
+/// Random loops with sums, some of which can go together.
+#[test]
+fn random_sums() {
+    let number = |name: &str, or: u64| std::env::var(name).ok().and_then(|s| s.parse().ok()).unwrap_or(or);
+    let (first, cases) = (number("PON_SEED", 1), number("PON_CASES", if cfg!(debug_assertions) { 120 } else { 500 }));
+    let mut vectors = 0;
+    for seed in first..first + cases {
+        let mut r = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let ty = if r.one_in(3) { "f64" } else { "f32" };
+        let groups: Vec<usize> = (0..1 + r.below(3)).map(|_| r.pick(&[2, 3, 4, 4])).collect();
+        let each = |f: &dyn Fn(usize, usize) -> String| groups.iter().enumerate().flat_map(|(g, &n)| (0..n).map(move |k| (g, k))).map(|(g, k)| f(g, k)).collect::<String>();
+        let mut body = String::new();
+        let start = r.pick(&["0.0", "t", "b[3]"]).to_string();
+        body += &each(&|g, k| format!("let mut s{g}{k}: {ty} = {}; ", if k == 1 { &start } else { "0.0" }));
+        let outer = r.one_in(2);
+        if outer { body += "let mut k = 0usize; while k < 3 { " }
+        for _ in 0..1 + r.below(2) {
+            body += "let mut j = 0usize; while j < 11 { j += 1; ";
+            turn(&mut r, &groups, 2, &mut body);
+            body += "} ";
+            if r.one_in(2) { body += &each(&|g, k| format!("c[(i + {}) % 16] = s{g}{k}; ", g * 4 + k)) }
+            if r.one_in(3) { body += &format!("b[5] = bits(b[6]) as {ty}; ") }
+        }
+        if outer { body += "k += 1; } " }
+        body += &each(&|g, k| format!("c[{}] += s{g}{k}; ", g * 4 + k));
+        body += "t";
+        for f in arrays_of(ty, &body) { vectors += stays(&f) as u64 }
+    }
+    println!("{vectors} functions with vectors for a whole loop");
+    assert!(cases < 100 || vectors > cases / 4);
+}
+/// What one turn does.
+fn turn(r: &mut Rng, groups: &[usize], depth: usize, out: &mut String) {
+    for _ in 0..1 + r.below(3) {
+        let c = r.below(12);
+        let test = r.pick(&["b[j] > t", "j % 3 == 1", "a[j] < b[j]", "j > i"]);
+        match c {
+            0 => *out += &format!("if {test} {{ {} }} ", r.pick(&["continue;", "break;"])),
+            1..=3 if depth > 0 => {
+                *out += &format!("if {test} {{ ");
+                turn(r, groups, depth - 1, out);
+                if r.one_in(2) { *out += "} else { "; turn(r, groups, depth - 1, out) }
+                *out += "} ";
+            }
+            // Loaded, perhaps written, and only then used
+            5 => {
+                let (g, at) = (r.below(groups.len()), r.pick(&["j", "j", "i % 8", "2"]));
+                *out += "{ ";
+                for k in 0..groups[g] { *out += &format!("let p{k} = a[{at} + {k}]; ") }
+                *out += &format!("if {test} {{ a[{at} + {}] = {}; }} ", r.below(4), r.pick(&["t", "b[j]", "1.5"]));
+                if r.one_in(2) { *out += &format!("a[{at} + {}] = b[i]; ", r.below(4)) }
+                let op = r.pick(&["+", "-", "*"]);
+                for k in 0..groups[g] { *out += &format!("s{g}{k} = s{g}{k} {op} p{k}; ") }
+                *out += "} ";
+            }
+            4 if r.one_in(3) => *out += r.pick(&["a[j] = t; ", "a[(i + j) % 16] += 1.0; ", "b[2] = a[j]; ", "if s00 > 99.0 { break; } "]),
+            _ => {
+                let g = r.below(groups.len());
+                let e = shape(r, 2, 0).replace("c[", "b[").replace('@', "P");
+                let e = if r.one_in(2) { format!("a[j + # % 5]") } else { e };
+                let st = r.pick(&["s = s + E; ", "s = s + E; ", "s = s - E; ", "s = E - s; ", "s = s * E; ", "s = s + E; s = s * t; ", "s = E; ", "s = s - s * E; ", "s = (s + t) * (s - E); ", "s = s - O; ", "s = O - s; s = s * E; "]);
+                // Another sum, which may be from the loop before
+                let o = r.pick(&(0..groups.len()).filter(|&o| groups[o] >= groups[g]).collect::<Vec<_>>());
+                for k in 0..groups[g] { if !r.one_in(25) { *out += &st.replace('s', &format!("s{g}{k}")).replace('O', &format!("s{o}{k}")).replace('E', &e.replace('#', &k.to_string())) } }
+            }
+        }
+    }
+}
