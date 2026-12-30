@@ -30,6 +30,7 @@ mod list;
 mod object;
 mod own;
 mod table;
+mod tag;
 mod text;
 mod wide;
 pub(crate) use wide::guarded_std_int;
@@ -177,6 +178,8 @@ struct Lower<'l, 'a, 's> {
     homes: &'l mut List<Place>,
     /// Shapes of tuples and the like, as far as they were needed.
     shapes: RefCell<Vec<(Tv, Rc<Shape>)>>,
+    /// See `IrFn::mixes`.
+    mixes: Cell<u32>,
     /// Where a result of several scalars goes.
     ret_to: Place,
     /// This is a `main` or test that returns a `Result` of this type: it stays in `ret_to`,
@@ -343,6 +346,17 @@ fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, 
         let (from, t) = l.field(from, t, i as u32);
         l.homes[d as usize] = match from {
             Place::Locals(at) if l.tt.is_ref(t) => Place::Ptr(Local(at), 0),
+            // It may lead to something else at the next call, so it stays where it is. At offset 0 it would count as what
+            // it leads to.
+            Place::Ptr(at, off) if l.tt.is_ref(t) && l.c.decls[d as usize].mutable && l.tt.kind(env) == Some(Kind::RefMut) => {
+                l.c.decls[d as usize].mem = true;
+                if off > 0 { from } else {
+                    let (a, by, to) = (l.emit(Inst::Get(at)), l.constant(Ty::Usize, 8), l.new_local(Ty::Usize));
+                    let before = l.plain(BinOp::Sub, Ty::Usize, a, by);
+                    l.store(Place::Locals(to.0), Ty::Usize, before);
+                    Place::Ptr(to, 8)
+                }
+            }
             // What it leads to is found once: the variable itself does not change for the next call.
             Place::Ptr(..) if l.tt.is_ref(t) => {
                 let Place::Locals(to) = l.new_locals(t) else { continue };
@@ -533,7 +547,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
             loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), cuts: None, floor: 0, tail: NONE, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), firsts: Default::default(), tables: Vec::new(), params: 0,
-            fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), ret_label: None, end_label: None, early: false, ret: Ty::Unit, too_many: false,
+            fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), mixes: Cell::new(0), ret_label: None, end_label: None, early: false, ret: Ty::Unit, too_many: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
         }
@@ -568,7 +582,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         if self.too_many { return None }
         if self.c.vars.2.get() || self.tt.is_over() { if !self.tt.is_over() { self.sigs.lose("a type in it is not known".into()) } return None }
         let ir = IrFn {
-            sym, locals: self.locals, param_count, ret: self.ret, insts: self.insts.exact(), blocks: self.blocks.exact(), slots: self.slots, promises,
+            sym, locals: self.locals, param_count, ret: self.ret, insts: self.insts.exact(), blocks: self.blocks.exact(), slots: self.slots, promises, mixes: self.mixes.get(),
             strs: std::mem::take(&mut self.p.strs), tables: self.tables.into_iter().map(|t| t.2).collect(),
         };
         let callees = std::mem::take(&mut self.c.callees).all;
@@ -591,7 +605,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             return;
         };
         let (fine, wrong) = (self.label(), self.label());
-        let cond = self.second(at);
+        let cond = self.second(at, t);
         self.end(Term::Branch { cond, then: wrong, els: fine });
         self.place_label(wrong);
         let out = self.new_text();
@@ -838,6 +852,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 let ty = self.scalar(id);
                 self.constant(ty, n.a as u64 | (n.b as u64) << 32)
             }
+            K::Bool if n.op != 0 => self.emit(Inst::Checked),
             K::Bool => self.constant(Ty::Bool, n.a as u64),
             K::Char => self.constant(Ty::U32, n.a as u64),
             K::Float | K::Const | K::Number => {
@@ -1159,10 +1174,15 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// How a struct, enum, tuple or the like lies in memory.
     fn shape(&self, t: Tv) -> Rc<Shape> {
         let t = self.c.vars.settle(t);
-        if let Some(s) = self.tt.as_struct(t) { return self.tt.shape_of(&self.c.vars, s) }
+        let shape = if let Some(s) = self.tt.as_struct(t) { self.tt.shape_of(&self.c.vars, s) } else { self.compound_shape(t) };
+        self.mixes.set(self.mixes.get() | shape.odd);
+        shape
+    }
+    fn compound_shape(&self, t: Tv) -> Rc<Shape> {
+        if t >= DEF && let Some(Some(s)) = self.tt.shapes.borrow().get((t - DEF) as usize) { return s.clone() }
+        // Something in it was open once. Now it is clear.
         if let Some(s) = self.shapes.borrow().iter().find(|s| s.0 == t) { return s.1.clone() }
-        let new = self.tt.get(t).and_then(|d| self.tt.arrange(&self.c.vars, d));
-        let new = Rc::new(new.unwrap_or(Shape { layout: Layout { size: 0, align: 1, scalars: 0 }, tag: Ty::Unit, ways: vec![], parts: vec![], mark: None }));
+        let new = self.tt.get(t).and_then(|d| self.tt.compound_shape(&self.c.vars, t, d)).unwrap_or_else(|| Rc::new(self.tt.no_shape(&self.c.vars, t)));
         self.shapes.borrow_mut().push((t, new.clone()));
         new
     }
@@ -1193,6 +1213,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             _ => self.new_slot(t),
         }
     }
+    /// Do different scalars lie at the same bytes in it? Then it is copied by its bytes in memory.
+    fn is_mixed(&self, t: Tv) -> bool { let odd = self.tt.mixed(&self.c.vars, t); self.mixes.set(self.mixes.get() | odd.unwrap_or(0)); odd.is_some() }
     /// May it have scalars that are unset? They cannot be read one by one. See `set_way`.
     fn is_loose(&self, t: Tv) -> bool {
         let t = self.c.vars.settle(t);
@@ -1273,6 +1295,11 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         match p {
             _ if ty == Ty::Unit => NO_VALUE,
             Place::Zero => NO_VALUE,
+            // It also says which variant something is.
+            Place::Locals(l) if ty == Ty::Bool && self.is_wider(l) => {
+                let (a, b) = (self.emit(Inst::Get(Local(l))), self.constant(Ty::U8, 0));
+                self.emit(Inst::Cmp { op: CmpOp::Ne, ty: Ty::U8, a, b })
+            }
             Place::Locals(l) => self.emit(Inst::Get(Local(l))),
             _ => { let (addr, off) = self.base(p); self.emit(Inst::Load { ty, addr, off: off as i32 }) }
         }
@@ -1281,10 +1308,14 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         match p {
             _ if ty == Ty::Unit => {}
             Place::Zero => {}
+            Place::Locals(l) if ty == Ty::Bool && self.is_wider(l) => { let a = self.emit(Inst::Cast { from: Ty::Bool, to: Ty::U8, a }); self.emit(Inst::Set(Local(l), a)); }
             Place::Locals(l) => { self.emit(Inst::Set(Local(l), a)); }
             _ => { let (addr, off) = self.base(p); self.emit(Inst::Store { ty, addr, off: off as i32, a }); }
         }
     }
+
+    /// Is this local for a bool one that can be more than that?
+    fn is_wider(&self, l: u32) -> bool { !self.dead && self.locals[l as usize] == Ty::U8 }
 
     /// Copy a value of type `t`. The places are the same or do not overlap.
     fn copy(&mut self, from: Place, to: Place, t: Tv) {
@@ -1295,7 +1326,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             return self.store(to, machine(t), v);
         }
         let split = matches!(from, Place::Locals(_)) || matches!(to, Place::Locals(_));
-        if !split && l.scalars > BY_SCALARS {
+        if !split && (l.scalars > BY_SCALARS || l.scalars > 1 && self.is_mixed(t)) {
             let (to, from) = (self.address(to), self.address(from));
             self.emit(Inst::Copy { to, from, size: l.size as u32, align: l.align });
             return;
@@ -1304,6 +1335,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let v = self.load(Self::part(from, off, i as u32), ty);
             self.store(Self::part(to, off, i as u32), ty, v);
         }
+        if self.is_mixed(t) && !matches!(to, Place::Locals(_) | Place::Zero) { self.uncover(from, to, t, None) }
     }
 
     /// Make a place usable after expressions with these flags.
@@ -1383,7 +1415,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             K::Deref => self.place(n.a, mem),
             K::Index => self.index(n, mem),
             _ if let Some(p) = self.constant_place(id, mem) => p,
-            _ if self.tt.is_ref(self.c.ty(id)) => {
+            // Also the two words of a part of a text, as in `&&s[1..]`.
+            _ if self.tt.is_ref(self.c.ty(id)) || matches!(n.kind, K::Ref | K::Part) && self.c.ty(id) == REF_STR => {
                 let t = self.c.ty(id);
                 let p = self.new_place(t, mem);
                 self.expr_into(id, p, t);
@@ -1431,7 +1464,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             }
             K::Method if n.op < method::BY_VALUE && (self.tt.is_ref(self.c.ty(id)) || t == REF_STR) && !self.delivers(n) => self.part_by_method(n),
             K::Path if self.tt.is_unsized(t) => match self.homes[n.c as usize] {
-                at @ Place::Ptr(l, _) => View { at, len: Length::Local(Local(l.0 + 1)) },
+                at @ Place::Ptr(l, 0) => View { at, len: Length::Local(Local(l.0 + 1)) },
                 p => self.words_at(p),
             },
             K::Field | K::Deref | K::Index if self.tt.is_unsized(t) => { let p = self.raw_place(id, false); self.words_at(p) }
@@ -1514,7 +1547,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             // Nobody wants it: a part of a value that is only made.
             Place::Zero => { self.expr(id, To::Nowhere); }
             _ if self.is_reference(t) => { let to = self.stable(to, self.flags(id)); self.expr(id, To::Ref(to, self.is_wide(t))); }
-            Place::Locals(l) if is_single(t) => { self.expr(id, To::Local(Local(l))); }
+            Place::Locals(l) if is_single(t) && !(t == BOOL && self.is_wider(l)) => { self.expr(id, To::Local(Local(l))); }
             _ => {
                 let to = self.stable(to, self.flags(id));
                 if !is_single(t) { self.expr(id, To::Place(to)); return }
@@ -1604,6 +1637,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                     if jumps && t >= STRUCT { if is_tail { self.own(part, t) } else { self.own_part(part, t) }; parts.push(part) }
                 }
                 if n.kind == K::Struct && n.op & REST != 0 { self.other_fields(n, p, t, shape.parts.len() as u32) }
+                if n.kind == K::Variant { self.vouch(p, &shape, way) }
             }
             // A pointer coerced to a less general signature keeps its address.
             K::Point if self.tt.is_pointer(self.c.ty(n.a)) => self.expr_into(n.a, p, t),
@@ -1644,7 +1678,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             let ((from, t), (part, _)) = (self.field(from, t, k), self.field(p, t, k));
             match part {
                 Place::Zero => {}
-                Place::Locals(l) if is_single(t) => { self.hand(from, t, To::Local(Local(l)), true); }
+                Place::Locals(l) if is_single(t) && t != BOOL => { self.hand(from, t, To::Local(Local(l)), true); }
                 _ if is_single(t) => { let v = self.load(from, machine(t)); self.store(part, machine(t), v) }
                 _ if self.is_reference(t) => { self.hand(from, t, To::Ref(part, self.is_wide(t)), true); }
                 _ => { self.hand(from, t, To::Place(part), true); }
@@ -1962,7 +1996,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 t => self.argument(id, t, later[i], whole >> i & 1 != 0, kept >> i & 1 != 0, is_tail),
             };
         }
-        let at = if n.kind == K::Method || n.kind == K::Call && n.b as usize >= NAME && self.p.extra[n.b as usize - NAME + 1] == 0 {
+        // A method has there how many types stand after its name; what stands before the name of a function ends later.
+        let at = if n.kind == K::Method || n.kind == K::Call && n.b as usize >= NAME && self.p.extra[n.b as usize - NAME + 1] < 8 {
             self.name_site(n)
         } else { self.p.place(n.start, n.end) };
         self.finish_call(callee, types[0], ret, boxed, table, &args[..count], at, to)
@@ -2209,7 +2244,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 self.condition(n.b, yes, no, base);
             }
             K::Not => self.condition(n.a, no, yes, base),
-            K::Bool => if n.a != 0 { self.jump(yes) } else { self.leave(base, no) },
+            K::Bool if n.op == 0 => if n.a != 0 { self.jump(yes) } else { self.leave(base, no) },
             K::Is => self.fits(n, yes, no, base),
             K::Match => self.choose_between(n, Goal::Fork(yes, no, base)),
             _ => {
@@ -2422,14 +2457,15 @@ fn tracks(name: &str) -> bool {
         "i8::clamp" | "i16::clamp" | "i32::clamp" | "i64::clamp" | "i128::clamp" | "isize::clamp" |
         "u8::clamp" | "u16::clamp" | "u32::clamp" | "u64::clamp" | "u128::clamp" | "usize::clamp" | "char::clamp" |
         "[]::windows" | "[]::chunks" | "[]::chunks_mut" | "[]::chunks_exact" | "[]::chunks_exact_mut" |
-        "[]::rchunks" | "[]::rchunks_mut" | "[]::rchunks_exact" | "[]::rchunks_exact_mut" |
-        "[]::split_at" | "[]::split_at_mut" | "[]::copy_within" | "[]::swap" | "[]::swap_with_slice" |
-        "Vec::split_off" | "Vec::insert" | "Vec::remove" | "String::insert" |
+        "[]::rchunks" | "[]::rchunks_mut" | "[]::as_chunks" | "[]::as_chunks_mut" | "[]::as_rchunks" | "[]::as_rchunks_mut" | "[]::array_windows" | "[]::rchunks_exact" | "[]::rchunks_exact_mut" |
+        "[]::split_at" | "[]::split_at_mut" | "[]::copy_within" | "[]::swap" | "[]::swap_with_slice" | "[]::clone_from_slice" |
+        "Vec::split_off" | "Vec::insert" | "Vec::insert_mut" | "Vec::remove" | "String::insert" |
         "String::remove" | "String::truncate" | "String::split_off" | "String::replace_range" |
-        "String::drain" => true,
+        "String::drain" | "String::extend_from_within" => true,
         _ => matches!(name.rsplit("::").next(), Some("index" | "index_mut" | "ends" | "cut"))
             || name.starts_with("<RefCell<")
                 && (name.ends_with(" as Clone>::clone") || name.ends_with(" as Clone>::clone_from"))
+            || name.split_once("::").is_some_and(|(of, name)| (name.starts_with("strict_") || matches!(name, "wrapping_div_euclid" | "wrapping_rem_euclid")) && of.starts_with(['i', 'u']))
             || name.starts_with("<Duration as Div<")
             || name.starts_with("<Duration as DivAssign<")
             || (name.starts_with("<Instant as ") || name.starts_with("<SystemTime as "))

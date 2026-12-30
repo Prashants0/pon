@@ -68,7 +68,7 @@ impl Stages for &Fake {
         if !diags.is_empty() { return Err(diags); }
         let insts: Vec<_> = callees.iter().map(|&callee| pon_ir::Inst::Call { caller: Default::default(), callee, args: vec![].into(), ret: Ty::Unit }).collect();
         let blocks = vec![pon_ir::Block { start: 0, end: insts.len() as u32, term: pon_ir::Term::Return(None), loop_depth: 0 }];
-        let ir = IrFn { sym: SymId(0), locals: vec![], param_count: 0, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], strs, tables: vec![] };
+        let ir = IrFn { sym: SymId(0), locals: vec![], param_count: 0, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], mixes: 0, strs, tables: vec![] };
         Ok(Lowered { ir, callees, uses: vec![] })
     }
     /// The "code" is everything the result may depend on.
@@ -243,12 +243,13 @@ fn calling_a_test_is_an_error() {
     assert!(e.main().is_none() && e.missing_main().is_some());
 }
 
+fn given() -> Given { Given { time: std::time::Duration::from_secs(10), limits: vec![] } }
 fn cached(e: &mut Engine<&Fake>) -> String {
-    e.tests().iter().filter(|t| t.cached).map(|t| t.name.clone()).collect::<Vec<_>>().join(" ")
+    e.tests(&given()).iter().filter(|t| t.cached).map(|t| t.name.clone()).collect::<Vec<_>>().join(" ")
 }
 fn pass_all(e: &mut Engine<&Fake>) {
     let g = e.generation();
-    for t in e.tests() { e.record_pass(t.sym, g); }
+    for t in e.tests(&given()) { e.record_pass(&t, g, &given()); }
 }
 
 #[test]
@@ -278,16 +279,36 @@ fn passes_are_kept_until_something_reachable_changes() {
 fn a_late_pass_from_old_code_does_not_count() {
     let src = |x: &str| format!("fn x 0 ={x}\n#[test]\nfn t 0 = x");
     engine!(f, e, &src(""));
-    let (old, t) = (e.generation(), e.tests()[0].sym);
+    let (old, t) = (e.generation(), e.tests(&given()).remove(0));
     step(&mut e, &f, &src(" "));
-    e.record_pass(t, old);
+    e.record_pass(&t, old, &given());
     assert_eq!(cached(&mut e), "");
-    e.record_pass(t, e.generation());
+    e.record_pass(&t, e.generation(), &given());
     assert_eq!(cached(&mut e), "t");
     // Removed and added again: a new function, so no pass is remembered.
     step(&mut e, &f, "fn x 0 =");
     step(&mut e, &f, &src(" "));
     assert_eq!(cached(&mut e), "");
+}
+
+/// The time that it may take, the limits of the system and its attributes decide too (xy30, xy31).
+#[test]
+fn a_pass_counts_only_for_what_was_asked() {
+    let src = |of: &str| format!("#[test]\n#[should_panic(expected = \"{of}\")]\nfn t() {{ panic!(\"red\"); }}\n");
+    let mut e = Engine::new(Real::HOST);
+    e.update(&src("red"));
+    assert_eq!(e.diags(), []);
+    let with = |ms, limits: &[u8]| Given { time: std::time::Duration::from_millis(ms), limits: limits.to_vec() };
+    let (old, t) = (e.generation(), e.tests(&with(500, &[1])).remove(0));
+    e.record_pass(&t, old, &with(500, &[1]));
+    let known = |e: &mut Engine<Real>, ms, limits: &[u8]| e.tests(&with(ms, limits))[0].cached;
+    assert_eq!([known(&mut e, 500, &[1]), known(&mut e, 900, &[1]), known(&mut e, 499, &[1]), known(&mut e, 500, &[2])], [true, true, false, false]);
+    // It ends only after the text was changed.
+    e.update(&src("bad"));
+    e.record_pass(&t, old, &with(500, &[1]));
+    assert!(!known(&mut e, 500, &[1]));
+    e.update(&src("red"));
+    assert!(known(&mut e, 500, &[1]));
 }
 
 #[test]
@@ -297,7 +318,7 @@ fn snapshot_has_only_what_main_reaches() {
     let main = e.main().unwrap();
     let lines = |sym| s.program(sym, "f", &[]).funcs.iter().map(|f| f.line).collect::<Vec<_>>();
     assert_eq!(lines(main), [2, 3, 4]);
-    assert_eq!(lines(e.tests()[0].sym), [2, 3, 6]);
+    assert_eq!(lines(e.tests(&given())[0].sym), [2, 3, 6]);
 }
 
 #[test]
@@ -1049,9 +1070,9 @@ fn main() {{
     e.update(&tests);
     assert_eq!(e.diags(), []);
     let at = e.generation();
-    for t in e.tests() { e.record_pass(t.sym, at); }
+    for t in e.tests(&given()) { e.record_pass(&t, at, &given()); }
     e.update(&tests.replace(others[0].0, others[0].1));
-    assert_eq!(e.tests().iter().map(|t| t.cached).collect::<Vec<_>>(), [false, true]);
+    assert_eq!(e.tests(&given()).iter().map(|t| t.cached).collect::<Vec<_>>(), [false, true]);
 }
 
 /// A file or a variable can have changed since a test passed, and nothing in the source says so (xl10).
@@ -1093,8 +1114,8 @@ fn panics() { let v: Vec<i32> = vec![]; let r: Result<i32, String> = Err(format!
     e.update(&src);
     assert_eq!(e.diags(), []);
     let at = e.generation();
-    for t in e.tests() { e.record_pass(t.sym, at); }
-    assert_eq!(e.tests().into_iter().filter(|t| t.cached).map(|t| t.name).collect::<Vec<_>>(), ["pure", "panics"]);
+    for t in e.tests(&given()) { e.record_pass(&t, at, &given()); }
+    assert_eq!(e.tests(&given()).into_iter().filter(|t| t.cached).map(|t| t.name).collect::<Vec<_>>(), ["pure", "panics"]);
 }
 
 /// `use .. as` can make an `impl` one for another type or trait, without a change to its text (o02).

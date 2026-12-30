@@ -1,4 +1,4 @@
-name: trait-review
+name: layout-review
 on: push
 permissions:
   contents: read
@@ -7,17 +7,36 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        which: [old, new]
-        how: [cargo, suites]
-    runs-on: ubuntu-24.04-arm
-    name: ${{ matrix.which }} ${{ matrix.how }}
-    timeout-minutes: 40
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        what: [speed, mask, mix, layouts, probes]
+    runs-on: ${{ matrix.os }}
+    name: ${{ matrix.what }} ${{ matrix.os }}
+    timeout-minutes: 80
+    env:
+      SEED: ${{ matrix.os == 'ubuntu-24.04' && '1' || '2' }}
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
-      - run: git apply tools/review/base.patch
-        if: matrix.which == 'old'
-      - run: cargo test --release -p pon --test e2e
-        if: matrix.how == 'cargo'
-      - run: python3 tools/suites.py 1/1 2 -p pon --release --bin pon --test e2e
-        if: matrix.how == 'suites'
+      - run: git apply tools/review/mix.patch
+        if: matrix.what == 'mask'
+      - run: cargo build --release -p pon ${{ matrix.what == 'layouts' && '-p pon_fuzz' || '' }} && cp target/release/pon after
+      - run: python3 tools/review/mixgen.py after ${SEED}000000 700 4
+        if: matrix.what == 'mix'
+      - run: PON_MIX_DIFF=1 python3 tools/review/mixgen.py after ${SEED}500000 500 4
+        if: matrix.what == 'mask'
+      - run: python3 tools/layouts.py after ${SEED}100000 100 4
+        if: always() && matrix.what == 'layouts'
+      - run: python3 tools/layouts.py after ${SEED}0 60 4
+        if: always() && matrix.what == 'layouts'
+      - run: python3 tools/review/layouts2.py after ${SEED}700 60 4
+        if: always() && matrix.what == 'layouts'
+      - run: PON_FUZZ_SEED=${SEED}200 PON_FUZZ_ROUNDS=4 cargo test --release -p pon_front --test layout -- --nocapture
+        if: always() && matrix.what == 'layouts'
+      - run: git apply tools/review/base.patch && cargo build --release -p pon && cp target/release/pon before
+        if: matrix.what == 'speed' || matrix.what == 'probes'
+      - run: python3 tools/review/deep.py before after
+        if: matrix.what == 'probes'
+      - run: python3 tools/review/probes.py after tools/review/p/*.rs
+        if: always() && matrix.what == 'probes'
+      - run: python3 tools/review/speed2.py
+        if: matrix.what == 'speed'

@@ -140,7 +140,7 @@ ok | macro_rules! u { ($p:path, $x:ident) => { match $x { $p(q) => q, _ => 0 } }
 syntax | macro_rules! u { ($p:path) => { $p { a: 1 } } } struct S { a: i32 }\Nfn main() { println!("{}", u!(S).a); }
 unsupported | macro_rules! u { ($p:ty) => { $p { a: 1 } } } struct S { a: i32 }\Nfn main() { println!("{}", u!(S).a); }
 ok | macro_rules! u { ($p:ident) => { $p { a: 1 } } } struct S { a: i32 }\Nfn main() { println!("{}", u!(S).a); if u!(S).a == 1 { println!("k") } }
-rust unsupported | macro_rules! u { ($p:ty) => { <$p>::default() } }\Nfn main() { println!("{:?} {:?} {:?}", u!(i32), u!((i32, bool)), u!(Vec<i32>)); }
+ok | macro_rules! u { ($p:ty) => { <$p>::default() } }\Nfn main() { println!("{:?} {:?} {:?}", u!(i32), u!((i32, bool)), u!(Vec<i32>)); }
 unsupported | macro_rules! u { ($p:ty) => { $p::default() } }\Nfn main() { println!("{:?}", u!(i32)); }
 syntax | macro_rules! u { ($p:path) => { $p::new() } } \Nfn main() { let s: String = u!(String); println!("{:?}", s); }
 syntax | macro_rules! u { ($p:path) => { $p::<i32>::new() } } \Nfn main() { println!("{:?}", u!(Vec)); }

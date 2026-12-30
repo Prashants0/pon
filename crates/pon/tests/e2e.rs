@@ -17,6 +17,8 @@ struct Env { root: PathBuf, sockets: PathBuf, exe: PathBuf, idle_ms: u64 }
 impl Env {
     fn new() -> Env {
         static N: AtomicU32 = AtomicU32::new(0);
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(keep_descriptors);
         let root = std::env::temp_dir().canonicalize().unwrap()
             .join(format!("pon-e2e-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir_all(root.join("work")).unwrap();
@@ -68,6 +70,14 @@ impl Drop for Env {
         let _ = fs::remove_dir_all(&self.root);
         if !std::thread::panicking() { assert!(left.is_empty(), "background processes survived `pon stop`: {left:?}"); }
     }
+}
+
+/// Those that whoever started us left open go no further: a command that has some starts programs itself.
+fn keep_descriptors() {
+    unsafe extern "C" { fn fcntl(fd: i32, what: i32, ...) -> i32; }
+    let open: Vec<i32> = names(Path::new("/dev/fd")).iter().filter_map(|n| n.parse().ok()).collect();
+    // SAFETY: only the flag is set that they are closed in other programs, which all that std opens have anyway.
+    for fd in open { if fd > 2 { unsafe { fcntl(fd, 2, 1); } } }
 }
 
 #[derive(Debug, PartialEq)]
@@ -1212,6 +1222,8 @@ fn bad_usage_and_help() {
         let r = with(before, after);
         assert!(r.code == Some(2) && r.out.is_empty() && r.err.contains("not valid Unicode"), "{before} {after:?} {r:?}");
     }
+    let r = with("build -o -- --json", &[]);
+    assert!(r.code == Some(2) && r.err.is_empty() && r.out.starts_with("{\"type\":\"error\",\"code\":\"usage\""), "{r:?}");
     assert!(!e.path("--").exists() && !e.path("a").exists());
     // The output may have any name, if the disk allows it; on a Mac it does not.
     let r = with("build x\u{fffd}.pon -o", &[]);
@@ -1387,6 +1399,109 @@ fn tests_that_look_outside_run_again() {
     assert_eq!(test("one").code, Some(1));
     assert_eq!(test("two").code, Some(0));
     e.daemon();
+}
+
+const SKIPPED: &str = "ok: 0 passed, 0 failed, 1 skipped (passed before, nothing they use changed)\n";
+
+/// The old text is still tested when the new one is there (xy30).
+#[test]
+fn a_test_that_passed_with_other_attributes_runs_again() {
+    let e = Env::new();
+    let red = "#[test]\n#[should_panic(expected = \"red\")]\nfn a() { panic!(\"red\"); }\n";
+    let slow = "#[test]\nfn slow() { std::fs::write(\"started\", \"1\").unwrap(); std::thread::sleep(std::time::Duration::from_millis(1500)); }\n";
+    e.write("t.pon", &format!("{red}{slow}"));
+    let old = e.cmd("test t.pon").stdout(Stdio::piped()).spawn().unwrap();
+    until("the test to start", || e.path("started").exists());
+    e.write("t.pon", &red.replace("(expected = \"red\")", "(expected = \"bad\")"));
+    assert_eq!(e.pon("test t.pon").code, Some(1));
+    assert_eq!(finish(old).out, "ok: 2 passed, 0 failed\n");
+    assert_eq!(e.pon("test t.pon").code, Some(1));
+    e.write("t.pon", red);
+    assert_eq!(e.pon("test t.pon").out, SKIPPED);
+    e.write("t.pon", &red.replace("#[should_panic(expected = \"red\")]\n", ""));
+    assert_eq!(e.pon("test t.pon").code, Some(1));
+    e.daemon();
+}
+
+/// (xy31)
+#[test]
+fn a_test_that_passed_with_other_limits_runs_again() {
+    let e = Env::new();
+    e.write("t.pon", "#[test]\nfn a() { let mut i = 0u64; while i < 100_000_000 { i += 1; } assert_eq!(i, 100_000_000); }\n");
+    assert_eq!(e.pon("test t.pon").out, "ok: 1 passed, 0 failed\n");
+    let r = e.pon("test t.pon --timeout 0.001");
+    assert!(r.code == Some(1) && r.out.contains("still running after 0.001 s"), "{r:?}");
+    for more in ["", " --timeout 10", " --timeout 11"] { assert_eq!(e.pon(&format!("test t.pon{more}")).out, SKIPPED); }
+    assert_eq!(e.pon("test t.pon --timeout 9").out, "ok: 1 passed, 0 failed\n");
+    let limited = || {
+        let sh = format!("ulimit -S -n 100; exec '{}' test t.pon", e.exe.display());
+        finish(Command::new("sh").args(["-c", &sh]).current_dir(e.root.join("work")).env("PON_SOCKET_DIR", &e.sockets).env("PON_IDLE_MS", "60000")
+            .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()).out
+    };
+    assert_eq!(limited(), "ok: 1 passed, 0 failed\n");
+    assert_eq!(limited(), SKIPPED);
+    e.daemon();
+}
+
+/// The first one left something behind already (xy29).
+#[test]
+fn tests_that_were_interrupted_do_not_start_again() {
+    let e = Env::new();
+    e.write("t.pon", "use std::io::Write;\n#[test]\nfn t() {\n    std::fs::File::options().create(true).append(true).open(\"ran\").unwrap().write_all(b\"x\").unwrap();\n    std::thread::sleep(std::time::Duration::from_secs(3));\n}\n");
+    let why = "the background process stopped while tests were running, so there is no result; run it again";
+    for (json, how) in [("", "stop"), (" --json", "-KILL")] {
+        let _ = fs::remove_file(e.path("ran"));
+        let c = e.cmd(&format!("test t.pon{json}")).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        until("the test to start", || fs::read(e.path("ran")).is_ok_and(|t| !t.is_empty()));
+        if how == "stop" { e.pon("stop"); } else { kill(how, e.daemon()); }
+        let r = finish(c);
+        assert!(r.code == Some(2) && if json.is_empty() { &r.err } else { &r.out }.contains(why), "{r:?}");
+        assert_eq!(fs::read_to_string(e.path("ran")).unwrap(), "x");
+        // Nobody ends the test of a background process that was killed; until it ends by itself it looks like one.
+        until("the test to end", || e.daemons().is_empty());
+    }
+}
+
+/// It counts how long the test took, not when somebody looks (xy33).
+#[test]
+fn a_test_is_too_slow_while_the_background_process_is_busy() {
+    let e = Env::new();
+    e.write("t.pon", "#[test]\nfn t() { std::fs::write(\"started\", \"1\").unwrap(); std::thread::sleep(std::time::Duration::from_millis(900)); }\n#[test]\nfn fast() { panic!(); }\n");
+    e.pon("check t.pon");
+    let d = e.daemon();
+    let c = e.cmd("test t.pon --timeout 0.6").stdout(Stdio::piped()).spawn().unwrap();
+    until("the test to start", || e.path("started").exists());
+    std::thread::sleep(Duration::from_millis(100));
+    kill("-STOP", d);
+    std::thread::sleep(Duration::from_millis(1500));
+    kill("-CONT", d);
+    let r = finish(c);
+    assert!(r.code == Some(1) && r.out.contains("FAILED t at t.pon:2: still running after 0.6 s") && r.out.contains("FAILED fast at t.pon:4: panicked"), "{r:?}");
+}
+
+#[test]
+fn the_time_of_a_test_is_its_own() {
+    let e = Env::new();
+    e.write("t.pon", "#[test]\nfn t() { std::fs::write(\"started\", \"1\").unwrap(); std::thread::sleep(std::time::Duration::from_millis(150)); }\n");
+    let many = |n: usize| (0..n).map(|i| format!("fn f{i}() -> i32 {{ {i} }}\n")).collect::<String>() + "fn main() {}\n";
+    e.pon("check t.pon");
+    // As much as takes long enough on this computer.
+    let mut n = 50_000;
+    loop {
+        e.write("many.pon", &many(n));
+        let start = Instant::now();
+        e.pon("check many.pon");
+        if start.elapsed() > Duration::from_millis(1000) { break }
+        n *= 2;
+        assert!(n < 10_000_000);
+    }
+    e.write("many.pon", &many(n + 1).replace("i32", "i64"));
+    let c = e.cmd("test t.pon --json").stdout(Stdio::piped()).spawn().unwrap();
+    until("the test to start", || e.path("started").exists());
+    e.pon("check many.pon");
+    let r = finish(c);
+    let ms: f64 = r.out.split_once("\"ms\":").unwrap().1.split(',').next().unwrap().parse().unwrap();
+    assert!(r.code == Some(0) && (149.0..700.0).contains(&ms), "{r:?}");
 }
 
 #[test]

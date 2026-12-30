@@ -15,7 +15,7 @@ fn print_all(params: &[Ty], pieces: &[&dyn Fn(&mut Vec<Inst>) -> (Ty, Value)]) -
         insts.push(Inst::PrintStr(0));
     }
     let blocks = vec![Block { start: 0, end: insts.len() as u32, term: Term::Return(None), loop_depth: 0 }];
-    IrFn { sym: SymId(0), locals: params.to_vec(), param_count: params.len() as u32, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], strs: vec![" ".into()], tables: vec![] }
+    IrFn { sym: SymId(0), locals: params.to_vec(), param_count: params.len() as u32, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], mixes: 0, strs: vec![" ".into()], tables: vec![] }
 }
 fn add(i: &mut Vec<Inst>, inst: Inst) -> Value { i.push(inst); Value(i.len() as u32 - 1) }
 fn check(f: IrFn, args: &[Vec<u64>]) {
@@ -105,7 +105,8 @@ fn chains_of_casts() {
         if a == Ty::F64 { args.extend([127.0, 128.0, 255.5, 256.0, -128.9, -129.0, 65535.9, 2147483647.5, 9.3e18, 1.9e19].map(|x: f64| vec![x.to_bits()])) }
         for b in TYPES { for c in TYPES {
             if !ok(a, b) || !ok(b, c) { continue }
-            let cast = |i: &mut Vec<Inst>, from, to, a| add(i, Inst::Cast { from, to, a });
+            // From Usize to Usize it would say that the number is less than 2^63.
+            let cast = |i: &mut Vec<Inst>, from, to, a| if (from, to) == (Ty::Usize, Ty::Usize) { a } else { add(i, Inst::Cast { from, to, a }) };
             check(print_all(&[a], &[
                 &|i| { let v = cast(i, a, b, Value(0)); (c, cast(i, b, c, v)) },
                 &|i| {

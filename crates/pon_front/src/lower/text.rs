@@ -107,7 +107,11 @@ impl Lower<'_, '_, '_> {
         }
         let base = self.operands(n, CF);
         let out = self.new_text();
-        if n.op == print::ARGS { return self.arguments(id, n, out, base, to) }
+        if n.op == print::ARGS {
+            let (list, all) = self.arguments(id, n, out, base, to);
+            self.own_temporary(list, all, false);
+            return NO_VALUE;
+        }
         let mut failed = self.label();
         let old = self.fail.replace(failed);
         self.pieces(n, out, base);
@@ -146,11 +150,19 @@ impl Lower<'_, '_, '_> {
         self.later(label, Rest::Panic(s, pos));
     }
     /// What `write!` hands on, for those who write it in their own way.
-    fn arguments(&mut self, id: u32, n: Node, out: Place, base: usize, to: To) -> Value {
+    /// Returns where the parts are, which must be freed after that.
+    fn arguments(&mut self, id: u32, n: Node, out: Place, base: usize, to: To) -> (Place, Tv) {
         let t = self.c.ty(id);
         let p = self.target(to, t);
         let p = self.stable(p, CF);
-        let ((text, _), (flag, _)) = (self.field(p, t, 0), self.field(p, t, 1));
+        let all = self.tt.named("::FmtParts").unwrap_or(ERR);
+        let list = self.new_slot(all);
+        let ((text, _), (flag, _)) = (self.field(list, all, 0), self.field(list, all, 1));
+        let end = (n.a + n.b) as usize;
+        let known = (end..end + n.c as usize).all(|i| {
+            let p = self.p.extra[i];
+            p & PIECE != 0 || self.p.specs[(p >> SPEC) as usize].is_plain() && self.is_part_of_text(self.p.extra[(n.a + (p & ((1 << SPEC) - 1))) as usize])
+        });
         let parts = self.new_slot(STRING);
         self.empty(parts);
         let failed = self.label();
@@ -163,8 +175,16 @@ impl Lower<'_, '_, '_> {
         self.drop_value(out, STRING);
         let v = self.flag(failed);
         self.store(flag, Ty::Bool, v);
+        let at = self.address(list);
+        self.set_word(p, 0, at);
+        for (i, v) in [(1, 0), (2, 0), (3, 1 + known as u64)] { let v = self.constant(Ty::Usize, v); self.set_word(p, i, v) }
         self.landed(p, t, to);
-        NO_VALUE
+        (list, all)
+    }
+    /// rustc takes texts and integers that stand there as part of the text around them.
+    fn is_part_of_text(&self, arg: u32) -> bool {
+        let node = self.p.nodes[arg as usize];
+        node.kind == K::Str || node.kind == K::Lit && self.p.src(node.start, node.end).first() != Some(&b'b')
     }
     /// The same as `pieces`, and whether one could not be written, after which there is nothing more.
     fn pieces_or(&mut self, n: Node, out: Place, base: usize) -> Option<Local> {
@@ -277,9 +297,8 @@ impl Lower<'_, '_, '_> {
             // Foldable literals are merged with adjacent literal pieces by `Arguments`.
             if spec.is_plain() && (node.kind == K::Str || node.kind == K::Lit) { return false }
             let t = self.ty(arg);
-            let kind = if spec.debug { Known::Debug } else { Known::Display };
-            if !self.tt.is_unsized(t) && self.has_own(t, kind) {
-                if self.function_of(Known::NAMES[kind as usize], "fmt", &[t]).is_none() { return false }
+            if !self.tt.is_unsized(t) && let Some(way) = self.own_way(t, &spec) {
+                if self.function_of(way, "fmt", &[t]).is_none() { return false }
                 continue;
             }
             if !spec.is_plain() { return false }
@@ -312,6 +331,11 @@ impl Lower<'_, '_, '_> {
     ) {
         let end = (what.a + what.b) as usize;
         let mut scratch: Option<Place> = None;
+        // What is only an empty text is written as such.
+        if (end..end + what.c as usize).all(|i| { let p = self.p.extra[i]; p & PIECE != 0 && self.p.strs[(p & !PIECE) as usize].is_empty() }) {
+            let [ptr, len] = self.literal("");
+            emit_slice(self, ptr, len, fail);
+        }
         for i in end..end + what.c as usize {
             let p = self.p.extra[i];
             if p & PIECE != 0 {
@@ -328,10 +352,9 @@ impl Lower<'_, '_, '_> {
             let arg = self.p.extra[what.a as usize + k];
             let spec = self.p.specs[(p >> SPEC) as usize];
             let t = self.ty(arg);
-            let kind = if spec.debug { Known::Debug } else { Known::Display };
             let held = self.held[base + k];
-            if let Shown::Place(arg_p) = held && !self.tt.is_unsized(t) && self.has_own(t, kind)
-                && let Some(method) = self.function_of(Known::NAMES[kind as usize], "fmt", &[t]) {
+            if let Shown::Place(arg_p) = held && !self.tt.is_unsized(t) && let Some(way) = self.own_way(t, &spec)
+                && let Some(method) = self.function_of(way, "fmt", &[t]) {
                 let arg_p = self.in_memory(arg_p, t);
                 let arg_p = self.stable(arg_p, CF);
                 let sc = *scratch.get_or_insert_with(|| self.make_stack_scratch());
@@ -344,18 +367,8 @@ impl Lower<'_, '_, '_> {
             if self.is_text(t) {
                 let Shown::List(v) = held else { unreachable!() };
                 let [sp, sl] = self.both(v);
-                let sp = self.keep_as(sp, Ty::Usize);
-                let sl = self.keep_as(sl, Ty::Usize);
-                let zero = self.constant(Ty::Usize, 0);
-                let sl_v = self.take(sl);
-                let nonempty = self.emit(Inst::Cmp { op: CmpOp::Ne, ty: Ty::Usize, a: sl_v, b: zero });
-                let (send, skip) = (self.label(), self.label());
-                self.end(Term::Branch { cond: nonempty, then: send, els: skip });
-                self.place_label(send);
-                let (sp, sl) = (self.take(sp), self.take(sl));
+                // One that is empty is written too.
                 emit_slice(self, sp, sl, fail);
-                self.jump(skip);
-                self.place_label(skip);
                 continue;
             }
             let sc = *scratch.get_or_insert_with(|| self.make_stack_scratch());
@@ -405,7 +418,6 @@ impl Lower<'_, '_, '_> {
         let w_ty = self.c.vars.settle(self.tt.as_struct(bw_ty).unwrap().args[0]);
         let bw_fmt_of = crate::instance::std_item("bufwriter_fmt").unwrap().0;
         let bw_fmt = self.sigs.make(Made::Copy { of: bw_fmt_of, args: vec![self.tt.write(w_ty)] });
-        let tag = self.shape(ret_ty).tag;
         let io_err = self.c.vars.settle(self.tt.parts(ret_ty, Kind::Result)[1]);
         let saved_err_ty = self.tt.compound(Kind::Option, &[io_err]);
         let saved_err = self.new_slot(saved_err_ty);
@@ -419,11 +431,9 @@ impl Lower<'_, '_, '_> {
                 let res_addr = l.address(out_res);
                 let bw_addr = l.address(p);
                 l.run(write_all, vec![res_addr, bw_addr, ptr, len], Ty::Unit);
-                let way = l.load(out_res, tag);
-                let zero = l.constant(tag, 0);
-                let ok = l.emit(Inst::Cmp { op: CmpOp::Eq, ty: tag, a: way, b: zero });
+                let failed = l.second(out_res, ret_ty);
                 let cont = l.label();
-                l.end(Term::Branch { cond: ok, then: cont, els: fail });
+                l.end(Term::Branch { cond: failed, then: fail, els: cont });
                 l.place_label(cont);
             },
             |l, arg_p, method, spec_f, fail| {
@@ -434,11 +444,9 @@ impl Lower<'_, '_, '_> {
                 let spec_addr = l.emit(Inst::Get(spec_f));
                 let err_addr = l.address(saved_err);
                 l.run(bw_fmt, vec![res_addr, bw_addr, val_addr, fn_addr, spec_addr, err_addr], Ty::Unit);
-                let way = l.load(out_res, tag);
-                let zero = l.constant(tag, 0);
-                let ok = l.emit(Inst::Cmp { op: CmpOp::Eq, ty: tag, a: way, b: zero });
+                let failed = l.second(out_res, ret_ty);
                 let cont = l.label();
-                l.end(Term::Branch { cond: ok, then: cont, els: fail });
+                l.end(Term::Branch { cond: failed, then: fail, els: cont });
                 l.place_label(cont);
             },
         );
@@ -591,24 +599,25 @@ impl Lower<'_, '_, '_> {
                     let args = self.c.ty(arg);
                     let packet = self.new_slot(args);
                     let text = self.new_text();
-                    self.arguments(arg, what, text, base, To::Place(packet));
+                    let (list, all) = self.arguments(arg, what, text, base, To::Place(packet));
                     let mut recv = self.address(p);
                     for _ in 1..depth {
                         let slot = self.new_slot(USIZE);
                         self.store(slot, Ty::Usize, recv);
                         recv = self.address(slot);
                     }
-                    let mut list = vec![recv];
+                    let mut words = vec![recv];
                     let by_addr = by_address(&self.tt, &self.c.vars, &[header_self, args], ret_ty).unwrap_or(0);
                     if by_addr & (1 << 1) != 0 {
-                        list.push(self.address(packet));
+                        words.push(self.address(packet));
                     } else {
                         for (i, (ty, off)) in self.scalars(args).into_iter().enumerate() {
-                            list.push(self.load(Self::part(packet, off, i as u32), ty));
+                            words.push(self.load(Self::part(packet, off, i as u32), ty));
                         }
                     }
                     let tag = self.shape(ret_ty).tag;
-                    let r = self.run(callee, list, tag);
+                    let r = self.run(callee, words, tag);
+                    self.drop_value(list, all);
                     let zero = self.constant(tag, 0);
                     let v = self.emit(Inst::Cmp { op: CmpOp::Ne, ty: tag, a: r, b: zero });
                     self.emit(Inst::Set(result, v));
@@ -718,23 +727,24 @@ impl Lower<'_, '_, '_> {
                     let args_ty = self.c.ty(arg);
                     let packet = self.new_slot(args_ty);
                     let text = self.new_text();
-                    self.arguments(arg, what, text, base, To::Place(packet));
+                    let (list, all) = self.arguments(arg, what, text, base, To::Place(packet));
                     let mut recv = self.address(p);
                     for _ in 1..depth {
                         let slot = self.new_slot(USIZE);
                         self.store(slot, Ty::Usize, recv);
                         recv = self.address(slot);
                     }
-                    let mut list = vec![self.address(out_res), recv];
+                    let mut words = vec![self.address(out_res), recv];
                     let by_addr = by_address(&self.tt, &self.c.vars, &[header_self, args_ty], ret_ty).unwrap_or(0);
                     if by_addr & (1 << 1) != 0 {
-                        list.push(self.address(packet));
+                        words.push(self.address(packet));
                     } else {
                         for (i, (ty, off)) in self.scalars(args_ty).into_iter().enumerate() {
-                            list.push(self.load(Self::part(packet, off, i as u32), ty));
+                            words.push(self.load(Self::part(packet, off, i as u32), ty));
                         }
                     }
-                    self.run(callee, list, Ty::Unit);
+                    self.run(callee, words, Ty::Unit);
+                    self.drop_value(list, all);
                     if to == To::Nowhere { self.drop_value(out_res, ret_ty); }
                     self.jump(done);
                 }
@@ -903,8 +913,7 @@ impl Lower<'_, '_, '_> {
             let arg = self.p.extra[n.a as usize + k];
             let spec = self.p.specs[(p >> SPEC) as usize];
             if let Some(parts) = parts {
-                let node = self.p.nodes[arg as usize];
-                if spec.is_plain() && (node.kind == K::Str || node.kind == K::Lit && self.p.src(node.start, node.end).first() != Some(&b'b')) {
+                if spec.is_plain() && self.is_part_of_text(arg) {
                     self.show(out, self.held[base + k], self.ty(arg), How { spec, wide: None, exact: None, by: None });
                     pending = true;
                     continue
@@ -927,9 +936,8 @@ impl Lower<'_, '_, '_> {
             };
             let [wide, exact] = [spec.wide, spec.exact].map(|k| match (k as usize).checked_sub(1).map(|i| self.held[base + i]) { Some(Shown::Scalar(h)) => Some(h), _ => None });
             let how = How { spec, wide, exact, by: None };
-            let kind = if spec.debug { Known::Debug } else { Known::Display };
             if let Some(parts) = parts && let Shown::Place(p) = what && !self.tt.is_unsized(t)
-                && self.has_own(t, kind) && let Some(method) = self.function_of(Known::NAMES[kind as usize], "fmt", &[t]) {
+                && let Some(way) = self.own_way(t, &spec) && let Some(method) = self.function_of(way, "fmt", &[t]) {
                 let p = self.in_memory(p, t);
                 let p = self.stable(p, CF);
                 let f = self.formatter(out, how);
@@ -985,7 +993,7 @@ impl Lower<'_, '_, '_> {
         if self.needs_formatter(t, how) {
             let failed = if self.fail.is_none() { let l = self.label(); self.fail = Some(l); Some(l) } else { None };
             let f = self.formatter(out, how);
-            self.show_by(f, what, t, How::by(f, how.spec.debug));
+            self.show_by(f, what, t, How { spec: Spec { radix: how.spec.radix, ..How::by(f, how.spec.debug).spec }, ..How::by(f, how.spec.debug) });
             if let Some(failed) = failed { self.fail = None; self.if_jumped(failed, REFUSED, 0) }
             return;
         }
@@ -1158,12 +1166,11 @@ impl Lower<'_, '_, '_> {
     /// Append a struct, enum, tuple or the like as `{:?}` does.
     pub(super) fn debug_fields(&mut self, out: Place, p: Place, t: Tv, f: How) {
         let shape = self.shape(t);
-        if shape.tag == Ty::Unit { return self.show_way(out, p, t, 0, f) }
+        if let Coding::One(way) = shape.coding { return self.show_way(out, p, t, way as usize, f) }
         let done = self.label();
         let labels: Vec<Label> = shape.ways.iter().map(|_| self.label()).collect();
         let cases = labels.iter().enumerate().map(|(i, l)| (i as i128, i as i128, *l)).collect();
-        let tag = self.load(p, shape.tag);
-        self.branch_on(tag, shape.tag, cases);
+        self.branch_ways(p, &shape, cases);
         for (way, label) in labels.into_iter().enumerate() {
             self.place_label(label);
             self.show_way(out, p, t, way, f);
@@ -1292,11 +1299,9 @@ impl Lower<'_, '_, '_> {
                     let args = [self.load(p, Ty::U8), self.constant(Ty::Usize, (t - FAULT) as u64), self.constant(Ty::Bool, debug as u64)];
                     self.run_by(f::fmt_fault, f, &args, Ty::Unit);
                 }
-                _ if self.has_own(t, k) => {
-                    let (r, ret) = self.ask_trait(k, "fmt", t, &[p], Some(f));
-                    let tag = self.shape(ret).tag;
-                    let (v, zero) = (self.load(r, tag), self.constant(tag, 0));
-                    let failed = self.emit(Inst::Cmp { op: CmpOp::Ne, ty: tag, a: v, b: zero });
+                _ if let Some(way) = self.own_way(t, &how.spec) => {
+                    let (r, ret) = self.ask_named(way, "fmt", t, &[p], Some(f));
+                    let failed = self.second(r, ret);
                     self.unless_failed(failed);
                 }
                 None => {

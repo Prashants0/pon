@@ -294,7 +294,7 @@ impl Image {
         self.spawn_with_dir(io, None, &dir, false)
     }
 
-    pub fn spawn_reporting(&self, io: Stdio, report: RawFd, cwd_fd: Option<RawFd>, _backstop: u32) -> Result<i32, String> {
+    pub fn spawn_reporting(&self, io: Stdio, report: RawFd, cwd_fd: Option<RawFd>, _: u64) -> Result<i32, String> {
         let dir = match cwd_fd {
             Some(fd) => Fd::new(unsafe { fcntl(fd, F_DUPFD_CLOEXEC, FREE_FD) })
                 .ok_or_else(|| os_error(&format!("cannot use descriptor {fd} as cwd")))?,
@@ -530,6 +530,9 @@ fn limit(pair: &[u8]) -> RLimit {
         max: u64::from_le_bytes(pair[8..].try_into().unwrap()),
     }
 }
+
+/// Those that `append_limits` put there and which of them the daemon will set.
+pub fn limits_of(process: &[u8]) -> &[u8] { &process[process.len().saturating_sub(LIMIT_BYTES + 2)..] }
 
 /// Called only by the daemon, after it has raised its descriptor limit.
 /// Mark differences for the runner. Avoid trying to raise a hard limit or

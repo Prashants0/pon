@@ -167,7 +167,7 @@ fn check_divisions(sample: bool) {
                 // With `known`, the dividend is limited, which picks other formulas.
                 let limit = if known { common::mask(ty) >> r.below(ty.bits() as usize) } else { common::mask(ty) };
                 let f = IrFn {
-                    sym: SymId(0), locals: vec![ty], param_count: 1, ret: Ty::Unit, slots: vec![], promises: vec![], strs: vec![" ".into()], tables: vec![],
+                    sym: SymId(0), locals: vec![ty], param_count: 1, ret: Ty::Unit, slots: vec![], promises: vec![], mixes: 0, strs: vec![" ".into()], tables: vec![],
                     insts: vec![
                         c(Inst::Get(Local(0))), Inst::Const { ty, bits: limit }, bin(BinOp::And, 0, 1), Inst::Const { ty, bits: d },
                         bin(BinOp::Div, 2, 3), Inst::PrintVal { ty, a: Value(4) }, Inst::PrintStr(0),
@@ -358,7 +358,7 @@ fn irreducible_loops() {
     let l = Local(0);
     let branch = |c, t, e| Term::Branch { cond: Value(c), then: BlockId(t), els: BlockId(e) };
     let f = IrFn {
-        sym: SymId(0), locals: vec![Ty::U32, Ty::Bool], param_count: 2, ret: Ty::U32, slots: vec![], promises: vec![], strs: vec![], tables: vec![],
+        sym: SymId(0), locals: vec![Ty::U32, Ty::Bool], param_count: 2, ret: Ty::U32, slots: vec![], promises: vec![], mixes: 0, strs: vec![], tables: vec![],
         insts: vec![
             Inst::Get(Local(1)),
             Inst::Get(l), int(3), add(1, 2), Inst::Set(l, Value(3)), int(50), lt(3, 5),

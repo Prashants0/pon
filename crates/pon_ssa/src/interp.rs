@@ -67,6 +67,8 @@ pub fn cmp(op: CmpOp, ty: Ty, a: u64, b: u64) -> bool {
         (CmpOp::Le, Some(o)) => o.is_le(), (CmpOp::Gt, Some(o)) => o.is_gt(), (CmpOp::Ge, Some(o)) => o.is_ge(),
     }
 }
+/// What a cast from Usize to Usize says about the number: it is an address or a length. The optimizer relies on it.
+pub fn promised(v: u64) -> u64 { assert!(v >> 63 == 0, "a cast promises that {v:#x} is an address or a length"); v }
 /// Rust `as`.
 pub fn cast(from: Ty, to: Ty, a: u64) -> u64 {
     match (from, to) {
@@ -150,7 +152,7 @@ pub fn pure(f: CFn, a: &[u64]) -> Option<u64> {
         return Some(match f {
             CFn::PowF => x.powf(y), CFn::Atan2F => x.atan2(y), CFn::SinF => x.sin(), CFn::CosF => x.cos(), CFn::TanF => x.tan(),
             CFn::ExpF => x.exp(), CFn::LnF => x.ln(), CFn::Log2F => x.log2(), CFn::Log10F => x.log10(),
-            CFn::AsinF => x.asin(), CFn::AcosF => x.acos(), CFn::AtanF => x.atan(), CFn::SinhF => x.sinh(), CFn::CoshF => x.cosh(), CFn::TanhF => x.tanh(),
+            CFn::AsinF => x.asin(), CFn::AcosF => x.acos(), CFn::AtanF => x.atan(), CFn::SinhF => x.sinh(), CFn::CoshF => x.cosh(), CFn::TanhF => x.tanh(), CFn::AsinhF => x.asinh(), CFn::AcoshF => x.acosh(),
             CFn::Exp2F => x.exp2(), CFn::ExpM1F => x.exp_m1(), CFn::Ln1pF => x.ln_1p(), CFn::CbrtF => x.cbrt(), CFn::HypotF => x.hypot(y),
             _ => return None,
         }.to_bits() as u64);
@@ -160,7 +162,7 @@ pub fn pure(f: CFn, a: &[u64]) -> Option<u64> {
     Some(match f {
         CFn::Pow => x.powf(y), CFn::Atan2 => x.atan2(y), CFn::Sin => x.sin(), CFn::Cos => x.cos(), CFn::Tan => x.tan(),
         CFn::Exp => x.exp(), CFn::Ln => x.ln(), CFn::Log2 => x.log2(), CFn::Log10 => x.log10(),
-        CFn::Asin => x.asin(), CFn::Acos => x.acos(), CFn::Atan => x.atan(), CFn::Sinh => x.sinh(), CFn::Cosh => x.cosh(), CFn::Tanh => x.tanh(),
+        CFn::Asin => x.asin(), CFn::Acos => x.acos(), CFn::Atan => x.atan(), CFn::Sinh => x.sinh(), CFn::Cosh => x.cosh(), CFn::Tanh => x.tanh(), CFn::Asinh => x.asinh(), CFn::Acosh => x.acosh(),
         CFn::Exp2 => x.exp2(), CFn::ExpM1 => x.exp_m1(), CFn::Ln1p => x.ln_1p(), CFn::Cbrt => x.cbrt(), CFn::Hypot => x.hypot(y),
         CFn::Fma => x.mul_add(y, f64::from_bits(*a.get(2)?)),
         _ => return None,
@@ -443,6 +445,7 @@ impl<'a> Interp<'a> {
                         if trap && g(a) == 1 << (node.ty.bits() - 1) { return Err(Stop::Panic("attempt to negate with overflow".into(), loc)); }
                         mask(node.ty, g(a).wrapping_neg())
                     }
+                    Op::Cast(a) if (f.ty(a), node.ty) == (Ty::Usize, Ty::Usize) => promised(g(a)),
                     Op::Cast(a) => cast(f.ty(a), node.ty, g(a)),
                     Op::Float { op, a } => float(op, node.ty, g(a)),
                     Op::Fma { a, b, c } => fma(node.ty, g(a), g(b), g(c)),

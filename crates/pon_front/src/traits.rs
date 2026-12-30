@@ -539,6 +539,8 @@ impl<'s> Types<'s> {
         }
     }
     pub fn lacks(&self, is: &Trait) -> String {
+        // A trait of the library alone, which Rust does not have.
+        if self.sigs.name(is.of) == "ZeroableUnsigned" { return format!("this needs an unsigned integer, not `{}`", self.show(&self.vars, is.args[0])) }
         format!("`{}` does not implement `{}`", self.show(&self.vars, is.args[0]), self.show_trait(is))
     }
     pub fn show_trait(&self, is: &Trait) -> String {
@@ -695,6 +697,9 @@ impl<'s> Types<'s> {
                 return match self.ask(&Trait { of: is.of, args: vec![a.elem, b.elem] }, depth + 1) { Answer::Yes(_) => Answer::Yes(Reason::Built), a => a };
             }
         }
+        // Lists of numbers, some of which may be open.
+        if several && let (Some(a), Some(b)) = (self.get(this), self.get(self.find(is.args[1]))) && a.kind == b.kind && matches!(a.kind, Kind::Vec | Kind::Array | Kind::Slice) && !self.same(this, is.args[1])
+            && ![this, is.args[1]].iter().any(|t| self.any(&self.vars, *t, &|t| self.is_unknown(t))) && self.fits_type(this, is.args[1]) { self.unify(this, is.args[1]); }
         if several && self.is_unknown(self.find(is.args[1])) { return Answer::Wait }
         if let Some(k) = known && (is.args.len() == 1 || self.same(this, is.args[1])) {
             if self.is_open(this) { return Answer::Wait }
@@ -1022,8 +1027,13 @@ impl<'s> Types<'s> {
             let mut env = vec![None; g.types.len()];
             let this = instance::expand_alias(self.sigs, is_std(i), &sig.around.this);
             self.is_like(vars, this.as_ref(), t, is_std(i), &mut env) && sig.of.args.iter().all(|a| *a == sig.around.this || instance::expand_alias(self.sigs, is_std(i), a).as_ref() == this.as_ref()) && env.iter().enumerate().all(|(i, t)| g.is_loose(i) || t.is_none_or(|t| !self.is_unsized(vars.settle(t)))) && g.bounds.iter().all(|b| {
-                let (Type::Param(p), true, Some(of)) = (&b.ty, b.of.args.is_empty() && b.of.assoc.is_empty(), self.look_trait(&b.of.name, is_std(i))) else { return false };
-                env[*p as usize].is_some_and(|t| self.meets(vars, of, t, depth + 1))
+                // What comes out of an iterator of the library is in one of its fields if it matters, as in `Peekable`.
+                if is_std(i) && matches!(b.ty, Type::Assoc(_)) && let (Some(k), Some(s)) = (instance::known(of), self.as_struct(t)) { return self.fields_of(s).iter().all(|f| self.has(vars, f.ty, k)) }
+                let (Type::Param(p), Some(of)) = (&b.ty, self.look_trait(&b.of.name, is_std(i))) else { return false };
+                let Some(t) = env[*p as usize] else { return false };
+                // Whoever makes a type of the library had to show what is called, and what comes out of an iterator.
+                if is_std(i) && instance::calls(of).is_some() { return self.called_as(t).is_some() || self.givens.iter().any(|g| instance::calls(g.of).is_some() && self.same(g.args[0], t)) }
+                b.of.args.is_empty() && (b.of.assoc.is_empty() || is_std(i)) && self.meets(vars, of, t, depth + 1)
             })
         }).is_some_and(|i| { self.used_indirectly(i); true })
     }

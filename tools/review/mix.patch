@@ -1,0 +1,29 @@
+diff --git a/crates/pon_front/src/lower.rs b/crates/pon_front/src/lower.rs
+index beeb0309a..266af3930 100644
+--- a/crates/pon_front/src/lower.rs
++++ b/crates/pon_front/src/lower.rs
+@@ -1175,7 +1175,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
+     fn shape(&self, t: Tv) -> Rc<Shape> {
+         let t = self.c.vars.settle(t);
+         let shape = if let Some(s) = self.tt.as_struct(t) { self.tt.shape_of(&self.c.vars, s) } else { self.compound_shape(t) };
+-        self.mixes.set(self.mixes.get() | shape.odd);
++        self.mixes.set(self.mixes.get() | more(shape.odd));
+         shape
+     }
+     fn compound_shape(&self, t: Tv) -> Rc<Shape> {
+@@ -1214,7 +1214,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
+         }
+     }
+     /// Do different scalars lie at the same bytes in it? Then it is copied by its bytes in memory.
+-    fn is_mixed(&self, t: Tv) -> bool { let odd = self.tt.mixed(&self.c.vars, t); self.mixes.set(self.mixes.get() | odd.unwrap_or(0)); odd.is_some() }
++    fn is_mixed(&self, t: Tv) -> bool { let odd = self.tt.mixed(&self.c.vars, t); self.mixes.set(self.mixes.get() | more(odd.unwrap_or(0))); odd.is_some() }
+     /// May it have scalars that are unset? They cannot be read one by one. See `set_way`.
+     fn is_loose(&self, t: Tv) -> bool {
+         let t = self.c.vars.settle(t);
+@@ -2472,3 +2472,6 @@ fn tracks(name: &str) -> bool {
+                 && (name.ends_with("::add") || name.ends_with("::sub")),
+     }
+ }
++
++/// For the review: PON_MIX adds these bits where there are some.
++fn more(odd: u32) -> u32 { static M: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); if odd == 0 { 0 } else { odd | M.get_or_init(|| std::env::var("PON_MIX").ok().and_then(|v| v.parse().ok()).unwrap_or(0)) } }
