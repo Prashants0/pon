@@ -516,6 +516,8 @@ fn fwrite() -> CompiledFn {
     lea(a.buf(), true, R13, Mem::base(R13, OUT));
     // r14 = the bytes up to the last line feed
     mov_rr(a.buf(), true, R14, RDX);
+    mov_imm32(a.buf(), false, RDI, 2);
+    a.import(Import::C(CFn::Flock));
     let scan = a.here();
     test_rr(a.buf(), true, R14, R14);
     let no_line = a.skip_jcc(Cc::E);
@@ -542,6 +544,10 @@ fn fwrite() -> CompiledFn {
     a.land(nothing);
     mov_rr(a.buf(), true, RAX, R15);
     let out = a.here();
+    mov_rr(a.buf(), true, R15, RAX);
+    mov_imm32(a.buf(), false, RDI, 2);
+    a.import(Import::C(CFn::Funlock));
+    mov_rr(a.buf(), true, RAX, R15);
     alu_ri(a.buf(), Alu::Add, true, RSP, 8);
     for r in [R15, R14, R13, R12, RBX, RBP] { pop(a.buf(), r); }
     ret(a.buf());

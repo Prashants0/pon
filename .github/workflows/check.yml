@@ -13,6 +13,40 @@ env:
   CARGO_PROFILE_RELEASE_OPT_LEVEL: 1
   RUST_TEST_THREADS: 2
 jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+      - run: cargo build --release -p pon
+      - run: |
+          python3 - <<'BENCH'
+          import time,statistics,pathlib,subprocess
+          def test(name,src):
+              print("====",name,flush=True)
+              pathlib.Path('test.rs').write_text(src)
+              subprocess.run(['rustc','--edition','2024','-O','test.rs','-o','ref'],check=True)
+              subprocess.run(['target/release/pon','build','--no-daemon','--release','test.rs','-o','actual'],check=True)
+              t=[[],[]]
+              for i in range(10):
+                  for k in [i%2,1-i%2]:
+                      start=time.perf_counter()
+                      out=subprocess.check_output(['./ref','./actual'][k],timeout=20)
+                      t[k].append(time.perf_counter()-start)
+                      if i==0 and k==0: exp=out
+                      assert out==exp
+              a,b=map(statistics.median,t)
+              print("BENCHMARK",name,a,b,b/a,"min",min(t[1])/min(t[0]),flush=True)
+          test('bm','use std::sync::Mutex;\nfn main(){let m=Mutex::new(0usize); for _ in 0..5000000 {*m.lock().unwrap()+=1;} println!("{}",m.into_inner().unwrap());}\n')
+          test('bc','use std::sync::mpsc::channel;\nfn main(){let (tx,rx)=channel();let mut sum=0usize;for n in 0usize..2000000 {tx.send(n).unwrap();sum+=rx.recv().unwrap();}println!("{}",sum);}\n')
+          test('ba','use std::sync::atomic::{AtomicUsize,Ordering};\nfn main(){let m=AtomicUsize::new(0);for _ in 0..12000000 {m.fetch_add(1,Ordering::Relaxed);}println!("{}",m.load(Ordering::Relaxed));}\n')
+          test('bs','use std::thread;\nfn main(){let mut sum=0usize;for n in 0usize..1000 {sum+=thread::spawn(move || n).join().unwrap();}println!("{}",sum);}\n')
+          BENCH
   windows:
     runs-on: windows-latest
     timeout-minutes: 30
