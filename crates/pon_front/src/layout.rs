@@ -66,6 +66,8 @@ pub struct Shape {
     pub mixed: bool,
     /// Nothing that it is made of is still open, so this stays the shape of the type.
     done: bool,
+    /// Something in it has not been declared yet, so this is no answer to keep. If that matters, `Types::needs` has it asked again.
+    late: bool,
     /// The shapes of its parts that are not kept with their types, or nothing if all are.
     inner: Vec<Option<Rc<Shape>>>,
     /// There is no value of this type.
@@ -73,7 +75,7 @@ pub struct Shape {
 }
 impl Shape {
     pub fn empty(layout: Layout) -> Shape {
-        Shape { layout, tag: Ty::Unit, tag_at: (0, 0), coding: Coding::One(0), ways: vec![], parts: vec![], mark: None, niche: None, mixed: false, done: false, inner: vec![], never: false }
+        Shape { layout, tag: Ty::Unit, tag_at: (0, 0), coding: Coding::One(0), ways: vec![], parts: vec![], mark: None, niche: None, mixed: false, done: false, late: false, inner: vec![], never: false }
     }
     /// For comparing two that are found in different ways.
     fn outline(&self) -> String {
@@ -119,12 +121,13 @@ struct Piece {
     mixed: bool,
     never: bool,
     done: bool,
+    late: bool,
     /// Of what it is made of, if that is not kept with the type.
     inner: Option<Rc<Shape>>,
 }
 impl Piece {
-    fn plain(l: Layout) -> Piece { Piece { l, niche: None, mixed: false, never: false, done: true, inner: None } }
-    fn shaped(s: &Rc<Shape>, done: bool) -> Piece { Piece { l: s.layout, niche: s.niche, mixed: s.mixed, never: s.never, done, inner: if done { None } else { Some(s.clone()) } } }
+    fn plain(l: Layout) -> Piece { Piece { l, niche: None, mixed: false, never: false, done: true, late: false, inner: None } }
+    fn shaped(s: &Rc<Shape>, done: bool) -> Piece { Piece { l: s.layout, niche: s.niche, mixed: s.mixed, never: s.never, done, late: s.late, inner: if done { None } else { Some(s.clone()) } } }
     fn room(&self) -> u64 { self.niche.map_or(0, |n| n.count) }
 }
 
@@ -216,7 +219,7 @@ impl<'s> Types<'s> {
         let t = vars.settle(t);
         if let Some(s) = self.as_struct(t) {
             let shape = self.shape_of(vars, s);
-            return Piece { inner: None, ..Piece::shaped(&shape, s.shape.get().is_some()) };
+            return Piece { inner: None, late: shape.late || !s.is_done(), ..Piece::shaped(&shape, s.shape.get().is_some()) };
         }
         let Some(d) = self.get(t) else {
             // Of a type that is not known, nothing is laid out.
@@ -322,7 +325,7 @@ impl<'s> Types<'s> {
         let types: Vec<Tv> = self.fields_of(s).iter().map(|f| f.ty).collect();
         let shape = Rc::new(self.shape_with(vars, s, &types, s.variants.map(|_| self.variants_of(s))).unwrap_or(Shape::empty(TOO_MUCH)));
         // While something in it is open, it may still change.
-        if s.is_done() && !s.args.iter().any(|a| self.any(vars, *a, &is_var)) { let _ = s.shape.set(shape.clone()); }
+        if s.is_done() && !shape.late && !s.args.iter().any(|a| self.any(vars, *a, &is_var)) { let _ = s.shape.set(shape.clone()); }
         shape
     }
     /// The same with these fields and variants.
@@ -385,7 +388,7 @@ impl<'s> Types<'s> {
             if Self::too_big(layout) { return None }
         }
         let (parts, inner) = (vec![Part { ty, off, scalar }], if p.inner.is_some() { vec![p.inner] } else { vec![] });
-        Some(Shape { layout, tag, tag_at, coding, ways: vec![(0, 0), (0, 1)], parts, mark: None, niche, mixed: p.mixed, done: p.done && !is_var(t), inner, never: false })
+        Some(Shape { layout, tag, tag_at, coding, ways: vec![(0, 0), (0, 1)], parts, mark: None, niche, mixed: p.mixed, done: p.done && !p.late && !is_var(t), late: p.late, inner, never: false })
     }
     /// The shape of something that has the parts of one of these. None if it is too big.
     fn shape(&self, vars: &Vars, ways: &[&[Tv]], said: Said) -> Option<Shape> {
@@ -400,7 +403,8 @@ impl<'s> Types<'s> {
                 let mut p = self.piece(vars, ty);
                 p.never |= vars.find(t) == NEVER;
                 if Self::too_big(p.l) { return None }
-                shape.done &= p.done && !is_var(t);
+                shape.done &= p.done && !p.late && !is_var(t);
+                shape.late |= p.late;
                 shape.mixed |= p.mixed;
                 if p.inner.is_some() { shape.inner.resize(count, None); shape.inner[pieces.len()] = p.inner.clone() }
                 parts.push(Part { ty, off: 0, scalar: 0 });

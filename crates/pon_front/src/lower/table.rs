@@ -106,7 +106,8 @@ impl Lower<'_, '_, '_> {
             Tree::Repeat(x, n) if size > 0 => for i in 0..*n as usize { self.fill_table(table, at + i * size, elem, x) },
             Tree::Parts(way, parts) => {
                 let shape = self.shape(t);
-                let first = if *way == NONE { 0 } else { shape.ways[*way as usize].0 };
+                // A type that is only in the value of a constant may not be complete. That was noticed, and all of this is done again.
+                let first = if *way == NONE { 0 } else if let Some(w) = shape.ways.get(*way as usize) { w.0 } else { debug_assert!(crate::types::was_missed()); return };
                 for (part, x) in shape.parts[first as usize..].iter().zip(parts) { self.fill_table(table, at + part.off as usize, part.ty, x) }
                 if *way != NONE && let Some(n) = shape.number(*way) { put(table, at + shape.tag_at.0 as usize, n, shape.tag.size() as usize) }
             }

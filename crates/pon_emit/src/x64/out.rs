@@ -2817,11 +2817,50 @@ impl X64Out {
         self.finish_gpr(m.d, dl, rd);
     }
 
+    /// How many of eight numbers of 32 bits are so: the masks of -1 are added up before the lanes are.
+    fn emit_counts(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, at: PacketAddr, op: CmpOp, lane: Ty, ret_ty: Ty) {
+        let than = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
+        self.vec_broadcast(V_SB, lane, than);
+        let bias = !lane.is_signed() && !matches!(op, CmpOp::Eq | CmpOp::Ne);
+        if bias {
+            self.vec_sign_bias(V_REUSE, 4);
+            pxor(&mut self.code, V_SB, V_REUSE);
+        }
+        for k in 0..2 {
+            self.held = 0;
+            let mem = self.pkt_mem(is, ra, m, i, at, 16 * k);
+            movdqu_rm(&mut self.code, V_TMP, mem);
+            if bias { pxor(&mut self.code, V_TMP, V_REUSE); }
+            let mask = match op {
+                CmpOp::Eq | CmpOp::Ne => { pcmpeqd(&mut self.code, V_TMP, V_SB); V_TMP }
+                CmpOp::Gt | CmpOp::Le => { pcmpgtd(&mut self.code, V_TMP, V_SB); V_TMP }
+                CmpOp::Lt | CmpOp::Ge => {
+                    movdqa_rr(&mut self.code, V_SC, V_SB);
+                    pcmpgtd(&mut self.code, V_SC, V_TMP);
+                    V_SC
+                }
+            };
+            if k == 0 { movdqa_rr(&mut self.code, V_ACC, mask); } else { paddd(&mut self.code, V_ACC, mask); }
+        }
+        self.held = 0;
+        self.vec_hsum_same(V_ACC, V_TMP, Ty::U32, false);
+        let (dl, rd) = self.target_gpr(ra, m.d, i);
+        mov_gx(&mut self.code, false, rd, V_ACC);
+        // The others are counted if it was tested the other way round.
+        if matches!(op, CmpOp::Ne | CmpOp::Le | CmpOp::Ge) { alu_ri(&mut self.code, Alu::Add, false, rd, 8); } else { neg(&mut self.code, false, rd); }
+        self.extend_abi(ret_ty, rd);
+        self.finish_gpr(m.d, dl, rd);
+    }
+
     fn emit_packet(&mut self, f: &Func, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
         let addr = if m.enc == NONE {
             PacketAddr::Plain
         } else if let XOp::Sums(at) = is.x64_ops[m.enc as usize] {
-            return self.emit_sums(is, ra, m, i, at);
+            let node = f.nodes[m.n as usize];
+            return match node.op {
+                pon_ssa::Op::Packet { kind: pon_ssa::Packet::Count(op), lane, .. } => self.emit_counts(is, ra, m, i, at, op, lane, node.ty),
+                _ => self.emit_sums(is, ra, m, i, at),
+            };
         } else if let XOp::Packet(p) = is.x64_ops[m.enc as usize] {
             p
         } else {

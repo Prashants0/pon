@@ -268,6 +268,12 @@ A type or constant is declared like a function: it has a name and a `SymId`, and
 declaration with the one before. A function depends on every declaration it mentions, directly or through
 others, so editing a struct redoes exactly the functions that use it.
 
+In a program where thousands of types refer to each other, one leads to all of them. So a function completes a type that
+stands only behind a vector, box or reference when it does something with a value of it (`Types::touch`), and what holds for all
+types that one leads to is found out once per file (`Sigs::leads_to`, `Flow::facts`). If a type is asked about that was not completed,
+the function is done again with all of them completed (`as_needed`): slow, but never wrong. An edit finds the functions
+through `leading`.
+
 ## Stage 4d: generics, traits, closures and the library in Pon
 
 This is the plan of the stage. What it replaces above is changed there when it is done.
@@ -451,7 +457,11 @@ from a constant, while the Rust and C files start from the number of arguments);
   out what was moved and needs no drop. Its work is limited, so that huge functions stay fast to compile.
 - **`bytes`**: a number put together from bytes in memory, or taken apart into them (`from_le_bytes`, or by hand), is one wide load or
   store. Loops of a few turns that write into a slot are unrolled for it, as those that read are.
-- **`group`** runs last, with `--release` only: simple loops over arrays work on 16 bytes at a time
+- **`among`**: a condition made of several tests of one number (`matches!(c, 'a'..='z' | 'A'..='Z' | '_')`) gets fewer of them: one range
+  for neighbours, one test for two sets that differ in one bit, and on x86-64 a look into a word of 64 bits for many that are close together.
+  There also `r < 8 && c < 8` becomes a test of `r | c`; ARM64 has an instruction that compares and joins (`ccmp`), so each keeps its own.
+- **`soon`**: two values that only one operation needs are combined as soon as both are there, which frees a register.
+- **`group`** runs last, with `--release` only: simple loops over arrays work on 16 or 32 bytes at a time
   (`Op::Packet`), sums of `u32` into 64 bits on 128 bytes, and sums of decimals are unrolled in their order, so that every bit stays the same.
 - **Back end:** instruction selection, then a register allocator with live-range
   eviction and copy hints. Allocation quality is the largest single gain.

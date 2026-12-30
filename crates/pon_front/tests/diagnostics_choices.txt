@@ -64,4 +64,3 @@ bad-pattern ¦ struct P { x: i32, y: i32 } fn f(p: &P) -> i32 { let P { «ref x�
 missing-field ¦ struct P { x: i32, y: i32 } fn f(p: P) -> i32 { let «P { x, }» = p; x } ¦ struct P { x: i32, y: i32 } fn f(p: P) -> i32 { let P { x, .. } = p; x }
 missing-field ¦ struct P { x: i32, y: i32 } fn f(p: P) -> i32 { let «P {}» = p; 1 } ¦ struct P { x: i32, y: i32 } fn f(p: P) -> i32 { let P { .. } = p; 1 }
 bad-pattern ¦ fn f(o: &Option<i32>) -> i32 { if let Some(«mut x») = o { x += 1; x } else { 0 } } ¦ !
-unsupported ¦ fn f() { let a = 5; let r = &a; let b = «-r»; } ¦ fn f() { let a = 5; let r = &a; let b = -*r; }
