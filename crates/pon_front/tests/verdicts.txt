@@ -713,8 +713,8 @@ wrong-count | fn t(){ let a = Ok::<i32>(1); }
 wrong-count | fn t(){ let a = None::<i32, u8>; }
 literal-out-of-range | fn t(){ let a = Some::<u8>(300); }
 type-mismatch | fn t(){ let a = Some::<String>("x"); }
-rust unsupported | fn ok() -> Option<i32> { None } fn t(){ if let None::<i32> = ok() { println!("none"); } }
-rust unsupported | fn t(){ match Some(5) { Some::<i32>(x) => println!("{x}"), None => {} } }
+ok | fn ok() -> Option<i32> { None } fn t(){ if let None::<i32> = ok() { println!("none"); } }
+ok | fn t(){ match Some(5) { Some::<i32>(x) => println!("{x}"), None => {} } }
 missing-return | fn t(){ let x = 5 else { 6 }; }
 literal-out-of-range | fn t(){ let x = 5 else { let y: u8 = 300; return }; }
 use-after-move | fn t(){ let s = "a".to_string(); let t = s else { return }; println!("{s}"); }
@@ -798,7 +798,7 @@ borrowed-too-short | fn g(o: &mut (i32, &'static str)) { o.0 += 1; o.1 = "k"; } 
 ok | fn g(o: &mut (i32, &'static str)) -> &'static str { o.1 } fn main() { let r; { let mut o = (1, "a"); r = g(&mut o); } println!("{r}"); }
 ok | fn g(o: &mut Vec<&'static str>, m: &mut [Option<&'static str>]) { o.push("a"); m[0] = Some("b"); } fn main() { let mut v = vec!["z"]; let mut w = vec![None]; g(&mut v, &mut w); println!("{:?} {:?}", v, w); }
 ok | fn t() { let mut a = Ok::<i32, String>(1); a = Err("x".to_string()); println!("{:?} {:?} {:?}", a, Err::<u8, _>(3), Some::<&str>("k")); let n = None::<u8>; println!("{:?}", n); }
-rust unsupported | fn t() { if let None::<i32> = Some(5) { println!("n"); } else if let Some::<i32>(x) = Some(3) { println!("{x}"); } }
+ok | fn t() { if let None::<i32> = Some(5) { println!("n"); } else if let Some::<i32>(x) = Some(3) { println!("{x}"); } }
 wrong-lifetime | fn g(o: &mut Option<&'static str>, s: &str) { if let Some(x) = o { *x = s; } } fn main() { }
 wrong-lifetime | fn g(o: &mut (i32, &'static str), s: &str) { o.1 = s; } fn main() { }
 wrong-lifetime | fn g(o: &mut (i32, &'static str), s: &str) { let r = &mut o.1; *r = s; } fn main() { }
@@ -1449,7 +1449,7 @@ unknown-type | fn main() { let v: Vec<u8> = alloc::vec::Vec::new(); }
 unknown-type | fn main() { let v = nope::Option::<u8>::None; }
 unknown-type | fn main() { let v = nope::String::new(); }
 unknown-type | fn main() { let v = nope::option::Option::<u8>::Some(1); }
-rust unsupported | fn main() { let v = std::vec::Vec::<u8>::new(); let w = std::option::Option::<u8>::None; }
+ok | fn main() { let v = std::vec::Vec::<u8>::new(); let w = std::option::Option::<u8>::None; }
 unknown-type | fn main() { let v = std::nope::Vec::<u8>::new(); }
 unknown-type | fn main() { let v = std::Vec::<u8>::new(); }
 unknown-type | struct S<T>(T); impl<T> S<T> { fn n() {} } fn main() { nope::S::<u8>::n(); }

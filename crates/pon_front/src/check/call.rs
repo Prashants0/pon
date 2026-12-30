@@ -165,10 +165,13 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
             // What nothing is asked of keeps its state, as before.
             if many || asked.get() { self.tt.vars.set(VAR + i as u32, t) }
         }
+        // All at once, also those within what an operator stands beside, as in `P(2) * 3`.
+        let open = std::cell::RefCell::new(vec![]);
         for i in 0..self.open.len() {
             let n = self.node(self.open[i].0);
-            for id in [n.a, n.b] { if let Some((v, t)) = self.number_in(self.c.tys[id as usize]) { self.tt.vars.set(v, t) } }
+            for id in [n.a, n.b] { self.tt.any(&self.tt.vars, self.c.tys[id as usize], &|t| { if self.number_in(t).is_some_and(|n| n.0 == t) { open.borrow_mut().push(t) } false }); }
         }
+        for v in open.into_inner() { if let Some((v, t)) = self.number_in(v) { self.tt.vars.set(v, t) } }
         self.tt.changes.set(self.tt.changes.get() + 1);
         self.select();
         if !self.p.diags.is_empty() || self.tt.blocked { return self.tt.wants.clear() }
@@ -278,8 +281,10 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
     /// The same for a struct or enum of which a value is made.
     pub(super) fn type_bounds(&mut self, t: Tv, at: (u32, u32)) {
         let Some(s) = self.tt.as_struct(t).filter(|s| !s.args.is_empty() && s.closure.is_none()) else { return };
+        let bounds = self.tt.bounds_of(s.sym);
+        if bounds.is_empty() { return }
         let (sym, args) = (s.sym, s.args.clone());
-        self.want_bounds(sym, self.tt.bounds_of(sym), &args, at);
+        self.want_bounds(sym, bounds, &args, at);
     }
 
     // -------------------------------------------- Functions by name
@@ -400,6 +405,11 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
             if of != "Self" { return self.tt.named(&of).map_err(|t| self.trouble((if qe == 0 { s } else { qs }, e), t)).ok() }
         }
         if qe != IN_TYPES { return self.qualifier((qs, qe)) }
+        // `Name::<>::..` leaves the types open, but `<Name<>>::..` does not.
+        if let Type::Of(of) = &self.p.types[qs as usize].0 && of.args.is_empty() && of.lives.is_empty() && let at = self.p.types[qs as usize].1 && self.p.src(at.0, at.0 + 1) != b"<" {
+            let of = of.name.clone();
+            return self.tt.named(&of).map_err(|t| self.trouble(at, t)).ok();
+        }
         let t = &self.p.types[qs as usize];
         // `<T as Trait>` is about `T`.
         let t = (if let Type::Assoc(a) = &t.0 && a.2.is_empty() { a.0.clone() } else { t.0.clone() }, t.1);
@@ -814,6 +824,7 @@ impl<'c, 'p, 's> Checker<'c, 'p, 's> {
     /// The type `t` that stands before the last `::` of a name, or is it all if it is `alone`, if that names lifetimes.
     pub(super) fn named_type(&mut self, name: [u32; NAME], alone: bool, t: Tv) -> Option<u32> {
         if t < STRUCT || self.plan.is_some() || !self.tt.holds(&self.tt.vars, t) { return None }
+        if alone && let Some(t) = self.own_item(name) { return self.said_type(t, (self.before(name).0, name[3])) }
         if name[1] == IN_TYPES { return self.says(name[0]).then_some(name[0]) }
         let (q, short) = self.real(name);
         let of = match (alone, q.is_empty()) { (false, _) => q, (true, true) => short, _ => [&*q, b"::", &*short].concat().into() };

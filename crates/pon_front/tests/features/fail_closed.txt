@@ -437,7 +437,7 @@ ok | type SS = &'static str; struct W<T> { x: T } type L = W<&'static str>; fn m
 unsupported | type SS = &'static str; struct W<T> { x: T } type L<T> = W<T>; fn main() { let s = String::from("hi"); let w = L::<&'static str> { x: s.as_str() }; println!("{} {}", w.x, s); }
 unsupported | type SS = &'static str; struct W<T> { x: T } type L<T> = W<T>; fn main() { let s = String::from("hi"); let w = L::<SS> { x: s.as_str() }; println!("{} {}", w.x, s); }
 unsupported | type SS = &'static str; struct W<'a> { x: &'a str } fn main() { let s = String::from("hi"); let w = W::<'static> { x: s.as_str() }; println!("{} {}", w.x, s); }
-unsupported | struct W<T> { x: T } fn main() { let s = String::from("hi"); let w = W { x: s.as_str() }; let W::<&'static str> { x } = w; println!("{}", x); }
+borrowed-too-short | struct W<T> { x: T } fn main() { let s = String::from("hi"); let w = W { x: s.as_str() }; let W::<&'static str> { x } = w; println!("{}", x); }
 borrowed-too-short | struct W<T> { x: T } fn main() { let s = String::from("hi"); let a = W { x: s.as_str() }; let w = W::<&'static str> { ..a }; println!("{}", w.x); }
 wrong-lifetime | struct St<T: 'static>(T); struct Lx<'l, T: 'l>(&'l T); trait Tr<T> { fn z(&self, t: T); } trait Tx<T> { fn z(&self) -> T; } trait Bo<'l, T: 'l> { fn z(&self); } trait Sta<T: 'static> { fn z(&self); } fn f<'a, 'b>() { let _: Option<fn(&'a &'b str)> = None; println!("1"); } fn main() { f(); }
 ok | struct St<T: 'static>(T); struct Lx<'l, T: 'l>(&'l T); trait Tr<T> { fn z(&self, t: T); } trait Tx<T> { fn z(&self) -> T; } trait Bo<'l, T: 'l> { fn z(&self); } trait Sta<T: 'static> { fn z(&self); } fn f<'a, 'b: 'a>() { let _: Option<fn(&'a &'b str)> = None; println!("1"); } fn main() { f(); }

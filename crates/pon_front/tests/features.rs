@@ -6,11 +6,13 @@ use common::*;
 
 // Not a counted array, so that two branches can add tables without a conflict.
 const FILES: &[(&str, &str)] = &[
+    ("open_operands", include_str!("features/open_operands.txt")),
     ("dyn_of_lives", include_str!("features/dyn_of_lives.txt")),
     ("own_get_beside_lists", include_str!("features/own_get_beside_lists.txt")),
     ("always_fails_shortcuts", include_str!("features/always_fails_shortcuts.txt")),
     ("builtin_comparisons", include_str!("features/builtin_comparisons.txt")),
     ("own_first", include_str!("features/own_first.txt")),
+    ("capacity", include_str!("features/capacity.txt")),
     ("hashers", include_str!("features/hashers.txt")),
     ("any", include_str!("features/any.txt")),
     ("library2", include_str!("features/library2.txt")),
@@ -135,6 +137,8 @@ const FILES: &[(&str, &str)] = &[
     ("repr", include_str!("features/repr.txt")),
     ("macro_items", include_str!("features/macro_items.txt")),
     ("macro_names", include_str!("features/macro_names.txt")),
+    ("made_formats", include_str!("features/made_formats.txt")),
+    ("unread_literals", include_str!("features/unread_literals.txt")),
     ("boxed_lists", include_str!("features/boxed_lists.txt")),
     ("text_behind", include_str!("features/text_behind.txt")),
     ("casts_slices", include_str!("features/casts_slices.txt")),
@@ -151,6 +155,7 @@ const FILES: &[(&str, &str)] = &[
     ("const_bodies", include_str!("features/const_bodies.txt")),
     ("twice", include_str!("features/twice.txt")),
     ("written_types", include_str!("features/written_types.txt")),
+    ("typed_patterns", include_str!("features/typed_patterns.txt")),
     ("open_receivers", include_str!("features/open_receivers.txt")),
     ("through_references", include_str!("features/through_references.txt")),
     ("empty_lists", include_str!("features/empty_lists.txt")),
@@ -239,7 +244,7 @@ fn disagreements(name: &str, text: &str) -> u32 {
     }
     if !have_rustc() { return wrong }
     let dir = temp_dir(&format!("features_{name}"));
-    let mut runs = vec![];
+    let (mut runs, mut alone) = (vec![], vec![]);
     let fine = |want: &str| want == "ok" || want.starts_with("rust ");
     // Some errors only come when rustc makes the functions.
     let mut early = rustc_rejects(&srcs, &dir);
@@ -248,11 +253,16 @@ fn disagreements(name: &str, text: &str) -> u32 {
     for (i, e) in left.into_iter().zip(late) { early[i] = e }
     for (((src, want), ours), theirs) in srcs.iter().zip(&wants).zip(ours).zip(early) {
         let fine = fine(want);
+        // All rows are modules of one crate there, and an `impl PartialEq<S> for Option<i32>` in one row leaves the types of
+        // `vec![Some(1)] == vec![]` open in another. By itself that row is fine.
+        let by_itself = fine && theirs.is_some() && rustc_builds(src, &dir);
+        let theirs = theirs.filter(|_| !by_itself);
         if fine != (theirs.is_none() && (fine || rustc_builds(src, &dir))) { eprintln!("we say {want}, rustc says {theirs:?}: {src:?}"); wrong += 1 }
-        if let (Ok(p), None) = (ours, theirs) { runs.push((src.clone(), run(&p, "main", 50_000_000))) }
+        if let (Ok(p), None) = (ours, theirs) { if by_itself { &mut alone } else { &mut runs }.push((src.clone(), run(&p, "main", 50_000_000))) }
     }
-    let theirs = rustc_run_all(&runs.iter().map(|r| r.0.clone()).collect::<Vec<_>>(), &dir);
-    for ((src, ours), theirs) in runs.iter().zip(&theirs) {
+    let mut theirs = rustc_run_all(&runs.iter().map(|r| r.0.clone()).collect::<Vec<_>>(), &dir);
+    theirs.extend(alone.iter().flat_map(|r| rustc_run_all(std::slice::from_ref(&r.0), &dir)));
+    for ((src, ours), theirs) in runs.iter().chain(&alone).zip(&theirs) {
         // What fails in an `index` of a program itself, rustc reports where that is called.
         if let (true, (a, End::Panic(.., m)), (b, End::Panic(.., n))) = (src.contains("Index<"), ours, theirs) && a == b && m == n { continue }
         if ours.0 != theirs.0 || !same_end(&ours.1, &theirs.1) { eprintln!("{src}\n  ours:  {ours:?}\n  rustc: {theirs:?}"); wrong += 1 }

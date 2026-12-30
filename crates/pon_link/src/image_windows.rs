@@ -46,6 +46,7 @@ unsafe extern "system" {
     fn DuplicateHandle(from: Handle, h: Handle, to: Handle, copy: *mut Handle, access: u32, inherit: i32, options: u32) -> i32;
     fn SetHandleInformation(h: Handle, mask: u32, flags: u32) -> i32;
     fn GetStdHandle(which: u32) -> Handle;
+    fn GetConsoleCP() -> u32;
     fn QueryInformationJobObject(job: Handle, class: i32, info: *mut c_void, len: u32, needed: *mut u32) -> i32;
     fn GetEnvironmentStringsW() -> *mut u16;
     fn FreeEnvironmentStringsW(all: *mut u16) -> i32;
@@ -298,6 +299,7 @@ impl Image {
         const USE_STDIO: u32 = 0x100;
         const SUSPENDED: u32 = 4;
         const UNICODE_ENVIRONMENT: u32 = 0x400;
+        const DETACHED: u32 = 8;
         const EXTENDED_STARTUPINFO: u32 = 0x80000;
         const HANDLE_LIST: usize = 0x20002;
         const JOB_LIST: usize = 0x2000d;
@@ -327,7 +329,10 @@ impl Image {
             // this one runs.
             let given: Vec<Handle> = si.info.stdio.into_iter().filter(|h| !h.is_null()).chain(more).collect();
             let (cwd, env) = self.home.as_ref().map_or((null(), null()), |h| (h.here.as_ptr(), h.variables.as_ptr().cast()));
-            let mut create = |flags: u32, si: &StartupInfoEx| CreateProcessW(exe.as_ptr(), line.as_mut_ptr(), null(), null(), !given.is_empty() as i32, flags | UNICODE_ENVIRONMENT, env, cwd, (&raw const *si).cast(), &mut pi) != 0;
+            // Without a console of ours, Windows would open a new one for the program, which would then wait for keys there if it has
+            // no input. It gets none, as if it had been started in our place.
+            let console = if GetConsoleCP() == 0 { DETACHED } else { 0 };
+            let mut create = |flags: u32, si: &StartupInfoEx| CreateProcessW(exe.as_ptr(), line.as_mut_ptr(), null(), null(), !given.is_empty() as i32, flags | console | UNICODE_ENVIRONMENT, env, cwd, (&raw const *si).cast(), &mut pi) != 0;
             // It belongs to the job from its beginning. Put there afterwards, it would stay for good if we are killed in between.
             let mut size = size_of_val(&room);
             let list = room.as_mut_ptr().cast();

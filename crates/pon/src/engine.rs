@@ -5,7 +5,7 @@ use pon_front::files::Parts;
 use pon_front::macros::{self, Maps};
 use pon_front::{Expects, Item, Kept, Lowered, Sig, Word};
 use pon_ir::{Code, CompiledFn, Diag, IrFn, Platform, Program, ProgramFn, Runtime, SymId};
-use pon_opt::{HOT, Use};
+use pon_opt::{HOT, Known, Lent, Size, Use};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -42,6 +42,8 @@ pub trait Stages: Sync {
     /// What to say of an item that failed though nothing was reported.
     fn left(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Diag> { let _ = (sym, sigs); None }
     fn unmade<'s>(&self, sym: SymId, sigs: &'s Self::Sigs) -> (Option<&'s str>, Diag) { let _ = (sym, sigs); (None, Diag { code: "", message: String::new(), start: 0, end: 0, fix: None }) }
+    /// What is wrong if a program `needs` some provided functions together, and the one whose call shows it.
+    fn together(&self, needs: &dyn Fn(SymId) -> bool) -> Option<(SymId, Diag)> { let _ = needs; None }
     /// What other items can change meaning when `item` is added, removed, or changes signature.
     /// Returns `true` when every item and provided function must be checked again.
     fn affects<'a>(&self, _sigs: &'a Self::Sigs, item: &'a Item, words: &mut Vec<Word<'a>>, _syms: &mut Vec<SymId>) -> bool {
@@ -56,9 +58,47 @@ pub trait Stages: Sync {
     fn brought<'a>(&self, _sigs: &'a Self::Sigs, _is: &str, _words: &mut Vec<&'a str>) {}
     /// What profilers and debuggers call it. Several may have the same name.
     fn label(&self, sym: SymId, sigs: &Self::Sigs) -> String { let _ = sigs; format!("pon_fn_{}", sym.0) }
+    /// Is this function never put in place of a call? Then its callers know nothing about it.
+    fn alone(&self, _sym: SymId) -> bool { false }
     /// Release code for `f`, and every function whose body it depends on.
-    /// `uses`: what all calls in the program say about a function.
-    fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>);
+    /// `uses`: what all calls in the program say about a function. `known`: what its callers need to know about it.
+    fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use, known: &dyn Known) -> (CompiledFn, Asked);
+}
+
+fn release() -> pon_opt::Options { pon_opt::Options { overflow_checks: false, ..Default::default() } }
+/// What release code depends on besides the function itself.
+#[derive(Default)]
+pub struct Asked {
+    /// Every body the optimizer looked at.
+    pub bodies: Vec<SymId>,
+    /// What it asked about others, and the answers.
+    pub sizes: Vec<(SymId, Size)>,
+    pub lent: Vec<Lent>,
+}
+/// Answers for the program as it is now, by the numbers of functions.
+struct Answers<'e, S: Stages> { engine: &'e Engine<S>, kept: Vec<OnceLock<u32>>, sizes: Vec<OnceLock<Size>>, sizing: Mutex<()> }
+impl<'e, S: Stages> Answers<'e, S> {
+    fn new(engine: &'e Engine<S>) -> Self { let n = engine.fns.len(); Answers { engine, kept: vec![OnceLock::new(); n], sizes: vec![OnceLock::new(); n], sizing: Mutex::new(()) } }
+    fn at(&self, s: SymId) -> Option<usize> { self.engine.index.get(&s).map(|&i| i as usize) }
+    fn facts(&self, s: SymId) -> Option<Arc<pon_opt::Facts>> {
+        if self.engine.stages.alone(s) { return None }
+        let f = &self.engine.fns[self.at(s)?];
+        let ir = f.ir.as_deref()?;
+        Some(f.facts.get_or_init(|| Arc::new(pon_opt::facts(ir))).clone())
+    }
+}
+impl<S: Stages> Known for Answers<'_, S> {
+    fn lent(&self, sym: SymId) -> Lent {
+        // Another thread may be faster, with the same answer.
+        pon_opt::lent(sym, &|s| self.facts(s), &|s| self.kept[self.at(s)?].get().copied(), &mut |s, k| if let Some(i) = self.at(s) { let _ = self.kept[i].set(k); })
+    }
+    fn size(&self, sym: SymId) -> Size {
+        let known = |s: SymId| self.sizes[self.at(s)?].get().copied();
+        if let Some(n) = known(sym) { return n }
+        // Of functions that call each other nobody sees the sizes before all are there.
+        let _one = self.sizing.lock().unwrap_or_else(|e| e.into_inner());
+        pon_opt::size(sym, release().tail(), &|s| self.facts(s), &known, &mut |s, k| if let Some(i) = self.at(s) { let _ = self.sizes[i].set(k); })
+    }
 }
 
 /// A function of the library, or one that copies, frees, compares or prints a struct.
@@ -113,6 +153,7 @@ impl Stages for Real {
     fn lost(&self, sigs: &Self::Sigs) -> Option<String> { sigs.lost() }
     fn left(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Diag> { sigs.left(sym) }
     fn unmade<'s>(&self, sym: SymId, sigs: &'s Self::Sigs) -> (Option<&'s str>, Diag) { pon_front::unmade(sym, sigs) }
+    fn together(&self, needs: &dyn Fn(SymId) -> bool) -> Option<(SymId, Diag)> { pon_front::together(needs) }
     fn affects<'a>(&self, sigs: &'a Self::Sigs, item: &'a Item, words: &mut Vec<Word<'a>>, syms: &mut Vec<SymId>) -> bool {
         sigs.affects(item, words, syms)
     }
@@ -123,9 +164,12 @@ impl Stages for Real {
     fn label(&self, sym: SymId, sigs: &Self::Sigs) -> String { pon_front::label(sym, sigs) }
     fn origin(&self, sym: SymId, sigs: &Self::Sigs) -> Option<SymId> { pon_front::origin(sym, sigs) }
     fn origin_line(&self, sym: SymId, sigs: &Self::Sigs) -> Option<(SymId, u32)> { pon_front::origin_line(sym, sigs) }
-    fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use) -> (CompiledFn, Vec<SymId>) {
-        let o = pon_opt::optimize_in_program_for(f, body, uses, pon_opt::Options { overflow_checks: false, ..Default::default() }, self.platform);
-        (pon_emit::emit_for(&o.func, self.platform), o.consulted)
+    fn alone(&self, sym: SymId) -> bool { pon_front::stays_alone(sym) }
+    fn optimize<'a>(&self, f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: &dyn Fn(SymId) -> Use, known: &dyn Known) -> (CompiledFn, Asked) {
+        let f = pon_front::in_release(f.sym).unwrap_or(f);
+        let body = |sym| if self.alone(sym) { None } else { body(sym) };
+        let o = pon_opt::optimize_with(f, &body, uses, known, release(), self.platform);
+        (pon_emit::emit_for(&o.func, self.platform), Asked { bodies: o.consulted, sizes: o.sizes, lent: o.lent })
     }
 }
 
@@ -168,6 +212,8 @@ struct FnState {
     /// Generation in which `ir` was made.
     version: u64,
     optimized: Option<Optimized>,
+    /// What `ir` says to those that call it, once somebody asks.
+    facts: OnceLock<Arc<pon_opt::Facts>>,
     callees: Vec<SymId>,
     /// Structs and constants that it depends on, directly or not.
     uses: Vec<SymId>,
@@ -215,9 +261,12 @@ struct Optimized {
     /// How the function itself was called.
     own: Use,
     code: Arc<CompiledFn>,
-    /// The function itself and every body the optimizer looked at, each with
-    /// its version, or 0 when there was no such function, and whether it has only one call.
-    used: Vec<(SymId, (u64, bool))>,
+    /// The function itself and every body that is in the code, each with its version.
+    used: Vec<(SymId, u64)>,
+    /// Of functions that it calls or that are inlined: the size, and whether there is only one call.
+    sizes: Vec<(SymId, Size, bool)>,
+    /// What the functions it calls do with addresses.
+    lent: Vec<Lent>,
 }
 
 /// With the depth of loops around a call: only the address is taken, which counts as many calls.
@@ -610,7 +659,7 @@ impl<S: Stages> Engine<S> {
                 self.stages.set_order(&mut self.sigs, sym, i as u32);
                 redo.push(i);
                 fns.push(FnState {
-                    sym, done: false, code: None, ir: None, version: 0, optimized: None, callees: vec![], uses: vec![], diags: vec![],
+                    sym, done: false, code: None, ir: None, version: 0, optimized: None, facts: OnceLock::new(), callees: vec![], uses: vec![], diags: vec![],
                     affected: 0, passed: None,
                 });
             }
@@ -661,7 +710,7 @@ impl<S: Stages> Engine<S> {
                         changed_new.push(i);
                         redo.push(i);
                         fns.push(FnState {
-                            sym, done: false, code: None, ir: None, version: 0, optimized: None, callees: vec![], uses: vec![], diags: vec![],
+                            sym, done: false, code: None, ir: None, version: 0, optimized: None, facts: OnceLock::new(), callees: vec![], uses: vec![], diags: vec![],
                             affected: 0, passed: None,
                         });
                     }
@@ -743,6 +792,7 @@ impl<S: Stages> Engine<S> {
                 continue;
             }
             f.version = self.generation;
+            f.facts = OnceLock::new();
             f.done = result.is_ok();
             (f.code, f.ir, f.callees, f.uses, f.diags) = match result {
                 Ok((code, low)) => (code.map(Arc::new), items[i].is_fn().then(|| Arc::new(low.ir)), low.callees, low.uses, vec![]),
@@ -811,7 +861,7 @@ impl<S: Stages> Engine<S> {
         again.extend(around_new.iter().filter_map(|s| old.remove_entry(s)));
         let (mut from, mut enough) = (0, MANY_MADE);
         let blank = |sym: SymId, version: u64| FnState {
-            sym, done: false, code: None, ir: None, version, optimized: None, callees: vec![], uses: vec![], diags: vec![],
+            sym, done: false, code: None, ir: None, version, optimized: None, facts: OnceLock::new(), callees: vec![], uses: vec![], diags: vec![],
             affected: 0, passed: None,
         };
         while from < fns.len() {
@@ -974,18 +1024,20 @@ impl<S: Stages> Engine<S> {
     fn optimize_from(&mut self, roots: &[SymId]) -> usize {
         let uses = self.uses(roots);
         let body = |sym: SymId| self.fns[*self.index.get(&sym)? as usize].ir.as_deref();
+        let known = Answers::new(self);
         let one = |i: usize| {
             let f = &self.fns[i];
-            let (code, looked_at) = self.stages.optimize(f.ir.as_deref()?, &body, &|s| self.index.get(&s).and_then(|&i| uses[i as usize]).unwrap_or_default());
-            let used = std::iter::once(f.sym).chain(looked_at).map(|s| (s, self.state(s, &uses))).collect();
-            Some(Optimized { own: uses[i].unwrap_or_default(), code: Arc::new(code), used })
+            let (code, asked) = self.stages.optimize(f.ir.as_deref()?, &body, &|s| self.index.get(&s).and_then(|&i| uses[i as usize]).unwrap_or_default(), &known);
+            let used = std::iter::once(f.sym).chain(asked.bodies).map(|s| (s, self.version(s))).collect();
+            let sizes = asked.sizes.into_iter().map(|(s, n)| (s, n, self.once(s, &uses))).collect();
+            Some(Optimized { own: uses[i].unwrap_or_default(), code: Arc::new(code), used, sizes, lent: asked.lent })
         };
         let size = |i: usize| self.fns[i].ir.as_deref().map_or(0, |ir| ir.insts.len());
         // Only what is out of date counts, for the threads too: after most edits that is next to nothing.
         // What a function calls is known when it is done. Those too large to stand in others will
         // be needed for certain, so nobody has to wait for them to be found. A thread that would
         // wait begins with one that is likely needed; if it is not, what it made is dropped.
-        let mut likely: Vec<usize> = (0..uses.len()).filter(|&i| uses[i].is_some() && !self.current(i, &uses)).collect();
+        let mut likely: Vec<usize> = (0..uses.len()).filter(|&i| uses[i].is_some() && !self.current(i, &uses, &known)).collect();
         // The small ones count only the first time: later, those without release code stand in their callers.
         let first = roots.iter().all(|r| self.index.get(r).is_none_or(|&i| self.fns[i as usize].optimized.is_none()));
         let total: usize = likely.iter().map(|&i| size(i)).filter(|&n| first || n >= LIKELY).sum();
@@ -993,7 +1045,7 @@ impl<S: Stages> Engine<S> {
         likely.sort_unstable_by_key(|&i| size(i));
         let sure = likely.split_off(likely.partition_point(|&i| size(i) <= SURE));
         let mut todo = Todo { list: Default::default(), seen: vec![false; self.fns.len()], done: vec![], open: 0, likely, early: HashMap::new() };
-        for i in sure.into_iter().chain(roots.iter().filter_map(|r| self.index.get(r).map(|&i| i as usize))) { self.need(&mut todo, vec![i], &uses) }
+        for i in sure.into_iter().chain(roots.iter().filter_map(|r| self.index.get(r).map(|&i| i as usize))) { self.need(&mut todo, vec![i], &uses, &known) }
         let todo = (Mutex::new(todo), std::sync::Condvar::new());
         let work = || {
             let mut t = todo.0.lock().unwrap();
@@ -1019,7 +1071,7 @@ impl<S: Stages> Engine<S> {
                 let next = o.iter().flat_map(|o| self.callees_of(o)).collect();
                 t.done.push((i, o));
                 t.open -= 1;
-                self.need(&mut t, next, &uses);
+                self.need(&mut t, next, &uses, &known);
                 if t.open == 0 { todo.1.notify_all() }
                 for _ in before + 1..t.list.len() { todo.1.notify_one() }
             }
@@ -1034,21 +1086,21 @@ impl<S: Stages> Engine<S> {
 
     fn callees_of(&self, o: &Optimized) -> impl Iterator<Item = usize> { called(&o.code).filter_map(|s| self.index.get(&s).map(|&i| i as usize)) }
 
-    /// What release code depends on of a function whose body was looked at, or (0, false) if there is no such function.
-    fn state(&self, sym: SymId, uses: &[Option<Use>]) -> (u64, bool) {
-        self.index.get(&sym).map_or((0, false), |&i| (self.fns[i as usize].version, uses[i as usize].is_some_and(|u| u.once)))
-    }
+    /// 0 if there is no such function.
+    fn version(&self, sym: SymId) -> u64 { self.index.get(&sym).map_or(0, |&i| self.fns[i as usize].version) }
+    fn once(&self, sym: SymId, uses: &[Option<Use>]) -> bool { self.index.get(&sym).is_some_and(|&i| uses[i as usize].is_some_and(|u| u.once)) }
 
     /// Is there release code that is up to date?
-    fn current(&self, i: usize, uses: &[Option<Use>]) -> bool {
-        self.fns[i].optimized.as_ref().is_some_and(|o| o.own == uses[i].unwrap_or_default() && o.used.iter().all(|(s, v)| self.state(*s, uses) == *v))
+    fn current(&self, i: usize, uses: &[Option<Use>], known: &dyn Known) -> bool {
+        self.fns[i].optimized.as_ref().is_some_and(|o| o.own == uses[i].unwrap_or_default() && o.used.iter().all(|(s, v)| self.version(*s) == *v)
+            && o.sizes.iter().all(|(s, n, once)| self.once(*s, uses) == *once && known.size(*s) == *n) && o.lent.iter().all(|l| known.lent(l.sym) == *l))
     }
 
     /// Put functions on the list, if they have no release code that is up to date, or what that calls.
-    fn need(&self, t: &mut Todo, mut work: Vec<usize>, uses: &[Option<Use>]) {
+    fn need(&self, t: &mut Todo, mut work: Vec<usize>, uses: &[Option<Use>], known: &dyn Known) {
         while let Some(i) = work.pop() {
             if std::mem::replace(&mut t.seen[i], true) { continue }
-            if self.current(i, uses) { work.extend(self.fns[i].optimized.iter().flat_map(|o| self.callees_of(o))); continue }
+            if self.current(i, uses, known) { work.extend(self.fns[i].optimized.iter().flat_map(|o| self.callees_of(o))); continue }
             match t.early.remove(&i) {
                 Some(Early::Done(o)) => { work.extend(o.iter().flat_map(|o| self.callees_of(o))); t.done.push((i, o)) }
                 Some(Early::Running) => t.open += 1,
@@ -1089,6 +1141,10 @@ impl<S: Stages> Engine<S> {
             // For one of the library, the place in it says nothing: what counts is where the program calls it.
             if name.is_none() && d.end != 0 && let Some(called) = self.calls_it(f.sym) { (at, d.start, d.end) = (called, 0, 0) }
             (d.start, d.end, d.fix) = (at.0 + d.start, if d.end == 0 { at.1 } else { at.0 + d.end }, None);
+            out.push(d);
+        }
+        if out.is_empty() && let Some((sym, mut d)) = self.stages.together(&|s| self.index.contains_key(&s)) {
+            (d.start, d.end) = self.calls_it(sym).unwrap_or_default();
             out.push(d);
         }
         out.sort_by_key(|d| (d.start, d.end));

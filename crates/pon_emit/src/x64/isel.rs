@@ -218,7 +218,7 @@ fn shift_const(f: &Func, ty: Ty, b: Value, trap: bool) -> Option<u8> {
 /// return `(idx, scale_shift)`.
 fn match_scaled(f: &Func, v: Value) -> Option<(Value, u8)> {
     let n = f.node(v);
-    if n.ty.bits() != 64 {
+    if n.ty.bits() != 64 || n.ty.is_float() {
         return None;
     }
     match n.op {
@@ -793,13 +793,14 @@ pub fn run(is: &mut Isel, f: &Func, cfg: &Cfg) {
 
 /// The run of widening sums that ends at `nodes[at]`: a sum of 16 bytes, then seven times an address,
 /// a sum of 16 bytes there, and the add. (The ARM64 backend looks for the same run.) Or a run of two that
-/// count numbers of 32 bits.
+/// count numbers of 32 bits, or of four that count bytes.
 fn sums_at<'a>(f: &Func, nodes: &'a [Value], at: usize, raw_uses: &[u32]) -> Option<&'a [Value]> {
     let Op::Bin { op: BinOp::Add, b: last, .. } = f.node(nodes[at]).op else { return None };
     let Op::Packet { kind, lane, b: than, .. } = f.node(last).op else { return None };
     let n = match kind {
         pon_ssa::Packet::Sum if lane == Ty::U32 && f.ty(last).bits() == 64 => 8,
         pon_ssa::Packet::Count(_) if lane.bits() == 32 => 2,
+        pon_ssa::Packet::Count(_) if lane.size() == 1 => 4,
         _ => return None,
     };
     let run = &nodes[at.checked_sub(3 * (n - 1))?..=at];

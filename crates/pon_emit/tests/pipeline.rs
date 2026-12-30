@@ -238,10 +238,13 @@ fn widening_sums() {
 #[test]
 fn byte_counts() {
     let mut rng = shapes::Rng(57342);
-    for expr in ["if a[i] == key { sum += 1; }", "if a[i] != 44 { sum += 1; }", "sum += (a[i] == key) as u64;"] {
+    // 64 bytes in each turn, then 16, then one. The array ends where the longest loop does, so nothing may be read beyond it.
+    let signs = ["==", "!=", "<", "<=", ">", ">="].map(|op| [format!("sum += (a[i] {op} key) as u64;"), format!("if (a[i] as i8) {op} (key as i8) {{ sum += 1; }}")]);
+    for expr in signs.iter().flatten().map(|s| &**s).chain(["if a[i] == key { sum += 1; }", "if a[i] != 44 { sum += 1; }", "if a[i] as i8 >= -64 { sum += 1; }", "if key > a[i] { sum += 1; }"]) {
         let src = format!("fn f(seed: u64, n: usize, key: u8) -> u64 {{
-            let mut a = [0u8; 97];
-            for i in 0..97 {{ a[i] = (seed.wrapping_mul(i as u64 + 1) >> 13) as u8; }}
+            let mut a = [0u8; 211];
+            for i in 0..211 {{ a[i] = (seed.wrapping_mul(i as u64 + 1) >> 13) as u8; }}
+            for i in 60..90 {{ a[i] = key; }}
             let mut sum = seed;
             for i in 0..n {{ {expr} }}
             sum
@@ -249,10 +252,10 @@ fn byte_counts() {
         let s = common::source::lower(&src);
         let fs = s.optimized(false);
         let f = &fs[0];
-        assert!(f.nodes.iter().any(|n| matches!(n.op, pon_ssa::Op::Packet { lane: Ty::U8, .. })), "{}", pon_opt::print(f));
+        assert!(f.nodes.iter().any(|n| matches!(n.op, pon_ssa::Op::Packet { lane: Ty::U8 | Ty::I8, .. })), "{src}\n{}", pon_opt::print(f));
         let image = Image::new(&[(f.sym, common::compile(f))], false);
         let all = common::with_helpers(&fs);
-        for n in 0..100 {
+        for n in (0..=70).chain([79, 80, 81, 82, 96, 97, 98, 127, 128, 129, 130, 144, 145, 146, 192, 193, 194, 195, 209, 210, 211, 212]) {
             let seed = rng.next();
             let args = [seed, n, (seed >> 13) & 255];
             let mut ir = Interp::new(&s.ir, false, 50_000);

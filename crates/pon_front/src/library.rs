@@ -3,7 +3,7 @@
 use crate::types::*;
 use crate::scan::scan;
 use crate::{Item, Lowered, Sigs, lower_fn};
-use pon_ir::{BitOp, CFn, SymId, Ty};
+use pon_ir::{BitOp, CFn, IrFn, SymId, Ty};
 use std::sync::OnceLock;
 
 /// What the library can do beyond the language.
@@ -341,13 +341,13 @@ macro_rules! functions {
 }
 // In the order of the source.
 functions! {
-    grown grown_bytes grown_large doubled resize lengthen overflow no_memory reserve widen widen_exactly fresh copy_of free_all forget copy_all
+    grown room_told room_unsure grown_bytes grown_large doubled resize lengthen overflow no_memory reserve widen widen_exactly fresh copy_of free_all forget copy_all
     char_len encode encode_long decode before to_upper to_lower
     is_ascii is_digit is_upper is_lower is_letter is_letter_or_digit is_hex is_ascii_white is_punctuation is_graphic is_control
     is_white is_alphabetic is_numeric is_alphanumeric entry in_table
     is_uppercase is_lowercase case_of upper_case lower_case ends_word upper_all lower_all
     same_bytes copy_bytes find_byte rfind_byte count_byte same_text order_text starts_with ends_with bad_cut find after_match trim_start trim_end word_end line_size line_text
-    splits_char count_chars first_chars
+    splits_char count_chars count_chars_long count_chars_packets first_chars
     room put put_char put_many shorten gap join repeat replace upper_text lower_text
     put_bool digit_pair put_i64 put_long put_u64 put_f64 put_f64_debug put_f32 put_f32_debug put_radix put_plus pad zeros put_escaped put_debug put_debug_char
     first_char last_char nth_char is_char digit digit_char rfind parse_int digits_end float_copy parse_f64 parse_f32 is_named parse_bool parse_char put_fault
@@ -357,6 +357,16 @@ functions! {
     u128_mul_fits i128_mul_fits u128_div64 u128_divrem i128_divrem u128_to_f64 i128_to_f64 u128_to_f32 i128_to_f32 f64_to_u128 f64_to_i128 put_u64_pad19 put_u128 put_i128 put_radix128 put_u128_exp put_i128_exp fmt_u128 fmt_i128 fmt_debug_int fmt_debug_int128 parse_u128 u128_pow u128_pow_fits load_u128 store_u128 load_i128 store_i128
     sort_texts text_below swap_texts write_stderr
     sort_bool sort_i8 sort_u8 sort_i16 sort_u16 sort_i32 sort_u32 sort_i64 sort_u64 sort_usize sort_i128 sort_u128
+}
+
+/// Does release code have this function only once, instead of a copy at every call? The loop it gets there is long, and knowing
+/// the arguments makes it no shorter.
+pub fn stays_alone(sym: SymId) -> bool { sym == f::count_chars_long }
+/// Another function with the same result that release code is made from, because the optimizer can do more with it.
+pub fn in_release(sym: SymId) -> Option<&'static IrFn> {
+    static PACKETS: OnceLock<Option<IrFn>> = OnceLock::new();
+    if sym != f::count_chars_long { return None }
+    PACKETS.get_or_init(|| { let mut ir = function(f::count_chars_packets)?.ir; ir.sym = sym; Some(ir) }).as_ref()
 }
 
 /// The function that sorts numbers of this type.
