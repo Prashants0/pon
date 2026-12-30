@@ -136,6 +136,18 @@ fn matrices() {
     assert_eq!(arrays("f32", &body).map(|c| (c.0, c.1)), [(28, 0); 2]);
 }
 
+/// A spring pulls on both of its ends. What is added to one and taken from the other is the same, so that each of the two alone
+/// saves too little.
+#[test]
+fn enough_only_together() {
+    let step = "let x = c[8] - c[0]; let y = c[9] - c[1]; let z = c[10] - c[2]; let f = 40.0 * ((x * x + y * y + z * z).sqrt() - 1.0);
+        c[0] += x * f; c[8] -= x * f; c[1] += y * f; c[9] -= y * f; c[2] += z * f; c[10] -= z * f; f";
+    for c in arrays("f64", step) { assert!(c.0 >= 4, "{c:?}") }
+    arrays("f32", step);
+    // The two ends may be the same place.
+    arrays("f64", &step.replace("c[8]", "c[i % 8]").replace("c[9]", "c[i % 8 + 1]").replace("c[10]", "c[i % 8 + 2]"));
+}
+
 /// A point times a matrix of constants: products with 1 and equal products are not there, and still all lanes do the same.
 #[test]
 fn constant_matrices() {
@@ -164,7 +176,9 @@ fn random_pieces() {
             let n = r.pick(&[2, 2, 3, 4, 4]);
             let shape = shape(&mut r, 3, vars);
             let base = r.below(12);
-            let kind = r.below(4);
+            let kind = r.below(5);
+            // Kind 4: what is computed goes to two places.
+            let (to, op) = (r.pick(&["c[i % 8 + #]", "c[(i + #) % 16]", "a[# + 9]", "a[# + 2]", "c[# + 1]"]), r.pick(&["-=", "+=", "=", "*="]));
             for k in 0..n {
                 let mut e = shape.replace("#", &k.to_string());
                 while e.contains('@') { e = e.replacen('@', if r.one_in(4) { "Q" } else { "P" }, 1) }
@@ -172,6 +186,7 @@ fn random_pieces() {
                 body += &match kind {
                     0 | 1 => { let to = if r.one_in(9) { "c" } else { "a" }; format!("{to}[{}] = {e}; ", base + k) },
                     2 => format!("c[(i + {k}) % 16] = {e}; "),
+                    4 => { vars += 1; format!("let v{0} = {e}; a[{1}] += v{0}; {2} {op} v{0}; ", vars - 1, base + k, to.replace('#', &k.to_string())) }
                     _ => { vars += 1; format!("let v{} = {e}; ", vars - 1) }
                 };
                 if r.one_in(15) { body += r.pick(&["a[i] = t; ", "c[i] += 1.0; ", "if a[i] > t { c[0] = b[i]; } ", "a[(i + 1) % 16] = b[i / 2]; "]) }

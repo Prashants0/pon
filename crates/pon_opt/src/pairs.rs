@@ -17,6 +17,8 @@ use pon_ssa::{Func, Node, Op, Value};
 
 /// What a tree has to save, where an addition is 2.
 const ENOUGH: i32 = 3;
+/// So many trees that save less are tried together.
+const TOGETHER: usize = 8;
 const DEPTH: u32 = 16;
 /// So many nodes between the first root or quotient and the last one are too far for the processor to see both at once, and
 /// so many of them are too many to keep the results (on ARM64 twice as many).
@@ -107,6 +109,8 @@ struct Plan<'a> {
     /// Roots and quotients stand first, with what they need.
     early: bool,
     budget: i64,
+    /// The lanes of the trees that were not worth it alone
+    refused: Vec<Vec<Value>>,
     /// The constant 1 as F32
     unit: Value,
     mark: Vec<u32>,
@@ -190,7 +194,7 @@ impl<'a> Plan<'a> {
         let mut p = Plan {
             f, slots: Slots::all(f, lent), x64, all: vec![], pos: vec![NONE; n], places: vec![], place_of: vec![NONE; n], parts: vec![], block_of: vec![NONE; n], depth: vec![], loops: None, copies: vec![], stores: vec![], added_to: if x64 { vec![] } else { vec![Value(NONE); n] },
             need: vec![0; n], groups: vec![], group_of: vec![NONE; n], join_of: vec![NONE; n], now: 0, first: 0, touching: vec![],
-            touch_of: vec![NONE; n], hopeful: true, apart: vec![], level: vec![0; n], total: 0, generous: false, trees: 0, careful: false, early: false, budget: BUDGET, unit: Value(NONE), mark: vec![0; n], epoch: 0,
+            touch_of: vec![NONE; n], hopeful: true, apart: vec![], level: vec![0; n], total: 0, generous: false, trees: 0, careful: false, early: false, budget: BUDGET, refused: vec![], unit: Value(NONE), mark: vec![0; n], epoch: 0,
         };
         for (b, bl) in f.blocks.iter().enumerate() {
             let mut checked = Checked::default();
@@ -349,6 +353,7 @@ impl<'a> Plan<'a> {
             all.sort_unstable();
             for (_, at, n) in all { self.tree(&run[at..at + n]); }
         }
+        if !self.refused.is_empty() { self.together() }
         // The vectors that are there already, but not halves of others
         for (i, &v) in nodes.iter().enumerate() {
             if self.group(v) != NONE { continue }
@@ -390,9 +395,8 @@ impl<'a> Plan<'a> {
     }
 
     fn stored(&self, v: Value) -> Value { match self.f.node(v).op { Op::Store { a, .. } => a, _ => unreachable!() } }
-    /// Builds the tree above these, and keeps it if it saves enough.
-    fn tree(&mut self, lanes: &[Value]) -> bool {
-        if self.budget <= 0 || lanes.iter().any(|&v| self.group(v) != NONE) { return false }
+    /// The tree above these
+    fn root(&mut self, lanes: &[Value]) -> u32 {
         let len = self.groups.len();
         let root = if self.place_of[lanes[0].0 as usize] == NONE { self.build(lanes, 0) } else {
             let g = self.push(Kind::Store, lanes);
@@ -400,7 +404,14 @@ impl<'a> Plan<'a> {
             self.groups[g as usize].kids[0] = if values.iter().all(|&a| self.f.ty(a) == self.f.ty(values[0])) { self.build(&values, 0) } else { NONE };
             g
         };
-        self.budget -= (self.groups.len() - self.first) as i64;
+        self.budget -= (self.groups.len().max(len) - self.first) as i64;
+        root
+    }
+    /// Builds the tree above these, and keeps it if it saves enough.
+    fn tree(&mut self, lanes: &[Value]) -> bool {
+        if self.budget <= 0 || lanes.iter().any(|&v| self.group(v) != NONE) { return false }
+        let len = self.groups.len();
+        let root = self.root(lanes);
         let new = &self.groups[len..];
         let total = self.saved();
         let saves = total - self.total;
@@ -408,8 +419,29 @@ impl<'a> Plan<'a> {
         // What is stored may be a group already.
         let does = |k: u32| k != NONE && self.groups[k as usize].kind == Kind::Do;
         let good = top.owns() && (top.kind != Kind::Store || top.kids[0] != NONE) && (does(root) || does(top.kids[0]) || new.iter().any(|g| g.kind == Kind::Do)) && saves >= ENOUGH && (!self.careful || self.order().is_some());
-        if good { (self.trees, self.total) = (self.trees + 1, total) } else { self.undo(len) }
+        if good { (self.trees, self.total) = (self.trees + 1, total) } else {
+            // Others may need these numbers side by side as well.
+            if self.groups[root as usize].kind == Kind::Store && self.groups[len..].iter().any(|g| g.kind == Kind::Do && g.lanes().iter().all(|v| self.need[v.0 as usize] > 0)) { self.refused.push(lanes.to_vec()) }
+            self.undo(len)
+        }
         good
+    }
+    /// Trees that save too little alone, because what they compute is needed outside of them, but enough together:
+    /// `a.x += dx * f; a.y += dy * f; b.x -= dx * f; b.y -= dy * f;`
+    fn together(&mut self) {
+        let refused = std::mem::take(&mut self.refused);
+        for i in 0..refused.len() {
+            let (len, before, mut count) = (self.groups.len(), self.total, 0);
+            for lanes in refused[i..].iter().take(TOGETHER) {
+                if self.budget <= 0 { break }
+                if lanes.iter().any(|&v| self.group(v) != NONE) { if count == 0 { break } else { continue } }
+                let from = self.groups.len();
+                self.root(lanes);
+                let total = self.saved();
+                if count > 0 && total <= self.total { self.undo(from) } else { (self.total, count) = (total, count + 1) }
+            }
+            if count > 1 && self.total - before >= ENOUGH * count && (!self.careful || self.order().is_some()) { self.trees += count } else { self.undo(len); self.total = before }
+        }
     }
 
     /// Another way to make the vector `v` of these values, if that saves enough.
