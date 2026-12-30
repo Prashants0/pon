@@ -93,11 +93,11 @@ pub enum Space { Type, Value }
 pub const SPACES: [Space; 2] = [Space::Type, Space::Value];
 /// Something that a name means. `seen`: the module in and below which it is known. `star`: a `*` brought
 /// it, so that others hide it. `vague`: several did, and it is not the same. `by`: which `*` was the first, and the step in
-/// which it last changed and that in which it came. `late`: for rustc one of them only comes when its `#[derive(..)]` is worked out, so another may be
+/// which it last changed. `late`: for rustc one of them only comes when its `#[derive(..)]` is worked out, so another may be
 /// the first there. Both only while the table is made.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct Name { pub name: Arc<str>, pub space: Space, pub is: Is, pub seen: u16, pub star: bool, pub vague: bool, pub late: bool, pub by: (u32, u32, u32) }
-pub const NOBODY: (u32, u32, u32) = (u32::MAX, 0, 0);
+pub struct Name { pub name: Arc<str>, pub space: Space, pub is: Is, pub seen: u16, pub star: bool, pub vague: bool, pub late: bool, pub by: (u32, u32) }
+pub const NOBODY: (u32, u32) = (u32::MAX, 0);
 /// The name of an item or a path in the library, or a module.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Is { Item(Arc<str>), Module(u16) }
@@ -173,15 +173,7 @@ impl Modules {
     /// The module that this is in, if it is a block.
     pub fn module(&self, mut m: u16) -> u16 { while self.is_block(m) { m = self.list[m as usize].up } if m == NOWHERE { 0 } else { m } }
     /// So many modules further out than the one that this is or is in.
-    pub fn further_out(&self, m: u16, by: u8) -> u16 {
-        let mut m = self.module(m);
-        for _ in 0..by {
-            let up = self.module(self.list[m as usize].up);
-            if up == m { break }
-            m = up;
-        }
-        m
-    }
+    pub fn further_out(&self, m: u16, by: u8) -> u16 { (0..by).fold(self.module(m), |m, _| self.module(self.list[m as usize].up)) }
     fn numbered(&self, path: &str) -> Option<u16> { self.order.binary_search_by(|&m| (*self.list[m as usize].path).cmp(path)).ok().map(|i| self.order[i]) }
     /// From where a function or constant of an `impl` can be seen.
     /// While the file is read, that is not known yet. Then it is asked again at the end, and this is true.
@@ -631,13 +623,10 @@ impl Draft {
         let others = |all: &Modules, to: u16, home: u16, own: &Name| brought_to(all, to, home, &own.name, own.space).iter().any(|b| b.1 || b.0 != own.is);
         // What one brings may be what another begins with. What is written out comes first, for it hides what a `*` brings.
         // `changed`: the step in which each module got its last name. `copied`: what a `*` brought, and in which step.
-        let (mut step, mut changed, mut copied) = (1u32, vec![0u32; all.list.len()], vec![(0u16, 0u32); self.imports.len()]);
+        let (mut step, mut changed, mut copied) = (0u32, vec![0u32; all.list.len()], vec![(0u16, 0u32); self.imports.len()]);
         let mut open = Open::new(&self.imports, starred, |m| all.is_block(m), &is_in);
         // `first`: from where that is seen which a `use` finds first.
         let mut first = vec![[None::<(Is, u16)>, None]; self.imports.len()];
-        // What was private when a `use` first came to it, as a type and as a value. rustc does not look again for that one, even if
-        // another `*` lets more see it then, but goes on with the other.
-        let mut early: Vec<[Option<String>; 2]> = vec![[None, None]; self.imports.len()];
         // What each found, and in which step. That stays so until a module gets a name (`moved`: the last step in which one
         // did), or a block around it: paths do not lead into blocks.
         let mut told: Vec<(u32, [Result<(Is, u16), Wrong>; 2])> = self.imports.iter().map(|_| (0, [Err(Wrong::Unknown), Err(Wrong::Unknown)])).collect();
@@ -674,14 +663,9 @@ impl Draft {
                     let Brought { home, is: i, .. } = &self.imports[k];
                     if i.name.is_empty() {
                         let waits = |m: u16, name: &str, space: Space| open.waits(&all, *home, m, name, space, &mut Asks::new(usize::MAX));
-                        match all.found(*home, *home, &i.path, Space::Type, if rounds { Some(&waits) } else { None }) {
-                            Ok((is, _)) => stars.push((k, is)),
-                            Err(Wrong::Private(n)) if rounds => { early[k][0].get_or_insert(n); }
-                            _ => {}
-                        }
+                        if let Ok((is, _)) = all.found(*home, *home, &i.path, Space::Type, if rounds { Some(&waits) } else { None }) { stars.push((k, is)) }
                     } else if old(&all, *home, told[k].0, moved, &changed) {
                         told[k] = (step, both(&all, k, step, moved, Some(&open)));
-                        if rounds { for (e, t) in early[k].iter_mut().zip(&told[k].1) { if let Err(Wrong::Private(n)) = t { e.get_or_insert_with(|| n.clone()); } } }
                         news.push(k);
                     }
                 }
@@ -730,10 +714,10 @@ impl Draft {
             }
             let mut from: Map<u16, Vec<usize>> = Map::default();
             for (n, (_, is)) in stars.iter().enumerate() { if let Is::Module(m) = is { from.entry(*m).or_default().push(n) } }
-            let (mut next, mut turns, begun) = (vec![], 0, step);
+            let (mut next, mut turns) = (vec![], 0);
             for n in 0..stars.len() {
-                next.push((n, 0));
-                while let Some((n, news)) = next.pop() {
+                next.push(n);
+                while let Some(n) = next.pop() {
                     let (k, is) = &stars[n];
                     let (k, Brought { home, seen, .. }) = (*k, &self.imports[*k]);
                     let brings = match is {
@@ -742,11 +726,8 @@ impl Draft {
                             // Too often around: this cannot be, and nothing would be lost but time.
                             turns += 1;
                             if turns > 100 * stars.len() + 10_000 { continue }
-                            let is_old = copied[k].1 != 0 && copied[k].0 == *m;
-                            // One whose turn has not come yet passes on only what is new there, as in rustc: something else may bring the rest first.
-                            // At its turn it brings what was there before this round. All that came since it has passed on.
-                            let since = if is_old { (copied[k].1, u32::MAX) } else if news > 0 { (news, u32::MAX) } else { (0, begun) };
-                            if is_old || news == 0 { copied[k] = (*m, step) }
+                            let since = if copied[k].0 == *m { copied[k].1 } else { 0 };
+                            copied[k] = (*m, step);
                             all.copy(*home, *m, *seen, (k as u32, since, step + 1), |n| open.is_open(*m, &n.name, n.space))
                         }
                         Is::Item(_) if open.there[k] => false,
@@ -762,15 +743,12 @@ impl Draft {
                         }
                     };
                     // Even if it brings nothing, others may have waited for it.
-                    if news == 0 { more |= !std::mem::replace(&mut open.there[k], true) }
-                    more |= brings;
+                    more |= !std::mem::replace(&mut open.there[k], true) || brings;
                     if !brings { continue }
-                    // What just came has the next step.
-                    let news = step;
                     step += 1;
                     changed[*home as usize] = step;
                     if !all.is_block(*home) { moved = step }
-                    next.extend(from.get(home).into_iter().flatten().rev().map(|&n| (n, news)));
+                    next.extend(from.get(home).into_iter().flatten().rev());
                 }
             }
             if more { continue }
@@ -780,13 +758,9 @@ impl Draft {
             for (k, space) in closed { let m = self.imports[k].home; all.touch(m, &self.imports[k].is.name, space, step); changed[m as usize] = step; if !all.is_block(m) { moved = step } }
         }
         let stuck = open.is_stuck(&all);
-        let mut stars = vec![];
-        for (Brought { home, is: i, seen, .. }, told) in self.imports.iter().zip(&mut told).filter(|(b, _)| b.is.name.is_empty()) {
-            told.1[0] = look(&all, *home, i, Space::Type, None);
-            if let Ok((Is::Module(m), _)) = told.1[0] && m != *home { stars.push((*home, m, *seen)) }
-        }
         for (k, (Brought { home, is: i, .. }, told)) in self.imports.iter().zip(&mut told).enumerate() {
-            if i.name.is_empty() {} else if rounds || old(&all, *home, told.0, moved, &changed) { told.1 = both(&all, k, step + 1, step + 1, None) }
+            if i.name.is_empty() { told.1[0] = look(&all, *home, i, Space::Type, None) }
+            else if rounds || old(&all, *home, told.0, moved, &changed) { told.1 = both(&all, k, step + 1, step + 1, None) }
         }
         // What stands behind the names that are not clear. One of them may be brought on by another `*`.
         while all.list.iter().any(|m| m.names.iter().any(|n| n.vague && n.space == Space::Type)) {
@@ -820,38 +794,6 @@ impl Draft {
         }
         let from = |all: &Modules, m: u16| self.imports.iter().filter(|b| b.home == m && b.is.name.is_empty()).filter_map(|b| match all.find(m, &b.is.path, Space::Type) { Ok(Is::Module(of)) if of != m => Some(of), _ => None }).collect();
         let is_shaky = |all: &Modules, m: u16, name: &str, space: Space| shaky(all, m, name, space, &mut vec![], &from, &|all, to, m, n| derived(all, m, &n.is) && brought_to(all, to, m, name, space).iter().any(|b| b.1 || b.0 != n.is && !has_derive(&b.0)));
-        // One with a `#[derive(..)]` comes when all `*` are known already, and they pass it on at once. What a `use` with a name passes on
-        // comes later, and lets nobody see more for whom rustc asked before. From where is it seen in `m` until then?
-        let seen_first = |m: u16, n: &Name| -> Option<u16> {
-            let Is::Item(is) = &n.is else { return None };
-            let of = if let Ok(i) = all.inside.binary_search_by(|i| (*i.0).cmp(is)) { all.inside[i].1 } else { all.numbered(is.strip_suffix(short(is))?.trim_end_matches(SEP))? };
-            let mut at: Map<u16, u16> = [(of, all.named(of, &n.name, n.space).filter(|o| !o.star && o.is == n.is)?.seen)].into_iter().collect();
-            loop {
-                let mut more = false;
-                for &(home, from, seen) in &stars {
-                    let Some(&low) = at.get(&from).filter(|&&low| all.sees(home, low) && all.named(home, &n.name, n.space).is_some_and(|o| o.star && o.is == n.is)) else { continue };
-                    let now = all.narrow(low, seen);
-                    if at.get(&home).is_none_or(|&old| !all.covers(old, now)) { at.insert(home, now); more = true }
-                }
-                if !more { return at.get(&m).copied() }
-            }
-        };
-        let too_soon = |home: u16, i: &Import, seen: u16| -> Option<String> {
-            let mut path = &*i.path;
-            let (m, name) = loop {
-                let Some((before, name)) = path.rsplit_once("::") else { break (home, path) };
-                if let Ok(Is::Module(m)) = all.find(home, before, Space::Type) { break (m, name) }
-                path = before;
-            };
-            let passes = path.len() == i.path.len() && !matches!(&*i.name, "" | names::NOTHING);
-            let mut is = None;
-            for n in SPACES.iter().filter_map(|&s| all.named(m, name, s)) {
-                if !n.star || n.vague || !has_derive(&n.is) { return None }
-                if seen_first(m, n).is_none_or(|at| all.sees(home, at) && (!passes || all.covers(at, seen))) { return None }
-                is = Some(name.to_string());
-            }
-            is
-        };
         let mut hides: Map<(u16, &str, usize), bool> = Map::default();
         for (k, Brought { home, is: i, seen, testing }) in self.imports.iter().enumerate() {
             let mut bad = |code, m: String| diags.push(diag(code, i.at.0, i.at.1, m));
@@ -898,14 +840,6 @@ impl Draft {
                 _ if found.is_empty() && i.itself && all.find(*home, &i.path, Space::Type).or_else(|_| all.find(*home, &i.path, Space::Value)).is_ok() => { bad("unknown-path", names::not_itself(&i.path)); continue }
                 _ if found.is_empty() => { bad("unknown-path", format!("there is no `{}` here", i.path)); continue }
                 _ => {}
-            }
-            if let Some(n) = early[k].iter().zip(&told[k].1).find_map(|(e, t)| e.as_ref().filter(|_| t.is_ok())) {
-                bad("ambiguous", format!("only a `*` that comes later lets `{n}` be seen here, and rustc does not wait for that; write the path of the module that it is defined in"));
-                continue;
-            }
-            if let Some(n) = if stars.is_empty() { None } else { too_soon(*home, i, *seen) } {
-                bad("ambiguous", format!("`{n}` has a `#[derive(..)]`, and rustc may know it first from a `*` that lets fewer see it; write the path of the module that it is defined in"));
-                continue;
             }
             let undecided = stuck && open.open[k] != [false; 2] && i.path.contains("::");
             if undecided || !starred(i) && SPACES.iter().any(|&s| told[k].1[s as usize].as_ref().is_ok_and(|f| first[k][s as usize].as_ref().is_none_or(|b| b.0 != f.0))) {
@@ -988,18 +922,18 @@ impl Modules {
         true
     }
     /// Add all that a `*` after the module `from` brings to `home`, without what `waits` there. False if it is there.
-    /// `by`: this `*`, `since`: when it last did so (0: never), `until`: only what was there then already, `step`: now.
-    fn copy(&mut self, home: u16, from: u16, seen: u16, (by, (since, until), step): (u32, (u32, u32), u32), waits: impl Fn(&Name) -> bool) -> bool {
+    /// `by`: this `*`, `since`: when it last did so (0: never), `step`: now.
+    fn copy(&mut self, home: u16, from: u16, seen: u16, (by, since, step): (u32, u32, u32), waits: impl Fn(&Name) -> bool) -> bool {
         if home == from { return false }
         let mut list = std::mem::take(&mut self.list[home as usize].names);
         let (mut at, mut added, mut more) = (0, Vec::<Name>::new(), false);
-        for n in self.all(home, from).filter(|n| (since == 0 || n.by.1 > since) && n.by.2 <= until && &*n.name != "_" && !(n.star && waits(n))) {
+        for n in self.all(home, from).filter(|n| (since == 0 || n.by.1 > since) && &*n.name != "_" && !(n.star && waits(n))) {
             let is_it = |o: &Name| o.name == n.name && o.space == n.space;
             at += list[at..].partition_point(|o| o.name < n.name);
             let end = at + list[at..].iter().take_while(|o| o.name == n.name).count();
             let old = list[at..end].iter_mut().find(|o| is_it(o)).or_else(|| added.last_mut().filter(|o| is_it(o)));
             match old {
-                None => { let at = self.narrow(n.seen, seen); added.push(Name { seen: at, star: true, by: (by, step, step), ..n.clone() }) }
+                None => { let at = self.narrow(n.seen, seen); added.push(Name { seen: at, star: true, by: (by, step), ..n.clone() }) }
                 // The same twice is seen wherever one of them is. But if the one that brought it first says something new, that
                 // counts alone, as in rustc.
                 Some(old) => if old.star {
@@ -1025,7 +959,7 @@ impl Modules {
         let list = &mut self.list[home as usize].names;
         let from = list.partition_point(|n| *n.name < *name);
         let same = list[from..].iter().take_while(|n| *n.name == *name).position(|n| n.space == space).map(|i| from + i);
-        let new = Name { name: name.into(), space, is, seen, star, vague: false, late, by: (u32::MAX, step, step) };
+        let new = Name { name: name.into(), space, is, seen, star, vague: false, late, by: (u32::MAX, step) };
         let Some(old) = same.map(|i| list[i].clone()) else { list.insert(from, new); return true };
         if old.star && !star { list[same.unwrap()] = new; return true }
         if star {

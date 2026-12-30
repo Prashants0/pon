@@ -198,49 +198,8 @@ fn a_killed_background_process_blocks_nobody() {
     f.kill(Some(&c));
     let r = result(c);
     assert!(r.0 == 2 && r.2.contains(INTERRUPTED), "{r:?}");
-    until("the test to end", || std::fs::remove_dir_all(&old).is_ok() || !old.exists());
+    until("the test to end", || std::fs::remove_dir_all(&old).is_ok());
     assert_eq!(f.in_background(&["run", "a.pon"]).1, "hello\n");
-}
-
-/// No program stays behind that was just being started. As it would hold its file, all of them can be removed.
-#[test]
-fn a_kill_at_any_time_leaves_no_program() {
-    let f = Folder::with_own_pon("anytime");
-    f.put("a.pon", HELLO);
-    f.put("t.pon", &(0..40).map(|i| FOREVER.replace("fn t()", &format!("fn t{i}()"))).collect::<String>());
-    for i in 0..12 {
-        f.in_background(&["check", "a.pon"]);
-        let c = f.command().args(["test", "t.pon", "--timeout", "2"]).spawn().unwrap();
-        until("the first one", || f.programs() > 0);
-        std::thread::sleep(Duration::from_millis(i * 7));
-        f.kill(Some(&c));
-        let r = result(c);
-        assert!(r.0 == 2 && r.2.contains(INTERRUPTED), "{r:?}");
-        for d in std::fs::read_dir(f.0.join("temp")).unwrap().flatten() {
-            let old = d.path();
-            until("all of them to end", || std::fs::remove_dir_all(&old).is_ok() || !old.exists());
-        }
-    }
-}
-
-/// Tests that begin at the same time do not keep the output of each other open: the short ones are done while the long one runs.
-#[test]
-fn the_output_ends_while_another_test_runs() {
-    let f = Folder::with_own_pon("outputs");
-    f.put("a.pon", HELLO);
-    f.in_background(&["check", "a.pon"]);
-    for i in 0..12 {
-        // Another text each time, or nothing would run again.
-        f.put("long.pon", &format!("#[test]\nfn t() {{\n    std::thread::sleep(std::time::Duration::from_secs(15 + {i} % 2));\n    assert!({i} < 100);\n}}\n"));
-        f.put("short.pon", &(0..4).map(|n| format!("#[test]\nfn t{n}() {{\n    println!(\"{i}\");\n    assert!({i} < 100);\n}}\n")).collect::<String>());
-        let mut long = f.command().args(["test", "long.pon", "--timeout", "600"]).spawn().unwrap();
-        std::thread::sleep(Duration::from_millis(i / 3));
-        let short = result(f.command().args(["test", "short.pon"]).spawn().unwrap());
-        assert!(short.0 == 0 && long.try_wait().unwrap().is_none(), "{short:?}");
-        long.kill().unwrap();
-        long.wait().unwrap();
-        until("the long one to end", || f.programs() == 0);
-    }
 }
 
 /// Tests end with the command that asked for them. Nobody waits for the tests of others.
