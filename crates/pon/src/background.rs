@@ -24,7 +24,7 @@ pub fn ask(req: &Request, file: &File) -> Result<Done, String> {
 
     match proto::read_answer(|b| sys::read_fd(sock.as_raw_fd(), b)) {
         Ok(done) => Ok(done),
-        Err(Cut::Before) => Err("it stopped before answering".into()),
+        Err(Cut::Before) => Err("it gave no answer".into()),
         Err(Cut::Testing) => Ok(exec::tests_interrupted(req)),
         // The program may have printed already, so starting over could repeat its output.
         Err(Cut::Running(pid)) => {

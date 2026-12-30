@@ -19,6 +19,9 @@ use std::sync::Arc;
 
 /// What stands between the modules and the name of an item.
 pub const SEP: char = '›';
+/// Two functions may each have an item of one name. Where that is so in a file, every item in a block stands behind the name of
+/// its function, this, and a number, as if the block were a module: `f²1›Name`. Only its whole name says that.
+pub const BLOCK: char = '²';
 /// Seen from everywhere.
 pub const PUBLIC: u16 = u16::MAX;
 /// Where a text stands that was read elsewhere, and in which every name begins at the root.
@@ -107,7 +110,14 @@ pub enum Wrong { Unknown, Private(String), Vague(String), /** Only while the tab
 /// The name of an item without the modules around it.
 pub fn short(name: &str) -> &str { name.rfind(SEP).map_or(name, |i| &name[i + SEP.len_utf8()..]) }
 /// The name of an item as a program writes it, from the root on.
-pub fn path(name: &str) -> String { name.replace(SEP, "::") }
+pub fn path(name: &str) -> String {
+    let mut out = name.replace(SEP, "::");
+    while let Some(i) = out.find(BLOCK) {
+        let n = out[i + BLOCK.len_utf8()..].bytes().take_while(u8::is_ascii_digit).count();
+        out.replace_range(i..i + BLOCK.len_utf8() + n, "");
+    }
+    out
+}
 /// A message in which names are as short as they can be without two different ones looking the same.
 pub fn shown(m: &str) -> Cow<'_, str> {
     if !m.contains(SEP) { return m.into() }
@@ -139,7 +149,11 @@ impl Modules {
     pub fn home_of(&self, name: &str) -> u16 {
         let find = |n: &str| self.homes.binary_search_by(|h| (*h.0).cmp(n)).ok().map(|i| self.homes[i].1);
         if let Some(h) = find(name).or_else(|| find(crate::owner(name))) { return h }
-        self.numbered(name.rfind(SEP).map_or("", |i| &name[..i])).unwrap_or(0)
+        let mut of = name;
+        loop {
+            of = of.rfind(SEP).map_or("", |i| &of[..i]);
+            if !short(of).contains(BLOCK) { return self.numbered(of).unwrap_or(0) }
+        }
     }
     /// The module or block that the text of an item stands in.
     pub fn stands(&self, name: &str) -> u16 {
@@ -157,7 +171,7 @@ impl Modules {
     /// The module that this is in, if it is a block.
     pub fn module(&self, mut m: u16) -> u16 { while self.is_block(m) { m = self.list[m as usize].up } if m == NOWHERE { 0 } else { m } }
     /// So many modules further out than the one that this is or is in.
-    pub fn further_out(&self, m: u16, by: u8) -> u16 { (0..by).fold(self.module(m), |m, _| self.list[m as usize].up) }
+    pub fn further_out(&self, m: u16, by: u8) -> u16 { (0..by).fold(self.module(m), |m, _| self.module(self.list[m as usize].up)) }
     fn numbered(&self, path: &str) -> Option<u16> { self.order.binary_search_by(|&m| (*self.list[m as usize].path).cmp(path)).ok().map(|i| self.order[i]) }
     /// From where a function or constant of an `impl` can be seen.
     /// While the file is read, that is not known yet. Then it is asked again at the end, and this is true.
@@ -194,7 +208,7 @@ impl Modules {
             at = Some(match (first, at) {
                 ("crate", None) => 0,
                 ("self", None) => here,
-                ("super", _) => match at.unwrap_or(here) { 0 => return Err(Wrong::Unknown), m => self.list[m as usize].up },
+                ("super", _) => match at.unwrap_or(here) { 0 => return Err(Wrong::Unknown), m => self.module(self.list[m as usize].up) },
                 _ => return Ok((at, rest)),
             });
             rest = more;
@@ -235,6 +249,7 @@ impl Modules {
     }
     /// What an item can be called at `NOWHERE`.
     pub fn everywhere(&self, item: &str) -> String {
+        if item.contains(BLOCK) { return item.into() }
         let own = item.split("::").next().unwrap_or("");
         format!("{}{}", if self.inside.binary_search_by(|i| (*i.0).cmp(own)).is_ok() { "self::" } else { "crate::" }, path(item))
     }
@@ -273,8 +288,11 @@ impl Modules {
     }
     /// Does rustc bring one here of which `is` holds, or another of the same name? It takes the first that it finds, and warns.
     pub fn may_bring(&self, home: u16, is: impl Fn(&str) -> bool) -> bool { !self.unclear.is_empty() && self.around(home).any(|m| self.unclear.iter().any(|u| u.0 == m && is(&u.2))) }
-    /// The names of the functions around it, from the inner ones on.
-    pub fn functions(&self, home: u16) -> impl Iterator<Item = &str> { self.around(home).filter_map(|m| self.list[m as usize].path.rsplit_once('#')).map(|b| b.0) }
+    /// The names of the functions around it, from the inner ones on. A module can stand in one too.
+    pub fn functions(&self, home: u16) -> impl Iterator<Item = &str> {
+        let all = std::iter::successors(Some(if home == NOWHERE { 0 } else { home }), |&m| (m != 0).then(|| self.list[m as usize].up));
+        all.filter_map(|m| self.list[m as usize].path.rsplit_once('#')).map(|b| b.0)
+    }
     /// This block and those around it, up to the module.
     fn around(&self, home: u16) -> impl Iterator<Item = u16> { std::iter::successors(Some(if home == NOWHERE { 0 } else { home }), |&m| self.is_block(m).then(|| self.list[m as usize].up)) }
     /// All that a `*` after a module brings to `home`.
@@ -378,7 +396,7 @@ pub fn explain(mut diags: Vec<Diag>) -> Vec<Diag> {
 /// What the first reading of a file finds. The blocks have numbers from `BLOCKS` on there.
 #[derive(Clone, Default)]
 pub struct Draft {
-    /// The path of a module, that around it, from where it is seen, and its name.
+    /// The path of a module, that around it or the block, from where it is seen, and its name.
     pub modules: Vec<(String, u16, u16, String)>,
     /// What is around each block.
     pub blocks: Vec<u16>,
@@ -414,6 +432,8 @@ pub fn only_for_tests(item: &Item, at: (u32, u32)) -> Diag {
 /// until it is known whether there is such a thing nobody finds it, and no other `*` passes it on. That is what rustc does.
 struct Open<'a> {
     imports: &'a [Brought],
+    /// Is this something of that space?
+    is_in: &'a dyn Fn(&Is, Space) -> bool,
     /// The imports that write out this name in this module, and those with a `*`.
     named: Map<(u16, &'a str), Vec<usize>>,
     stars: Map<u16, Vec<usize>>,
@@ -430,7 +450,7 @@ struct Open<'a> {
 struct Asks { by: usize, busy: Vec<(u16, Box<str>)>, steps: u32 }
 impl Asks { fn new(by: usize) -> Asks { Asks { by, busy: vec![], steps: 0 } } }
 impl<'a> Open<'a> {
-    fn new(imports: &'a [Brought], starred: impl Fn(&Import) -> bool, is_block: impl Fn(u16) -> bool) -> Open<'a> {
+    fn new(imports: &'a [Brought], starred: impl Fn(&Import) -> bool, is_block: impl Fn(u16) -> bool, is_in: &'a dyn Fn(&Is, Space) -> bool) -> Open<'a> {
         let (mut stars, mut named): (Map<u16, Vec<usize>>, Map<(u16, &str), Vec<usize>>) = Default::default();
         for (k, b) in imports.iter().enumerate() { if starred(&b.is) { stars.entry(b.home).or_default().push(k) } }
         // In a block, a `use` can also begin with what another one brings, which hides what is further out.
@@ -448,7 +468,7 @@ impl<'a> Open<'a> {
                 open[k] = [true, !b.is.itself];
             }
         }
-        Open { imports, named, stars, found: vec![false; open.len()], there: vec![false; open.len()], open, rounds }
+        Open { imports, is_in, named, stars, found: vec![false; open.len()], there: vec![false; open.len()], open, rounds }
     }
     fn is_open(&self, m: u16, name: &str, space: Space) -> bool { !self.named.is_empty() && self.named.get(&(m, name)).is_some_and(|l| l.iter().any(|&k| self.open[k][space as usize])) }
     /// Can one of them, which is seen from `home`, still bring this to `m`?
@@ -481,7 +501,8 @@ impl<'a> Open<'a> {
                 asks.steps = more.into_inner().steps;
                 match found {
                     Ok((Is::Module(m), _)) => self.comes_to(all, *home, m, name, space, asks),
-                    Ok(_) => false,
+                    // A variant, or something in the library.
+                    Ok((Is::Item(of), _)) => (self.is_in)(&Is::Item(format!("{of}::{name}").into()), space),
                     Err(_) => true,
                 }
             }
@@ -517,16 +538,19 @@ impl<'a> Open<'a> {
         hid
     }
 }
+/// `std` and `core` always mean the library. In Rust, a `use` can give that name to something else.
+pub fn not_the_library(name: &str, at: (u32, u32)) -> Diag { diag("unsupported", at.0, at.1, format!("here `{name}` would no longer be the library of Rust, which is not supported; use another name")) }
 /// Is it a path in the library?
 fn is_library(path: &str) -> bool { path == "std" || path.starts_with("std::") }
 impl Draft {
     /// The table of all names. `items`: what was found, to look up variants, and how much further on in `src` it stands.
     pub fn build<'i>(mut self, items: &mut dyn Iterator<Item = (&'i Item, u32)>, src: &str, diags: &mut Vec<Diag>) -> Modules {
         let mut all = Modules { blocks: self.modules.len() as u16, ..Modules::default() };
-        let number = |m: &mut u16| if (BLOCKS..NOWHERE).contains(m) { *m = *m - BLOCKS + self.modules.len() as u16 };
+        let blocks = all.blocks;
+        let number = |m: &mut u16| if (BLOCKS..NOWHERE).contains(m) { *m = *m - BLOCKS + blocks };
         for i in &mut self.items { number(&mut i.home); i.seen.iter_mut().flatten().for_each(number) }
         for i in &mut self.imports { number(&mut i.home); if all.is_block(i.home) { i.seen = i.home } }
-        self.blocks.iter_mut().for_each(number);
+        self.blocks.iter_mut().chain(self.modules.iter_mut().map(|m| &mut m.1)).for_each(number);
         let module = |path: &str, up: u16| Module { path: path.into(), up, at: 0, names: vec![] };
         all.list = self.modules.iter().map(|m| module(&m.0, m.1)).chain(self.blocks.iter().map(|&up| module("", up))).collect();
         all.sort();
@@ -591,7 +615,7 @@ impl Draft {
         // What one brings may be what another begins with. What is written out comes first, for it hides what a `*` brings.
         // `changed`: the step in which each module got its last name. `copied`: what a `*` brought, and in which step.
         let (mut step, mut changed, mut copied) = (0u32, vec![0u32; all.list.len()], vec![(0u16, 0u32); self.imports.len()]);
-        let mut open = Open::new(&self.imports, starred, |m| all.is_block(m));
+        let mut open = Open::new(&self.imports, starred, |m| all.is_block(m), &is_in);
         // `first`: from where that is seen which a `use` finds first.
         let mut first = vec![[None::<(Is, u16)>, None]; self.imports.len()];
         // What each found, and in which step. That stays so until a module gets a name (`moved`: the last step in which one
@@ -841,6 +865,7 @@ impl Draft {
                 let (of, rest) = is.split_once("::").map_or((&**is, ""), |(a, b)| (a, b));
                 if !testing && let Some(it) = by_name.get(of).filter(|i| i.0.testing) { diags.push(only_for_tests(it.0, i.at)); break }
                 let variants = variants(of);
+                if i.name.is_empty() && rest.is_empty() && let Some(v) = variants.into_iter().flatten().find(|v| matches!(&*v.name, "std" | "core")) { diags.push(not_the_library(&v.name, i.at)); break }
                 if i.name.is_empty() && !rest.is_empty() || i.name.is_empty() && variants.is_none() || !rest.is_empty() && !variants.is_some_and(|v| v.iter().any(|v| *v.name == *rest)) {
                     bad("unknown-path", format!("there is no `{}` here that `use` can bring in", i.path));
                     break;

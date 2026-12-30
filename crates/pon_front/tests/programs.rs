@@ -20,7 +20,13 @@ fn sources() -> Vec<String> {
         let items = items.join("\n");
         bodies.into_iter().map(move |b| format!("{items}\nfn main() {{ {b} }}"))
     });
-    whole.chain([crlf.to_string()]).chain(bodies.map(|b| format!("{HELPERS}fn main() {{ {} }}", b.replace("\\N", "\n")))).chain(lines).collect()
+    whole.chain([crlf.to_string()]).chain(bodies.map(|b| format!("{HELPERS}fn main() {{ {} }}", b.replace("\\N", "\n")))).chain(lines)
+        // Many of them are about what fails when it runs, also where that is plain to see.
+        .map(|mut s| {
+            let main = if s.starts_with("fn main()") { Some(0) } else { s.find("\nfn main()").map(|i| i + 1) };
+            if let Some(at) = main { s.insert_str(at, "#[allow(arithmetic_overflow, unconditional_panic)] ") }
+            s
+        }).collect()
 }
 
 fn run_ours(src: &str) -> (String, End) {

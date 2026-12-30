@@ -25,6 +25,8 @@ pub struct Plan {
     pub closures: Vec<Kept>,
     /// The types of all variables, if there are closures.
     pub decls: Vec<Type>,
+    /// See `Checked`.
+    pub lasting: Vec<(u32, u32, bool)>,
     /// It is not for copies: the function has no type parameters, but uses something that others hide.
     pub again: bool,
 }
@@ -46,7 +48,13 @@ impl Checked {
             Some(Kept { params, ret: tt.write(l.ret), keeps: i.keeps.clone(), kind: l.kind?, fixed: l.fixed })
         };
         let decls = if self.inner.is_empty() { vec![] } else { self.decls.iter().map(|d| tt.write(d.ty)).collect() };
-        Plan { calls: self.calls.iter().map(planned).collect(), closures: self.inner.iter().filter_map(closure).collect(), decls, again: false }
+        Plan { calls: self.calls.iter().map(planned).collect(), closures: self.inner.iter().filter_map(closure).collect(), decls, lasting: self.lasting.clone(), again: false }
+    }
+    /// These nodes must last for ever.
+    pub fn keep(&mut self, p: &Parser, nodes: &[u32]) {
+        self.lasting.extend(nodes.iter().map(|id| { let n = p.nodes[*id as usize]; (n.start, n.end, n.kind == K::Ref) }));
+        self.lasting.sort_unstable();
+        self.lasting.dedup();
     }
     /// All types are known now, so each call gets the function that is made for them.
     pub fn settle(&mut self, p: &mut Parser, tt: &mut Types, within: SymId) {
@@ -390,7 +398,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// neither.
     pub(super) fn arity(&mut self, name: [u32; NAME]) -> Option<(usize, bool)> {
         let (q, short) = self.real(name);
-        if self.other_name(name).is_some_and(|t| !self.tt.holds(&self.tt.vars, t)) { return Some(((&*short != b"new") as usize, false)) }
+        if self.other_name(name).is_some_and(|t| &*short != b"from" || !self.tt.holds(&self.tt.vars, t)) { return Some(((&*short != b"new") as usize, false)) }
         match (&*q, &*short) {
             (b"Vec" | b"String", b"new") => return Some((0, false)),
             (b"Vec" | b"String", b"with_capacity" | b"from") | (b"char", b"from_u32") => return Some((1, false)),
@@ -532,7 +540,18 @@ impl<'p, 's> Checker<'_, 'p, 's> {
             c.says.extend(self.named_type(name, false, t).map(|i| (says::AROUND, i)));
             return Some(c);
         }
+        // `<[T]>::split_off_first(&mut part)`, which the library has in a trait of `&[T]`.
+        if self.tt.kind(t) == Some(Kind::Slice) && is_part_off_name(short) {
+            for (of, kind) in [("PartOff", Kind::Ref), ("PartOffMut", Kind::RefMut)] {
+                let Some(of) = instance::std_item(of).map(|f| f.0) else { continue };
+                let Some((sym, f)) = self.trait_method(of, short) else { continue };
+                let elem = self.tt.get(t)?.elem;
+                let env = vec![self.tt.def(kind, t, 0), elem];
+                return Some(self.fresh(sym, f, env, typed, at));
+            }
+        }
         let mut all = self.of_traits(t, short, at.0);
+        if !self.tt.frame.std { all.retain(|a| !self.is_part_off(a.0)) }
         if let [a, b, ..] = &all[..] { self.ambiguous(short, a.0, b.0, at); return None }
         if let Some((of, c)) = all.pop() {
             if short == b"as_mut" && !self.tt.frame.std && matches!(self.tt.kind(t), Some(Kind::String | Kind::Str)) { self.report("unsupported", at, NO_STR.into(), None); return None }
@@ -564,8 +583,11 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let name = self.p.src(s, e);
         let of_trait = std::str::from_utf8(name).is_ok_and(of_a_trait);
         if !of_trait || is_float_ty(t) && matches!(name, b"max" | b"min" | b"clamp") || !self.sigs.has_impls() || !self.sigs.own_traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests) { return false }
-        let Some((of, _)) = self.of_traits(t, name, s).into_iter().find(|a| !is_std(a.0)) else { return false };
-        self.both(name, of, (s, e));
+        self.program_has(t, name, (s, e))
+    }
+    pub(super) fn program_has(&mut self, t: Tv, name: &[u8], at: (u32, u32)) -> bool {
+        let Some((of, _)) = self.of_traits(t, name, at.0).into_iter().find(|a| !is_std(a.0)) else { return false };
+        self.both(name, of, at);
         true
     }
     fn both(&mut self, name: &[u8], of: SymId, at: (u32, u32)) {
@@ -671,6 +693,8 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     }
     /// Can the functions of a trait be called as methods at `at`? Those that not every file sees must be
     /// brought in by `use`, of the file or of a block around that place.
+    /// Stands this trait of the library for methods that a slice has itself in Rust?
+    fn is_part_off(&self, of: SymId) -> bool { is_std(of) && matches!(self.sigs.name(of), "PartOff" | "PartOffMut") }
     fn in_scope(&self, of: SymId, at: u32) -> bool { self.surely(of, at).is_some() }
     /// The same, and whether that is sure: if several `*` bring a trait of this name, rustc takes one of them and warns.
     fn surely(&self, of: SymId, at: u32) -> Option<bool> {
@@ -683,7 +707,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let owners = self.p.scope.owner.into_iter().chain(home.iter().flat_map(|(m, home)| m.functions(*home)).map(crate::owner));
         if let Some(o) = owners.filter(|o| !o.is_empty() && self.tt.look_trait(o, false).is_none()).next().filter(|o| o.starts_with('<'))
             && let Some(i) = self.sigs.find(o.as_bytes(), crate::lex::hash(o.as_bytes())) && let Some(i) = self.tt.impl_sig(i) && self.tt.look_trait(&i.of.name, false) == Some(of) { return Some(true) }
-        if is_std(of) && crate::names::is_prelude(name) { return Some(true) }
+        if is_std(of) && (crate::names::is_prelude(name) || self.is_part_off(of)) { return Some(true) }
         if let Some((m, home)) = home { return if m.brings(home, is) { Some(true) } else { m.may_bring(home, is).then_some(false) } }
         if self.tt.uses_of(is) { return Some(true) }
         let mut found = None;
@@ -963,6 +987,8 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// Has the type itself a method of this name in Rust, which Pon does not have? It would go before that of a trait.
     fn lacks(&self, t: Tv, name: &[u8], by_path: bool) -> bool {
         if self.tt.frame.std { return false }
+        // The traits that stand for these are looked at where Rust looks at the methods.
+        if is_part_off_name(name) && !matches!(self.tt.kind(t), Some(Kind::Vec)) { return false }
         let Ok(name) = std::str::from_utf8(name) else { return false };
         let has = |of: &str| crate::rust_names::method(of, name);
         [Some(t), self.pointee(t).map(|p| p.1)].into_iter().flatten().any(|t| {
@@ -1054,6 +1080,11 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                     if let Answer::No = self.tt.attempt(|tt| tt.ask(&is, 0)) { continue }
                     // What a bound says of a parameter goes first.
                     let given = self.is_given(trait_, this);
+                    // That of the slice itself goes before those of traits.
+                    if let Some((_, other)) = &found {
+                        if self.is_part_off(*other) { break }
+                        if self.is_part_off(trait_) { found = None }
+                    }
                     if let Some((_, other)) = &found && self.is_given(*other, this) == given {
                         self.ambiguous(name, *other, trait_, at);
                         break;
@@ -1070,7 +1101,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
                     return None;
                 }
                 if let Some((pick, of)) = found {
-                    if own.is_none() && !(is_std(of) && self.tt.as_struct(u).is_some()) && self.lacks(u, name, false) { self.lacking(u, name, of, at); return None }
+                    if own.is_none() && !(is_std(of) && self.tt.as_struct(u).is_some() || self.is_part_off(of)) && self.lacks(u, name, false) { self.lacking(u, name, of, at); return None }
                     self.must_be_sure(of, pick.callee.env.first().copied().unwrap_or(u), name, at);
                     return Some(pick);
                 }
@@ -1141,4 +1172,5 @@ impl<'p, 's> Checker<'_, 'p, 's> {
 #[derive(PartialEq)]
 enum Seen { All, ByTrait, No }
 /// Is this built-in method one of a trait in Rust?
+fn is_part_off_name(name: &[u8]) -> bool { matches!(name, b"split_off" | b"split_off_first" | b"split_off_last" | b"split_off_mut" | b"split_off_first_mut" | b"split_off_last_mut") }
 fn of_a_trait(name: &str) -> bool { matches!(name, "clone" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "cmp" | "partial_cmp" | "to_string" | "to_owned" | "max" | "min" | "clamp") }

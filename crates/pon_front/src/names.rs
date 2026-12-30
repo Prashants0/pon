@@ -27,8 +27,8 @@ const MODULES: &[(&str, &str)] = &[
     ("std::u64", "MIN! MAX!"),
     ("std::u128", "MIN! MAX!"),
     ("std::usize", "MIN! MAX!"),
-    ("std::f32", "MIN! MAX! EPSILON! INFINITY! NEG_INFINITY! NAN! MIN_POSITIVE!"),
-    ("std::f64", "MIN! MAX! EPSILON! INFINITY! NEG_INFINITY! NAN! MIN_POSITIVE!"),
+    ("std::f32", "MIN! MAX! EPSILON! INFINITY! NEG_INFINITY! NAN! MIN_POSITIVE! RADIX! MANTISSA_DIGITS! DIGITS! MIN_EXP! MAX_EXP! MIN_10_EXP! MAX_10_EXP!"),
+    ("std::f64", "MIN! MAX! EPSILON! INFINITY! NEG_INFINITY! NAN! MIN_POSITIVE! RADIX! MANTISSA_DIGITS! DIGITS! MIN_EXP! MAX_EXP! MIN_10_EXP! MAX_10_EXP!"),
     ("std::char", "ToUppercase ToLowercase EscapeDebug=CharEscapeDebug EscapeDefault=CharEscapeDefault EscapeUnicode=CharEscapeUnicode CharTryFromError TryFromCharError ParseCharError from_u32=char_from_u32 from_digit=char_from_digit MAX! REPLACEMENT_CHARACTER! decode_utf16 DecodeUtf16 DecodeUtf16Error"),
     ("std::ascii", "escape_default=escape_byte EscapeDefault=EscapeByte"),
     ("std::array", "IntoIter=ArrayIter from_fn=from_fn_array TryFromSliceError from_ref=array_from_ref from_mut=array_from_mut repeat=array_repeat"),
@@ -69,7 +69,7 @@ const MODULES: &[(&str, &str)] = &[
     ("std::cell", "Cell RefCell Ref RefMut BorrowError BorrowMutError OnceCell LazyCell"),
     ("std::result", "Result! Iter=ResultIter IterMut=ResultIterMut IntoIter=ResultIntoIter"),
     ("std::slice", "GetDisjointMutError Iter IterMut Windows Chunks ChunksMut ChunksExact ChunksExactMut RChunks RChunksMut RChunksExact RChunksExactMut ChunkBy Split=SliceSplit SplitMut=SliceSplitMut SplitInclusive=SliceSplitInclusive SplitInclusiveMut=SliceSplitInclusiveMut RSplit=SliceRSplit RSplitMut=SliceRSplitMut SplitN=SliceSplitN SplitNMut=SliceSplitNMut RSplitN=SliceRSplitN RSplitNMut=SliceRSplitNMut EscapeAscii from_ref=slice_from_ref from_mut=slice_from_mut ArrayWindows ChunkByMut"),
-    ("std::str", "FromStr from_utf8 from_utf8_mut Utf8Error ParseBoolError Chars CharIndices Bytes Lines Split SplitN SplitWhitespace SplitAsciiWhitespace SplitTerminator SplitInclusive RSplit RSplitN RSplitTerminator MatchIndices Matches RMatchIndices RMatches EscapeDebug=StrEscapeDebug EscapeDefault=StrEscapeDefault EscapeUnicode=StrEscapeUnicode EncodeUtf16"),
+    ("std::str", "FromStr from_utf8 from_utf8_mut Utf8Error ParseBoolError Chars CharIndices Bytes Lines Split SplitN SplitWhitespace SplitAsciiWhitespace SplitTerminator SplitInclusive RSplit RSplitN RSplitTerminator MatchIndices Matches RMatchIndices RMatches EscapeDebug=StrEscapeDebug EscapeDefault=StrEscapeDefault EscapeUnicode=StrEscapeUnicode EncodeUtf16 Utf8Chunks Utf8Chunk"),
     ("std::string", "String! FromUtf8Error ToString Drain=DrainText FromUtf16Error ParseError=Infallible"),
     ("std::vec", "Vec! IntoIter Drain Splice ExtractIf"),
     ("std::sync::atomic", "Ordering=AtomicOrdering AtomicBool AtomicU8 AtomicU16 AtomicU32 AtomicU64 AtomicUsize AtomicI8 AtomicI16 AtomicI32 AtomicI64 AtomicIsize fence compiler_fence"),
@@ -311,7 +311,7 @@ fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Impor
         // `{self, Name}` means the module itself.
         let itself = word == "self" && !path.is_empty();
         if path.is_empty() && matches!(&*word, "crate" | "self" | "super") && lx.tok != T::PathSep { diags.push(unexpected(lx, "`::`")); return None }
-        if matches!(&*word, "crate" | "super") && !(path.is_empty() || word == "super" && path.ends_with("super")) { diags.push(diag("syntax", at.0, at.1, format!("`{word}` can only stand at the beginning of a path"))); return None }
+        if matches!(&*word, "crate" | "super") && !(path.is_empty() || word == "super" && (path.ends_with("super") || path == "self")) { diags.push(diag("syntax", at.0, at.1, format!("`{word}` can only stand at the beginning of a path"))); return None }
         // In a block, it matters whether a path begins in the module around that.
         if !itself {
             if !path.is_empty() { path += "::" }

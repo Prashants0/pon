@@ -34,7 +34,7 @@ pub fn ask(req: &Request, mut file: &File) -> Result<Done, String> {
     (&pipe).write_all(&message).map_err(|e| format!("it hung up: {e}"))?;
     match proto::read_answer(|b| (&pipe).read(b)) {
         Err(Cut::Testing) => Ok(exec::tests_interrupted(req)),
-        answer => answer.map_err(|_| "it stopped before answering".into()),
+        answer => answer.map_err(|_| "it gave no answer".into()),
     }
 }
 

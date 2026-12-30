@@ -6,7 +6,7 @@ use crate::builtin::{Arg, Gives, HOLDER, Needs};
 use crate::types::Kind as T;
 use crate::instance::is_std;
 use crate::written::{ANON, BOUND, FIRST, LINK, Lt, STATIC, TraitRef};
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// The regions of a value: `n` of them in `Loans::pool`, from `at` on.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -46,7 +46,7 @@ impl Way {
 
 /// What the declaration of a struct or enum says about its lifetimes and type parameters.
 #[derive(Default, PartialEq)]
-pub(super) struct Facts {
+pub(crate) struct Facts {
     /// Those that are used along, and those that are used against, as bits. What can be written with is both.
     lives: [u64; 2],
     types: [u64; 2],
@@ -96,7 +96,50 @@ impl Flow<'_, '_, '_> {
     pub(super) fn fresh(&mut self, t: Tv, owner: u32) -> Val {
         if !self.full || t < STRUCT { return NO }
         let n = self.tt.slots(&self.tt.vars, t);
-        self.regions_for(n, owner)
+        let v = self.regions_for(n, owner);
+        if self.tt.hides { self.hush(t, &self.regions_of(v).to_vec()) }
+        v
+    }
+    /// Those of the regions `run` of a type which nobody asks for that uses such a value.
+    pub(super) fn hush(&mut self, t: Tv, run: &[u32]) {
+        if run.is_empty() { return }
+        let mut quiet = vec![];
+        self.each_slot(t, &mut 0, Way::Along, &mut |f, i, _| if f.quiet { quiet.push(i) });
+        for i in quiet { if let Some(r) = run.get(i) { self.l.hush(*r) } }
+    }
+    /// Which regions of what a function hides nobody asks for, as its bounds say how long it lasts. `t` is its type.
+    fn veil(&mut self, t: Tv) -> Rc<[bool]> {
+        if let Some(v) = self.veils.iter().find(|v| v.0 == t) { return v.1.clone() }
+        let v: Rc<[bool]> = self.new_veil(t).unwrap_or_default().into();
+        self.veils.push((t, v.clone()));
+        v
+    }
+    fn new_veil(&mut self, t: Tv) -> Option<Vec<bool>> {
+        let p = self.tt.params.get(t.checked_sub(PARAM)? as usize)?;
+        let ((of, env, k), lives) = (p.hidden.clone()?, p.lives as usize);
+        let Some(Sig::Fn(f)) = self.tt.sigs.signature(of) else { return None };
+        let g = f.generics.as_ref()?;
+        let mut all = g.lasting.iter().filter(|l| l.0 == Type::Opaque(k)).map(|l| l.1);
+        let last = all.next()?;
+        if last != STATIC && all.any(|l| l != last) { return None }
+        let left_out = lives.checked_sub(g.lives.len())?;
+        // What the bounds mention may be in what it gives.
+        let (mut met, mut types, mut nested) = (vec![], 0u64, false);
+        for t in g.opaque.get(k as usize)?.iter().flat_map(TraitRef::parts) {
+            self.tt.inside(of, env.clone(), |tt| tt.lifetimes(t, &mut met));
+            t.walk(&mut |t| match t { Type::Param(i) => types |= 1 << i, Type::Opaque(_) => nested = true, _ => {} });
+        }
+        if nested { return None }
+        for b in &g.opaque[k as usize] { met.extend(&b.lives) }
+        // The lifetime in the bound itself is asked for.
+        let own = match last {
+            STATIC => NONE as usize,
+            ANON => self.tt.inside(of, env.clone(), |tt| tt.elided(f).ok().map(|(i, l)| if l == ANON { tt.left_out(&f.params[..i]) } else { left_out + (l - FIRST) as usize }))?,
+            l => left_out + (l - FIRST) as usize,
+        };
+        let mut veil: Vec<bool> = (0..lives).map(|i| i != own && !met.contains(&if i < left_out { ANON } else { FIRST + (i - left_out) as Lt })).collect();
+        for (i, t) in env.iter().enumerate() { veil.extend(std::iter::repeat_n(types >> i & 1 == 0, self.slots(*t))) }
+        Some(veil)
     }
     pub(super) fn regions_for(&mut self, n: usize, owner: u32) -> Val {
         if n == 0 { return NO }
@@ -112,7 +155,9 @@ impl Flow<'_, '_, '_> {
     pub(super) fn regions_of(&self, v: Val) -> &[u32] { &self.l.pool[v.at as usize..][..v.n as usize] }
     pub(super) fn slots(&self, t: Tv) -> usize { self.tt.slots(&self.tt.vars, t) }
 
-    pub(super) fn uses(&mut self, v: Val, at: (u32, u32)) { for i in 0..v.n { self.event(Event::Use(self.l.pool[(v.at + i) as usize], at)) } }
+    pub(super) fn uses(&mut self, v: Val, at: (u32, u32)) {
+        for i in 0..v.n { let r = self.l.pool[(v.at + i) as usize]; if !self.l.is_quiet(r) { self.event(Event::Use(r, at)) } }
+    }
     /// The value gets regions that are its own.
     pub(super) fn defines(&mut self, v: Val) { for i in 0..v.n { self.event(Event::Def(self.l.pool[(v.at + i) as usize])) } }
 
@@ -170,7 +215,13 @@ impl Flow<'_, '_, '_> {
             let n = self.slots(t);
             let hidden = self.tt.is_opaque(t);
             // How long an associated type lasts, only its own region says.
-            for k in 0..n { if k == 0 || hidden || !self.only_kept { f(self, *i, if n > 1 || hidden { Way::Both } else { way }) } *i += 1 }
+            let veil = if hidden { Some(self.veil(t)) } else { None };
+            for k in 0..n {
+                self.quiet = veil.as_ref().is_some_and(|v| v.get(k) == Some(&true));
+                if k == 0 || hidden || !self.only_kept { f(self, *i, if n > 1 || hidden { Way::Both } else { way }) }
+                *i += 1
+            }
+            self.quiet = false;
             return;
         }
         let Some(s) = self.tt.as_struct(t) else { return };
@@ -280,7 +331,7 @@ impl Flow<'_, '_, '_> {
                 out.extend(run)
             }
             Type::Opaque(k) => if let Some(anon) = n.hidden { self.hidden_run(*k, anon, n, out) } else { out.extend(self.hides.get(*k as usize).into_iter().flatten()) },
-            Type::Open if as_ != ERR => for _ in 0..self.slots(as_) { out.push(self.l.region(NONE)) },
+            Type::Open if as_ != ERR => { let run = self.new_run(as_); out.extend(run) }
             _ => {}
         }
     }
@@ -298,19 +349,16 @@ impl Flow<'_, '_, '_> {
             }
             return;
         }
-        let Some(g) = self.tt.generics_of(n.of) else { return };
-        let Some((_, l)) = g.lasting.iter().find(|l| l.0 == Type::Opaque(k)) else { return out.extend(all) };
-        // The bounds say how long it lasts, so nothing in it lasts for less, but for what they mention.
-        let (last, mut met, mut types, mut nested) = (self.named(*l, n), vec![], 0u64, false);
-        for t in g.opaque.get(k as usize).into_iter().flatten().flat_map(TraitRef::parts) {
-            self.tt.inside(n.of, n.env.to_vec(), |tt| tt.lifetimes(t, &mut met));
-            t.walk(&mut |t| match t { Type::Param(i) => types |= 1 << i, Type::Opaque(_) => nested = true, _ => {} });
+        // It has all of them in its type. One that nobody asks for is another here, which is the same but for that.
+        let (all, veil): (Vec<u32>, _) = (all.collect(), self.veil(is));
+        for (i, r) in all.into_iter().enumerate() {
+            if veil.get(i) != Some(&true) || r >= EACH { out.push(r); continue }
+            let new = self.l.region(NONE);
+            self.l.hush(new);
+            self.l.flow(r, new, n.at);
+            self.l.flow(new, r, n.at);
+            out.push(new);
         }
-        for b in g.opaque.get(k as usize).into_iter().flatten() { met.extend(&b.lives) }
-        let mut add = |f: &mut Self, r: u32, is_met: bool| out.push(if is_met || nested { r } else { let new = f.l.region(NONE); f.l.flow(last, new, n.at); if !f.hides.is_empty() { f.l.veiled.push((r, new, n.at)) } new });
-        for r in anon { add(self, *r, met.contains(&ANON)) }
-        for (i, r) in n.named.iter().enumerate() { add(self, *r, met.contains(&(FIRST + i as Lt))) }
-        for (i, run) in n.types.iter().enumerate() { for r in run { add(self, *r, types >> i & 1 != 0) } }
     }
     /// The same for `dyn of`, whose own lifetime is `r`.
     fn object_run(&mut self, of: &TraitRef, r: u32, as_: Tv, n: Names, out: &mut Vec<u32>) {
@@ -399,38 +447,46 @@ impl Flow<'_, '_, '_> {
 
     /// What is known of the lifetimes of a declared type. Types may refer to each other, so
     /// this goes on until nothing changes.
-    pub(super) fn facts(&mut self, sym: SymId) -> Rc<Facts> {
+    pub(super) fn facts(&mut self, sym: SymId) -> Arc<Facts> {
         if let Some(f) = self.known.iter().find(|f| f.0 == sym) { return f.1.clone() }
-        let from = self.known.len();
-        self.known.push((sym, Rc::default()));
+        // Where many types lead to each other each function would find out the same about all of them.
+        if let Some(f) = self.tt.sigs.all_facts().get(&sym).cloned() { self.known.push((sym, f.clone())); return f }
+        let (from, said) = (self.known.len(), self.diags.len());
+        self.known.push((sym, Arc::default()));
         let mut change = true;
-        while change {
-            change = false;
+        while std::mem::take(&mut change) {
             let mut i = from;
-            while i < self.known.len() {
-                let sym = self.known[i].0;
-                let Some(Sig::Struct(s)) = self.tt.sigs.signature(sym) else { i += 1; continue };
-                let mut new = Facts::default();
-                // Some of the library do not say in their fields what is in them. Shared access permits writing T through either cell.
-                if is_std(sym) {
-                    let name = self.tt.sigs.name(sym);
-                    (new.lives, new.types) = ([!0, 0], [!0, matches!(name, "Cell" | "RefCell") as u64]);
-                    if FIXED.contains(&name) { (new.lives, new.types) = ([!0; 2], [!0; 2]) }
-                }
-                if let Some(g) = &s.generics {
-                    // Longer than any other is for ever.
-                    let any = |l: Lt| if l >= BOUND { STATIC } else { l };
-                    for l in g.outlives.iter().filter(|l| l.0 >= FIRST) { add(&mut new.longer, (l.0, any(l.1))) }
-                    for (t, l) in &g.lasting { self.lasts(&mut new, t, any(*l), is_std(sym)) }
-                }
-                for f in s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)) { self.learn(&f.ty, Way::Along, is_std(sym), &mut new) }
-                // `T::A::A::..` has no end.
-                if new.lasting.len() > 256 { self.involved((0, 0)); new.lasting.truncate(256); self.known[i].1 = Rc::new(new) }
-                else if *self.known[i].1 != new { self.known[i].1 = Rc::new(new); change = true }
-                i += 1;
-            }
+            while i < self.known.len() { change |= self.find_out(i); i += 1 }
+            // Those further on are what the first ones are made of.
+            if change && self.known.len() > from + 8 { for i in (from..self.known.len()).rev() { self.find_out(i); } }
         }
+        if self.diags.len() == said { self.tt.sigs.all_facts().extend(self.known[from..].iter().cloned()) }
         self.known[from].1.clone()
+    }
+    /// Look at the declaration of one of the `known`. Did that say anything new?
+    fn find_out(&mut self, i: usize) -> bool {
+        let sym = self.known[i].0;
+        let Some(Sig::Struct(s)) = self.tt.sigs.signature(sym) else { return false };
+        let mut new = Facts::default();
+        // Some of the library do not say in their fields what is in them. Shared access permits writing T through either cell.
+        if is_std(sym) {
+            let name = self.tt.sigs.name(sym);
+            (new.lives, new.types) = ([!0, 0], [!0, matches!(name, "Cell" | "RefCell") as u64]);
+            if FIXED.contains(&name) { (new.lives, new.types) = ([!0; 2], [!0; 2]) }
+        }
+        if let Some(g) = &s.generics {
+            // Longer than any other is for ever.
+            let any = |l: Lt| if l >= BOUND { STATIC } else { l };
+            for l in g.outlives.iter().filter(|l| l.0 >= FIRST) { add(&mut new.longer, (l.0, any(l.1))) }
+            for (t, l) in &g.lasting { self.lasts(&mut new, t, any(*l), is_std(sym)) }
+        }
+        for f in s.fields.iter().chain(s.variants.iter().flatten().flat_map(|v| &v.fields)) { self.learn(&f.ty, Way::Along, is_std(sym), &mut new) }
+        // `T::A::A::..` has no end.
+        let endless = new.lasting.len() > 256;
+        if endless { self.involved((0, 0)); new.lasting.truncate(256) }
+        let is_new = *self.known[i].1 != new;
+        if is_new { self.known[i].1 = Arc::new(new) }
+        is_new && !endless
     }
     /// Everything in `t` lasts at least as long as `l`.
     fn lasts(&self, new: &mut Facts, t: &Type, l: Lt, std: bool) {
@@ -474,7 +530,7 @@ impl Flow<'_, '_, '_> {
             Type::Of(of) => {
                 let Some((sym, sig)) = self.tt.sigs.look(&of.name, std) else { return };
                 let is_struct = matches!(sig, Sig::Struct(_));
-                if is_struct && !self.known.iter().any(|k| k.0 == sym) { self.known.push((sym, Rc::default())) }
+                if is_struct && !self.known.iter().any(|k| k.0 == sym) { self.known.push((sym, Arc::default())) }
                 let known = self.known.iter().find(|k| k.0 == sym).map(|k| k.1.clone()).unwrap_or_default();
                 // Where nothing is known yet, that comes with the next turn.
                 let inner = |known: [u64; 2], i: usize| if !is_struct { Some(Way::Both) } else if (known[0] | known[1]) >> i & 1 == 0 { None } else { Some(way.of(known, i)) };

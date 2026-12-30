@@ -8,7 +8,7 @@ use pon_ssa::{Func, Op, Term as T};
 fn front(src: &str) -> Vec<IrFn> {
     let items = pon_front::scan(src).unwrap_or_else(|d| panic!("{d:?}"));
     let mut sigs = pon_front::Sigs::new();
-    for i in &items { let s = sigs.intern(&i.name); sigs.set(s, Some(i.sig.clone())) }
+    for i in &items { let s = sigs.intern(&i.name); sigs.set(s, Some(i.sig.clone())); sigs.set_marks(s, i) }
     let mut funcs = items.iter().map(|i| match pon_front::lower_fn(&src[i.start as usize..i.end as usize], i, &sigs) { Ok(l) => l.ir, Err(d) => panic!("{d:?}\n{src}") }).collect();
     pon_front::complete(&mut funcs, &sigs);
     funcs
@@ -217,7 +217,7 @@ fn shifts() {
             check(&format!("fn f(a: {ty}, s: u32) -> {ty} {{ a {op} s }}"));
             check(&format!("fn f(a: {ty}, s: i64) -> {ty} {{ a {op} (s & {}) }}", w - 1));
             check(&format!("fn f(a: {ty}, s: i64) -> {ty} {{ a {op} (s & {}) }}", 2 * w - 1));
-            check(&format!("fn f(a: {ty}, s: u64) -> {ty} {{ let k = {w}; if s == 1 {{ a {op} k }} else {{ a {op} (k - 1) }} }}"));
+            check(&format!("#[allow(arithmetic_overflow)] fn f(a: {ty}, s: u64) -> {ty} {{ let k = {w}; if s == 1 {{ a {op} k }} else {{ a {op} (k - 1) }} }}"));
             for (x, y) in [(3, 3), (5, 3), (3, 5), (w - 1, 1), (w - 2, w - 2)] {
                 for op2 in ["<<", ">>"] { check(&format!("fn f(a: {ty}) -> {ty} {{ a {op} {x} {op2} {y} }}")) }
             }

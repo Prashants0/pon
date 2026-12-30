@@ -39,7 +39,7 @@ impl Stages for &Fake {
                 let sig = FnSig { params: vec![Type::default(); w.next().unwrap().parse().unwrap()], ..FnSig::default() };
                 items.push(Item {
                     name, sig: Sig::Fn(sig), start: test_at.unwrap_or(at), end,
-                    line: n as u32 + 1, col: 0, is_test: test_at.is_some(), expects: Default::default(), testing: test_at.is_some(), within: None,
+                    line: n as u32 + 1, col: 0, is_test: test_at.is_some(), expects: Default::default(), testing: test_at.is_some(), within: None, allows: 0,
                 });
                 test_at = None;
             }
@@ -413,6 +413,7 @@ impl Stages for &Front {
     fn affects<'a>(&self, sigs: &'a Self::Sigs, item: &'a Item, words: &mut Vec<Word<'a>>, syms: &mut Vec<SymId>) -> bool {
         Real::HOST.affects(sigs, item, words, syms)
     }
+    fn leading(&self, sigs: &Self::Sigs, items: &[Item], src: &str, changed: &[SymId]) -> Vec<usize> { Real::HOST.leading(sigs, items, src, changed) }
     fn provide(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Provided> {
         let mut p = Real::HOST.provide(sym, sigs)?;
         let mut ir = (*p.ir).clone();
@@ -1030,6 +1031,36 @@ fn there_and_back(base: &str, edits: &[(&str, &str)]) {
     }
 }
 
+/// With many types a function does not look at all that it reaches, but what it is made of may still depend on them.
+#[test]
+fn far_types_in_a_large_program() {
+    let mut src = String::from("use std::cell::Cell;\nuse std::rc::Rc;\ntype Far = Vec<S21>;\n");
+    for i in 0..40 {
+        let next = if i == 20 { "Far".into() } else { format!("Vec<S{}>", (i + 1) % 40) };
+        src += &format!("#[derive(Clone, Debug, PartialEq)]\nstruct S{i} {{ a: {next}, n{i}: i32 }}\n#[derive(Clone, Copy)]\nstruct L{i}<'a> {{ a: Option<&'a L{}<'a>>, m{i}: &'a str }}\n", (i + 1) % 40);
+    }
+    src += "fn made() -> S1 { S1 { a: vec![S2 { a: vec![], n2: 2 }], n1: 1 } }
+fn two(s: &S1) -> Vec<S1> { let k = vec![s.clone(), s.clone()]; k }
+fn show(s: &S1) { println!(\"{s:?} {}\", *s == made()); }
+fn send<T: Send>(t: T) -> T { t }
+fn sent() -> S1 { send(made()) }
+fn shorter<'a>(l: &'a L1<'static>) -> &'a L1<'a> { l }
+fn main() { let s = made(); two(&s); show(&sent()); println!(\"{}\", shorter(&L1 { a: None, m1: \"m\" }).m1); }
+";
+    there_and_back(&src, &[
+        ("fn made()", "impl Drop for S20 { fn drop(&mut self) { println!(\"gone\"); } }\nfn made()"),
+        ("#[derive(Clone, Debug, PartialEq)]\nstruct S20", "impl Clone for S20 { fn clone(&self) -> S20 { println!(\"copy\"); S20 { a: vec![], n20: 1 } } }\n#[derive(Debug, PartialEq)]\nstruct S20"),
+        ("#[derive(Clone, Debug, PartialEq)]\nstruct S20", "impl std::fmt::Debug for S20 { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str(\"mine\") } }\n#[derive(Clone, PartialEq)]\nstruct S20"),
+        ("#[derive(Clone, Debug, PartialEq)]\nstruct S20", "#[derive(Clone, Debug)]\nstruct S20"),
+        ("n20: i32", "n20: String"),
+        ("n20: i32", "n20: Rc<i32>"),
+        ("m20: &'a str", "m20: &'a Cell<&'a str>"),
+        ("type Far = Vec<S21>", "type Far = Option<Box<S3>>"),
+        ("type Far = Vec<S21>", "type Far = Rc<S3>"),
+        ("struct S20 {", "struct S20b {"),
+    ]);
+}
+
 /// What `impl Trait` hides is made of what the function calls, so whoever uses the result is redone when a
 /// function changes that only the one with the `impl Trait` calls (o01).
 #[test]
@@ -1583,4 +1614,14 @@ fn main() {
         ("type Big = u64;", "type Big = u128;"),
         ("type Flt = f64;\ntype Big = u64;", "type Flt = f32;\ntype Big = u128;"),
     ]);
+}
+
+/// How many constants wait for each other does not depend on their order, nor on which of them are known already.
+#[test]
+fn long_chains_of_constants_can_be_edited() {
+    let each = |i: usize| format!("const A{i}: i32 = A{} + 1;\nimpl T for S{i} {{ const N: i32 = S{}::N + 1; }}\nstruct S{i};\n", i - 1, i - 1);
+    let first = "trait T { const N: i32; }\nconst A0: i32 = 1;\nstruct S0;\nimpl T for S0 { const N: i32 = 0; }\nfn main() { println!(\"{} {}\", A99, S99::N); }\n";
+    let edits = [("A98 + 1", "A98 + 2"), ("N: i32 = 0", "N: i32 = 3")];
+    there_and_back(&format!("{first}{}", (1..100).map(each).collect::<String>()), &edits);
+    there_and_back(&format!("{}{first}", (1..100).rev().map(each).collect::<String>()), &edits);
 }

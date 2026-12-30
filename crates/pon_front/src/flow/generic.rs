@@ -94,12 +94,14 @@ impl<'s> Flow<'_, '_, 's> {
     }
     /// What must last as long as a type does, of its regions: all but what a closure or function takes and gives.
     pub(super) fn kept_in(&mut self, t: Tv, run: &[u32]) -> Vec<u32> {
-        // Where the type is not known, all of it counts.
-        if self.slots(t) != run.len() { return run.to_vec() }
         let mut out = vec![];
-        let outer = std::mem::replace(&mut self.only_kept, true);
-        self.each_slot(t, &mut 0, Way::Along, &mut |_, i, _| out.extend(run.get(i)));
-        self.only_kept = outer;
+        // Where the type is not known, all of it counts.
+        if self.slots(t) != run.len() { out = run.to_vec() } else {
+            let outer = std::mem::replace(&mut self.only_kept, true);
+            self.each_slot(t, &mut 0, Way::Along, &mut |_, i, _| out.extend(run.get(i)));
+            self.only_kept = outer;
+        }
+        out.retain(|r| !self.l.is_quiet(*r));
         out
     }
     /// What the traits in the header say of how long something lasts, as `trait A: 'static` and `type B: 'static` do.
@@ -239,7 +241,7 @@ impl<'s> Flow<'_, '_, 's> {
         } else if let Some(d) = self.tt.get(t) {
             if !d.kind.is_compound() {
                 let inner = &run[self.tt.is_ref(t) as usize..];
-                if inner.len() < run.len() { for r in inner { self.l.flow(*r, run[0], at) } }
+                if inner.len() < run.len() { for r in inner.iter().filter(|r| !self.l.is_quiet(**r)).copied().collect::<Vec<_>>() { self.l.flow(r, run[0], at) } }
                 return self.well_formed(d.elem, inner, at);
             }
             self.tt.parts_of(d).to_vec()
@@ -285,7 +287,11 @@ impl<'s> Flow<'_, '_, 's> {
             ERR
         })
     }
-    pub(super) fn new_run(&mut self, t: Tv) -> Vec<u32> { (0..self.slots(t)).map(|_| self.l.region(NONE)).collect() }
+    pub(super) fn new_run(&mut self, t: Tv) -> Vec<u32> {
+        let run: Vec<u32> = (0..self.slots(t)).map(|_| self.l.region(NONE)).collect();
+        if self.tt.hides { self.hush(t, &run) }
+        run
+    }
 
     /// The bound `b` holds, where names mean what `n` says.
     pub(super) fn bound(&mut self, b: &Bound, n: Names, depth: u32) {
@@ -973,9 +979,9 @@ impl<'s> Flow<'_, '_, 's> {
                 self.become_param(val, ty, by, to, at);
             }
         }
-        for (a, b) in self.implied(s.types.0) { let [a, b] = [a, b].map(|i| params[i]); self.l.flow(a, b, at) }
+        for (a, b) in self.implied(s.types.0) { let [a, b] = [a, b].map(|i| params[i]); if !self.l.is_quiet(a) { self.l.flow(a, b, at) } }
         let (t, given) = (self.tt.vars.settle(s.types.1), self.pooled(&ret));
-        if ret.len() < 2 || given.n as usize != self.slots(t) { return given }
+        if ret.len() < 2 && !self.tt.is_opaque(t) || given.n as usize != self.slots(t) { return given }
         // Its type demands something of what the lifetimes became for this value, if they can become shorter.
         let new = self.fresh(t, NONE);
         self.defines(new);

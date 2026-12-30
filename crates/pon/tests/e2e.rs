@@ -1035,7 +1035,7 @@ fn crash_before_the_answer_means_doing_it_directly() {
     });
     let r = e.pon("run a.pon --time");
     assert_eq!((r.code, &*r.out), (Some(0), "hello\n"));
-    assert!(r.err.contains("no background process: it stopped before answering"), "{}", r.err);
+    assert!(r.err.contains("no background process: it gave no answer"), "{}", r.err);
     t.join().unwrap();
 }
 

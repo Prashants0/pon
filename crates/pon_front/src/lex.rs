@@ -69,6 +69,8 @@ pub struct Lexer<'a> {
     track: bool,
     /// May a type leave a part open, as in `Vec<_>`?
     pub open: bool,
+    /// Was this written by the compiler itself, so that there may be names of blocks in it? See `modules::BLOCK`.
+    pub made: bool,
     /// Marks mean something here, because the text is what macros made. In a file as it was written they are errors.
     pub marked: bool,
 }
@@ -183,7 +185,7 @@ impl<'a> Lexer<'a> {
         Lexer {
             src: src.as_bytes(), pos: 0, tok: T::Eof, start: 0, end: 0, hash: 0, prev_end: 0,
             bad: Bad { code: "syntax", msg: "" }, nl: 0,
-            lines: if track_lines { List::with_room(16) } else { List::default() }, track: track_lines, open: false, marked: true,
+            lines: if track_lines { List::with_room(16) } else { List::default() }, track: track_lines, open: false, made: false, marked: true,
         }
     }
 
@@ -294,6 +296,10 @@ impl<'a> Lexer<'a> {
     #[cold]
     fn non_ascii(&mut self, start: usize, mut p: usize) {
         while p < self.src.len() && (self.src[p] >= 0x80 || is_ident(self.src[p])) { p += 1 }
+        if self.made {
+            self.hash = hash(&self.src[start..p]);
+            return self.put(T::Ident, start, p);
+        }
         self.fail(start, p, "unsupported", "non-ASCII characters are only supported in strings and comments; use ASCII letters and digits for names");
     }
 
