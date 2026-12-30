@@ -53,6 +53,13 @@ pub fn lookup(f: &mut Func, range: &[Range]) -> bool {
     let is_test = |bl: &Block| matches!(bl.term, Term::Branch { cond, .. } if matches!(f.node(cond).op, Op::Cmp { b, .. } if matches!(f.node(b).op, Op::Const(_))));
     if f.blocks.iter().filter(|bl| is_test(bl)).count() + 1 < FEW { return false }
     let n = f.blocks.len();
+    // Per block, and for returns: how many ways with constants lead there. A table is for one that has several.
+    let mut ways = vec![0u32; n + 1];
+    for e in f.blocks.iter().filter(|bl| is_test(bl)).flat_map(|bl| bl.term.edges()) {
+        let (to, args) = end(f, e);
+        ways[n.min(to as usize)] += args.iter().any(|v| matches!(f.node(*v).op, Op::Const(_))) as u32;
+    }
+    if ways.iter().all(|&w| (w as usize) < FEW - 1) { return false }
     let mut count = vec![0u32; n];
     for bl in &f.blocks { for e in bl.term.edges() { count[e.to.0 as usize] += 1 } }
     let mut place = vec![NONE; n];

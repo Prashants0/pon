@@ -933,17 +933,44 @@ impl<T> BTreeSet<T> {
     pub fn append(&mut self, other: &mut BTreeSet<T>) where T: Ord { self.map.append(&mut other.map) }
     pub fn split_off<Q: Ord + ?Sized>(&mut self, x: &Q) -> BTreeSet<T> where T: Borrow<Q> + Ord { BTreeSet { map: self.map.split_off(x) } }
     pub fn union<'a>(&'a self, other: &'a BTreeSet<T>) -> BTreeUnion<'a, T> where T: Ord { BTreeUnion { of: self.beside(other) } }
-    pub fn intersection<'a>(&'a self, other: &'a BTreeSet<T>) -> BTreeIntersection<'a, T> where T: Ord { BTreeIntersection { of: self.beside(other) } }
-    pub fn difference<'a>(&'a self, other: &'a BTreeSet<T>) -> BTreeDifference<'a, T> where T: Ord { BTreeDifference { of: self.beside(other) } }
+    pub fn intersection<'a>(&'a self, other: &'a BTreeSet<T>) -> BTreeIntersection<'a, T> where T: Ord {
+        let mut of = self.beside(other);
+        // Rust looks first whether they can have more than one in common, and searches in the larger one if that is much larger.
+        if let (Some(from), Some(to), Some(least), Some(most)) = (self.first(), self.last(), other.first(), other.last()) {
+            match (from.cmp(most), to.cmp(least)) {
+                (Ordering::Greater, _) | (_, Ordering::Less) => of.way = 1,
+                (Ordering::Equal, _) => { of.way = 2; of.x = Some(from) }
+                (_, Ordering::Equal) => { of.way = 2; of.x = Some(to) }
+                _ => of.way = if self.len() <= other.len() / 16 { 3 } else if other.len() <= self.len() / 16 { 4 } else { 0 }
+            }
+        } else { of.way = 1 }
+        BTreeIntersection { of }
+    }
+    pub fn difference<'a>(&'a self, other: &'a BTreeSet<T>) -> BTreeDifference<'a, T> where T: Ord {
+        let mut of = Beside { a: self.iter(), b: other.iter(), x: None, y: None, way: 1 };
+        if let (Some(from), Some(to), Some(least), Some(most)) = (self.first(), self.last(), other.first(), other.last()) {
+            match (from.cmp(most), to.cmp(least)) {
+                (Ordering::Greater, _) | (_, Ordering::Less) => {}
+                (Ordering::Equal, _) => { of.a.next(); }
+                (_, Ordering::Equal) => { of.a.next_back(); }
+                _ => { of.way = if self.len() <= other.len() / 16 { 3 } else { 0 }; of.y = of.b.next() }
+            }
+        }
+        of.x = of.a.next();
+        BTreeDifference { of }
+    }
     pub fn symmetric_difference<'a>(&'a self, other: &'a BTreeSet<T>) -> BTreeSymmetricDifference<'a, T> where T: Ord { BTreeSymmetricDifference { of: self.beside(other) } }
     pub fn is_subset(&self, other: &BTreeSet<T>) -> bool where T: Ord { self.len() <= other.len() && self.difference(other).next().is_none() }
     pub fn is_superset(&self, other: &BTreeSet<T>) -> bool where T: Ord { other.is_subset(self) }
     pub fn is_disjoint(&self, other: &BTreeSet<T>) -> bool where T: Ord { self.intersection(other).next().is_none() }
-    fn beside<'a>(&'a self, other: &'a BTreeSet<T>) -> Beside<'a, T> { let (mut a, mut b) = (self.iter(), other.iter()); let (x, y) = (a.next(), b.next()); Beside { a, b, x, y } }
+    fn beside<'a>(&'a self, other: &'a BTreeSet<T>) -> Beside<'a, T> { let (mut a, mut b) = (self.iter(), other.iter()); let (x, y) = (a.next(), b.next()); Beside { a, b, x, y, way: 0 } }
 }
-/// Two sets, and the first of each that was not looked at.
-struct Beside<'a, T> { a: BTreeSetIter<'a, T>, b: BTreeSetIter<'a, T>, x: Option<&'a T>, y: Option<&'a T> }
+/// Two sets, and the first of each that was not looked at. `way`: 1 if they have nothing in common, 2 if that is only `x`,
+/// 3 if the first is much smaller, and 4 if the second is.
+struct Beside<'a, T> { a: BTreeSetIter<'a, T>, b: BTreeSetIter<'a, T>, x: Option<&'a T>, y: Option<&'a T>, way: u8 }
 impl<'a, T: Ord> Beside<'a, T> {
+    /// How many are left of each.
+    fn left(&self) -> (usize, usize) { (self.a.len() + self.x.is_some() as usize, self.b.len() + self.y.is_some() as usize) }
     /// The least one that is left, as it is in each of the two.
     fn least(&mut self) -> Option<(Option<&'a T>, Option<&'a T>)> {
         let (x, y) = (self.x, self.y);
@@ -953,15 +980,29 @@ impl<'a, T: Ord> Beside<'a, T> {
         Some((if order == Ordering::Greater { None } else { x }, if order == Ordering::Less { None } else { y }))
     }
 }
-impl<T> Clone for Beside<'_, T> { fn clone(&self) -> Self { Beside { a: self.a.clone(), b: self.b.clone(), x: self.x, y: self.y } } }
+impl<T> Clone for Beside<'_, T> { fn clone(&self) -> Self { Beside { a: self.a.clone(), b: self.b.clone(), x: self.x, y: self.y, way: self.way } } }
 pub struct BTreeUnion<'a, T> { of: Beside<'a, T> }
 pub struct BTreeIntersection<'a, T> { of: Beside<'a, T> }
 pub struct BTreeDifference<'a, T> { of: Beside<'a, T> }
 pub struct BTreeSymmetricDifference<'a, T> { of: Beside<'a, T> }
-impl<'a, T: Ord> Iterator for BTreeUnion<'a, T> { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { let (x, y) = self.of.least()?; if x.is_some() { x } else { y } } }
-impl<'a, T: Ord> Iterator for BTreeIntersection<'a, T> { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { while self.of.x.is_some() && self.of.y.is_some() { if let Some((Some(x), Some(_))) = self.of.least() { return Some(x) } } None } }
-impl<'a, T: Ord> Iterator for BTreeDifference<'a, T> { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { while self.of.x.is_some() { if let Some((Some(x), None)) = self.of.least() { return Some(x) } } None } }
-impl<'a, T: Ord> Iterator for BTreeSymmetricDifference<'a, T> { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { loop { match self.of.least()? { (Some(x), None) | (None, Some(x)) => return Some(x), _ => {} } } } }
+impl<'a, T: Ord> Iterator for BTreeUnion<'a, T> { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { let (x, y) = self.of.least()?; if x.is_some() { x } else { y } } fn size_hint(&self) -> (usize, Option<usize>) { let (a, b) = self.of.left(); (if a > b { a } else { b }, Some(a + b)) } }
+impl<'a, T: Ord> Iterator for BTreeIntersection<'a, T> {
+    type Item = &'a T;
+    fn next(&mut self) -> Option<&'a T> {
+        if self.of.way == 1 { return None }
+        if self.of.way == 2 { self.of.way = 1; return self.of.x }
+        while self.of.x.is_some() && self.of.y.is_some() { if let Some((Some(x), Some(y))) = self.of.least() { return Some(if self.of.way == 4 { y } else { x }) } }
+        // The rest of the small set has been looked for too.
+        if self.of.way > 2 { self.of.way = 1 }
+        None
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let (a, b) = self.of.left();
+        match self.of.way { 1 => (0, Some(0)), 2 => (1, Some(1)), 3 => (0, Some(a)), 4 => (0, Some(b)), _ => (0, Some(if a < b { a } else { b })) }
+    }
+}
+impl<'a, T: Ord> Iterator for BTreeDifference<'a, T> { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { while self.of.x.is_some() { if let Some((Some(x), None)) = self.of.least() { return Some(x) } } None } fn size_hint(&self) -> (usize, Option<usize>) { let (a, b) = self.of.left(); (match self.of.way { 1 => a, 3 => 0, _ => a.saturating_sub(b) }, Some(a)) } }
+impl<'a, T: Ord> Iterator for BTreeSymmetricDifference<'a, T> { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { loop { match self.of.least()? { (Some(x), None) | (None, Some(x)) => return Some(x), _ => {} } } } fn size_hint(&self) -> (usize, Option<usize>) { let (a, b) = self.of.left(); (0, Some(a + b)) } }
 impl<T> Clone for BTreeUnion<'_, T> { fn clone(&self) -> Self { BTreeUnion { of: self.of.clone() } } }
 impl<T> Clone for BTreeIntersection<'_, T> { fn clone(&self) -> Self { BTreeIntersection { of: self.of.clone() } } }
 impl<T> Clone for BTreeDifference<'_, T> { fn clone(&self) -> Self { BTreeDifference { of: self.of.clone() } } }
@@ -2661,7 +2702,11 @@ impl<T> ExactSizeIterator for DequeIterMut<'_, T> {}
 #[derive(Clone)]
 pub struct DequeIntoIter<T> { of: VecDeque<T> }
 impl<T> Iterator for DequeIntoIter<T> { type Item = T; fn next(&mut self) -> Option<T> { self.of.pop_front() } fn size_hint(&self) -> (usize, Option<usize>) { (self.of.len, Some(self.of.len)) } }
-impl<T> DoubleEndedIterator for DequeIntoIter<T> { fn next_back(&mut self) -> Option<T> { self.of.pop_back() } }
+impl<T> DoubleEndedIterator for DequeIntoIter<T> {
+    fn next_back(&mut self) -> Option<T> { self.of.pop_back() }
+    fn nth_back(&mut self, n: usize) -> Option<T> { self.pon_leave(n); self.next_back() }
+    fn pon_leave(&mut self, n: usize) -> usize { let len = self.of.len(); let m = if n < len { n } else { len }; self.of.truncate(len - m); n - m }
+}
 impl<T> ExactSizeIterator for DequeIntoIter<T> {}
 pub struct DequeDrain<'a, T> { of: DequeIntoIter<T>, from: [&'a T; 0] }
 impl<T> Iterator for DequeDrain<'_, T> { type Item = T; fn next(&mut self) -> Option<T> { self.of.next() } fn size_hint(&self) -> (usize, Option<usize>) { self.of.size_hint() } }

@@ -626,7 +626,9 @@ impl Out {
     }
 
     fn mv(&mut self, dst: Loc, src: Loc, c: Con) {
+        if dst >= SLOT && src >= SLOT { self.note(Ev::Kill(if src != REMAT && self.is_wide(src) { D30 } else { X17 })) }
         self.note(Ev::Move(dst, src, c));
+        if dst >= SLOT && !self.is_wide(dst) { self.note(Ev::Narrow(dst)) }
         let float = |l: Loc| (FLOAT..SLOT).contains(&l);
         if dst < SLOT {
             match src {
@@ -643,7 +645,8 @@ impl Out {
             return;
         }
         let from = match src {
-            s if s >= SLOT && s != REMAT && self.is_wide(s) => { self.spill(true, D31, s); D31 }
+            // Not d31, which may hold what a circle of moves begins with.
+            s if s >= SLOT && s != REMAT && self.is_wide(s) => { self.spill(true, D30, s); D30 }
             REMAT if c == Con::Num(0) => ZR,
             REMAT => { self.make(X17, c); X17 }
             s if s >= SLOT => { self.spill(true, X17, s); X17 }
@@ -652,7 +655,7 @@ impl Out {
         self.spill(false, from, dst);
     }
 
-    /// Carries out the moves in `pend` as if all at once. Uses x17, and x16 or
+    /// Carries out the moves in `pend` as if all at once. Uses x17 and d30, and x16 or
     /// d31 for cycles.
     fn moves(&mut self) {
         if self.pend.is_empty() { return; }
@@ -681,7 +684,7 @@ impl Out {
             // Only cycles are left. Free the destination of one move.
             while self.writer[self.pend[scan].dst as usize] != scan as u32 { scan += 1; }
             let l = self.pend[scan].dst;
-            let free = if (FLOAT..SLOT).contains(&l) { D31 } else { X16 };
+            let free = if (FLOAT..SLOT).contains(&l) || l >= SLOT && self.is_wide(l) { D31 } else { X16 };
             self.mv(free, l, Con::Num(0));
             for m in &mut self.pend { if m.src == l && self.writer[m.dst as usize] != NONE { m.src = free; self.readers[free as usize] += 1; self.readers[l as usize] -= 1; } }
             self.ready.push(scan as u32);
@@ -785,6 +788,7 @@ impl Out {
         let pon_ssa::Op::Packet { kind, lane, .. } = node.op else { unreachable!() };
         let float = lane.is_float();
         let wide = lane.bits() == 64;
+        if let Count(op) = kind && lane.size() == 1 { return self.count_bytes(is, ra, m, i, op, lane.is_signed()) }
         if kind == Fill {
             let r = self.read(is, ra, m.b, i, if float { D31 } else { X16 });
             self.push(dup_lane(lane.size().ilog2(), float, V30, r));
@@ -803,14 +807,6 @@ impl Out {
             Fill | Copy => {}
             Sum => self.push(if wide || m.enc != 0 { 0x5ef1bbde } else if node.ty.bits() == 64 { 0x6eb03bde } else { 0x4eb1bbde }),
             Min | Max => self.push(0x4eb0abde | ((kind == Min) as u32) << 16 | (!lane.is_signed() as u32) << 29),
-            Count(op) if lane == Ty::U8 => {
-                let r = self.read(is, ra, m.b, i, X16);
-                self.push(0x4e010c1f | r << 5); // dup v31.16b
-                self.push(0x6e3f8fde); // cmeq
-                if op == CmpOp::Ne { self.push(0x6e205bde) }
-                self.push(0x6e20bbde); // negate masks to ones
-                self.push(0x4e31bbde); // addv b30, v30.16b
-            }
             Count(op) => {
                 let r = self.read(is, ra, m.b, i, X16);
                 let log = lane.size().ilog2();
@@ -835,6 +831,29 @@ impl Out {
             self.push(if node.ty.bits() == 64 { 0x9e6603c0 } else { 0x1e2603c0 } | r);
             self.finish(m.d, l, r);
         }
+    }
+
+    /// How many of 16 bytes, or of `enc` times 16, are `op` to a number. For more than 16 also v24, v28 and v29 are free.
+    fn count_bytes(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, op: CmpOp, signed: bool) {
+        let (than, sum, mask) = if m.enc == 0 { (V31, V30, V30) } else { (29, 28, 24) };
+        let r = self.read(is, ra, m.b, i, X16);
+        self.push(dup_lane(0, false, than, r));
+        let r = self.read(is, ra, m.a, i, X16);
+        for k in 0..m.enc.max(1) {
+            let d = if k == 0 { sum } else { mask };
+            self.push(0x3dc0_0000 | k << 10 | r << 5 | d);
+            let (word, flip) = match op { CmpOp::Eq | CmpOp::Ne => (0x6e20_8c00, false), CmpOp::Gt => (0x4e20_3400, false), CmpOp::Ge => (0x4e20_3c00, false), CmpOp::Lt => (0x4e20_3400, true), CmpOp::Le => (0x4e20_3c00, true) };
+            let unsigned = (!signed && !matches!(op, CmpOp::Eq | CmpOp::Ne)) as u32;
+            let (x, y) = if flip { (than, d) } else { (d, than) };
+            self.push(word | unsigned << 29 | y << 16 | x << 5 | d);
+            if op == CmpOp::Ne { self.push(0x6e20_5800 | d << 5 | d); } // mvn
+            if k != 0 { self.push(lane_op(pon_ssa::Lane::Add, 0, false, sum, sum, d)); }
+        }
+        self.push(0x6e20_b800 | sum << 5 | sum); // negate masks to ones
+        self.push(0x4e31_b800 | sum << 5 | sum); // addv b, v.16b: at most 64
+        let (l, r) = self.target(is, ra, m.d, i);
+        self.push(FMOV_WS | sum << 5 | r);
+        self.finish(m.d, l, r);
     }
 
     fn op(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32) {

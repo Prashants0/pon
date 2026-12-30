@@ -528,17 +528,15 @@ impl Gen<'_> {
         match ty {
             _ if !self.p.choices(ty).is_empty() && !matches!(ty, Ty::S(s) if self.p.get(s).is_some_and(|s| s.variants.is_empty())) => {
                 let (id, mut parts) = form(self.r, self.p, ty);
-                if self.r.chance(20) && id < INNER && id != 0 {
+                // Only names can be written in another order. The others are written, and moved from, in the order they are made.
+                let tuple = self.p.structs.iter().flat_map(|s| &s.variants).any(|v| v.id == id && v.shape == Shape::Tuple);
+                if self.r.chance(20) && id < INNER && id != 0 && !tuple {
                     self.r.shuffle(&mut parts);
                 }
                 let mut read = None;
-                let mut parts: Vec<(u32, Expr)> = parts.into_iter().map(|(f, t)| (f, self.listed(t, d, &mut read))).collect();
+                let parts: Vec<(u32, Expr)> = parts.into_iter().map(|(f, t)| (f, self.listed(t, d, &mut read))).collect();
                 if id == 0 {
                     return Expr::Tuple(parts.into_iter().map(|x| x.1).collect());
-                }
-                // Only names can be written in another order.
-                if let Some(v) = self.p.structs.iter().flat_map(|s| &s.variants).find(|v| v.id == id && v.shape == Shape::Tuple) {
-                    parts.sort_by_key(|x| v.fields.iter().position(|f| f.id == x.0));
                 }
                 Expr::Variant { ty, id, parts, typed: false }
             }

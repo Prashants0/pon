@@ -451,6 +451,12 @@ from a constant, while the Rust and C files start from the number of arguments);
   elsewhere, because the growth of cold code costs compile time and gains nothing. Functions that call themselves have a small
   limit for their frame, which every turn pays for, but not the lowest one for code: two of a circle in one frame save stack.
   `Use` is part of what release code is kept by, so an edit optimizes again only what looks different from there.
+- **What callers need to know** (`known.rs`): which of those it is given may be stored or returned decides what stays in
+  registers around it. The engine has one answer per function for the whole program. Each body is read once for what it does
+  itself; the rest are equations between the functions that pass addresses on, with the smallest solution. So neither the
+  order of the threads nor who asks first matters, also for functions that call each other. Release code is kept by the
+  answers it was made with, not by the bodies behind them. The size of a function is kept the same way: it counts with the small
+  ones that will be inlined into it. In a circle of functions each is counted from itself on, until a call leads back.
 - **Passes, in order:** inline small functions bottom-up; build SSA with folding; one
   walk in dominator order for value numbering, simplification, facts from branches
   and value ranges (which remove overflow checks); dead code and control-flow cleanup
@@ -471,7 +477,10 @@ from a constant, while the Rust and C files start from the number of arguments);
   There also `r < 8 && c < 8` becomes a test of `r | c`; ARM64 has an instruction that compares and joins (`ccmp`), so each keeps its own.
 - **`soon`**: two values that only one operation needs are combined as soon as both are there, which frees a register.
 - **`group`** runs last, with `--release` only: simple loops over arrays work on 16 or 32 bytes at a time
-  (`Op::Packet`), sums of `u32` into 64 bits on 128 bytes, and sums of decimals are unrolled in their order, so that every bit stays the same.
+  (`Op::Packet`), sums of `u32` into 64 bits on 128 bytes, counting bytes
+  (all comparisons) on 64, and sums of decimals are unrolled in their order, so that every bit stays the same.
+  Where the library is quicker with a plain loop in release than with the words of a debug build, `in_release` gives the function that stands
+  for it (`count_chars_long`); such a long loop is there once (`stays_alone`), and the part for short texts goes into the caller.
 - **`pairs`**, after `group` and with `--release` only: the same operation on neighbouring decimals (the `x`, `y` and `z` of a struct, the
   rows of a matrix, a complex number) is done on two or four at once (`Ty::F64x2`, `F32x4`, `F32x2`). It begins at stores to neighbouring
   places and at the terms of a sum, and keeps a tree of operations only if it saves clearly more than
@@ -486,6 +495,9 @@ from a constant, while the Rust and C files start from the number of arguments);
   eviction and copy hints. Allocation quality is the largest single gain.
 - **Left out until measurements ask for them:** vectorization beyond `group`, `pairs` and `sums`, general unrolling,
   instruction scheduling, profile guidance.
+- **Tried and not kept:** fewer range tests for a number whose ends are known (`among`): chess needed 0.3 % fewer instructions, nothing else changed.
+  0 instead of an argument that no way reads with the variant that is known, and one parameter for two that always get the same: a sum over an enum
+  of numbers and decimals needed 7 % fewer instructions but the same time, and `scanner` took 7 % longer on two AMD processors.
 - **Jump tables:** a `match` of many numbers is a tree of comparisons for every pass before the last one. The code generators
   replace a tree that does nothing but compare one number by one comparison and one jump through a table behind the code:
   `pon_codegen/src/table.rs` finds it in `IrFn`, for debug, and `pon_emit/src/table.rs` once registers are known. LLVM does so

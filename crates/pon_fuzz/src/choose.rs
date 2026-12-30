@@ -571,6 +571,11 @@ impl Gen<'_> {
         }
         let (e, t, l) = self.subject(d1, false, &|_, _| true)?;
         self.locks.truncate(n);
+        // A later arm may return a shared borrow made before the match.
+        // Even the first arm must then leave its source alone (seed 695023).
+        if matches!(self.ret, Ty::R((_, mode)) if !mode.writes()) && l.loans.iter().all(|l| !l.1) {
+            self.locks.extend(l.loans.iter().filter(|l| self.tied.contains(&l.0.0)).cloned());
+        }
         let arms = self.arms(&l, t, d1, &mut |g, i| {
             if i > 0 && g.r.chance(5) {
                 if let Some(j) = g.jump(d1) {
@@ -579,6 +584,7 @@ impl Gen<'_> {
             }
             if ty == Ty::Unit || g.r.chance(30) { Expr::Block(g.block(ty, d1, if ty == Ty::Unit { 2 } else { 1 })) } else { g.expr(ty, d1) }
         });
+        self.locks.truncate(n);
         Some(Expr::Match(b(e), arms))
     }
     /// A condition with at least one `let`, whose names are then in scope, and what may have been

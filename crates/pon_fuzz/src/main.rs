@@ -227,6 +227,19 @@ mod tests {
     }
 
     #[test]
+    fn borrows_returned_from_branches() {
+        let work = std::env::temp_dir().join(format!("pon_fuzz_borrows_{}", std::process::id()));
+        let t = Tools::new(PathBuf::new(), work.clone());
+        for seed in [695022, 695023] {
+            let p = gen_::program(&mut Rng::new(seed), 24, 5).0;
+            let src = t.fresh("rs");
+            write(&src, p.judge_text());
+            t.judge_check(&src).unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+        }
+        std::fs::remove_dir_all(work).unwrap();
+    }
+
+    #[test]
     fn json_check() {
         for good in ["{}", "[]", "[{\"a\": -1.5e3, \"b\": [true, null]}]\n", "{\"a\":\"\\u00e9\\n\"}\n{\"b\":2}\n"] {
             assert!(table::json(good), "{good}");
