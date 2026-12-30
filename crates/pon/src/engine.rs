@@ -256,8 +256,8 @@ pub struct Engine<S: Stages> {
     pending: Vec<SymId>,
     /// See the function of this name.
     pub for_tests: Option<Box<Engine<S>>>,
-    /// Where the file is, if that is known.
-    pub folder: Option<std::path::PathBuf>,
+    /// Where the file is, and the variables that its author sees, if that is known.
+    pub outside: pon_front::macros::Outside,
     /// The way to build that `#[cfg(..)]` asks for: with `--release`, and `rustc --test`.
     pub release: bool,
     testing: bool,
@@ -315,7 +315,7 @@ impl Engine<Real> {
             engine.testing = true;
             Box::new(engine)
         });
-        engine.folder = self.folder.clone();
+        engine.outside = self.outside.clone();
         (engine.release, engine.strips) = (self.release, self.strips);
         let stats = engine.update_file(src, true, file);
         (engine, stats)
@@ -327,7 +327,7 @@ impl<S: Stages> Engine<S> {
         let sigs = stages.new_sigs();
         Engine {
             stages, sigs, src: None, expansion: None, map: None, items: vec![], fns: vec![], index: HashMap::default(),
-            broken: None, generation: 0, pending: vec![], for_tests: None, folder: None,
+            broken: None, generation: 0, pending: vec![], for_tests: None, outside: Default::default(),
             release: false, testing: false, strips: false, apart: false, written: None,
         }
     }
@@ -383,7 +383,7 @@ impl<S: Stages> Engine<S> {
     }
     fn update_text(&mut self, src: String, compile_debug: bool, file: &str) -> Stats {
         self.expansion = None;
-        let src = match pon_front::macros::expand_file(&src, file, self.folder.as_deref()) {
+        let src = match pon_front::macros::expand_file(&src, file, &self.outside) {
             Ok(None) => src,
             Ok(Some((mut expanded, map))) => {
                 self.expansion = Some((src, Arc::new(map)));

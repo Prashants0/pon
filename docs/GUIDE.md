@@ -25,7 +25,7 @@ appear after a fix. A program is one file.
   For `test`, as for `rustc --test`, ordinary code sees traits and `impl` blocks with `#[cfg(test)]` too; if that would change what it means, `test` reports an error.
 - `#[repr(u8)]` and other integers for the numbers of an enum, `#[repr(C)]`, `align`, `transparent`; not `packed`. `#[allow(..)]`, `#[must_use]`, `#[doc(hidden)]`,
   `#[inline]`, `#[cold]`, `#[deprecated]` and the like are read wherever Rust allows them, also before fields, arms and statements and as `#![..]`, and
-  change nothing. `#[deny(..)]` and `#[forbid(..)]` only for `unsafe_code` and the lints of `clippy::` and `rustdoc::`: Pon has no warnings that could be errors.
+  change nothing. `#[track_caller]` on functions and methods that are called by name, not on those of traits, tests or functions used as values. `#[deny(..)]` and `#[forbid(..)]` only for `unsafe_code` and the lints of `clippy::` and `rustdoc::`: Pon has no warnings that could be errors.
 - `#[cfg(..)]` before anything that Rust allows it before (items, statements, blocks, fields, variants, arms, parameters, values in a list),
   `#[cfg_attr(..)]` and `cfg!(..)`, with `unix`, `windows`, `target_os = "..."`, `target_arch`, `target_family`, `target_env`, `target_vendor`, `target_endian`,
   `target_pointer_width`, `debug_assertions` (not with `--release`), `test`, `panic`, `not`, `all`, `any`. They are about the system that the program is built
@@ -68,9 +68,9 @@ appear after a fix. A program is one file.
 
 ### Macros
 
-`file!`, `line!`, `column!`, `module_path!`, `concat!`, `stringify!`, `include_str!`, `include_bytes!`, `compile_error!`, `cfg!`, `dbg!`, `vec!`, `matches!`,
+`file!`, `line!`, `column!`, `module_path!`, `concat!`, `stringify!`, `include_str!`, `include_bytes!`, `env!`, `option_env!`, `compile_error!`, `cfg!`, `dbg!`, `vec!`, `matches!`,
 `format_args!` and those for printing, asserting (`debug_assert!` too) and stopping are there, with `(..)`, `[..]` or `{..}` and also as
-`std::name!(..)`. Not there: `env!`, `option_env!`, `include!`, `thread_local!`. Macros of your own work as in Rust: all kinds of fragments, repetitions, macros in macros, names that do not
+`std::name!(..)`. Not there: `include!`, `thread_local!`. Macros of your own work as in Rust: all kinds of fragments, repetitions, macros in macros, names that do not
 mix with those of the caller, `#[macro_use]`, `#[macro_export]`, `$crate` and `use name;`. Not there: `#[macro_use]` from other files, rules
 for attributes, procedural macros. What Pon cannot do surely right gives the error `unsupported` at the call.
 

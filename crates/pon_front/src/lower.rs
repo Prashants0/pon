@@ -2427,6 +2427,7 @@ fn tracks_sym(sigs: &Sigs, callee: SymId) -> bool {
         _ => callee,
     };
     if is_std(sym) { return tracks(sigs.name(sym)) }
+    if let Some(Sig::Fn(f)) = sigs.signature(sym) && (f.tracked || !f.has_self) { return f.tracked }
     // User implementations of `std::ops::Index` and `IndexMut` inherit `#[track_caller]`.
     let name = sigs.name(sym);
     let Some((owner, method)) = name.rsplit_once("::") else { return false };

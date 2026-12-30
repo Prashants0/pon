@@ -33,7 +33,18 @@ unsupported | #[deprecated(foo = "x")] fn f() {} fn main() { f(); println!("m");
 ok | #[rustfmt::skip] fn f() {} fn main() { f(); println!("m"); }
 ok | #[rustfmt::skip] const X: [i32; 2] = [1,2]; fn main() { println!("{}", X[0]); }
 ok | #[clippy::cognitive_complexity = "100"] fn f() {} fn main() { println!("m"); }
-rust unsupported | #[track_caller] fn f() {} fn main() { f(); println!("m"); }
+ok | #[track_caller] fn f() {} fn main() { f(); println!("m"); }
+ok | struct A(i32); impl A { #[track_caller] pub fn f(&self) -> i32 { self.0 } #[track_caller] const fn n(x: i32) -> A { A(x) } } fn main() { println!("{}", A::n(2).f()); }
+ok | mod m { #[track_caller] pub fn main() {} } fn main() { #[track_caller] fn g<T: Copy>(x: T) -> T { x } m::main(); println!("{}", g(1)); }
+rust unsupported | #[track_caller] fn f(x: i32) -> i32 { x } fn main() { println!("{:?}", Some(1).map(f)); }
+rust unsupported | #[track_caller] fn f(x: i32) -> i32 { x } fn main() { let g: fn(i32) -> i32 = f; println!("{}", g(1)); }
+rust unsupported | struct A; impl A { #[track_caller] fn f(x: i32) -> i32 { x } } fn main() { println!("{:?}", Some(1).map(A::f)); }
+rust unsupported | trait T { #[track_caller] fn f(&self) {} } impl T for i32 {} fn main() { 1.f(); }
+rust unsupported | trait T { fn f(&self); } impl T for i32 { #[track_caller] fn f(&self) {} } fn main() { 1.f(); }
+bad-main | #[track_caller] fn main() { println!("m"); }
+bad-attribute | #[track_caller] struct S; fn main() { println!("m"); }
+bad-attribute | struct S; #[track_caller] impl S { fn f() {} } fn main() { S::f(); }
+bad-attribute | #[track_caller] const N: i32 = 1; fn main() { println!("{}", N); }
 ok | #[automatically_derived] impl Clone for S { fn clone(&self) -> S { S } } struct S; fn main() { let _ = S.clone(); println!("m"); }
 unsupported | #[no_mangle] fn f() {} fn main() { println!("m"); }
 rust unsupported | #[unsafe(no_mangle)] fn f() {} fn main() { println!("m"); }

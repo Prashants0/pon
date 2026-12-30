@@ -12,6 +12,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
 const MAX_CONNECTIONS: usize = 256;
@@ -189,7 +190,8 @@ impl Daemon {
             Some(p) => self.files.engine(p),
             None => spare.insert(Engine::new(Real::HOST)),
         };
-        engine.folder = sys::fd_path(cwd.as_raw_fd()).and_then(|p| Some(p.join(&req.file).parent()?.to_path_buf()));
+        let folder = sys::fd_path(cwd.as_raw_fd()).and_then(|p| Some(p.join(&req.file).parent()?.to_path_buf()));
+        engine.outside = proto::outside(&mut req, folder);
         let io = [stdin.as_raw_fd(), stdout.as_raw_fd(), stderr.as_raw_fd()];
         // Tests run here even if some limits of the caller cannot be had here.
         let limits = pon_link::prepare_limits(&mut req.process);
@@ -199,6 +201,11 @@ impl Daemon {
         });
         let step = exec::execute(engine, &req, source, t.elapsed(), run_target);
         sys::alarm(0);
+        if engine.outside.asked.load(Relaxed) {
+            proto::frame(&mut c.out, proto::ASKING, &[]);
+            c.job = Job::Answered;
+            return c.flush(&self.queue);
+        }
 
         match step {
             Step::Done(d) => c.answer(d, &self.queue),

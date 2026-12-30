@@ -143,8 +143,17 @@ impl Daemon {
     fn work(&mut self, job: Job) {
         let Job { req, path, source, read, pipe, reply } = job;
         BUSY.store(now(), Relaxed);
-        let step = exec::execute(self.files.engine(&path), &req, source, read, None);
+        let mut req = req;
+        let engine = self.files.engine(&path);
+        engine.outside = proto::outside(&mut req, path.parent().map(|p| p.to_path_buf()));
+        let step = exec::execute(engine, &req, source, read, None);
         BUSY.store(0, Relaxed);
+        if engine.outside.asked.load(Relaxed) {
+            let mut out = vec![];
+            proto::frame(&mut out, proto::ASKING, &[]);
+            let _ = reply.send(out);
+            return;
+        }
         match step {
             Step::Done(d) => send(&reply, &d),
             Step::Test(run) => {

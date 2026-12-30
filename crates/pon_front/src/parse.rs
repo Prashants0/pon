@@ -2085,7 +2085,7 @@ impl<'a> Parser<'a> {
                 let m = match name {
                     // The expansion knows it.
                     b"format_args" => "`format_args!` is not supported here; use `format!`".into(),
-                    b"env" | b"option_env" => format!("macro `{}!` is not supported; read environment variables at run time with `std::env::var` instead", String::from_utf8_lossy(name)),
+                    b"env" | b"option_env" => format!("`{}!` is not supported here; read environment variables at run time with `std::env::var` instead", String::from_utf8_lossy(name)),
                     b"thread_local" => "macro `thread_local!` is not supported; Pon is single-threaded, so pass `&mut` or use a local variable instead".into(),
                     _ => format!("macro `{}!` is not supported", String::from_utf8_lossy(name)),
                 };

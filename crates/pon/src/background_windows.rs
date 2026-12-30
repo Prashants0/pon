@@ -30,6 +30,10 @@ pub fn ask(req: &Request, mut file: &File) -> Result<Done, String> {
     let pipe = connect(&place)?;
     (&pipe).write_all(&message).map_err(|e| format!("it hung up: {e}"))?;
     match proto::read_answer(|b| (&pipe).read(b)) {
+        Err(Cut::Asking) if req.variables.is_none() => {
+            io::Seek::rewind(&mut file).map_err(|e| format!("cannot read the file again: {e}"))?;
+            ask(&Request { variables: Some(proto::variables()), ..req.clone() }, file)
+        }
         Err(Cut::Testing) => Ok(exec::tests_interrupted(req)),
         answer => answer.map_err(|_| "it stopped before answering".into()),
     }

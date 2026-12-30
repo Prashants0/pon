@@ -1019,7 +1019,7 @@ fn crash_while_a_program_runs() {
 fn crash_before_the_answer_means_doing_it_directly() {
     let mut e = Env::new();
     // The path of a socket has room for 103 bytes only, and the folder for temporary files can be as long as that.
-    e.sockets = Path::new("/tmp").canonicalize().unwrap().join(e.root.file_name().unwrap());
+    e.sockets = Path::new("/tmp").canonicalize().unwrap().join(format!("{}s", e.root.file_name().unwrap().display()));
     e.write("a.pon", HELLO);
     e.pon("run a.pon");
     kill("-KILL", e.daemon());
@@ -2748,9 +2748,33 @@ fn main() {
         52 => { let f = <Grid as Index<(usize, usize)>>::index; let _ = f(&grid, (9, 0)); }
         53 => { let f = Option::unwrap; let _ = f(None::<i32>); }
         54 => { let _ = run_fn(<Grid as Index<(usize, usize)>>::index, &grid); }
+        55 => { let _ = "界"; let _ = plus(i32::MAX); }
+        56 => { let _ = passes(&[1, 2],
+            2); }
+        57 => { let _ = passes::<u8>(&[], 0); }
+        58 => { let k = Kept { v: vec![1] }; let _ = k.at(0) + k
+            .at(1); }
+        59 => { let _ = Kept::of(k as u32 - 59); }
+        60 => { let _ = down(3); }
+        61 => { let _ = inside(2); }
+        62 => { let _: Vec<i32> = [1, i32::MAX].iter().map(|x| plus(*x)).collect(); }
         _ => {}
     }
 }
+#[track_caller] fn plus(x: i32) -> i32 { x + 1 }
+#[track_caller] fn passes<T: Copy>(v: &[T], i: usize) -> T {
+    let last = *v.last().unwrap();
+    if i == 9 { last } else { v[i] }
+}
+struct Kept { v: Vec<i32> }
+impl Kept {
+    #[track_caller] fn at(&self, i: usize) -> i32 { passes(&self.v, i) }
+    #[track_caller] const fn of(n: u32) -> u32 { if n == 0 { panic!("none") } 7 / n }
+}
+#[track_caller] fn down(n: u32) -> u32 { if n == 0 { unreachable!("end {}", n) } down(n - 1) + 1 }
+#[track_caller] fn inside(n: i32) -> i32 { let f = |x: i32| {
+    assert_eq!(x, n); x };
+    f(1) }
 "#;
     let parse = |stderr: &str| -> (String, String) {
         let rest = stderr.split_once("panicked at ").expect(stderr).1;
@@ -2773,7 +2797,7 @@ fn main() {
         assert!(build.status.success(), "{build:?}");
         let pb = e.pon(pflags);
         assert_eq!(pb.code, Some(0), "{pb:?}");
-        for k in 0..55 {
+        for k in 0..63 {
             let ro = Command::new(e.path(rbin)).arg(k.to_string()).output().unwrap();
             let po = Command::new(e.path(pbin)).arg(k.to_string()).output().unwrap();
             assert_eq!(po.status.code(), ro.status.code(), "k={k} release={release}");
@@ -3101,6 +3125,37 @@ fn files_are_taken_in() {
     fs::remove_file(e.path("in/a.txt")).unwrap();
     let r = e.pon("run in/p.rs");
     assert!(r.code == Some(1) && r.err.contains("a.txt"), "{r:?}");
+}
+
+/// `env!` and `option_env!` see the variables of each command, and what it compiled before with others is not taken.
+#[test]
+fn variables_of_each_command() {
+    let e = Env::new();
+    e.write("v.rs", "const A: &str = env!(\"PON_A\", \"say who\");\nfn main() { println!(\"{A} {:?} {}\", option_env!(\"PON_B\"), concat!(env!(\"PON_A\"), \"!\")); }\n#[test] fn t() { assert_eq!(option_env!(\"PON_B\"), Some(\"b\")); }\n");
+    let with = |command: &str, a: Option<&str>, b: Option<&str>| {
+        let mut c = e.cmd(command);
+        for (name, value) in [("PON_A", a), ("PON_B", b)] { match value { Some(v) => c.env(name, v), None => c.env_remove(name) }; }
+        finish(c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap())
+    };
+    for mode in ["", " --release", " --no-daemon"] {
+        for (a, b, out) in [("x", None, "x None x!\n"), ("y=\"é\"\n", Some(""), "y=\"é\"\n Some(\"\") y=\"é\"\n!\n"), ("x", Some("b"), "x Some(\"b\") x!\n")] {
+            let r = with(&format!("run v.rs{mode}"), Some(a), b);
+            assert_eq!((r.out.as_str(), r.code), (out, Some(0)), "{mode}: {}", r.err);
+        }
+    }
+    for mode in ["", " --no-daemon"] {
+        assert_eq!(with(&format!("check v.rs{mode}"), Some("x"), None).code, Some(0));
+        let r = with(&format!("check v.rs{mode}"), None, None);
+        assert!(r.code == Some(1) && r.err.contains("say who") && !r.err.contains("no background"), "{r:?}");
+        assert_eq!(with(&format!("test v.rs{mode}"), Some("x"), Some("b")).code, Some(0));
+        assert_eq!(with(&format!("test v.rs{mode}"), Some("x"), Some("c")).code, Some(1));
+        assert_eq!(with(&format!("test v.rs{mode}"), Some("x"), Some("b")).code, Some(0));
+        assert_eq!(with(&format!("build v.rs -o v{mode}"), Some("z"), None).code, Some(0));
+        assert_eq!(String::from_utf8(Command::new(e.path("v")).env("PON_A", "other").output().unwrap().stdout).unwrap(), "z None z!\n");
+    }
+    // It stays with the background process.
+    let r = with("check v.rs --time", Some("x"), None);
+    assert!(r.err.contains("(background process)"), "{r:?}");
 }
 
 #[cfg(target_os = "macos")]

@@ -57,6 +57,8 @@ pub struct Attrs { pub test: bool, pub inline: bool, pub derive: Option<(u32, u3
     /// `#[should_panic]`, and the text that the message must have in it, or an empty place.
     pub panics: Option<(u32, u32)>,
     pub deprecated: bool,
+    /// `#[track_caller]`
+    pub tracked: bool,
     /// Which errors of `certain` may stay: see `Item::allows`.
     pub allows: u8,
     /// The place of `#[non_exhaustive]`.
@@ -64,7 +66,7 @@ pub struct Attrs { pub test: bool, pub inline: bool, pub derive: Option<(u32, u3
 }
 impl Attrs {
     /// Do they say nothing but what matters to warnings, tools and readers?
-    pub fn harmless(&self) -> bool { !self.test && !self.inline && !self.testing && !self.ignored && self.derive.is_none() && self.repr.at.is_none() && self.panics.is_none() && self.unfinished.is_none() && self.allows == 0 }
+    pub fn harmless(&self) -> bool { !self.test && !self.inline && !self.tracked && !self.testing && !self.ignored && self.derive.is_none() && self.repr.at.is_none() && self.panics.is_none() && self.unfinished.is_none() && self.allows == 0 }
 }
 /// What `#[repr(..)]` says of a type. Only the type of the numbers of an enum changes what a program does.
 #[derive(Default, Clone, Copy)]
@@ -130,7 +132,7 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
     lx.next();
     let name = text(lx);
     let mut ok = false;
-    let mut msg = "only `#[test]`, `#[inline]`, `#[inline(never)]`, `#[inline(always)]`, `#[allow(..)]`, `#[derive(..)]`, `#[repr(..)]`, `#[cfg(test)]`, `#[should_panic]`, `#[ignore]` and those for warnings and documentation, such as `#[must_use]`, are supported; other attributes have no replacement";
+    let mut msg = "only `#[test]`, `#[inline]`, `#[inline(never)]`, `#[inline(always)]`, `#[allow(..)]`, `#[derive(..)]`, `#[repr(..)]`, `#[cfg(test)]`, `#[should_panic]`, `#[ignore]`, `#[track_caller]` and those for warnings and documentation, such as `#[must_use]`, are supported; other attributes have no replacement";
     if matches!(name, b"test" | b"inline") {
         lx.next();
         ok = true;
@@ -143,6 +145,9 @@ pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bo
             lx.next();
         }
         if name == b"test" { attrs.test = true } else { attrs.inline = true }
+    } else if name == b"track_caller" {
+        lx.next();
+        (ok, attrs.tracked) = (true, true);
     } else if name == b"should_panic" {
         lx.next();
         let mut text = Some((0, 0));
@@ -398,7 +403,7 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
 impl Header<'_> {
     pub fn sig(&self) -> FnSig {
         let generics = if self.scope.gen_.is_empty() { None } else { Some(Arc::new(self.scope.gen_.clone())) };
-        FnSig { params: self.params.iter().map(|p| p.ty.clone()).collect(), ret: self.ret.clone(), has_self: self.has_self, generics, body: None, fixed: None }
+        FnSig { params: self.params.iter().map(|p| p.ty.clone()).collect(), ret: self.ret.clone(), has_self: self.has_self, generics, body: None, fixed: None, tracked: false }
     }
 }
 

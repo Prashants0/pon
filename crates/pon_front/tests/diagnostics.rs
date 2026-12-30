@@ -178,7 +178,7 @@ fn unsupported_features_are_named() {
         ("fn f() { let a = 1.0f16; }", "f16"),
 
         ("fn f() { let a = const { 5 + 1 }; }", "`const`"),
-        ("#[track_caller] fn f() {}", "#[test]"),
+        ("#[target_feature(enable = \"neon\")] fn f() {}", "#[test]"),
         ("fn f(v: &Vec<i32>) -> usize { v.capacity() }", "capacity"),
         ("fn f() { let a = c\"x\"; }", "C strings"),
     ] {
@@ -207,7 +207,6 @@ fn unsupported_refusals_give_help() {
         ("use std::pin::Pin; fn f() {}", "Pon has no `Pin`"),
         ("use std::any::Any; fn f(x: &dyn Any) { let _ = x; }", "use an `enum` or a `dyn` trait instead"),
         ("fn f() -> i32 { std::mem::zeroed() }", "there is no replacement"),
-        ("fn f() { let _ = option_env!(\"A\"); }", "at run time with `std::env::var` instead"),
         ("fn f() { let _ = const { 1 + 2 }; }", "declare a `const NAME: T = ..;` item"),
         ("fn f() -> ! { panic!() }", "return `()` or the expected type"),
         ("fn f(v: &[i32]) -> impl Iterator<Item = impl Copy> { v.iter().copied() }", "use a concrete type"),

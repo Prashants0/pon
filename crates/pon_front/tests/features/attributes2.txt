@@ -300,7 +300,7 @@ unsupported | fn main() { #[rustfmt::skip] match 1 { _ => println!("a") } printl
 unsupported | #[track_caller(1)] type T = i32; fn main() { let x: T = 1; println!("{}", x); }
 unsupported | fn main() { #[derive(Debug)] let x = 1; println!("{}", x); }
 unsupported | #[cfg_attr(all(), must_use, inline)] type T = i32; fn main() { let x: T = 1; println!("{}", x); }
-unsupported | fn main() { #[track_caller] struct P { x: i32 } println!("{}", P { x: 1 }.x); }
+bad-attribute | fn main() { #[track_caller] struct P { x: i32 } println!("{}", P { x: 1 }.x); }
 unsupported | struct P(#[inline(sometimes)] i32); fn main() { println!("{}", P(1).0); }
 unsupported | trait T { #![must_use("x")] fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
 unsupported | trait T { fn f(&self) -> i32; } #[doc(alias = "x")] impl T for i32 { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
@@ -370,7 +370,7 @@ unsupported | #![test] fn main() { println!("a"); }
 unsupported | struct P(#[link_section = "x"] i32); fn main() { println!("{}", P(1).0); }
 unsupported | #[cfg_attr(all(), must_use, inline)] trait T { fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
 unsupported | fn main() { let mut x = 1; #[allow(unused, clippy::all)] x += 1; println!("{}", x); }
-unsupported | fn main() { #[track_caller] const N: i32 = 1; println!("{}", N); }
+bad-attribute | fn main() { #[track_caller] const N: i32 = 1; println!("{}", N); }
 bad-attribute | #[inline(always)] struct P { x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
 unsupported | fn f(x: i32) -> i32 { x } fn main() { println!("{}", f(#[unsafe(naked)] 1)); }
 unsupported | fn main() { let x = #[cold] 1; println!("{}", x); }

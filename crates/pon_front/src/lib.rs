@@ -72,6 +72,8 @@ pub struct FnSig {
     /// It is a `const fn`, or no function but a constant of a trait or `impl`. Who needs its value while compiling
     /// needs its text.
     pub fixed: Option<Arc<Fixed>>,
+    /// `#[track_caller]`: what fails in it is reported where it is called.
+    pub tracked: bool,
 }
 impl FnSig {
     /// Is it a constant of a trait or `impl`?

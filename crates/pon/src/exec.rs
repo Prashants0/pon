@@ -29,6 +29,8 @@ pub struct Request {
     pub file: String,
     /// What the program or the tests find: arguments, environment and the like, as `pon_link` wants them.
     pub process: Vec<u8>,
+    /// The environment for `env!`, each variable with a NUL behind it. None until the background process asks for it.
+    pub variables: Option<Vec<u8>>,
 }
 
 /// A finished command: what the caller prints, writes and exits with.
@@ -631,7 +633,7 @@ impl Running {
 pub fn direct(req: &Request, source: Vec<u8>, read_time: Duration) -> Done {
     let stages = Real::for_platform(req.target);
     let mut engine = if req.cmd == Cmd::Check { Engine::one_shot_check(stages) } else { Engine::new(stages) };
-    engine.folder = Path::new(&req.file).parent().map(Path::to_path_buf);
+    engine.outside.folder = Path::new(&req.file).parent().map(Path::to_path_buf);
     match execute(&mut engine, req, source, read_time, None) {
         Step::Done(d) => {
             // The process is about to exit; skip freeing thousands of IR/code Vecs.

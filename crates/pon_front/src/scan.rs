@@ -576,6 +576,9 @@ impl<'a> Scanner<'a> {
             if !matches!(kind, Start::Fn | Start::ConstFn) && (attrs.test || attrs.inline && !bare) {
                 self.diags.push(diag("bad-attribute", start, start + 1, "`#[test]` and `#[inline]` belong on functions".into()));
             }
+            if attrs.tracked && !matches!(kind, Start::Fn | Start::ConstFn) {
+                self.diags.push(diag("bad-attribute", start, start + 1, "`#[track_caller]` belongs on functions".into()));
+            }
             if let (false, Some((s, e))) = (matches!(kind, Start::Struct | Start::Enum), attrs.derive) {
                 self.diags.push(diag("bad-attribute", s, e, "only structs and enums can derive traits".into()));
             }
@@ -596,6 +599,14 @@ impl<'a> Scanner<'a> {
                         continue;
                     };
                     let text = &self.src[at.0 as usize..at.1 as usize];
+                    if attrs.tracked {
+                        sig.tracked = true;
+                        if owner.is_some_and(|o| o.block != Block::Own) || attrs.test {
+                            self.diags.push(diag("unsupported", at.0, at.1, "`#[track_caller]` is not supported on tests and on functions of traits; leave it out, or put it on a function that this one calls".into()));
+                        } else if owner.is_none() && self.home == 0 && text == "main" {
+                            self.diags.push(diag("bad-main", at.0, at.1, "`main` cannot have `#[track_caller]`; nobody calls it".into()));
+                        }
+                    }
                     if kind == Start::ConstFn {
                         if owner.is_some_and(|o| o.block != Block::Own) || attrs.test || text == "main" { self.diags.push(diag("syntax", at.0, at.1, "functions of traits, tests and `main` cannot be `const`".into())) }
                         sig.fixed = Some(Arc::new(Fixed { text: self.src[start as usize..self.lx.prev_end as usize].into(), constant: false }));

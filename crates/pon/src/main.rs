@@ -264,7 +264,7 @@ fn parse(args: &[OsString]) -> Parsed {
         pon_link::append_limits(&mut process);
     }
     no_daemon |= pon_ir::cleanup();
-    let req = Request { process, cmd, json, time, release, target, limit, file };
+    let req = Request { process, variables: None, cmd, json, time, release, target, limit, file };
     Parsed { json, own, options: Ok(Options { req, out, no_daemon }) }
 }
 

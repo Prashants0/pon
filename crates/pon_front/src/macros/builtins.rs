@@ -1,6 +1,6 @@
 //! The macros of the library that say something about the source, and how source is shown.
 use super::*;
-pub(super) const NAMES: &[&str] = &["macro_rules", "line", "column", "file", "stringify", "concat", "dbg", "format_args", "module_path", "include_str", "include_bytes", "compile_error"];
+pub(super) const NAMES: &[&str] = &["macro_rules", "line", "column", "file", "stringify", "concat", "dbg", "format_args", "module_path", "include_str", "include_bytes", "compile_error", "env", "option_env"];
 
 /// Would this text, as a format string, use a variable by its name: `{x}`, `{:w$}`?
 pub(super) fn takes_names(text: &str) -> bool {
@@ -41,7 +41,8 @@ impl Expander<'_> {
     pub(super) fn builtin(&mut self, name: &str, args: &[Tree], site: &Tree) -> Res<Vec<Tree>> {
         if name == "dbg" { return self.debug_values(args, site) }
         if name == "format_args" { return self.format_args(args, site) }
-        if !matches!(name, "stringify" | "concat" | "include_str" | "include_bytes" | "compile_error") && !args.is_empty() { return Err("expected no arguments".into()) }
+        if name == "option_env" { return self.option_env(args, site) }
+        if !matches!(name, "env" | "stringify" | "concat" | "include_str" | "include_bytes" | "compile_error") && !args.is_empty() { return Err("expected no arguments".into()) }
         let (line, column) = self.place(site);
         let (kind, text) = match name {
             "line" => (T::Int, format!("{line}u32")),
@@ -54,6 +55,7 @@ impl Expander<'_> {
                 Err(_) => return Err("this file is not valid UTF-8".into()),
             },
             "include_bytes" => (T::Str, format!("b\"{}\"", self.contents(args)?.escape_ascii())),
+            "env" => (T::Str, format!("{:?}", self.env(args)?)),
             "compile_error" => return Err(self.only_text(args)?),
             _ => (T::Str, format!("{:?}", self.concat(args)?)),
         };
@@ -73,8 +75,27 @@ impl Expander<'_> {
     /// What is in the file that is named from the folder of this one.
     fn contents(&mut self, args: &[Tree]) -> Res<Vec<u8>> {
         let name = self.only_text(args)?;
-        let Some(folder) = self.folder else { return Err("unsupported: nobody knows in which folder this file is".into()) };
+        let Some(folder) = &self.outside.folder else { return Err("unsupported: nobody knows in which folder this file is".into()) };
         std::fs::read(folder.join(&name)).map_err(|e| format!("cannot read `{name}`: {e}"))
+    }
+
+    /// The variable of the environment with this name, if there is one.
+    fn variable(&mut self, name: &[Tree]) -> Res<(String, Option<String>)> {
+        let name = self.only_text(name)?;
+        let value = self.outside.variable(&name).map_err(|_| format!("the environment variable `{name}` is not valid Unicode"))?;
+        Ok((name, value))
+    }
+    fn env(&mut self, args: &[Tree]) -> Res<String> {
+        let args = match args { [rest @ .., t] if t.kind == T::Comma => rest, all => all };
+        let mut parts = args.splitn(2, |t| t.kind == T::Comma);
+        let (name, value) = self.variable(parts.next().unwrap_or(&[]))?;
+        let message = match parts.next() { Some(m) => self.only_text(m)?, None => format!("the environment variable `{name}` is not defined where this is built") };
+        value.ok_or(message)
+    }
+    fn option_env(&mut self, args: &[Tree], site: &Tree) -> Res<Vec<Tree>> {
+        // In braces, since it is no pattern.
+        let code = match self.variable(args)?.1 { Some(v) => format!("{{ std::option::Option::Some({v:?}) }}"), None => "{ std::option::Option::None::<&'static str> }".into() };
+        self.filled(&code, vec![], site)
     }
 
     /// Line and column of a call, both from 1.

@@ -325,3 +325,49 @@ ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(for
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",1_i64));println!("k");}
 unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",1f64));println!("k");}
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){let x:u64=0;take(format_args!("{}",340282366920938463463374607431768211455u128));println!("k");}
+ok | fn main() { let a: Option<&'static str> = std::option::Option::Some("x"); println!("{:?}", a); }
+ok | fn main() { println!("{:?}", std::option::Option::None::<&'static str>); }
+ok | fn main() { println!("{:?}", core::option::Option::None::<&'static str>); }
+ok | fn main() { println!("{:?}", None::<&'static str>); }
+ok | fn main() { println!("{:?}", option_env!("PON_NOT_THERE")); }
+ok | fn main() { println!("{:?}", option_env!("PON_NOT_THERE", )); }
+macro | fn main() { println!("{:?}", option_env!("PON_NOT_THERE", "x")); }
+macro | fn main() { println!("{:?}", env!("PON_NOT_THERE")); }
+macro | fn main() { println!("{:?}", env!("PON_NOT_THERE", "say {}")); }
+macro | fn main() { println!("{:?}", env!("PON_NOT_THERE", 1)); }
+macro | fn main() { println!("{:?}", env!()); }
+macro | fn main() { println!("{:?}", env!("")); }
+ok | fn main() { println!("{:?}", option_env!("")); }
+ok | fn main() { println!("{:?}", option_env!("A=B")); }
+ok | fn main() { println!("{:?}", option_env!("A\0B")); }
+ok | fn main() { println!("{:?}", env!("PATH").len() > 1); }
+ok | fn main() { println!("{:?}", env!("PATH", ).len() > 1); }
+ok | fn main() { println!("{:?}", env!("PATH", "a", ).len() > 1); }
+macro | fn main() { println!("{:?}", env!("PATH", "a", "b").len() > 1); }
+ok | fn main() { println!("{:?}", env!["PATH"].len() > 1); }
+ok | fn main() { println!("{:?}", concat!("a", env!("PATH"), 1).len() > 3); }
+macro | fn main() { println!("{:?}", concat!("a", option_env!("PATH"), 1).len() > 3); }
+ok | const H: &str = env!("PATH"); const O: Option<&str> = option_env!("PATH"); fn main() { println!("{} {}", H == O.unwrap(), O.is_some()); }
+ok | fn main() { println!("{:?}", env!(concat!("PA", "TH")).len() > 1); }
+ok | macro_rules! e { ($n:literal) => { env!($n) } } fn main() { println!("{:?}", e!("PATH").len() > 1); }
+ok | macro_rules! e { ($n:expr) => { option_env!($n) } } fn main() { println!("{:?}", e!("PATH").is_some()); }
+ok | fn main() { match option_env!("PON_NOT_THERE") { Some(x) => println!("{x}"), None => println!("none") } }
+ok | fn main() { println!("{}", std::env!("PATH") == core::option_env!("PATH").unwrap()); }
+ok | struct None; fn main() { let x = option_env!("PON_NOT_THERE"); println!("{}", x.is_none()); }
+macro | fn main() { println!(concat!("{}", env!("PON_NOT_THERE", "m")), 1); }
+ok | fn main() { if let Some(h) = option_env!("PATH") { println!("{}", h.len() > 0); } }
+ok | fn main() { let x = option_env!("PON_NOT_THERE").unwrap_or("d"); println!("{x}"); }
+macro | fn main() { println!("{:?}", env!(PATH)); }
+unsupported | fn main() { println!("{:?}", option_env!(b"PATH")); }
+ok | macro_rules! env { ($x:expr) => { 5 } } fn main() { println!("{:?}", env!("PATH")); }
+ok | fn main() { match "a" { env!("PATH") => println!("h"), _ => println!("o") } }
+syntax | fn main() { match Some("a") { option_env!("PATH") => println!("h"), _ => println!("o") } }
+ok | static O: Option<&'static str> = option_env!("PON_NOT_THERE"); fn main() { println!("{:?}", O); }
+ok | const N: usize = match option_env!("PON_NOT_THERE") { Some(s) => s.len(), None => 4 }; fn main() { let a = [0; N]; println!("{}", a.len()); }
+ok | fn f(x: Option<&str>) -> usize { x.map_or(0, |s| s.len()) } fn main() { println!("{}", f(option_env!("PON_NOT_THERE")) + 1); option_env!("PATH"); }
+ok | fn main() { let v = vec![option_env!("PON_NOT_THERE"), Some("a")]; println!("{v:?} {:?}", (option_env!("PON_NOT_THERE"), 1)); }
+ok | fn main() { if option_env!("PON_NOT_THERE").is_none() && option_env!("PON_NOT_THERE") == None { println!("y"); } }
+ok | fn main() { match option_env!("PATH") { None => println!("n"), Some(_) => println!("s") } while option_env!("PATH").is_none() {} }
+macro | fn main() { println!("{:?}", "\0" ); println!("{}", include_str!(concat!(env!("PON_NOT_THERE", "no"), "/x"))); }
+ok | fn f() -> Option<&'static str> { option_env!("PON_NOT_THERE") } fn main() { println!("{:?}", f()); }
+ok | fn main() { option_env!("PATH").unwrap(); println!("a"); }

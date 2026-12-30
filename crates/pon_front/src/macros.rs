@@ -150,7 +150,7 @@ enum Place { Items, Statements, Other }
 struct Expander<'a> {
     src: &'a str,
     file: &'a str,
-    folder: Option<&'a std::path::Path>,
+    outside: &'a Outside,
     /// The macros known here, the last one first.
     defs: Vec<Def>,
     /// Those that have a path from the root.
@@ -198,6 +198,44 @@ struct Expander<'a> {
     /// How many macros of rustc's own, which no call here stands for, this is in as well; and the same with all calls.
     more: u32,
     level: u32,
+}
+
+/// What macros may ask for besides the file itself.
+#[derive(Clone, Default)]
+pub struct Outside {
+    /// The folder that the file is in, for `include_str!`.
+    pub folder: Option<std::path::PathBuf>,
+    /// For `env!`.
+    pub variables: Variables,
+    /// Was one asked for that is `Unknown`?
+    pub asked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+/// The variables of the environment that a program is built in.
+#[derive(Clone, Default)]
+pub enum Variables {
+    /// Those of this process.
+    #[default]
+    Own,
+    /// Each as `NAME=value`, with a NUL behind it.
+    Given(Vec<u8>),
+    /// Who knows them has not said it.
+    Unknown,
+}
+impl Outside {
+    /// Err if it has a value that is not text.
+    fn variable(&self, name: &str) -> Result<Option<String>, ()> {
+        // No variable has such a name.
+        if name.is_empty() || name.contains(['=', '\0']) { return Ok(None) }
+        match &self.variables {
+            Variables::Own => match std::env::var(name) { Ok(v) => Ok(Some(v)), Err(std::env::VarError::NotPresent) => Ok(None), Err(_) => Err(()) },
+            Variables::Unknown => { self.asked.store(true, std::sync::atomic::Ordering::Relaxed); Ok(None) }
+            Variables::Given(all) => {
+                let same = |n: &[u8]| if cfg!(windows) { n.eq_ignore_ascii_case(name.as_bytes()) } else { n == name.as_bytes() };
+                let of = |v: &[u8]| v.iter().skip(1).position(|&b| b == b'=').filter(|&i| same(&v[..i + 1])).map(|i| v[i + 2..].to_vec());
+                all.split(|&b| b == 0).find_map(of).map(|v| String::from_utf8(v).map_err(|_| ())).transpose()
+            }
+        }
+    }
 }
 
 /// The macros that every Rust program knows.
@@ -990,10 +1028,10 @@ fn may_define(src: &str) -> bool {
     false
 }
 
-pub fn expand(src: &str) -> Result<Option<(String, Map)>, Vec<Diag>> { expand_file(src, "", None) }
+pub fn expand(src: &str) -> Result<Option<(String, Map)>, Vec<Diag>> { expand_file(src, "", &Outside::default()) }
 
-/// `file`: its name, for `file!()`. `folder`: the one it is in, for `include_str!`.
-pub fn expand_file(src: &str, file: &str, folder: Option<&std::path::Path>) -> Result<Option<(String, Map)>, Vec<Diag>> {
+/// `file`: its name, for `file!()`.
+pub fn expand_file(src: &str, file: &str, outside: &Outside) -> Result<Option<(String, Map)>, Vec<Diag>> {
     if !may_define(src) { return Ok(None) }
     let mut lexer = written(src);
     if src.starts_with('\u{feff}') { lexer.pos = 3 }
@@ -1008,7 +1046,7 @@ pub fn expand_file(src: &str, file: &str, folder: Option<&std::path::Path>) -> R
     let all = src.bytes().any(marks::is_mark);
     let ts = trees(&mut lexer, 0, "", 0, all).map_err(|d| vec![d])?;
     let mut e = Expander {
-        src, file, folder, defs: vec![], paths: HashMap::new(), count: 0, module: vec![], blocks: 0, rooms: vec![], inner: 0, modules: HashMap::new(), taken: Default::default(), unread: vec![], testing: false, calls: vec![], contexts: vec![(0, 0)], numbers: HashMap::new(),
+        src, file, outside, defs: vec![], paths: HashMap::new(), count: 0, module: vec![], blocks: 0, rooms: vec![], inner: 0, modules: HashMap::new(), taken: Default::default(), unread: vec![], testing: false, calls: vec![], contexts: vec![(0, 0)], numbers: HashMap::new(),
         expansions: vec![(0, 0)], within: 0, left: 250_000, out: vec![], edits: vec![], item: 0, attribute: false, first: true, whole: false, body: false, deep: 0, more: 0, level: 0,
     };
     e.scope(&ts, Place::Items, 0, 0, false).map_err(|d| vec![d])?;
