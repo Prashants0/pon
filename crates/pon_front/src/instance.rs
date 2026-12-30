@@ -890,6 +890,20 @@ pub fn operator(sym: SymId) -> Option<usize> {
     let list = if let Some(p) = crate::pre::get() { &p.operators[..] } else { &std().operators[..] };
     list.iter().position(|k| *k == sym)
 }
+/// Each comparison on references forwards to that same method on the
+/// referents. The default `lt`, for example, would call `partial_cmp`
+/// instead, even when the program supplies its own `lt`.
+pub fn forwarded(name: &str, args: &[Type], text: &str) -> Option<String> {
+    if !matches!(args, [Type::Ref(..), Type::Ref(..)] | [Type::RefMut(..), Type::RefMut(..)]) { return None }
+    let head = match name {
+        "PartialEq::ne" | "PartialOrd::lt" | "PartialOrd::le" | "PartialOrd::gt" | "PartialOrd::ge" => text.split_once('{')?.0,
+        // The raw order operation expects the same layout on both sides.
+        "PartialOrd::partial_cmp" if args[0] != args[1] => text.strip_suffix(';')?,
+        _ => return None,
+    };
+    Some(format!("{head}{{ {name}(&**self, &**other) }}"))
+}
+
 /// What the compiler itself writes for a function of a trait of the library that has no body there.
 pub fn built(name: &str) -> &'static str {
     match name {
@@ -1098,7 +1112,7 @@ fn components_in(sigs: &Sigs, std: bool, t: &Type, lives: &mut Vec<Lt>, types: &
         Type::Of(of) if !std::ptr::eq(u, t.as_ref()) && matches!(sigs.look(&of.name, std), Some((_, Sig::Alias(_)))) => { components_in(sigs, std, u, lives, types, (depth - 1, left)); false }
         Type::Named(_) if !std::ptr::eq(u, t.as_ref()) => { components_in(sigs, std, u, lives, types, (depth - 1, left)); false }
         Type::Of(of) => { lives.extend(&of.lives); true }
-        Type::Dyn(of) => { lives.extend(Some(of.1).filter(|l| *l != LINK)); lives.extend(of.0.lives.iter().filter(|l| **l < crate::written::BOUND)); true }
+        Type::Dyn(of) => { lives.extend(Some(of.1).filter(|l| *l != LINK)); lives.extend(&of.0.lives); true }
         _ => true,
     });
 }

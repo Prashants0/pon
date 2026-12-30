@@ -588,7 +588,10 @@ pub fn bad_number(s: &[u8], after: &[u8]) -> Option<&'static str> {
         !s[at..digits(at)].iter().any(u8::is_ascii_digit)
     };
     if let [b'0', b'x' | b'o' | b'b', ..] = s {
-        let rest = match parse_int(s) { Err(("bad-literal", m)) => return Some(m), Err(_) => &[], Ok((_, rest)) => rest };
+        if let Err(("bad-literal", m)) = parse_int(s) { return Some(m) }
+        // Also after more digits than fit in any type.
+        let digit = |c: &&u8| **c == b'_' || if s[1] == b'x' { c.is_ascii_hexdigit() } else { c.is_ascii_digit() };
+        let rest = &s[2 + s[2..].iter().take_while(digit).count()..];
         // In the others `e` is a digit, or cannot come there.
         if matches!(rest, [b'e' | b'E', ..]) { return Some(if empty(s.len() - rest.len()) { "the exponent of this number has no digits" } else { NO_POINT }) }
         let named = |c: u8| c == b'_' || c.is_ascii_alphabetic() || c >= 0x80;

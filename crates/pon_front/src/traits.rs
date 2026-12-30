@@ -238,7 +238,8 @@ impl<'s> Types<'s> {
         }
         let elem = self.rebuilt(d.elem, open)?;
         if !open && d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) { return None }
-        Some(if elem == d.elem { t } else { self.def(d.kind, elem, d.len) })
+        // The length can come from a variable, which `get` has looked up.
+        Some(if elem == d.elem && self.defs[(t - DEF) as usize].len == d.len { t } else { self.def(d.kind, elem, d.len) })
     }
 
     /// Copy the arguments only when a substitution changes one. Recursing
@@ -767,13 +768,28 @@ impl<'s> Types<'s> {
         let known = instance::known(is.of);
         // Of a number whose type is open, rustc cannot tell yet with what it is compared.
         if known.is_some() && is.args.len() == 2 && is_var(this) && self.is_unknown(self.find(is.args[1])) { return Answer::Wait }
-        // Rust has more than one order for paths and the like, also behind references. All others are only ordered with their own kind.
+        // For an order between references the referent decides. Keep the
+        // expected type for coercions such as (&&x).lt(&&&y) only when
+        // that same type is the one answer. Probe with the open variable
+        // and undo the probe before using it for the whole reference.
         let several = this >= DEF && match known {
             Some(Known::PartialEq) => true,
-            Some(Known::PartialOrd) => {
-                let mut t = this;
-                while self.is_ref(t) && let Some(d) = self.get(t) { t = self.find(d.elem) }
-                self.as_struct(t).is_some_and(|s| is_std(s.sym))
+            Some(Known::PartialOrd) if self.is_ref(this) && self.is_unknown(self.find(is.args[1])) => {
+                let inner = self.find(self.get(this).unwrap().elem);
+                let rhs = is.args[1];
+                self.attempt(|tt| {
+                    let ask = Trait { of: is.of, args: vec![inner, rhs] };
+                    match tt.ask(&ask, depth + 1) {
+                        // An absent comparison must not hide a method of
+                        // the same name. Check the reference's own impls below.
+                        Answer::No => false,
+                        // An unsuffixed number also waits for its width. That
+                        // alone does not give it another type to compare with.
+                        Answer::Wait if tt.is_int(inner) || tt.is_float(inner) => tt.other_comparison(&ask),
+                        Answer::Wait => true,
+                        Answer::Yes(_) => !tt.same(inner, rhs),
+                    }
+                })
             }
             _ => false,
         };
@@ -980,7 +996,7 @@ impl<'s> Types<'s> {
         self.any(&self.vars, t, &|t| self.as_struct(t).is_some_and(|s| s.closure.is_some_and(|c| self.closures[c as usize].kind.is_none()) || s.args.iter().any(|a| self.has_new_closure(*a))))
     }
     /// Is a struct's trait the derived one, or missing, so that no `impl` says more?
-    fn derives(&self, s: &Struct, k: Known) -> bool {
+    pub(crate) fn derives(&self, s: &Struct, k: Known) -> bool {
         if instance::is_made(s.sym) || s.sym == instance::pointer_sym() && matches!(k, Known::Clone | Known::Copy) { return true }
         matches!(self.sigs.signature(s.sym), Some(Sig::Struct(d)) if d.derives & k.bit() != 0)
     }

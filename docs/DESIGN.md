@@ -460,6 +460,10 @@ from a constant, while the Rust and C files start from the number of arguments);
   right away, the place for a function's result (`Promise::out`) included, if no byte of the two is in
   use at the same time. Writes to a slot that nothing reads later go away too. It runs after the first simplification, which finds
   out what was moved and needs no drop. Its work is limited, so that huge functions stay fast to compile.
+  In a loop such as `r = r.mul(&b)` two places take turns: the call reads one and writes the other, so nothing is copied. For that each write to one of
+  the two is looked at: what was written to the other before must not be read later. A copy made number by number, as those of small structs are,
+  counts as one if a call was given the slot. `walk` lets a call read the original instead of a copy of it, unless it gets the original too and
+  could compare the addresses. If the call panics, the place is half written, which nobody can see: after a panic nothing of the function runs.
 - **`bytes`**: a number put together from bytes in memory, or taken apart into them (`from_le_bytes`, or by hand), is one wide load or
   store. Loops of a few turns that write into a slot are unrolled for it, as those that read are.
 - **`among`**: a condition made of several tests of one number (`matches!(c, 'a'..='z' | 'A'..='Z' | '_')`) gets fewer of them: one range
@@ -482,6 +486,9 @@ from a constant, while the Rust and C files start from the number of arguments);
   `pon_codegen/src/table.rs` finds it in `IrFn`, for debug, and `pon_emit/src/table.rs` once registers are known. LLVM does so
   from 4 cases on. We measured from how many parts on it is faster (a Neoverse N2 was 28 % slower with 10 parts in release): 12 on
   ARM64 and 8 on x86-64 in debug, 16 and 12 in release.
+- **Tables of constants:** a `match` that only chooses between constants, with 4 cases or more, becomes a load from a table
+  (`pon_opt/src/lookup.rs`), before small branches become selects. A number outside of the table gets its last place, so nothing
+  is left to guess. If other numbers lead elsewhere, those between the cases have a value there that no case has.
 - **Heap:** the parts of a vector stay in registers through loops where aliasing rules allow it (`Promise` in
   `pon_ir`); the first turn of a loop may be split off so that checks and loads can leave it (`peel`).
 - **Memory:** slots whose address does not escape become scalars, after inlining (`promote`),

@@ -482,7 +482,7 @@ impl<S: Stages> Engine<S> {
         let mut several = self.broken.iter().map(|b| &b.0).chain(&self.src).any(|s| !s.parts.list.is_empty());
         let mut text = src;
         self.strip.set(self.release, self.testing);
-        let (src, map, items, read_ns, scan_ns) = loop {
+        let (src, map, items, body, read_ns, scan_ns) = loop {
             let t0 = std::time::Instant::now();
             let g = gather(text, several, place, if strip.is_some() { Some(&mut self.strip) } else { None });
             let read_ns = if g.source.parts.list.is_empty() { 0 } else { t0.elapsed().as_nanos() as u64 };
@@ -504,13 +504,20 @@ impl<S: Stages> Engine<S> {
                 self.broken = None;
                 return Ok(unchanged);
             }
+            if !self.early && self.broken.is_none() && map.is_none() && self.map.is_none()
+                && src.parts == Parts::ONE
+                && let Some(old) = &self.src && old.parts == Parts::ONE
+                && let Some(i) = pon_front::changed_body(&old.text, &src.text, &mut self.items)
+            {
+                break (src, map, std::mem::take(&mut self.items), Some(i), read_ns, t0.elapsed().as_nanos() as u64);
+            }
             let scanned = self.stages.scan(&src.text, &src.parts, &mut self.kept);
             let scan_ns = t0.elapsed().as_nanos() as u64;
             self.early = false;
             match scanned {
                 Ok(items) => {
                     debug_assert!(several || pon_front::files::asks(&src.text).is_empty());
-                    break (src, map, items, read_ns, scan_ns);
+                    break (src, map, items, None, read_ns, scan_ns);
                 }
                 Err(_) if !several && !pon_front::files::asks(&src.text).is_empty() => (several, text) = (true, self.written.take().unwrap_or(src).text),
                 Err(diags) => {
@@ -528,17 +535,20 @@ impl<S: Stages> Engine<S> {
         let t1 = std::time::Instant::now();
 
         let old = self.src.take().unwrap_or_default();
-        let (old_src, whole) = (&old.text, src);
+        let whole = src;
+        // Reused declarations already have their new byte ranges.
+        let old_src = if body.is_some() { &whole.text } else { &old.text };
         let src = &whole.text;
         let old_map = std::mem::replace(&mut self.map, map.clone());
-        let old_items = std::mem::take(&mut self.items);
-        let same_order = !old_items.is_empty()
+        let previous = std::mem::take(&mut self.items);
+        let old_items = if body.is_some() { &items } else { &previous };
+        let same_order = body.is_some() || !old_items.is_empty()
             && items.len() == old_items.len()
-            && items.iter().zip(&old_items).all(|(a, b)| a.name == b.name);
+            && items.iter().zip(old_items).all(|(a, b)| a.name == b.name);
 
         // What was there before and is gone or changed. What that affects only the old signatures can tell.
         let differs = |a: &Item, b: &Item| a.sig != b.sig || marks(a) != marks(b);
-        let was_changed: Vec<bool> = if same_order { items.iter().zip(&old_items).map(|(a, b)| differs(a, b)).collect() } else {
+        let was_changed: Vec<bool> = if body.is_some() { vec![false; items.len()] } else if same_order { items.iter().zip(old_items).map(|(a, b)| differs(a, b)).collect() } else {
             let by_name: pon_front::Map<&str, &Item> = if old_items.is_empty() { Default::default() } else { items.iter().map(|i| (&*i.name, i)).collect() };
             old_items.iter().map(|o| by_name.get(&*o.name).is_none_or(|n| differs(n, o))).collect()
         };
@@ -546,7 +556,7 @@ impl<S: Stages> Engine<S> {
         let mut changed_old: Vec<usize> = (0..old_items.len()).filter(|&o| was_changed[o] && !is_table(&old_items[o])).collect();
         let mut extra_syms: Vec<SymId> = vec![];
         // What the names in the modules mean. Without a table on one side there is nothing to compare.
-        let (renamed, mut redo_all) = match (pon_front::table(&old_items), pon_front::table(&items)) {
+        let (renamed, mut redo_all) = match (pon_front::table(old_items), pon_front::table(&items)) {
             (Some(a), Some(b)) if !old_items.is_empty() => (a.renamed(b), false),
             (a, b) => (Default::default(), !old_items.is_empty() && a.is_some() != b.is_some()),
         };
@@ -568,8 +578,8 @@ impl<S: Stages> Engine<S> {
             changed.sort_unstable();
             changed.dedup();
         };
-        open(&old_items, old_src, &old_words, &mut changed_old, &mut vec![]);
-        changed_old.extend(pon_front::reached(&old_items, |i| &old_src[old_items[i].start as usize..old_items[i].end as usize], &changed_old));
+        open(old_items, old_src, &old_words, &mut changed_old, &mut vec![]);
+        changed_old.extend(pon_front::reached(old_items, |i| &old_src[old_items[i].start as usize..old_items[i].end as usize], &changed_old));
         changed_old.sort_unstable();
         changed_old.dedup();
         for &o in &changed_old { redo_all |= self.stages.affects(&self.sigs, &old_items[o], &mut old_words, &mut extra_syms); }
@@ -600,12 +610,16 @@ impl<S: Stages> Engine<S> {
         } else if same_order {
             let mut fns = std::mem::take(&mut self.fns);
             let old_extras = fns.split_off(old_items.len());
-            for (i, (item, old)) in items.iter().zip(&old_items).enumerate() {
+            for (i, (item, old)) in items.iter().zip(old_items).enumerate() {
                 let state = &mut fns[i];
                 if was_changed[i] {
                     self.stages.set(&mut self.sigs, state.sym, Some(item.sig.clone()));
                     self.stages.set_marks(&mut self.sigs, state.sym, item);
                     if !is_table(item) { changed_sigs.insert(state.sym); changed_new.push(i) }
+                }
+                if let Some(changed) = body {
+                    if !state.done || i == changed { redo.push(i) }
+                    continue;
                 }
                 if !state.done || marks(old) != marks(item) || old.col != item.col || Maps::moved(map.as_deref(), item, old_map.as_deref(), old) || old_src[old.start as usize..old.end as usize] != src[item.start as usize..item.end as usize] {
                     redo.push(i);
@@ -671,7 +685,7 @@ impl<S: Stages> Engine<S> {
         redo_all |= writers.is_some_and(|old| old != self.stages.writer_modes(&self.sigs));
         let trait_edit = || changed_old.iter().any(|&i| matches!(old_items[i].sig, Sig::Trait(_)))
             || changed_new.iter().any(|&i| matches!(items[i].sig, Sig::Trait(_)));
-        let redo_provided = redo_all || !old_extras.is_empty() && trait_edit() && pon_front::library_methods_changed(&old_items, &items);
+        let redo_provided = redo_all || !old_extras.is_empty() && trait_edit() && pon_front::library_methods_changed(old_items, &items);
         changed_sigs.extend(extra_syms);
         let changed: Vec<SymId> = changed_sigs.iter().copied().collect();
         changed_sigs.extend(self.stages.leading(&self.sigs, &items, &src, &changed).into_iter().map(|i| fns[i].sym));

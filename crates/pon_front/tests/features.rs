@@ -6,8 +6,10 @@ use common::*;
 
 // Not a counted array, so that two branches can add tables without a conflict.
 const FILES: &[(&str, &str)] = &[
+    ("dyn_of_lives", include_str!("features/dyn_of_lives.txt")),
     ("own_get_beside_lists", include_str!("features/own_get_beside_lists.txt")),
     ("always_fails_shortcuts", include_str!("features/always_fails_shortcuts.txt")),
+    ("builtin_comparisons", include_str!("features/builtin_comparisons.txt")),
     ("own_first", include_str!("features/own_first.txt")),
     ("hashers", include_str!("features/hashers.txt")),
     ("any", include_str!("features/any.txt")),
@@ -97,6 +99,8 @@ const FILES: &[(&str, &str)] = &[
     ("never_ends", include_str!("features/never_ends.txt")),
     ("guard_bindings", include_str!("features/guard_bindings.txt")),
     ("guard_places", include_str!("features/guard_places.txt")),
+    ("right_sides", include_str!("features/right_sides.txt")),
+    ("index_for_all", include_str!("features/index_for_all.txt")),
     ("trait_lives", include_str!("features/trait_lives.txt")),
     ("dyn_lives", include_str!("features/dyn_lives.txt")),
     ("names", include_str!("features/names.txt")),

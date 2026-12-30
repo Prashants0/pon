@@ -1655,7 +1655,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             // What a number without a type gives is only known once it has one, not by what the result is used for.
             let both = self.number_in(l).is_some() && (self.number_in(r).is_some() || matches!(n.kind, K::Neg | K::Not)) || matches!(n.op, 8 | 9) && self.number_in(r).is_some();
             if !all && (self.is_open_var(l) || n.op < CMP && self.is_open_var(self.behind(l)) || self.is_open_var(r) || both
-                || n.kind == K::Bin && n.op >= CMP && self.comparison_waits(l, r, n.op >= CMP + 2)) {
+                || n.kind == K::Bin && n.op >= CMP && self.comparison_waits(l, r, n.op >= CMP + 2)
+                || n.kind == K::AssertCmp && self.comparison_waits(l, r, false)) {
                 self.open.push((id, out));
                 continue;
             }
@@ -1665,6 +1666,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                     if let Some((t, default)) = self.number_in(l) { self.unify(t, default); }
                     self.unary_of(id, n, self.res(l))
                 }
+                K::AssertCmp => { self.assert_types(n, id, l, r); UNIT }
                 K::Bin if self.is_open_var(l) && l == r && n.op >= CMP => BOOL,
                 K::Bin => self.operator(id, n.op, "", (n.start, n.end), (n.a, l), (n.b, r)),
                 _ => { self.compound(id, n, l, r); continue }
@@ -1728,19 +1730,57 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         self.res(r)
     }
 
-    /// A primitive normally determines the other operand, including the
-    /// element of an empty list. An extra comparison can leave it open.
+    /// A bound on the elements also decides a comparison behind matching
+    /// references and lists. With several candidates leave the operand open
+    /// for a later constraint, instead of assuming the two types are equal.
     fn comparison_waits(&mut self, mut l: Tv, mut r: Tv, order: bool) -> bool {
-        if !self.sigs.has_impls() { return false }
-        if !order && let Some(y) = self.tt.get(r) && matches!(y.kind, Kind::Vec | Kind::Array | Kind::Slice)
-            && let Some(x) = self.tt.get(l) && matches!(x.kind, Kind::Vec | Kind::Array | Kind::Slice) {
-            (l, r) = (self.res(x.elem), self.res(y.elem));
+        if r < DEF && !self.is_open_var(r) { return false }
+        let mut list = false;
+        loop {
+            if let (Some((_, x)), Some((_, y))) = (self.pointee(l), self.pointee(r)) {
+                (l, r) = (x, y);
+                continue;
+            }
+            if !order {
+                let element = |t| {
+                    let d = self.tt.get(t)?;
+                    match d.kind {
+                        Kind::Vec | Kind::Array | Kind::Slice => Some(self.res(d.elem)),
+                        Kind::Ref | Kind::RefMut => self.tt.get(self.res(d.elem)).filter(|d| matches!(d.kind, Kind::Slice | Kind::Array)).map(|d| self.res(d.elem)),
+                        _ => None,
+                    }
+                };
+                if let (Some(x), Some(y)) = (element(l), element(r)) {
+                    (l, r, list) = (x, y, true);
+                    continue;
+                }
+            }
+            break;
         }
-        if !self.is_open_var(r) { return false }
+        if list && self.is_open_var(l) && !self.last { return true }
+        // A copy of a generic function no longer has the parameter's
+        // bounds. Leave an unknown element beside a parameter to equates,
+        // which diagnoses it in the template instead of failing in a copy.
+        if !self.is_open_var(r) || list && is_param(l) { return false }
         if self.is_int_var(l) { l = I32 } else if is_var(l) && self.is_float(l) { l = F64 }
-        if l >= PRIMS { return false }
         let of = instance::known_sym(if order { Known::PartialOrd } else { Known::PartialEq } as usize);
-        self.sigs.has_own_impl(of, self.tt.tests) && self.tt.other_comparison(&Trait { of, args: vec![l, r] })
+        if self.tt.givens.iter().any(|g| g.of == of && self.tt.same(g.args[0], l)) {
+            self.tt.ask(&Trait { of, args: vec![l, r] }, 0);
+            return self.is_open_var(self.res(r));
+        }
+        // As with a direct comparison, a unique implementation for a
+        // named element can tell us what an empty list contains.
+        if list && self.tt.as_struct(l).is_some() && !self.is_open(l) && self.tt.boxed(l).is_none() {
+            // With no implementation, let the operator report the missing
+            // comparison on the element rather than an unknown list type.
+            if matches!(self.tt.ask(&Trait { of, args: vec![l, r] }, 0), crate::traits::Answer::No) {
+                self.unify(l, r);
+            }
+            return self.is_open_var(self.res(r));
+        }
+        if !self.sigs.has_impls() || !self.sigs.has_own_impl(of, self.tt.tests) { return false }
+        if l >= PRIMS && self.tt.as_struct(l).is_none() && !matches!(self.tt.kind(l), Some(Kind::Tuple | Kind::Option | Kind::Result)) { return false }
+        self.tt.other_comparison(&Trait { of, args: vec![l, r] })
     }
 
     /// Something that is only looked at.
@@ -1762,6 +1802,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let cmp = op >= CMP;
         if cmp { rt = self.compared_with(lt, rt, op >= CMP + 2) }
         let ambiguous = cmp && self.comparison_waits(lt, rt, op >= CMP + 2);
+        if cmp && is_var(rt) { rt = self.res(rt) }
         if ambiguous && self.last { self.unknown_type(r.0); return BOOL }
         let behind = !cmp && self.is_open_var(self.behind(lt));
         if (ambiguous || behind || self.is_open_var(lt) || self.is_open_var(rt) && !(cmp && lt < PRIMS)) && ![lt, rt].iter().any(|t| *t == ERR || *t == NEVER) && eq.is_empty() && self.node(id).kind == K::Bin && !self.last {
@@ -2026,8 +2067,11 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                 self.unknown_type(node);
                 return false;
             }
-            // A number on the left settles what is on the right, because it can be compared
-            // with nothing else.
+            // These containers compare only with their own type, even if
+            // their contents (for example String) have other comparisons.
+            if self.is_open_var(b) && (matches!(self.tt.kind(a), Some(Kind::Tuple | Kind::Option | Kind::Result)) || self.tt.boxed(a).is_some()) {
+                return self.unify(a, b);
+            }
             if self.is_unknown(a) && !self.is_unknown(b) || self.is_unknown(b) && a >= STRUCT && !self.is_unknown(a) {
                 self.report("unknown-type", self.span(node), "the type of the elements cannot be told here; to test for nothing, use `.is_empty()`".into(), None);
                 return false;
@@ -4494,8 +4538,16 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let r = self.operand(n.b);
         // Both are looked at until the message is done.
         self.c.needs_flow |= [n.b, n.c].iter().any(|&i| i != NONE && self.p.nodes[i as usize].flags & ASG != 0);
-        let lt = self.res(l);
+        self.assert_types(n, id, self.res(l), self.res(r));
+    }
+
+    fn assert_types(&mut self, n: Node, id: u32, lt: Tv, r: Tv) {
         let rt = self.compared_with(lt, r, false);
+        if self.comparison_waits(lt, rt, false) {
+            if self.last { self.unknown_type(n.b) } else { self.open.push((id, UNIT)) }
+            return;
+        }
+        let rt = self.res(rt);
         // As for `==`, a right side that never finishes is fine beside a known type.
         let known = lt < PRIMS && lt != UNIT;
         for (node, t) in [(n.a, lt), (n.b, rt)] {
