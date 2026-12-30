@@ -46,3 +46,4 @@ found/zs17_use_over_late_star accepted: a `use` that begins with a module which 
 found/zs18_variant_beside_private_value accepted: a variant that a `*` brings beside a private value of its name counts as a value too
 found/zs18_star_ring_private_path accepted: a path through a ring of `*` that is private when rustc first comes to it
 found/zs19_made_by_macro_beside_star accepted: a `use` that begins with a name made inside of a macro call, while a `*` beside it brings another of this name
+found/zs20_doubly_imported_name accepted: a module that a `use` names in a block where a `*` brings the same one, which rustc calls ambiguous because of a second `*`

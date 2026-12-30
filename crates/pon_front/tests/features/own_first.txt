@@ -33,7 +33,7 @@ ok | use std::collections::*; pub struct M; pub trait Q { fn intersection(self) 
 ok | use std::collections::*; pub struct M; pub trait Q { fn clear(self) -> M; } impl Q for BTreeMap<u8, u8> { fn clear(self) -> M { M } } pub fn f(x: BTreeMap<u8, u8>) { let _: M = x.clear(); }
 ok | use std::collections::*; pub struct M; pub trait Q { fn trim(&self) -> M; } impl Q for String { fn trim(&self) -> M { M } } pub fn f(x: String) { let _: M = x.trim(); }
 type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn overflowing_mul(self) -> M; } impl Q for i32 { fn overflowing_mul(self) -> M { M } } pub fn f(x: i32) { let _: M = x.overflowing_mul(); }
-rust unsupported | use std::collections::*; pub struct M; pub trait Q { fn capacity(self) -> M; } impl Q for BinaryHeap<u8> { fn capacity(self) -> M { M } } pub fn f(x: BinaryHeap<u8>) { let _: M = x.capacity(); }
+rust unsupported | pub struct M; pub trait Q { fn capacity(self) -> M; } impl Q for String { fn capacity(self) -> M { M } } pub fn f(x: String) { let _: M = x.capacity(); }
 type-mismatch | use std::collections::*; pub struct M; pub trait Q { fn checked_sub(self) -> M; } impl Q for u8 { fn checked_sub(self) -> M { M } } pub fn f(x: u8) { let _: M = x.checked_sub(); }
 wrong-argument-count | use std::collections::*; pub struct M; pub trait Q { fn partition_point(&self) -> M; } impl Q for VecDeque<u8> { fn partition_point(&self) -> M { M } } pub fn f(x: VecDeque<u8>) { let _: M = x.partition_point(); }
 ok | use std::collections::*; pub struct M; pub trait Q { fn keys(self) -> M; } impl Q for HashMap<u8, u8> { fn keys(self) -> M { M } } pub fn f(x: HashMap<u8, u8>) { let _: M = x.keys(); }
