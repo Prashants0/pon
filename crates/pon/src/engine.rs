@@ -1051,7 +1051,7 @@ impl<S: Stages> Engine<S> {
 type Compiled = Result<(Option<CompiledFn>, Lowered), Vec<Diag>>;
 
 /// What `Sigs::set_marks` keeps of an item.
-fn marks(i: &Item) -> (bool, bool, bool) { (i.is_test, i.testing, i.within.is_some()) }
+fn marks(i: &Item) -> (bool, bool, bool, u8) { (i.is_test, i.testing, i.within.is_some(), i.allows) }
 
 /// `fns` are what was known of the items.
 fn compile_all<S: Stages>(stages: &S, sigs: &S::Sigs, src: &str, items: &[Item], fns: &[FnState], redo: &[usize], compile_debug: bool) -> Vec<Compiled> {

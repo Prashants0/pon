@@ -150,6 +150,10 @@ pub struct Checked {
     pub needs_flow: bool,
     /// Values that are no places but are changed, so that each needs a place of its own.
     pub changed: Vec<u32>,
+    /// Values that must last for ever, as a reference to them outlives the place of a temporary value. `flow` decides that
+    /// alone, and `lower` puts each of them into a table. Where they stand, as their numbers differ in copies, and
+    /// whether that is a `&`, since a value and a reference to it may stand at the same place.
+    pub lasting: Vec<(u32, u32, bool)>,
     /// Calls of functions with type parameters.
     pub calls: Vec<Called>,
     /// Constants of `impl` blocks and traits, with a type that has lifetimes: the node, and what a call would have.
@@ -171,20 +175,39 @@ pub struct Checked {
 }
 
 /// Symbols without repetitions, in the order in which they came. Beyond a few they are looked up in a set, because
-/// a long `main` may call thousands.
+/// a long `main` may call thousands, and a constant may need thousands of others.
 #[derive(Clone, Default, Debug)]
-pub struct Distinct { pub all: Vec<SymId>, met: std::collections::HashSet<SymId> }
+pub struct Distinct {
+    pub all: Vec<SymId>,
+    /// A bit for each item of the program, and the other symbols.
+    items: Vec<u64>, met: std::collections::HashSet<SymId>,
+}
 impl Distinct {
     /// Was this one new?
     pub fn add(&mut self, sym: SymId) -> bool {
-        if self.all.len() <= 32 {
+        if self.all.len() < 32 {
             if self.all.contains(&sym) { return false }
         } else {
-            if self.met.is_empty() { self.met.extend(&self.all) }
-            if !self.met.insert(sym) { return false }
+            if self.items.is_empty() { for i in 0..self.all.len() { self.meet(self.all[i]); } }
+            if !self.meet(sym) { return false }
         }
         self.all.push(sym);
         true
+    }
+    /// Add all of a list without repetitions. In a long chain of constants, each has all that the one before it has and
+    /// little else, so a long list is taken over as it is.
+    pub fn add_all(&mut self, more: &[SymId]) {
+        if self.all.len() > 4 || more.len() < 32 { for s in more { self.add(*s); } return }
+        let old = std::mem::replace(&mut self.all, more.to_vec());
+        self.all.extend(old.iter().filter(|s| !more.contains(s)));
+    }
+    fn meet(&mut self, sym: SymId) -> bool {
+        let (at, bit) = (sym.0 as usize / 64, 1 << (sym.0 % 64));
+        if at > 1 << 14 { if self.items.is_empty() { self.items.push(0) } return self.met.insert(sym) }
+        if at >= self.items.len() { self.items.resize(at + 1, 0) }
+        let new = self.items[at] & bit == 0;
+        self.items[at] |= bit;
+        new
     }
 }
 
@@ -284,7 +307,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             sigs: tt.sigs, p, tt, ret, is_const: false,
             c: Checked {
                 tys: List::filled(ERR, n), parsed: n as u32, vars: Vars::default(), decls: List::with_room(16), pats, callees: Distinct::default(),
-                heads: Vec::new(), passes_mut: false, turned: NONE, needs_flow: false, changed: Vec::new(), keeps: false, coarse: Vec::new(), splits: false, named: Vec::new(), calls: Vec::new(), inner: Vec::new(), asserts: Vec::new(), says: Vec::new(), stay: Vec::new(),
+                heads: Vec::new(), passes_mut: false, turned: NONE, needs_flow: false, changed: Vec::new(), lasting: Vec::new(), keeps: false, coarse: Vec::new(), splits: false, named: Vec::new(), calls: Vec::new(), inner: Vec::new(), asserts: Vec::new(), says: Vec::new(), stay: Vec::new(),
             },
             outer,
             scope: List::with_room(16),
@@ -722,7 +745,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let loud = |s: &SymId| !self.sigs.is_quiet(*s);
         // Types that a parameter stands for may have references in them.
         self.c.calls.iter().any(|c| c.env.iter().any(|t| self.tt.holds(&self.tt.vars, self.res(*t))) || loud(&c.sym))
-            || self.tt.uses.iter().any(loud) || self.tt.indirectly_used(loud) || self.c.callees.all.iter().any(loud)
+            || self.tt.uses.all.iter().any(loud) || self.tt.indirectly_used(loud) || self.c.callees.all.iter().any(loud)
     }
 
     /// The types of all that is written or made here keep the bounds of their declarations.
@@ -2456,7 +2479,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let (t, way, from, count) = self.braces_of(name, exp);
         if n.c != NONE {
             let args = [0, 1].map(|i| self.p.extra[n.c as usize + i]);
-            if way == NONE && matches!(self.global(name), Some((_, Sig::Alias(_)))) { self.report("unsupported", at, "type arguments of a `type` name are not supported before braces; name the struct itself".into(), None) } else { self.typed_way(id, t, args, at) }
+            if way == NONE && let (of, short) = self.real_in(name, Space::Type) && of.is_empty() && matches!(self.sigs.lookup(&crate::written::path(&short)), Some((_, Sig::Alias(_)))) { self.report("unsupported", at, "type arguments of a `type` name are not supported before braces; name the struct itself".into(), None) } else { self.typed_way(id, t, args, at) }
         }
         self.type_bounds(t, at);
         self.say_type(id, name, way == NONE, t);

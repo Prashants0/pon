@@ -310,7 +310,8 @@ impl Flow<'_, '_, '_> {
                     Event::Check(a) => {
                         let a = &self.l.accesses[a as usize];
                         let clash = bits(&s[..words]).find(|&l| self.l.forbids(&self.l.loans[l as usize], a, has(&s[words..], l)));
-                        if let Some(l) = clash { self.clash(l, a.how, a.at, (b, e), &sets, &mut told) }
+                        if clash.is_some() && let Some(node) = self.kept(a.root, self.sure) { self.keeps.push(node) }
+                        else if let Some(l) = clash { self.clash(l, a.how, a.at, (b, e), &sets, &mut told) }
                     }
                     Event::Start(l) => {
                         let this = &self.l.loans[l as usize];
@@ -327,6 +328,16 @@ impl Flow<'_, '_, '_> {
                 }
                 self.advance(e, (&kept, &of), &mut s);
             }
+        }
+        // A lifetime from outside goes on wherever the body is left, also where it panics or never ends: nothing in here lasts for that.
+        if is_constant(self.tt, self.sym) { return }
+        let mut given = vec![0u64; words];
+        for r in self.l.outer.iter().map(|o| o.region).chain(self.l.hidden.iter().copied()).chain([ALWAYS]) { for (g, w) in given.iter_mut().zip(sets.row(r as usize)) { *g |= w } }
+        for l in bits(&given) {
+            let loan = &self.l.loans[l as usize];
+            let root = loan.root;
+            if root == NONE || !self.l.forbids(loan, &Access { root, steps: (0, 0), how: How::Dead, at: (0, 0) }, true) { continue }
+            if let Some(node) = self.kept(root, self.sure) { self.keeps.push(node) } else { self.clash(l, How::Dead, (0, 0), (NONE, 0), &sets, &mut told) }
         }
     }
 
@@ -425,6 +436,13 @@ impl Flow<'_, '_, '_> {
             }
         }
         live
+    }
+
+    /// The node of this temporary value, if it lasts for ever when it must. One that is changed does not.
+    fn kept(&self, root: u32, sure: u32) -> Option<u32> {
+        let node = self.made[self.made.binary_search_by_key(&root, |v| v.0).ok()?].1;
+        let changed = || self.l.loans.iter().any(|l| l.root == root && l.mutable);
+        (self.lasts_anyway(node, sure) && (!changed() || self.is_empty(node))).then_some(node)
     }
 
     // -------------------------------------------- Reporting
@@ -528,8 +546,9 @@ impl Flow<'_, '_, '_> {
         Some(insert((src.len() - ty.len()) as u32, &format!("'{name} "), "give it the lifetime of the result"))
     }
 
-    /// The next use of something that has the loan, after an event of a block.
+    /// The next use of something that has the loan, after an event of a block; none after the end of all.
     fn next_use(&self, loan: u32, (b, e): (u32, u32), sets: &Table) -> Option<(u32, (u32, u32))> {
+        if b == NONE { return None }
         let mut seen = vec![false; self.blocks.len()];
         let mut work = std::collections::VecDeque::from([(b, e + 1)]);
         while let Some((b, from)) = work.pop_front() {
@@ -581,8 +600,8 @@ impl Flow<'_, '_, '_> {
             let (code, at, m) = match (place, goal) {
                 // Rust gives some of those a place that lasts.
                 (None, _) if constant => ("unsupported", borrow, "in a constant, `&` of a temporary value is only supported where the reference is itself a part of the value".into()),
-                (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && (n.start, n.end) == borrow && (n.op & PASS_MUT == 0 || self.is_empty(n.a)) && self.lasts_anyway(whole_of(self.p, n.a), 1)) =>
-                    ("unsupported", borrow, "Rust keeps this value for ever, but Pon only does so where no statement or branch is in it; write the `&` right before the value, as in `{ f(); &2 }` instead of `&{ f(); 2 }`".into()),
+                (None, _) if self.kept(root, crate::consts::IN_RUST).is_some() =>
+                    ("unsupported", borrow, "Rust keeps this value for ever, but Pon only does so for numbers, text and what is made of them, with no statement or branch in it; put it into a variable that lasts long enough, or write the `&` right before the value, as in `{ f(); &2 }` instead of `&{ f(); 2 }`".into()),
                 (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && n.op & PASS_MUT == 0 && (n.start, n.end) == borrow && self.c.inner.iter().any(|i| i.node == n.a && i.keeps.is_empty())) =>
                     ("unsupported", borrow, "Rust keeps a closure that uses no variables from around it for ever, but Pon does not; put it into a variable first, with `let`, or write a function".into()),
                 (Some(p), Some(g)) if returned => ("returns-local-reference", g, format!("this returns a reference to `{p}`, which is gone when the function ends; return the value itself")),

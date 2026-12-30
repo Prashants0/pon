@@ -502,10 +502,9 @@ fn random_programs_agree_with_rustc() {
                     let d = &d[0];
                     // rustc knows that a borrow is over when the function returns right after.
                     let known = ["unsupported", "borrow-conflict", "assign-while-borrowed"].contains(&d.code);
-                    if !known { wrong += 1 }
+                    if !known && hunt.refused(d.code, src, &dir) { wrong += 1 }
                     refused += 1;
                     eprintln!("== only here {}: {} `{}`\n", d.code, d.message, &src[d.start as usize..d.end as usize]);
-                    if !known { hunt.note(&format!("refused {}", d.code), src) }
                 }
             }
         }

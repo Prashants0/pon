@@ -17,7 +17,7 @@ pub fn hunt_errors(srcs: &[String], dir: &PathBuf) -> Vec<Option<String>> {
     let indices: Vec<_> = (0..srcs.len()).filter(|&i| errors[i].is_none() && has_tests(&srcs[i])).collect();
     if !indices.is_empty() {
         let tests: Vec<_> = indices.iter().map(|&i| srcs[i].clone()).collect();
-        for (i, error) in indices.into_iter().zip(batch_errors(&tests, dir, true)) { errors[i] = error }
+        for (i, error) in indices.into_iter().zip(batch_errors(&tests, dir, true, false)) { errors[i] = error }
     }
     errors
 }
@@ -157,6 +157,12 @@ impl Hunt {
         *n += 1;
         if *n == 1 || !key.starts_with("crash ") && src.len() < sample.len() { *sample = src.to_owned() }
     }
+    /// Pon refuses with `code` what `rustc` took. True if that is wrong: what always fails only shows when it builds the program.
+    pub fn refused(&mut self, code: &str, src: &str, dir: &std::path::Path) -> bool {
+        if code == "always-fails" && !rustc_builds(src, dir) { return false }
+        self.note(&format!("refused {code}"), src);
+        true
+    }
     pub fn accepted(&mut self, e: &str, src: &str) {
         let why = e.split(": ").nth(1).unwrap_or(e);
         let reason = why.split('`').next().unwrap().trim();
@@ -191,7 +197,7 @@ impl Hunt {
                 if !s.contains("fn main") { return false }
                 let Ok(ours) = attempt(|| compile(s)) else { return false };
                 if let Some(code) = key.strip_prefix("refused ") {
-                    return ours.is_err_and(|d| d[0].code == code) && hunt_accepts(s, dir, 0).is_ok()
+                    return ours.is_err_and(|d| d[0].code == code) && hunt_accepts(s, dir, 0).is_ok() && (code != "always-fails" || rustc_builds(s, dir))
                 }
                 let Ok(p) = ours else { return false };
                 if let Some(e) = key.strip_prefix("accepted ") {

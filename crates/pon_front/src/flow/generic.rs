@@ -192,6 +192,8 @@ impl<'s> Flow<'_, '_, 's> {
         let t = self.tt.vars.settle(t);
         if is_param(t) { return self.tt.is_opaque(t) && !self.tt.is_copy(&self.tt.vars, t) }
         if self.tt.is_object(t) { return true }
+        // It has nothing that could be gone.
+        if self.slots(t) == 0 { return false }
         if let Some(s) = self.tt.as_struct(t) { return if s.closure.is_some() { self.tt.fields_of(s).iter().any(|f| self.uses_late(f.ty, seen)) } else {
             if s.lives == 0 && s.args.is_empty() || seen.contains(&t) { return false }
             if s.marked() { return true }
@@ -205,6 +207,20 @@ impl<'s> Flow<'_, '_, 's> {
         } }
         let Some(d) = self.tt.get(t).filter(|_| !self.tt.is_ref(t)) else { return false };
         if d.kind.is_compound() { self.tt.parts_of(d).iter().any(|p| self.uses_late(*p, seen)) } else { self.uses_late(d.elem, seen) }
+    }
+    /// Those lifetimes of `v`, a value of type `t`, that its end uses: of a tuple or a struct only what the parts use that have such an end.
+    pub(super) fn late_in(&mut self, t: Tv, v: Val, around: &mut Vec<Tv>) -> Vec<u32> {
+        let t = self.tt.vars.settle(t);
+        if v.n == 0 || !self.ends_late(t) { return vec![] }
+        let all = self.regions_of(v).to_vec();
+        let parts = if let Some(s) = self.tt.as_struct(t) { if is_std(s.sym) || s.object || s.closure.is_some() || s.marked() { 0 } else { self.tt.fields_of(s).len() } }
+            else { self.tt.get(t).filter(|d| d.kind.is_compound()).map_or(0, |d| self.tt.parts_of(d).len()) };
+        if parts == 0 || all.len() == 1 || around.contains(&t) { return all }
+        around.push(t);
+        let mut used = vec![];
+        for i in 0..parts as u32 { let part = self.part_val(t, i, v); used.extend(self.late_in(self.part_type(t, i), part, around)) }
+        around.pop();
+        all.into_iter().filter(|r| used.contains(r)).collect()
     }
     /// The regions `run` of a type have what its type parameters stand for, also where no value says so.
     pub(super) fn tie(&mut self, t: Tv, run: &[u32], at: (u32, u32)) {

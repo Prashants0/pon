@@ -1,0 +1,20 @@
+// #[allow(..)] for what fails whenever it runs.
+ok | #[allow(unconditional_panic)] fn f(x: i32) -> i32 { x / 0 } fn main() {}
+always-fails | #[allow(unconditional_panic)] fn f(x: i32) -> i32 { x << 32 } fn main() {}
+ok | #[allow(arithmetic_overflow)] fn f(x: i32) -> i32 { x << 32 } fn main() { println!("a"); f(1); }
+always-fails | #[allow(arithmetic_overflow)] fn f() -> i32 { i32::MIN / -1 } fn main() {}
+ok | #[allow(arithmetic_overflow)] fn f() -> i32 { i32::MAX + 1 } fn main() { f(); }
+ok | #[warn(unconditional_panic)] fn f(x: i32) -> i32 { x / 0 } fn main() { f(1); }
+ok | #[expect(unconditional_panic, reason = "a")] fn f(x: i32) -> i32 { x / 0 } fn main() { f(1); }
+ok | #[allow(unused, unconditional_panic)] mod m { pub fn f(x: i32) -> i32 { x / 0 } } fn main() { m::f(1); }
+ok | struct S; #[allow(unconditional_panic)] impl S { fn f(x: i32) -> i32 { x / 0 } } fn main() { S::f(1); }
+always-fails | struct S; #[allow(unconditional_panic)] impl S { fn f(x: i32) -> i32 { x / 0 } } fn g(x: i32) -> i32 { x / 0 } fn main() { S::f(1); }
+always-fails | struct S; impl S { #[allow(unconditional_panic)] fn f(x: i32) -> i32 { x / 0 } fn g(x: i32) -> i32 { x / 0 } } fn main() { S::f(1); }
+ok | #[allow(unconditional_panic)] fn f(x: i32) -> i32 { fn g(x: i32) -> i32 { x / 0 } g(x) } fn main() { f(1); }
+ok | #[allow(unconditional_panic)] trait T { fn f(x: i32) -> i32 { x / 0 } } fn main() {}
+ok | #[allow(unconditional_panic)] trait T { const X: i32 = 1 / 0; } fn main() {}
+rust unsupported | fn f(x: i32) -> i32 { #[allow(unconditional_panic)] let y = x / 0; y } fn main() {}
+ok | fn f(x: i32) -> i32 { #[allow(unused)] let y = x; y } fn main() {}
+constant-overflow | #[allow(unconditional_panic)] const X: i32 = 1 / 0; fn main() {}
+ok | #[allow(unconditional_panic)] fn f(x: i32) -> i32 { let c = |x: i32| x / 0; c(x) } fn main() {}
+ok | #[allow(unconditional_panic)] fn f<T>(x: i32, t: T) -> i32 { x / 0 } fn main() { println!("b"); f(1, "a"); }

@@ -209,6 +209,10 @@ struct Flow<'p, 'a, 's> {
     temp: u32,
     /// Those that may still use what they have when they go away, and where they stand.
     late: Vec<(u32, Val, (u32, u32))>,
+    /// The nodes of temporary values, by number.
+    made: Vec<(u32, u32)>,
+    /// Those that must last for ever, as Rust lets them.
+    keeps: Vec<u32>,
     /// What variables and temporary values have when they go away, in regions that only that uses.
     last: Vec<(u32, Val)>,
     /// Variables and temporary values in scope.
@@ -236,10 +240,11 @@ pub fn check(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, body: 
     let known = listed(c);
     let mut f = walk(p, c, tt, head, body, first_line, c.keeps, None, known.clone());
     if f.clash { f = walk(p, c, tt, head, body, first_line, true, None, known) }
-    let mut diags = f.diags;
+    let (mut diags, keeps) = (f.diags, f.keeps);
     // After other errors, only what does not depend on them is worth telling.
     if !p.diags.is_empty() { diags.retain(|d| matches!(d.code, "missing-mut" | "immutable-reference")) }
     p.diags.extend(diags);
+    c.keep(p, &keeps);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -252,7 +257,7 @@ fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (
         checked_bounds: HashSet::new(),
         projections: HashMap::new(),
         calls: listed.0, says: listed.1,
-        sure, temp: c.decls.len() as u32, late: vec![], last: vec![], scope: vec![], lasting: vec![], guarded: vec![], first_line,
+        sure, temp: c.decls.len() as u32, late: vec![], last: vec![], made: vec![], keeps: vec![], scope: vec![], lasting: vec![], guarded: vec![], first_line,
     }
 }
 /// What every walk of a function looks things up in: `Flow::calls` and `Flow::says`.
@@ -490,6 +495,7 @@ impl Flow<'_, '_, '_> {
                 if self.l.is_quiet(from) { self.l.hush(to) }
                 self.l.flow(from, to, at)
             }
+            let own = if is_decl { let used = self.late_in(self.c.decls[v as usize].ty, own, &mut vec![]); self.pooled(&used) } else { own };
             self.last.push((v, own));
             own
         };
@@ -504,7 +510,7 @@ impl Flow<'_, '_, '_> {
         for i in (base..self.borrows.len()).rev() {
             let b = &self.borrows[i];
             let (val, ty) = (b.val, b.ty);
-            if b.by.is_none() && val.n > 0 && ty != ERR && (b.kind == Kind::Mut || self.ends_late(ty)) { self.uses(val, at) }
+            if b.by.is_none() && val.n > 0 && ty != ERR { let used = if b.kind == Kind::Mut { val } else { let used = self.late_in(ty, val, &mut vec![]); self.pooled(&used) }; self.uses(used, at) }
         }
     }
     /// The program panics or stops here. Then too everything goes away.
@@ -517,14 +523,13 @@ impl Flow<'_, '_, '_> {
                 if t != ERR && self.tt.owns(&self.tt.vars, t) { let a = self.l.access(v, &[], How::Dead, (0, 0)); self.event(Event::Check(a)) }
                 if held != NO && (t == ERR || self.ends_late(t)) { self.ends(held, v) }
             }
-            // Nothing is used from here on, so this is about what a lifetime from outside has been given.
-            for i in (0..self.scope.len()).rev() { let a = self.l.access(self.scope[i], &[], How::Dead, (0, 0)); self.event(Event::Check(a)) }
         }
         self.end([NONE; 2]);
     }
     /// In a loop that may have no end, something can still panic.
     fn may_stop(&mut self, at: (u32, u32)) {
-        if !self.full || self.dead || self.scope.is_empty() { return }
+        let late = |v: &u32| if let Some(d) = self.c.decls.get(*v as usize) { self.held[*v as usize] != NO && self.ends_late(d.ty) } else { self.late.iter().any(|t| t.0 == *v) };
+        if !self.full || self.dead || !self.scope.iter().any(late) { return }
         let (on, out) = (self.label(), self.label());
         self.end([on, out]);
         self.place(out);
@@ -674,8 +679,11 @@ impl Flow<'_, '_, '_> {
             K::Method if !self.full && self.refers(id) => { let mut p = self.behind(n.a, false); p.steps.push(INDEX); (p.frozen, p.ty) = (true, self.behind_type(self.c.ty(id))); p }
             _ => {
                 let value = self.value(id);
-                let root = if !self.full || self.dead || (!change || self.is_empty(id)) && self.lasts_anyway(id, self.sure) { NONE } else { self.temporary() };
-                if root != NONE && value != NO && self.ends_late(self.c.ty(id)) { self.late.push((root, value, self.span(id))); self.event(Event::Come(root)) }
+                let lasts = self.full && !self.dead && (!change || self.is_empty(id)) && self.lasts_anyway(id, self.sure);
+                // In a constant it lasts in any case, and nothing is in an array without elements.
+                let root = if !self.full || self.dead || lasts && (change || self.sure > 0) { NONE } else { self.temporary() };
+                if root != NONE { self.made.push((root, id)) }
+                if !lasts && root != NONE && value != NO && self.ends_late(self.c.ty(id)) { self.late.push((root, value, self.span(id))); self.event(Event::Come(root)) }
                 Place { whole: value, val: value, ty: self.c.ty(id), ..Place::new(root, vec![]) }
             }
         }
