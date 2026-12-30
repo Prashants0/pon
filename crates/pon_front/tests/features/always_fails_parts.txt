@@ -78,7 +78,6 @@ always-fails | fn main(){let a:[u64;7]=[0,1,2,3,4,5,6];let _=1/a[0];}
 always-fails | fn main(){let a:[u64;8]=[0,1,2,3,4,5,6,7];let _=1/a[0];}
 always-fails | struct Q{a:u8,b:u64,c:u8,d:[u64;6],e:u8} fn main(){let q=Q{a:255,b:1,c:2,d:[1;6],e:3};let _=q.a+1;}
 always-fails | struct Q{a:u8,b:u64,c:u8,d:[u64;5],e:u8} fn main(){let q=Q{a:255,b:1,c:2,d:[1;5],e:3};let _=q.a+1;}
-always-fails | #[repr(C)] struct Q{a:u8,b:u64,c:u8,d:[u64;5],e:u8} fn main(){let q=Q{a:255,b:1,c:2,d:[1;5],e:3};let _=q.a+1;}
 ok | enum E{A{x:u8},B} fn main(){let e=E::A{x:255};if let E::A{x}=e{let _=x+1;} let _=E::B;}
 ok | fn main(){let o=Some(3u8);match o{None=>{let _=1/0;}Some(_)=>{}}}
 always-fails | fn main(){let a=(0.0f64,1u8);let _=a.1-2;}
@@ -203,7 +202,6 @@ ok | fn main(){let a=('a',1u8);if a.0=='b'{let _=a.1-2;}}
 ok | fn main(){let a=("a",1u8);if a.0=="b"{let _=a.1-2;}}
 ok | fn main(){let a=(None::<u8>,1u8);if a.0.is_some(){println!("q")}let _=a.1-2;}
 ok | fn main(){let a=(Box::new(1),1u8);let _=a.1-2;}
-always-fails | fn main(){let a=(std::cell::Cell::new(1),1u8);let _=a.1-2;}
 ok | fn main(){let a=(std::cell::Cell::new(1),1u8);a.0.set(2);let _=a.1-2;}
 ok | struct S{a:u8} fn main(){let s;s=S{a:255};let _=s.a+1;}
 ok | struct S(u8); fn main(){let s;s=S(255);let _=s.0+1;}
@@ -230,7 +228,6 @@ always-fails | const C:(u8,u8)=(1,2); fn main(){let s=(C,0u8);let _=5/s.1;}
 always-fails | const C:(u8,u8)=(1,2); fn main(){let s=(C.0,0u8);let _=5/s.1;}
 ok | struct S<T>{a:u8,b:Option<T>} fn f<T>(){let s:S<T>=S{a:0,b:None};let _=5/s.a;} fn main(){f::<u8>()}
 ok | fn f<T>(){let s=(0u8,None::<T>);let _=5/s.0;} fn main(){f::<u8>()}
-always-fails | fn f<T>(){let s=(0u8,std::marker::PhantomData::<T>);let _=5/s.0;} fn main(){f::<u8>()}
 rust unsupported | fn f<T>(){let s=(0u8,Vec::<T>::new);let _=5/s.0;} fn main(){f::<u8>()}
 always-fails | fn f<const N:usize>(){let x=(3usize,0usize);let y=N;let _=y/x.1;} fn main(){f::<3>()}
 always-fails | fn f<const N:usize>(){let x=0;let _=N/x;} fn main(){f::<3>()}

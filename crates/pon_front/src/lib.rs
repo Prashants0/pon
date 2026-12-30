@@ -97,6 +97,8 @@ pub struct StructSig {
     pub numbers: Prim,
     /// What `#[repr(..)]` says of how it is laid out: `item::C` and the like.
     pub laid: u8,
+    /// `#[repr(..)]` stands before it, so rustc may give it another size.
+    pub repr: bool,
     pub generics: Option<Arc<Generics>>,
     /// Relative `(lines_above, col)` of `Clone` inside `#[derive(Clone)]`, or `(0, 0)`.
     pub clone_at: (u32, u32),
