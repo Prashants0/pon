@@ -60,8 +60,8 @@ struct Word { off: u32, ty: Ty, apart: bool }
 impl Word { fn has(&self, off: u32, ty: Ty) -> bool { self.off <= off && off + ty.size() <= self.off + self.ty.size() } }
 /// The type of a cell for two uses, of which the larger one has this size.
 fn number(size: u32, a: Ty, b: Ty) -> Ty { match size { 1 => Ty::U8, 2 => Ty::U16, 4 => Ty::U32, _ if a == Ty::Usize || b == Ty::Usize => Ty::Usize, _ => Ty::U64 } }
-/// Those of each slot, and the types that are in one of a Usize, as in `Func::mixes`.
-struct Words(Vec<Vec<Word>>, u32);
+/// Those of each slot, and whether other types are in one of a Usize, as in `Func::mixes`.
+struct Words(Vec<Vec<Word>>, bool);
 impl Words {
     fn find(&self, slot: u32, off: u32, ty: Ty) -> Option<(u32, Ty)> { self.0[slot as usize].iter().find(|w| w.has(off, ty)).filter(|w| !w.apart).map(|w| (w.off, w.ty)) }
     /// Make room for a use. Returns the cell if it is new or another one than before.
@@ -72,28 +72,26 @@ impl Words {
             w.apart |= !is_part((off, ty), (w.off, w.ty));
             if w.apart { return None }
             let all = number(w.ty.size(), w.ty, ty);
-            if all == Ty::Usize { self.1 |= 1 << ty as u32 | 1 << w.ty as u32 }
+            self.1 |= all == Ty::Usize;
             if w.ty == all { return None }
             w.ty = all;
             return Some((w.off, all));
         }
         // Types are aligned to their size, so what overlaps with this one is inside.
         let mut new = Word { off, ty, apart: false };
-        let mut types = 0;
         list.retain(|w| {
             if w.off + w.ty.size() <= off || off + ty.size() <= w.off { return true }
             new.apart |= w.apart || !is_part((w.off, w.ty), (off, ty));
             new.ty = number(ty.size(), ty, w.ty);
-            types |= 1 << w.ty as u32;
+            self.1 |= new.ty == Ty::Usize;
             false
         });
-        if new.ty == Ty::Usize { self.1 |= types }
         list.push(new);
         Some((off, new.ty))
     }
     /// From all uses, and with the same cells on both sides of each copy.
     fn new(c: &Cells, moves: &[Move]) -> Words {
-        let mut words = Words(vec![vec![]; c.of.len()], 0);
+        let mut words = Words(vec![vec![]; c.of.len()], false);
         let mut work: Vec<(u32, u32, Ty)> = c.list.iter().map(|c| (c.slot, c.off, c.ty)).chain(c.odd.iter().copied()).collect();
         while let Some((slot, off, ty)) = work.pop() {
             let Some((off, ty)) = words.add(slot, off, ty) else { continue };
@@ -299,7 +297,7 @@ fn promote_as(f: &mut Func, words: Option<Words>) -> Result<bool, Words> {
             if let Move { to: Some((t, _)), from: Some((from, _)), .. } = moves[k as usize] && from == s && std::mem::replace(&mut full[t as usize], false) { work.push(t) }
         }
     }
-    f.mixes |= c.words.as_ref().map_or(0, |w| w.1 & !(1 << Ty::Usize as u32));
+    f.mixes |= c.words.as_ref().is_some_and(|w| w.1);
     rename(f, &c, &moves, &uses, &full, vars as usize);
     Ok(true)
 }

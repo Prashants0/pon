@@ -311,7 +311,7 @@ fn tree(lx: &mut Lexer, diags: &mut Vec<Diag>, before: &str, out: &mut Vec<Impor
         // `{self, Name}` means the module itself.
         let itself = word == "self" && !path.is_empty();
         if path.is_empty() && matches!(&*word, "crate" | "self" | "super") && lx.tok != T::PathSep { diags.push(unexpected(lx, "`::`")); return None }
-        if matches!(&*word, "crate" | "super") && !(path.is_empty() || word == "super" && path.ends_with("super")) { diags.push(diag("syntax", at.0, at.1, format!("`{word}` can only stand at the beginning of a path"))); return None }
+        if matches!(&*word, "crate" | "super") && !(path.is_empty() || word == "super" && (path.ends_with("super") || path == "self")) { diags.push(diag("syntax", at.0, at.1, format!("`{word}` can only stand at the beginning of a path"))); return None }
         // In a block, it matters whether a path begins in the module around that.
         if !itself {
             if !path.is_empty() { path += "::" }

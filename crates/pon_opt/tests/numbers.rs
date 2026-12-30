@@ -15,7 +15,7 @@ fn print_all(params: &[Ty], pieces: &[&dyn Fn(&mut Vec<Inst>) -> (Ty, Value)]) -
         insts.push(Inst::PrintStr(0));
     }
     let blocks = vec![Block { start: 0, end: insts.len() as u32, term: Term::Return(None), loop_depth: 0 }];
-    IrFn { sym: SymId(0), locals: params.to_vec(), param_count: params.len() as u32, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], mixes: 0, strs: vec![" ".into()], tables: vec![] }
+    IrFn { sym: SymId(0), locals: params.to_vec(), param_count: params.len() as u32, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], mixes: false, strs: vec![" ".into()], tables: vec![] }
 }
 fn add(i: &mut Vec<Inst>, inst: Inst) -> Value { i.push(inst); Value(i.len() as u32 - 1) }
 fn check(f: IrFn, args: &[Vec<u64>]) {

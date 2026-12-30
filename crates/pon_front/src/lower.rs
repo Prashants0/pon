@@ -179,7 +179,7 @@ struct Lower<'l, 'a, 's> {
     /// Shapes of tuples and the like, as far as they were needed.
     shapes: RefCell<Vec<(Tv, Rc<Shape>)>>,
     /// See `IrFn::mixes`.
-    mixes: Cell<u32>,
+    mixes: Cell<bool>,
     /// Where a result of several scalars goes.
     ret_to: Place,
     /// This is a `main` or test that returns a `Result` of this type: it stays in `ret_to`,
@@ -547,7 +547,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             slots: Vec::new(),
             dead: false, start: 0, depth: 0, block_depth: 0,
             loops: List::with_room(4), rest: Vec::new(), drops: Vec::new(), cuts: None, floor: 0, tail: NONE, held: Vec::new(), fail: None, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), firsts: Default::default(), tables: Vec::new(), params: 0,
-            fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), mixes: Cell::new(0), ret_label: None, end_label: None, early: false, ret: Ty::Unit, too_many: false,
+            fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), mixes: Cell::new(false), ret_label: None, end_label: None, early: false, ret: Ty::Unit, too_many: false,
             ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
         }
@@ -842,6 +842,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
 
     fn expr(&mut self, id: u32, to: To) -> Value {
         let n = self.p.nodes[id as usize];
+        if self.must_last(id) { self.not_kept(id) }
         if (self.refs || matches!(to, To::Ref(..))) && self.is_reference(self.c.ty(id)) && let Some(v) = self.reference(id, n, to) { return v }
         // A value that nobody wants goes away after all that is in the block.
         if to == To::Nowhere && matches!(n.kind, K::Block | K::If | K::Loop | K::Match) && self.tt.owns(&self.c.vars, self.c.ty(id)) { self.place(id, false); return NO_VALUE }
@@ -1175,7 +1176,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn shape(&self, t: Tv) -> Rc<Shape> {
         let t = self.c.vars.settle(t);
         let shape = if let Some(s) = self.tt.as_struct(t) { self.tt.shape_of(&self.c.vars, s) } else { self.compound_shape(t) };
-        self.mixes.set(self.mixes.get() | shape.odd);
+        self.mixes.set(self.mixes.get() | shape.mixed);
         shape
     }
     fn compound_shape(&self, t: Tv) -> Rc<Shape> {
@@ -1195,6 +1196,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     }
     fn scalars(&self, t: Tv) -> Vec<(Ty, u32)> {
         let mut list = Vec::new();
+        self.is_mixed(t);
         self.tt.scalars(&self.c.vars, t, 0, &mut list);
         list
     }
@@ -1214,7 +1216,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         }
     }
     /// Do different scalars lie at the same bytes in it? Then it is copied by its bytes in memory.
-    fn is_mixed(&self, t: Tv) -> bool { let odd = self.tt.mixed(&self.c.vars, t); self.mixes.set(self.mixes.get() | odd.unwrap_or(0)); odd.is_some() }
+    fn is_mixed(&self, t: Tv) -> bool { let is = self.tt.mixed(&self.c.vars, t); self.mixes.set(self.mixes.get() | is); is }
     /// May it have scalars that are unset? They cannot be read one by one. See `set_way`.
     fn is_loose(&self, t: Tv) -> bool {
         let t = self.c.vars.settle(t);

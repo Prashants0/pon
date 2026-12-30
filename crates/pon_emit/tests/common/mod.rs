@@ -42,7 +42,7 @@ pub struct Builder { pub f: Func, pub cur: usize, line: u32 }
 
 impl Builder {
     pub fn new(sym: u32, params: &[Ty], ret: Ty) -> (Builder, Vec<Value>) {
-        let mut b = Builder { f: Func { sym: SymId(sym), ret, nodes: vec![], pool: vec![], blocks: vec![], slots: vec![], promises: vec![], mixes: 0, strs: vec![], tables: vec![] }, cur: 0, line: 0 };
+        let mut b = Builder { f: Func { sym: SymId(sym), ret, nodes: vec![], pool: vec![], blocks: vec![], slots: vec![], promises: vec![], mixes: false, strs: vec![], tables: vec![] }, cur: 0, line: 0 };
         let (_, p) = b.block(params, 0);
         (b, p)
     }

@@ -39,7 +39,7 @@ impl Stages for &Fake {
                 let sig = FnSig { params: vec![Type::default(); w.next().unwrap().parse().unwrap()], ..FnSig::default() };
                 items.push(Item {
                     name, sig: Sig::Fn(sig), start: test_at.unwrap_or(at), end,
-                    line: n as u32 + 1, col: 0, is_test: test_at.is_some(), expects: Default::default(), testing: test_at.is_some(), within: None,
+                    line: n as u32 + 1, col: 0, is_test: test_at.is_some(), expects: Default::default(), testing: test_at.is_some(), within: None, allows: 0,
                 });
                 test_at = None;
             }
@@ -68,7 +68,7 @@ impl Stages for &Fake {
         if !diags.is_empty() { return Err(diags); }
         let insts: Vec<_> = callees.iter().map(|&callee| pon_ir::Inst::Call { caller: Default::default(), callee, args: vec![].into(), ret: Ty::Unit }).collect();
         let blocks = vec![pon_ir::Block { start: 0, end: insts.len() as u32, term: pon_ir::Term::Return(None), loop_depth: 0 }];
-        let ir = IrFn { sym: SymId(0), locals: vec![], param_count: 0, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], mixes: 0, strs, tables: vec![] };
+        let ir = IrFn { sym: SymId(0), locals: vec![], param_count: 0, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], mixes: false, strs, tables: vec![] };
         Ok(Lowered { ir, callees, uses: vec![] })
     }
     /// The "code" is everything the result may depend on.
@@ -1533,4 +1533,14 @@ fn main() {
         ("type Big = u64;", "type Big = u128;"),
         ("type Flt = f64;\ntype Big = u64;", "type Flt = f32;\ntype Big = u128;"),
     ]);
+}
+
+/// How many constants wait for each other does not depend on their order, nor on which of them are known already.
+#[test]
+fn long_chains_of_constants_can_be_edited() {
+    let each = |i: usize| format!("const A{i}: i32 = A{} + 1;\nimpl T for S{i} {{ const N: i32 = S{}::N + 1; }}\nstruct S{i};\n", i - 1, i - 1);
+    let first = "trait T { const N: i32; }\nconst A0: i32 = 1;\nstruct S0;\nimpl T for S0 { const N: i32 = 0; }\nfn main() { println!(\"{} {}\", A99, S99::N); }\n";
+    let edits = [("A98 + 1", "A98 + 2"), ("N: i32 = 0", "N: i32 = 3")];
+    there_and_back(&format!("{first}{}", (1..100).map(each).collect::<String>()), &edits);
+    there_and_back(&format!("{}{first}", (1..100).rev().map(each).collect::<String>()), &edits);
 }

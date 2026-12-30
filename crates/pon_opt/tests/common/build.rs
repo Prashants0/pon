@@ -5,7 +5,7 @@ use pon_ir::*;
 pub struct Fun { pub f: IrFn, start: u32, line: u32 }
 impl Fun {
     pub fn new(sym: u32, params: &[Ty], ret: Ty) -> Fun {
-        Fun { f: IrFn { sym: SymId(sym), locals: params.to_vec(), param_count: params.len() as u32, ret, insts: vec![], blocks: vec![], slots: vec![], promises: vec![], mixes: 0, strs: vec![" ".into(), "stop".into()], tables: vec![] }, start: 0, line: 0 }
+        Fun { f: IrFn { sym: SymId(sym), locals: params.to_vec(), param_count: params.len() as u32, ret, insts: vec![], blocks: vec![], slots: vec![], promises: vec![], mixes: false, strs: vec![" ".into(), "stop".into()], tables: vec![] }, start: 0, line: 0 }
     }
     pub fn i(&mut self, i: Inst) -> Value { self.f.insts.push(i); Value(self.f.insts.len() as u32 - 1) }
     pub fn local(&mut self, ty: Ty) -> Local { self.f.locals.push(ty); Local(self.f.locals.len() as u32 - 1) }

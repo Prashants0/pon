@@ -196,7 +196,7 @@ impl Flow<'_, '_, '_> {
             self.borrows.push(Borrow::value(v, ERR, at));
         }
         if q.val.n > 0 && self.regions_of(q.val).iter().any(|&r| !self.l.is_outer(r)) {
-            self.borrows.push(Borrow::value(q.val, q.ty, at));
+            self.borrows.push(Borrow::value(q.val, ERR, at));
         }
     }
     fn read(&mut self, s: &Spot, at: (u32, u32)) {

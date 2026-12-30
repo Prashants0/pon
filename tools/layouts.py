@@ -1,7 +1,7 @@
 """layouts.py PON [SEED] [COUNT] [WORKERS]: random nested types whose values are made, matched, changed through `&mut`, replaced,
 taken, moved in parts, compared, copied and dropped, also in constants and statics. Pon must do what rustc does, in both modes.
 From seed 1000000 on: more numbers beside bools in enums of other numbers, lists of up to usize::MAX elements without size, and types
-that are nested deeply.
+that are nested deeply. From 3000000 on: also bools, chars, bytes and options of them where another variant has an address or a length.
 What differs stays in the folder that is printed at the end. With PON_RUSTC_ANSWERS=FOLDER what rustc's programs print is kept there."""
 import hashlib, json, os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -278,6 +278,41 @@ class More(Gen):
             calls += f' join{i}();'
         return calls
 
+class Bits(More):
+    """The same with the smallest things beside addresses and lengths, most of them written through `&mut`."""
+    WAYS = {'Bit': dict(B='bool', N='usize', C='char', Y='u8'), 'Txt': dict(T="&'static str", B='bool', O='Option<bool>'), 'Two': dict(P='(bool, u8)', N='usize', Q='Option<char>', T="&'static str"),
+        'Sho': dict(H='u16', R="&'static u32", B='bool', I='i8'), 'Hid': dict(A='Nb', N='(usize, usize)', L='(i64, bool)')}
+    SMALL = [*WAYS] * 3 + ['bool', 'bool', 'u8', 'char', "&'static str", 'usize', 'u32', 'f64']
+    PLAIN = More.PLAIN + SMALL
+    NUMBERS = SMALL
+    PARTS = {'Option<bool>': ('Option', ('bool',)), 'Option<char>': ('Option', ('char',)), '(bool, u8)': ('Tuple', [('bool',), ('u8',)]), '(usize, usize)': ('Tuple', [('usize',), ('usize',)]), '(i64, bool)': ('Tuple', [('i64',), ('bool',)])}
+    def __init__(g, seed):
+        super().__init__(seed)
+        g.out.append('\n'.join(f'#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)] enum {k} {{ ' + ', '.join(f'{w}({t})' for w, t in ways.items()) + ', Z }' for k, ways in g.WAYS.items()))
+    def ways(g, k): return [(w, g.PARTS.get(t, (t,))) for w, t in g.WAYS[k].items()]
+    def look(g, t, x):
+        if t[0] not in g.WAYS: return super().look(t, x)
+        return f'match {x} {{ ' + ' '.join(f'{t[0]}::{w}(n) => {{ {g.look(p, "n")} }}' for w, p in g.ways(t[0])) + f' {t[0]}::Z => *h = h.wrapping_add(1) }}'
+    def poke(g, t, x):
+        if t[0] not in g.WAYS: return super().poke(t, x)
+        # Something in it, or all of it, or both one after the other.
+        whole = lambda: g.r.choice(['', '', f'*{x} = {g.value(t)};'])
+        return f'match {x} {{ ' + ' '.join(f'{t[0]}::{w}(n) => {{ {g.poke(p, "n")} {whole()} }}' for w, p in g.ways(t[0])) + f' {t[0]}::Z => *{x} = {g.value(t)} }}'
+    def value(g, t):
+        if t[0] not in g.WAYS: return super().value(t)
+        w, p = g.r.choice([*g.ways(t[0]), ('Z', None)])
+        return f'{t[0]}::{w}' + (f'({g.value(p)})' if p else '')
+    def extra(g):
+        calls = super().extra()
+        for i in range(6):
+            k = (g.r.choice([*g.WAYS]),); t = g.r.choice([k, k, ('Option', k), ('Result', ("&'static str",), ('bool',)), ('Result', ('String',), ('bool',)), ('Result', k, (g.r.choice(g.SMALL),))]); T = g.text(t)
+            g.free = True; v = [g.value(t) for _ in range(5)]; g.free = False
+            # Written behind a pointer, by a value that came from several ways, while another pointer writes; then read again.
+            g.out.append(f'#[inline(never)] fn put{i}(x: &mut {T}, q: &mut u8, n: u32, new: {T}) -> {T} {{ {g.poke(t, "x")} *q = q.wrapping_add(1); let old = std::mem::replace(x, new); if yes(n, 5) {{ *x = {v[0]}; }} {g.poke(t, "x")} if yes(n, 6) {{ *x = {v[1]}; }} old }}\n'
+                f'#[inline(never)] fn puts{i}() {{ let mut q = 0; let mut all: Vec<{T}> = vec![]; for n in 0..6u32 {{ all.push({v[2]}); all.push({v[3]}); }} for n in 0..12u32 {{ let new = {v[4]}; let old = put{i}(&mut all[n as usize], &mut q, n, new); println!("{{old:?}} {{:?}} {{q}}", all[n as usize]); }} println!("{{:?}}", all); }}\n')
+            calls += f' puts{i}();'
+        return calls
+
 KEPT = tempfile.mkdtemp(prefix='layouts')
 def run(seconds, *command):
     try: p = subprocess.run(command, capture_output=True, timeout=seconds)
@@ -285,7 +320,7 @@ def run(seconds, *command):
     return p.returncode, p.stdout.decode('utf8', 'replace'), p.stderr.decode('utf8', 'replace')
 def look(seed):
     src = f'{KEPT}/{seed}.rs'
-    open(src, 'w').write((More if seed >= 1000000 else Gen)(seed).program())
+    open(src, 'w').write((Bits if seed >= 3000000 else More if seed >= 1000000 else Gen)(seed).program())
     kept = os.environ.get('PON_RUSTC_ANSWERS')
     kept = kept and f'{kept}/layouts-{hashlib.sha256(open(src, "rb").read()).hexdigest()}'
     if kept and os.path.exists(kept): want = tuple(json.load(open(kept)))

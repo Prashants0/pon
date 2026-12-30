@@ -922,7 +922,7 @@ fn atomic_and_shared_load_stay_in_loop() {
 fn mixed_places_keep_their_order() {
     for ty in [Ty::U64, Ty::I64, Ty::F64] {
         let mut f = Fun::new(0, &[ty, Ty::Usize], Ty::U64);
-        f.f.mixes = 1 << ty as u32;
+        f.f.mixes = true;
         let s = f.slot(8, 8);
         let (at, x, n) = (f.i(Inst::SlotAddr(s)), f.i(Inst::Get(Local(0))), f.i(Inst::Get(Local(1))));
         f.i(Inst::Store { ty: Ty::Usize, addr: at, off: 0, a: n });
@@ -938,15 +938,16 @@ fn mixed_places_keep_their_order() {
 /// Whatever is written is found, and nothing stays in memory.
 #[test]
 fn lengths_and_numbers_in_one_cell() {
-    const TYPES: [Ty; 7] = [Ty::U8, Ty::U16, Ty::I32, Ty::U32, Ty::I64, Ty::U64, Ty::Usize];
+    const TYPES: [Ty; 8] = [Ty::Bool, Ty::U8, Ty::U16, Ty::I32, Ty::U32, Ty::I64, Ty::U64, Ty::Usize];
     let mut r = Rng(12);
     for seed in 0..300 {
         let mut f = Fun::new(0, &[Ty::Usize, Ty::U64], Ty::U64);
-        f.f.mixes = !(1 << Ty::Usize as u32);
+        f.f.mixes = true;
         let (slots, i, sum) = ([f.slot(16, 8), f.slot(16, 8)], f.local(Ty::Usize), f.local(Ty::U64));
         // Every number begins where the word does, or some are the upper half of it.
         let halves = seed % 2 == 1;
         for s in slots { for k in 0..2 { let (at, v) = (f.at(s), f.u(r.next() >> 1)); f.store(Ty::Usize, at, k * 8, v) } }
+        let bit = |f: &mut Fun, v| { let (k, one) = (f.c(Ty::U64, 3), f.c(Ty::U64, 1)); let v = f.bin(BinOp::And, Ty::U64, v, k); f.cmp(CmpOp::Eq, Ty::U64, v, one) };
         let mut some = |f: &mut Fun, most: usize| for _ in 0..1 + r.below(most) {
             let (ty, s) = (r.pick(&TYPES), r.below(2));
             let (at, off) = (f.at(slots[s]), r.below(2) as i32 * 8);
@@ -955,10 +956,12 @@ fn lengths_and_numbers_in_one_cell() {
                 0 => { let from = f.at(slots[1 - s]); f.copy(at, from, 16) }
                 1 => {
                     let v = if r.one_in(3) { f.c(Ty::U64, r.next()) } else { let l = r.pick(&[Local(1), sum]); f.get(l) };
-                    let v = if ty == Ty::U64 { v } else { f.i(Inst::Cast { from: Ty::U64, to: ty, a: v }) };
+                    let v = if ty == Ty::Bool { bit(f, v) } else if ty == Ty::U64 { v } else { f.i(Inst::Cast { from: Ty::U64, to: ty, a: v }) };
                     f.store(ty, at, off, v);
                 }
                 _ => {
+                    // Only what was written as a bool is one.
+                    if ty == Ty::Bool { let v = f.get(Local(1)); let v = bit(f, v); f.store(ty, at, off, v) }
                     let v = f.load(ty, at, off);
                     let v = if ty == Ty::U64 { v } else { f.i(Inst::Cast { from: ty, to: Ty::U64, a: v }) };
                     let (old, k, pos) = (f.get(sum), f.c(Ty::U64, 31), f.pos());
@@ -982,4 +985,60 @@ fn lengths_and_numbers_in_one_cell() {
         }
         assert_eq!(count(&best(&[f], false), false, memory), 0, "seed {seed}");
     }
+}
+
+/// A bool that is a byte too and lies where another variant has a length, in a slot. That is copied to memory, where there was a
+/// bool before, and the bool is read there. Whichever the slot had first, `promote` tells the others that they share bytes.
+#[test]
+fn a_bool_beside_a_byte_and_a_length() {
+    let mut bad = vec![];
+    for (order, turn, mixes) in (0..48).map(|n| (n % 6, n / 6 % 4, n >= 24)) {
+        let mut f = Fun::new(1, &[Ty::Usize, Ty::Bool, Ty::Usize, Ty::Bool], Ty::U64);
+        f.f.mixes = mixes;
+        let (e, sum) = (f.slot(8, 8), f.local(Ty::U64));
+        let (at, b) = (f.arg(2), f.arg(3));
+        f.store(Ty::Bool, at, 0, b);
+        let swap = |on: bool, a: u32, b: u32| if on { (b, a) } else { (a, b) };
+        let c = f.arg(1);
+        let (yes, no) = swap((turn & 1 == 1) != (turn & 2 == 2), 2, 1);
+        f.branch(0, c, yes, no);
+        let not = |f: &mut Fun, v| f.i(Inst::Not { ty: Ty::Bool, a: v });
+        for arm in [turn & 1, 1 - (turn & 1)] {
+            if arm == 0 { let (at, n) = (f.at(e), f.arg(0)); f.store(Ty::Usize, at, 0, n) }
+            else {
+                let (at, v) = (f.at(e), f.arg(3));
+                let v = not(&mut f, v);
+                f.store(Ty::Bool, at, 0, v);
+                if order % 2 == 0 || order == 5 { let v = f.load(Ty::U8, at, 0); f.store(Ty::U8, at, 0, v) }
+                if order < 4 { let v = f.load(Ty::Bool, at, 0); let v = not(&mut f, v); let v = not(&mut f, v); f.store(Ty::Bool, at, 0, v) }
+            }
+            f.jump(0, 3);
+        }
+        let (to, from) = (f.arg(2), f.at(e));
+        f.copy(to, from, 8);
+        let c = f.arg(1);
+        let (yes, no) = swap(turn & 2 == 2, 4, 5);
+        f.branch(0, c, yes, no);
+        for ty in [Ty::Bool, Ty::Usize] {
+            let at = f.arg(2);
+            let v = f.load(ty, at, 0);
+            let v = f.i(Inst::Cast { from: ty, to: Ty::U64, a: v });
+            f.set(sum, v);
+            f.jump(0, 6);
+        }
+        let v = f.get(sum);
+        let f = f.ret(Some(v));
+        // The memory is a slot of the caller, which stays there as its address is given away.
+        let mut g = Fun::new(0, &[Ty::Usize, Ty::Bool, Ty::Bool], Ty::U64);
+        g.f.mixes = true;
+        let m = g.slot(8, 8);
+        let (at, a, b, c) = (g.at(m), g.arg(0), g.arg(1), g.arg(2));
+        let r = g.call(1, &[a, b, at, c], Ty::U64);
+        let g = g.ret(Some(r));
+        let args: Vec<Vec<u64>> = (0..16).map(|n| vec![n * 77, n & 1, n >> 1 & 1]).collect();
+        for passes in [u32::MAX, pass::PROMOTE | pass::MEMORY | pass::SIMPLIFY] {
+            if let Err(e) = compare(&[g.clone(), f.clone()], g.sym, &args, Options { overflow_checks: true, passes }, 20_000) { bad.push(format!("order {order} turn {turn} mixes {mixes} passes {passes:#x}: {e}")) }
+        }
+    }
+    assert!(bad.is_empty(), "{} wrong: {}", bad.len(), bad[0]);
 }

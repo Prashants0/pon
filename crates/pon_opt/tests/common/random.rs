@@ -1617,7 +1617,7 @@ pub fn program(seed: u64) -> Program {
         }
         let bare = bare && outs.is_empty();
         let mut g = Gen {
-            f: IrFn { sym: SymId(sym as u32), param_count: locals.len() as u32, locals, ret: s.ret, insts: vec![], blocks: vec![], slots: vec![], promises, mixes: 0, strs: vec![], tables: vec![] },
+            f: IrFn { sym: SymId(sym as u32), param_count: locals.len() as u32, locals, ret: s.ret, insts: vec![], blocks: vec![], slots: vec![], promises, mixes: false, strs: vec![], tables: vec![] },
             vectors, root, frozen_roots, given,
             sigs: if recursive { &sigs } else { &sigs[..sym] }, shapes: &shapes, objs, slices, spare: vec![], outs,
             dense, types, r: &mut r, blocks: vec![], layout: vec![], at: 0, values: 0, line: 0, depth: 0,

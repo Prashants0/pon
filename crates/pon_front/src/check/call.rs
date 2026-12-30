@@ -25,6 +25,8 @@ pub struct Plan {
     pub closures: Vec<Kept>,
     /// The types of all variables, if there are closures.
     pub decls: Vec<Type>,
+    /// See `Checked`.
+    pub lasting: Vec<(u32, u32, bool)>,
     /// It is not for copies: the function has no type parameters, but uses something that others hide.
     pub again: bool,
 }
@@ -46,7 +48,13 @@ impl Checked {
             Some(Kept { params, ret: tt.write(l.ret), keeps: i.keeps.clone(), kind: l.kind?, fixed: l.fixed })
         };
         let decls = if self.inner.is_empty() { vec![] } else { self.decls.iter().map(|d| tt.write(d.ty)).collect() };
-        Plan { calls: self.calls.iter().map(planned).collect(), closures: self.inner.iter().filter_map(closure).collect(), decls, again: false }
+        Plan { calls: self.calls.iter().map(planned).collect(), closures: self.inner.iter().filter_map(closure).collect(), decls, lasting: self.lasting.clone(), again: false }
+    }
+    /// These nodes must last for ever.
+    pub fn keep(&mut self, p: &Parser, nodes: &[u32]) {
+        self.lasting.extend(nodes.iter().map(|id| { let n = p.nodes[*id as usize]; (n.start, n.end, n.kind == K::Ref) }));
+        self.lasting.sort_unstable();
+        self.lasting.dedup();
     }
     /// All types are known now, so each call gets the function that is made for them.
     pub fn settle(&mut self, p: &mut Parser, tt: &mut Types, within: SymId) {

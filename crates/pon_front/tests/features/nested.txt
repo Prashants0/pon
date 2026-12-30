@@ -21,7 +21,7 @@ rust unsupported | fn main() { /* c */ fn f() {} f(); println!("x"); }
 ok | fn main() { // c\N fn f() {} f(); println!("x"); }
 ok | fn main() { pub fn f() -> i32 { 1 } println!("{}", f()); { pub(crate) struct S(i32); println!("{}", S(3).0); } }
 ok | fn main() { match 3 { 3 => { fn f() -> i32 { 1 } println!("{}", f()) } _ => {} } }
-rust unsupported | fn a() -> i32 { fn h() -> i32 { 1 } h() } fn b() -> i32 { fn h() -> i32 { 2 } h() } fn main() { println!("{}{}", a(), b()); }
+ok | fn a() -> i32 { fn h() -> i32 { 1 } h() } fn b() -> i32 { fn h() -> i32 { 2 } h() } fn main() { println!("{}{}", a(), b()); }
 ok | fn main() { let s = "{ fn f() {} }"; println!("{s} {}", '{'); /* fn g() {} */ }
 rust unsupported | const X: i32 = { fn f() -> i32 { 1 } 3 }; fn main() { println!("{X}"); }
 rust unsupported | const X: i32 = { const fn f() -> i32 { 1 } f() }; fn main() { println!("{X}"); }
@@ -31,8 +31,8 @@ unknown-type | impl S { fn m(&self) -> i32 { fn f(s: &Self) -> i32 { 1 } f(self)
 ok | fn main() { let mut n = 0; while n < 2 { n += { fn one() -> i32 { 1 } one() }; } println!("{n}"); }
 duplicate-name | fn main() { fn f() -> i32 { 1 } fn f() -> i32 { 2 } println!("{}", f()); }
 unsupported | fn main() { { fn f() -> i32 { 1 } println!("{}", f()); } { println!("{}", f()); } }
-rust unsupported | fn k() -> i32 { 7 } fn main() { { fn k() -> i32 { 1 } println!("{}", k()); } println!("{}", k()); }
-rust unsupported | fn k() -> i32 { 7 } fn main() { fn k() -> i32 { 1 } println!("{}", k()); }
+ok | fn k() -> i32 { 7 } fn main() { { fn k() -> i32 { 1 } println!("{}", k()); } println!("{}", k()); }
+ok | fn k() -> i32 { 7 } fn main() { fn k() -> i32 { 1 } println!("{}", k()); }
 ok | fn main() { let x = { let y = 1; fn f(a: i32) -> i32 { a + 1 } f(y) }; println!("{x}"); struct Q { f: i32 } let q = Q { f: 3 }; println!("{}", q.f); }
 ok | fn main() { if 1 < 2 { impl D for i32 {} trait D { fn d(&self) -> i32 { 5 } } println!("{}", 1.d()); } }
 ok | fn main() { struct W; impl std::fmt::Display for W { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "w") } } println!("{W}"); }

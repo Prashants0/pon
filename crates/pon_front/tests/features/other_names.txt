@@ -2,7 +2,7 @@
 ok | type X = String; type Y = Vec<u8>; fn main() { let mut x = X::new(); x.push('a'); let mut y = Y::with_capacity(3); y.push(1); println!("{x} {y:?} {}", X::from("b")); }
 ok | trait Q { fn mk() -> Self; } impl Q for Vec<u8> { fn mk() -> Self { Self::new() } } impl Q for String { fn mk() -> Self { let mut s = Self::with_capacity(3); s.push('a'); s } } fn main() { println!("{:?} {}", Vec::<u8>::mk(), String::mk()); }
 ok | type Y = Vec<&'static str>; fn main() { let s = String::from("a"); let mut y = Y::new(); y.push(&s); println!("{y:?}"); }
-rust unsupported | type Y = Vec<&'static str>; fn main() { let mut y = Y::new(); y.push("a"); println!("{y:?}"); }
+ok | type Y = Vec<&'static str>; fn main() { let mut y = Y::new(); y.push("a"); println!("{y:?}"); }
 ok | type Y<T> = Vec<T>; fn main() { let mut y = Y::new(); y.push("a"); let mut z = Y::<u8>::new(); z.push(1); println!("{y:?} {z:?}"); }
 type-mismatch | type Y = Vec<u8>; fn main() { let mut y = Y::new(); y.push("a"); println!("{y:?}"); }
 type-mismatch | type Y = Vec<u8>; fn main() { let y = Y::from([1, 2]); let z: Vec<u16> = Y::with_capacity(2); println!("{y:?}"); }
@@ -16,7 +16,7 @@ unknown-type | type Y<T> = Vec<T>; fn main() { let y = Y::new(); }
 ok | type Y<T> = Vec<(T, u8)>; fn f<A>(a: A) -> Y<A> { let mut y = Y::new(); y.push((a, 1)); y } fn main() { println!("{:?}", f("x")); }
 ok | struct A; type Y = Vec<A>; impl A { fn new() -> A { A } } type Z = A; fn main() { let mut y = Y::new(); y.push(Z::new()); println!("{}", y.len()); }
 ok | type Y = String; fn main() { let v: Vec<String> = ["a", "b"].into_iter().map(Y::from).collect(); let c = Y::from('c'); let n = Y::from(&v[0]); println!("{v:?} {c} {n}"); }
-unsupported | type Y = String; fn main() { let c = Y::from(1); }
+type-mismatch | type Y = String; fn main() { let c = Y::from(1); }
 ok | trait Q { fn mk(a: i32) -> Self; } impl Q for String { fn mk(a: i32) -> Self { a.to_string() } } fn main() { println!("{}", String::mk(1)); println!("{}", <String>::mk(2)); println!("{}", <String as Q>::mk(3)); let f = String::mk; println!("{}", f(4)); }
 rust unsupported | type Y = Vec<u8>; const A: Y = Y::new(); fn main() { println!("{A:?}"); }
 ambiguous-method | type X=String;trait A{fn from(s:&str)->Self;}impl A for X{fn from(s:&str)->Self{String::new()}}fn main(){println!("{}",X::from("a"));}
