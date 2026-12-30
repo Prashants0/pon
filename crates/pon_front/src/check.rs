@@ -3238,7 +3238,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             special::ORDERING => self.tt.named("Ordering").unwrap_or(ERR),
             special::ARRAY_LENGTH | special::KIND_OF | special::LOUD..=special::IN_PLACE | special::STEP | special::SIZE | special::ALIGN | special::NUMBER | special::BLANK | special::ZEROED | special::THERE | special::COPY | special::DROPPED => {
                 let at = (n.b + n.c) as usize;
-                let of = if n.op == TYPED { self.written_as(BIG_TY, self.p.extra[at], None, op == special::NUMBER) } else { None };
+                let of = if n.op == TYPED { self.written_as(BIG_TY, self.p.extra[at], None, matches!(op, special::NUMBER | special::KIND_OF)) } else { None };
                 if matches!(name, b"size_in_rust" | b"align_in_rust") && let Some(t) = of && !self.tt.any(&self.tt.vars, t, &|v| is_var(v) || is_param(v)) && !self.tt.laid_as_in_rust(t) {
                     self.report("unsupported", (n.start, n.end), format!("the size of `{}` may be another one in Rust, so asking for it is not supported", self.show(t)), None);
                 }
