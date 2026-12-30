@@ -784,7 +784,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         }
         if c.f.body.is_none() { self.say(id, c.says.clone()); return self.arguments(n, c.f, skip, name) }
         let at = (name[2], name[3]);
-        if self.sigs.is_limited(c.sym) { self.tt.used(c.sym) }
+        if self.sigs.is_testing(c.sym) { self.tt.used(c.sym) }
         let (params, ret) = self.signature(c, at);
         self.pointers = crate::instance::std_item("ptr_eq").is_some_and(|p| p.0 == c.sym);
         self.pass_types(id, n, (&params[skip.min(params.len())..], ret), at, exp);

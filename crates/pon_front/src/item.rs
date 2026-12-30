@@ -1,6 +1,6 @@
 //! The parts of items that are not code: attributes, signatures, fields and
 //! variants, constants and written types. `scan` and `lower_fn` share them.
-use crate::certain::{PANICS, TOO_LARGE};
+use crate::certain::{CUT, FORBIDS, PANICS, TOO_LARGE};
 use crate::lex::{self, Lexer, T};
 use crate::marks;
 use crate::modules::{Modules, SEP};
@@ -64,7 +64,7 @@ pub struct Attrs { pub test: bool, pub inline: bool, pub derive: Option<(u32, u3
 }
 impl Attrs {
     /// Do they say nothing but what matters to warnings, tools and readers?
-    pub fn harmless(&self) -> bool { !self.test && !self.inline && !self.testing && !self.ignored && self.derive.is_none() && self.repr.at.is_none() && self.panics.is_none() && self.unfinished.is_none() && self.allows == 0 }
+    pub fn harmless(&self) -> bool { !self.test && !self.inline && !self.testing && !self.ignored && self.derive.is_none() && self.repr.at.is_none() && self.panics.is_none() && self.unfinished.is_none() }
 }
 /// What `#[repr(..)]` says of a type. Only the type of the numbers of an enum changes what a program does.
 #[derive(Default, Clone, Copy)]
@@ -110,13 +110,26 @@ pub fn unexpected(lx: &Lexer, wanted: &str) -> Diag {
     }
 }
 
+/// `#![..]` about warnings, or documentation, where the items of a file or in braces begin. False if there is something else.
+#[cold]
+pub fn inner_attribute(lx: &mut Lexer, attrs: &mut Attrs) -> bool {
+    let before = lx.clone();
+    lx.next();
+    let is = lx.tok == T::Not && { lx.next(); lx.tok == T::LBracket } && {
+        lx.next();
+        matches!(text(lx), b"allow" | b"warn" | b"expect" | b"deny" | b"forbid" | b"doc") && harmless(lx, &mut vec![], attrs) && lx.tok == T::RBracket
+    };
+    if is { lx.next() } else { *lx = before }
+    is
+}
+
 /// `#[..]` with `#` as the current token. False after an error.
 pub fn attribute(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bool {
     let start = lx.start;
     lx.next();
     if lx.tok != T::LBracket {
         diags.push(if lx.tok == T::Not {
-            diag("unsupported", start, lx.end, "inner attributes `#![..]` are not supported; put `#[allow(..)]` on each item instead (other inner attributes have no replacement)".into())
+            diag("unsupported", start, lx.end, "of the attributes `#![..]`, only those about warnings, such as `#![allow(..)]`, are supported, where a file, a module or a function begins; others have no replacement".into())
         } else {
             unexpected(lx, "`[`")
         });
@@ -567,17 +580,22 @@ pub fn is_harmless(attribute: &str) -> bool {
 fn harmless(lx: &mut Lexer, diags: &mut Vec<Diag>, attrs: &mut Attrs) -> bool {
     const TOOLS: [&[u8]; 7] = [b"clippy", b"rustfmt", b"rustdoc", b"rustc", b"miri", b"rust_analyzer", b"diagnostic"];
     let (name, at) = (text(lx), (lx.start, lx.end));
-    let known = [&b"allow"[..], b"warn", b"expect", b"must_use", b"ignore", b"doc", b"deprecated", b"cold", b"automatically_derived", b"non_exhaustive", b"clippy", b"rustfmt"];
+    let known = [&b"allow"[..], b"warn", b"expect", b"deny", b"forbid", b"must_use", b"ignore", b"doc", b"deprecated", b"cold", b"automatically_derived", b"non_exhaustive", b"clippy", b"rustfmt"];
     if !known.contains(&name) { return false }
     lx.next();
     match name {
-        b"allow" | b"warn" | b"expect" => {
+        b"allow" | b"warn" | b"expect" | b"deny" | b"forbid" => {
+            let strict = matches!(name, b"deny" | b"forbid");
             if lx.tok != T::LParen { return false }
             lx.next();
             while lx.tok != T::RParen {
                 let first = text_word(lx);
                 if first.is_empty() { return false }
-                attrs.allows |= match first { b"arithmetic_overflow" => TOO_LARGE, b"unconditional_panic" => PANICS, _ => 0 };
+                // Pon has no unsafe code. Of what else is an error then, it knows too little.
+                if first == b"unsafe_code" && name != b"deny" {
+                    if name == b"forbid" { attrs.allows |= FORBIDS } else if attrs.allows & FORBIDS != 0 { return false }
+                } else if strict && !matches!(first, b"unsafe_code" | b"reason") { return false }
+                attrs.allows |= match first { b"arithmetic_overflow" => TOO_LARGE, b"unconditional_panic" => PANICS, b"overflowing_literals" => CUT, _ => 0 };
                 lx.next();
                 if first == b"reason" && lx.tok == T::Eq {
                     if given(lx, diags).is_none() { return false }

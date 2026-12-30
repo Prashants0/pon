@@ -11,7 +11,7 @@ ok | mod a { pub mod b { #[derive(Debug)] pub struct P { pub x: i32 } #[derive(D
 ok | mod m { pub enum C { Red, Green } pub fn f(c: &C) -> i32 { use C::*; match c { Red => 1, Green => 2 } } } use m::C::{self, *}; fn main() { println!("{}", m::f(&Red) + m::f(&C::Green)); }
 ambiguous | mod a { pub fn f() -> i32 { 1 } } mod b { pub fn f() -> i32 { 2 } } use a::*; use b::*; fn main() { println!("{}", f()); }
 ok | mod a { pub fn f() -> i32 { 1 } } use a::*; fn f() -> i32 { 5 } fn main() { println!("{}", f()); }
-unknown-name | fn main() { fn g() {} self::g(); }
+unknown-path | fn main() { fn g() {} self::g(); }
 duplicate-name | mod Color { } enum Color { A } fn main() { }
 unknown-type | use std::collections::HashMap; mod m { pub fn f() -> usize { HashMap::<i32, i32>::new().len() } } fn main() { println!("{}", m::f()); let _x: HashMap<i32,i32>; }
 ok | mod m { pub struct Box; pub fn f() -> Box { Box } } fn main() { let _b = m::f(); let _c = Box::new(3); println!("{_c}"); }

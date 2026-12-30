@@ -583,6 +583,9 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         }
     }
 
+    /// Does an attribute allow a number here that does not fit its type?
+    #[cold]
+    fn may_cut(&self, id: u32) -> bool { self.p.allowed_at(id) & crate::certain::CUT != 0 }
     /// Check a constant expression that must have the type `ty`.
     pub fn constant(&mut self, e: u32, ty: Tv) {
         self.is_const = true;
@@ -668,6 +671,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
                     }
                     match crate::lex::parse_f32(s) {
                         Ok(bits) => { let n = &mut self.p.nodes[id as usize]; n.a = bits; n.b = 0; }
+                        Err(("literal-out-of-range", _)) if self.may_cut(id) => { let n = &mut self.p.nodes[id as usize]; n.a = f32::INFINITY.to_bits(); n.b = 0; }
                         Err((code, msg)) => self.report(code, self.span(id), msg, None),
                     }
                 }
@@ -684,6 +688,13 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let (max, signed) = limit128(t);
             // `-2147483648` is fine although 2147483648 is not.
             if v > max.saturating_add((signed && n.flags & NEGLIT != 0) as u128) {
+                if self.may_cut(id) {
+                    // All that is read of it later is what its type has room for.
+                    let [a, b, c] = self.p.store_big(if is_128_ty(t) { v } else { mask(t, v as u64) as u128 });
+                    let n = &mut self.p.nodes[id as usize];
+                    (n.a, n.b, n.c) = (a, b, c);
+                    continue
+                }
                 let msg = format!("this number does not fit in `{}`", self.show(t));
                 self.report("literal-out-of-range", self.span(id), msg, None);
             }
@@ -829,7 +840,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let d = &self.c.decls[i as usize];
             d.hash == hash && self.p.raw(d.start, d.end) == name && self.p.sees(start, d.start)
         })?;
-        if self.p.uses.is_empty() && self.p.inner.is_empty() && self.p.homes.is_empty() || !self.is_hidden(self.c.decls[i as usize].start, (start, end)) { Some(i) } else { None }
+        if self.p.uses.is_empty() && self.p.homes.is_empty() || !self.is_hidden(self.c.decls[i as usize].start, (start, end)) { Some(i) } else { None }
     }
     /// Does the name at `at` mean an item of a block around it, or what a `use` brings there, and not the variable
     /// that is declared at `decl`? Those hide a variable from outside of the block, wherever in it they stand.
@@ -840,8 +851,7 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
         let between = |from, to| (from..to).contains(&at.0) && !(from..to).contains(&decl);
         if let Some((m, _)) = self.tt.modules() { return std::str::from_utf8(name).is_ok_and(|name| self.p.homes.iter().any(|h| between(h.0, h.1) && m.named(h.2, name, Space::Value).is_some())) }
         let is_value = |s: &Sig| match s { Sig::Fn(_) | Sig::Const(_) => true, Sig::Struct(s) => s.variants.is_none() && s.form != crate::Form::Named, _ => false };
-        self.p.inner.iter().any(|i| between(i[0], i[1]) && self.p.src(i[2], i[3]) == name && self.sigs.lookup_hashed(name, crate::lex::hash(name)).is_some_and(|k| is_value(k.1)))
-            || self.p.uses.iter().filter(|u| between(u.from, u.to) && (u.is.name.is_empty() || u.is.name.as_bytes() == name)).any(|u| {
+        self.p.uses.iter().filter(|u| between(u.from, u.to) && (u.is.name.is_empty() || u.is.name.as_bytes() == name)).any(|u| {
                 let path = self.tt.real(&u.is.path);
                 let has = |of: &str, v: &[u8]| matches!(self.tt.look(of), Some((_, Sig::Struct(s))) if s.variants.iter().flatten().any(|w| w.name.as_bytes() == v && w.form != crate::Form::Named));
                 // A `*` after a module has been written out.
@@ -2424,8 +2434,8 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             self.report("unknown-field", at, format!("`{}` is a method of `{owner}`; call it with `()`", self.text(at)), fix);
             return;
         }
-        if self.tt.as_struct(t).is_some_and(|s| !crate::is_std(s.sym) && self.tt.fields_of(s).iter().any(|f| f.private && f.name.as_bytes() == name)) { return self.private(t, at) }
-        let near = self.tt.as_struct(t).and_then(|s| suggest(name, self.tt.fields_of(s).iter().filter(|f| !f.private).map(|f| f.name.as_bytes())));
+        if self.tt.as_struct(t).is_some_and(|s| !crate::is_std(s.sym) && self.tt.fields_of(s).iter().any(|f| self.tt.is_private(f) && f.name.as_bytes() == name)) { return self.private(t, at) }
+        let near = self.tt.as_struct(t).and_then(|s| suggest(name, self.tt.fields_of(s).iter().filter(|f| !self.tt.is_private(f)).map(|f| f.name.as_bytes())));
         self.report("unknown-field", at, format!("`{owner}` has no field `{}`", self.text(at)), near.map(|s| use_instead(at, s)));
     }
     /// What stands behind all references.
@@ -2507,13 +2517,13 @@ impl<'p, 'a, 's> Checker<'p, 'a, 's> {
             let v = self.expr(rest, Exp::Has(t));
             if way != NONE { self.report("wrong-variant", at, "only the fields of a struct can come from `..`, not those of a variant; write every field".into(), None) }
             if t != ERR { self.coerce(rest, v, t); }
-            if way == NONE && let Some(st) = self.tt.as_struct(t) && let Some(f) = self.tt.fields_of(st)[from as usize..].iter().zip(&seen).find(|f| !f.1 && f.0.private) {
+            if way == NONE && let Some(st) = self.tt.as_struct(t) && let Some(f) = self.tt.fields_of(st)[from as usize..].iter().zip(&seen).find(|f| !f.1 && self.tt.is_private(f.0)) {
                 self.report("private", self.span(rest), format!("the field `{}` of `{}` is private, so it cannot be taken from another value here", f.0.name, self.show(t)), None);
             }
             self.c.needs_flow = true;
         } else if let Some(st) = self.tt.as_struct(t) && seen.contains(&false) {
             let fields = &self.tt.fields_of(st)[from as usize..];
-            let missing: Vec<String> = fields.iter().zip(&seen).filter(|f| !f.1 && !f.0.private).map(|f| format!("`{}`", f.0.name)).collect();
+            let missing: Vec<String> = fields.iter().zip(&seen).filter(|f| !f.1 && !self.tt.is_private(f.0)).map(|f| format!("`{}`", f.0.name)).collect();
             // A misspelt field is already reported.
             if n.b as usize <= seen.iter().filter(|s| **s).count() {
                 let of = if way == NONE { self.show(t) } else { self.text(at) };

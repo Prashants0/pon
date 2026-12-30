@@ -29,8 +29,6 @@ found/mn07 text that a macro throws away and that Rust refuses, being repaired
 found/mn08 text that a macro throws away and that Rust refuses, being repaired
 found/za31 accepted: what always fails after a `return` that never runs
 found/za32 accepted: what always fails, where a method took the part by value before
-found/za33 accepted: what always fails, where `matches!` looked at the part before
 found/za34 accepted: what always fails, where the whole comes out of a `loop` or a block with a label
-found/za35 accepted: what always fails in both ways of an `if !..`
-found/za36 accepted: what always fails, where another way does `continue`
 found/za39 accepted: what always fails, in a struct near 1024 bytes whose size depends on the order that rustc gives the fields
+found/za43 accepted: what always fails, in a struct with a `#[repr(..)]`, of whose parts nothing is taken for known

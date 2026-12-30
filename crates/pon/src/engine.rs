@@ -869,7 +869,7 @@ impl<S: Stages> Engine<S> {
                 out.push(d);
             }
         }
-        if self.items.iter().any(|i| i.within.is_some() || i.testing) { self.not_for_all(&mut out); }
+        if self.items.iter().any(|i| i.testing) { self.not_for_all(&mut out); }
         // An item without errors of its own can fail because of another's.
         if out.is_empty() && let Some((item, mut d)) = self.items.iter().zip(&self.fns).filter(|(_, f)| !f.done).find_map(|(i, f)| Some((i, self.stages.left(f.sym, &self.sigs)?))) {
             (d.start, d.end) = (item.start + d.start, if d.end == 0 { item.end } else { item.start + d.end });
@@ -887,13 +887,13 @@ impl<S: Stages> Engine<S> {
         out
     }
 
-    /// Items inside a function are known only there, and those for tests only to tests.
+    /// Items for tests are known only to tests.
     fn not_for_all(&self, out: &mut Vec<Diag>) {
         let src = self.src.as_deref().unwrap_or("");
         for (item, f) in self.items.iter().zip(&self.fns) {
             let used = f.callees.iter().chain(&f.uses).filter_map(|s| self.items.get(*self.index.get(s)? as usize));
             let text = &src[item.start as usize..item.end as usize];
-            out.extend(used.filter_map(|u| u.unknown_to(item, text).or_else(|| u.tests_only(item, text))).next());
+            out.extend(used.filter_map(|u| u.tests_only(item, text)).next());
         }
     }
 
@@ -1051,7 +1051,7 @@ impl<S: Stages> Engine<S> {
 type Compiled = Result<(Option<CompiledFn>, Lowered), Vec<Diag>>;
 
 /// What `Sigs::set_marks` keeps of an item.
-fn marks(i: &Item) -> (bool, bool, bool, u8) { (i.is_test, i.testing, i.within.is_some(), i.allows) }
+fn marks(i: &Item) -> (bool, bool, u8) { (i.is_test, i.testing, i.allows) }
 
 /// `fns` are what was known of the items.
 fn compile_all<S: Stages>(stages: &S, sigs: &S::Sigs, src: &str, items: &[Item], fns: &[FnState], redo: &[usize], compile_debug: bool) -> Vec<Compiled> {

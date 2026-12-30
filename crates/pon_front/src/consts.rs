@@ -77,6 +77,7 @@ fn value_in(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId), leng
 fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) -> Result<Arc<Tree>, (Vec<Diag>, Trouble)> {
     let mut p = Parser::new(text, Some(owner).filter(|o| !o.is_empty()));
     p.lx.marked = tt.sigs.marked;
+    p.allows = tt.sigs.allows(of);
     p.scope.mods = tt.modules();
     p.lx.made = tt.home == NOWHERE;
     let e = p.only_expr();
@@ -117,7 +118,7 @@ fn found(tt: &mut Types, p: &Parser, checked: &Checked, (e, ty): (u32, Tv), text
 pub fn ran(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) -> Result<Arc<Tree>, (Vec<Diag>, Trouble)> {
     let mut diags = vec![];
     let v = tt.sigs.worth(of, |m| {
-        let low = crate::of_value(text, ty, owner, tt).map_err(|d| { diags = d; Stop::Blocked })?;
+        let low = crate::of_value(text, ty, (owner, of), tt).map_err(|d| { diags = d; Stop::Blocked })?;
         m.uses.extend(low.uses);
         m.value(Rc::new(low.ir), tt, ty)
     });

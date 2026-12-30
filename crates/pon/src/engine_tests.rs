@@ -1284,6 +1284,21 @@ fn main() {
     assert_eq!(real_step(&mut e, &f, &base.replace("struct Other;", "struct Far;\nimpl Far { fn tag(&self) -> i32 { 1 } fn make() -> Far { Far } }\nstruct Other;")), format!("{moved} Far Far::make Far::tag"));
 }
 
+/// What `#![allow(..)]` and `#[allow(..)]` let be counts for all that is inside, constants too.
+#[test]
+fn what_is_allowed_counts_for_all_inside() {
+    let base = "#![allow(overflowing_literals)]
+mod m { pub const K: u8 = 300; pub fn f() -> u8 { 301 } }
+struct S(u8);
+impl S { fn g(&self) -> u8 { self.0 & 302 } }
+fn main() { println!(\"{} {} {}\", m::K, m::f(), S(3).g()); }
+";
+    let all = "(overflowing_literals)";
+    there_and_back(base, &[(all, "(unused)"), ("= 300", "= 299"), ("302", "303"), ("fn g", "#[allow(unused)] fn g")]);
+    let each = base.replace(all, "(unused)").replace("mod m {", "#[allow(overflowing_literals)] mod m {").replace("impl S {", "impl S { #![allow(overflowing_literals)]");
+    there_and_back(&each, &[("#[allow(overflowing_literals)] mod m {", "mod m {"), ("#[allow(overflowing_literals)] mod m {", "mod m { #![allow(overflowing_literals)]"), ("{ #![allow(overflowing_literals)]", "{"), ("(unused)", all)]);
+}
+
 /// Random edits of files that have one of several texts in each place, which `pon_fuzz incremental` goes through too:
 /// results with an `impl Trait`, methods in front of those of traits, and what the header of an `impl` reaches through
 /// `use`, aliases, constants, modules and macros. Often there are several edits in one step.

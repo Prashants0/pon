@@ -511,6 +511,9 @@ impl<'a> Scanner<'a> {
         // A doc comment or attribute still waiting for its item.
         let mut waiting: Option<(u32, u32)> = None;
         let mut left = if one { 1 } else { usize::MAX };
+        let mut around = Attrs { allows, ..Attrs::default() };
+        while !one && (self.lx.tok == T::InnerDoc || self.lx.tok == T::Hash && item::inner_attribute(&mut self.lx, &mut around)) { if self.lx.tok == T::InnerDoc { self.lx.next() } }
+        let allows = around.allows;
         while self.diags.len() < crate::MAX_DIAGS && left > 0 {
             left -= 1;
             self.testing = testing;
@@ -521,7 +524,7 @@ impl<'a> Scanner<'a> {
                 self.lx.next();
             }
             let start = self.lx.start;
-            let mut attrs = Attrs::default();
+            let mut attrs = Attrs { allows, ..Attrs::default() };
             let mut bad_attr = false;
             while matches!(self.lx.tok, T::Hash | T::OuterDoc) {
                 waiting = Some((self.lx.start, self.lx.end));
@@ -535,7 +538,7 @@ impl<'a> Scanner<'a> {
                 return true;
             }
             waiting = None;
-            self.allows = allows | attrs.allows;
+            self.allows = attrs.allows;
             if self.lx.tok == T::Pub && owner.is_some_and(|o| o.block != Block::Own) {
                 let (start, end) = (self.lx.start, self.lx.end);
                 let fix = Fix { description: "remove it".into(), start, end, replacement: String::new() };
@@ -748,6 +751,8 @@ impl<'a> Scanner<'a> {
             inner_item(&lx).map(|is_use| (lx, is_use))
         }).collect();
         if starts.is_empty() { self.lx = after; return }
+        // Only a table knows what a name means in each block.
+        self.mixed |= starts.iter().any(|s| !s.1);
         // Without modules the function itself deals with `use`, which matters here only where others may need it.
         let (apart, table) = (starts.iter().all(|s| s.1), self.mods.is_some() || self.draft.modules.len() > 1);
         if self.nest == 60 { self.diags.push(diag("too-deep", place.0, place.0 + 1, "these functions are nested too deeply".into())); self.lx = after; return }

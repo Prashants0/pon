@@ -181,11 +181,11 @@ pub struct Item {
     pub expects: Expects,
     /// Is it there only for tests, because of `#[test]` or `#[cfg(test)]` before it or something around it?
     pub testing: bool,
-    /// The byte ranges of the functions that it was declared in: nothing outside of them may use
-    /// it. None if it is known everywhere.
-    pub within: Option<Box<Vec<(u32, u32)>>>,
+    /// Only while the file is read: the byte ranges of the functions that it was declared in. The table of names says
+    /// where it is known.
+    within: Option<Box<Vec<(u32, u32)>>>,
     /// Which operations may stay though they always fail, because of `#[allow(..)]` before it or something around it:
-    /// `certain::TOO_LARGE` and `PANICS`.
+    /// `certain::TOO_LARGE`, `PANICS` and `CUT`; or `FORBIDS`.
     pub allows: u8,
 }
 /// What `#[ignore]` and `#[should_panic]` say about a test.
@@ -199,7 +199,8 @@ impl Item {
     fn known_at(&self, start: u32, end: u32) -> bool { self.within.as_ref().is_none_or(|w| w.iter().any(|w| w.0 <= start && end <= w.1)) }
 
     /// An error if this item is there only for tests, and `user`, which has the text `text` and
-    /// depends on it, is not: rustc leaves it out where it builds a program. To be asked like `unknown_to`.
+    /// depends on it, is not: rustc leaves it out where it builds a program. Whoever lowers
+    /// all items must ask this for each of the `callees` and `uses`.
     pub fn tests_only(&self, user: &Item, text: &str) -> Option<Diag> {
         if !self.testing || user.testing { return None }
         let full = self.name.rsplit_once("::").map_or(&*self.name, |(of, name)| if self.name.starts_with('<') { of } else { name });
@@ -209,37 +210,6 @@ impl Item {
         let what = if name.starts_with('<') { format!("`impl {} for {}`", full.rsplit_once(" as ").map_or("", |(_, t)| t.trim_end_matches('>')), full.rsplit_once(" as ").map_or("", |(t, _)| t.trim_start_matches('<'))) } else { format!("`{name}`") };
         let m = modules::shown(&format!("{what} is there only for tests, because of `#[{}]`, so only tests can use it", if self.is_test { "test" } else { "cfg(test)" })).into_owned();
         Some(diag("only-for-tests", user.start + start as u32, user.start + end as u32, m))
-    }
-
-    /// An error if `user`, which has the text `text` and depends on this item, is not where this
-    /// one is known. Whoever lowers all items must ask this for each of the `callees` and `uses`.
-    pub fn unknown_to(&self, user: &Item, text: &str) -> Option<Diag> {
-        // An `impl` is known wherever its trait and type are, and those are checked themselves.
-        if self.name.starts_with('<') || self.within.is_none() { return None }
-        let name = modules::short(&self.name);
-        let name = &name[..name.find(|c: char| c != '_' && !c.is_alphanumeric()).unwrap_or(name.len())];
-        let whole = |i: usize| ![text[..i].chars().next_back(), text[i + name.len()..].chars().next()].into_iter().flatten().any(|c| c == '_' || c.is_alphanumeric());
-        // It is in no module, so no path leads to it.
-        let around = self.name.rsplit_once(modules::SEP).map_or("", |(m, _)| modules::short(m));
-        let by_path = |i: usize| text[..i].trim_end().strip_suffix("::").is_some_and(|t| {
-            let t = t.trim_end();
-            let module = &t[t.rfind(|c: char| c != '_' && !c.is_alphanumeric()).map_or(0, |i| i + 1)..];
-            matches!(module, "self" | "super" | "crate") || !module.is_empty() && module == around
-        });
-        if let Some((i, _)) = text.match_indices(name).find(|m| whole(m.0) && by_path(m.0)) {
-            return Some(diag("unknown-name", user.start + i as u32, user.start + (i + name.len()) as u32, format!("`{name}` is declared inside a function, so it is in no module; write it without a path")));
-        }
-        if self.known_at(user.start, user.end) { return None }
-        let (at, len) = text.match_indices(name).find(|m| whole(m.0)).map_or((0, 1), |m| (m.0, name.len()));
-        // Known in a block of `user`: then it must not stand beside that, where it may mean something else.
-        let blocks: Vec<_> = self.within.iter().flat_map(|w| w.iter()).filter(|w| user.start <= w.0 && w.1 <= user.end).collect();
-        if !blocks.is_empty() {
-            let beside = |i: usize| !blocks.iter().any(|w| (w.0..w.1).contains(&(user.start + i as u32)));
-            let start = user.start + text.match_indices(name).map(|m| m.0).find(|&i| whole(i) && beside(i) && !text[..i].ends_with('.') && !(text[i + name.len()..].starts_with(':') && !text[i + name.len()..].starts_with("::")))? as u32;
-            return Some(diag("unsupported", start, start + name.len() as u32, format!("`{name}` is declared in a block of this function, and stands beside that too; use different names")));
-        }
-        let start = user.start + at as u32;
-        Some(diag("unknown-name", start, start + len as u32, format!("`{name}` is declared inside a function and known only there; declare it outside of functions, or use another name here")))
     }
 
     /// Is it a function that is compiled for itself, not a copy for each set of types?
@@ -343,7 +313,7 @@ pub struct Sigs {
     /// See `see_tests`.
     all_tests: bool,
 }
-struct Sym { start: u32, end: u32, hash: u32, order: u32, sig: Option<Sig>, is_test: bool, /** Is it known only to tests, or only in a function? */ testing: bool, inner: bool, allows: u8, helpers: Helpers }
+struct Sym { start: u32, end: u32, hash: u32, order: u32, sig: Option<Sig>, is_test: bool, /** Is it known only to tests? */ testing: bool, allows: u8, helpers: Helpers }
 
 /// Functions that a struct or enum brings along, in this order. Those that few need are made like
 /// copies.
@@ -375,7 +345,7 @@ impl Sigs {
     pub fn new() -> Self {
         let mut s = Sigs::for_library();
         s.library = false;
-        let none = || Sym { start: 0, end: 0, hash: 0, order: 0, sig: None, is_test: false, testing: false, inner: false, allows: 0, helpers: Helpers::None };
+        let none = || Sym { start: 0, end: 0, hash: 0, order: 0, sig: None, is_test: false, testing: false, allows: 0, helpers: Helpers::None };
         s.syms.resize_with(LIBRARY as usize, none);
         s
     }
@@ -401,7 +371,7 @@ impl Sigs {
         let start = self.text.len() as u32;
         self.text.push_str(name);
         let order = self.syms.len() as u32;
-        self.syms.push(Sym { start, end: self.text.len() as u32, hash, order, sig: None, is_test: false, testing: false, inner: false, allows: 0, helpers });
+        self.syms.push(Sym { start, end: self.text.len() as u32, hash, order, sig: None, is_test: false, testing: false, allows: 0, helpers });
         order
     }
 
@@ -441,7 +411,7 @@ impl Sigs {
         }
         self.for_tests -= (s.testing && matches!(s.sig, Some(Sig::Impl(_) | Sig::Trait(_)))) as u32;
         self.for_tests += (s.testing && matches!(sig, Some(Sig::Impl(_) | Sig::Trait(_)))) as u32;
-        if sig.is_none() { (s.is_test, s.testing, s.inner) = (false, false, false) }
+        if sig.is_none() { (s.is_test, s.testing) = (false, false) }
         let (at, bit) = (sym.0 as usize / 64, 1 << (sym.0 % 64));
         if at >= self.quiet.len() { self.quiet.resize(at + 1, 0) }
         if sig.as_ref().is_some_and(Sig::is_quiet) { self.quiet[at] |= bit } else { self.quiet[at] &= !bit }
@@ -468,8 +438,7 @@ impl Sigs {
     pub fn set_marks(&mut self, sym: SymId, item: &Item) {
         let s = &mut self.syms[sym.0 as usize];
         let moved = s.testing != item.testing && matches!(s.sig, Some(Sig::Impl(_) | Sig::Trait(_)));
-        (s.is_test, s.testing, s.inner) = (item.is_test, item.testing, item.within.is_some());
-        s.allows = item.allows;
+        (s.is_test, s.testing, s.allows) = (item.is_test, item.testing, item.allows);
         if !moved { return }
         if item.testing { self.for_tests += 1 } else { self.for_tests -= 1 }
         self.known_impls_without.take();
@@ -477,11 +446,10 @@ impl Sigs {
     }
     /// Does what a function without `#[cfg(test)]` can use depend on whether it is a test?
     pub(crate) fn sees_tests(&self, sym: SymId) -> bool { self.for_tests == 0 || self.all_tests || is_std(sym) || self.syms.get(sym.0 as usize).is_none_or(|s| s.testing) }
-    /// Is it there only for tests?
+    /// Is it there only for tests? See `Item::tests_only`.
     pub(crate) fn is_testing(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.testing) }
-    fn is_inner(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.inner) }
-    /// Must its users be asked whether they may use it? See `Item::unknown_to` and `Item::tests_only`.
-    pub(crate) fn is_limited(&self, sym: SymId) -> bool { !is_std(sym) && self.syms.get(sym.0 as usize).is_some_and(|s| s.testing || s.inner) }
+    /// See `Item::allows`.
+    pub(crate) fn allows(&self, sym: SymId) -> u8 { self.syms.get(sym.0 as usize).map_or(0, |s| s.allows) }
 
     /// Only names that are currently declared.
     pub fn lookup(&self, name: &str) -> Option<(SymId, &Sig)> {
@@ -1076,6 +1044,7 @@ fn given_up(tt: &types::Types, found: Option<Vec<Diag>>, text: &[u8]) -> Vec<Dia
     vec![diag(what.code(), start, end, what.message().into())]
 }
 fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: SymId, line: u32, mode: Mode) -> Result<(Lowered, check::Plan), Vec<Diag>> {
+    p.allows = tt.sigs.allows(tt.frame.of.unwrap_or(sym));
     tt.home = p.scope.mods.map_or(0, |m| m.1);
     let mut h = item::Header { scope: std::mem::take(&mut p.scope), may_end: matches!(mode, Mode::Template), ..Default::default() };
     // Which it is stands before the name.
@@ -1213,7 +1182,7 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
         flow::check(&mut p, &mut checked, tt, (sym, &sig, ret), body, item.line.saturating_sub(line), plan)
     }
     if p.risky && !matches!(mode, Mode::Copy(_)) && !is_std(sym) && p.diags.is_empty() && !tt.blocked {
-        p.diags.extend(certain::wrong(&p, &checked, &tt, body, params.len(), tt.sigs.syms.get(sym.0 as usize).map_or(0, |s| s.allows)));
+        p.diags.extend(certain::wrong(&p, &checked, &tt, body, params.len()));
     }
     if !p.diags.is_empty() || tt.blocked { return Err(finish(p.diags)) }
     if let Mode::Template = mode {
@@ -1239,14 +1208,15 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
 }
 
 /// The code of a function that gives the value of a constant expression of type `ty`.
-fn of_value(text: &str, ty: types::Tv, owner: &str, outer: &types::Types) -> Result<Lowered, Vec<Diag>> {
+fn of_value(text: &str, ty: types::Tv, owner: (&str, SymId), outer: &types::Types) -> Result<Lowered, Vec<Diag>> {
     let mut tt = types::Types::new(outer.sigs);
     let r = of_value_in(text, ty, owner, outer, &mut tt);
     if tt.is_over() { Err(given_up(&tt, r.err(), text.as_bytes())) } else { r }
 }
-fn of_value_in<'s>(text: &str, ty: types::Tv, owner: &str, outer: &types::Types<'s>, tt: &mut types::Types<'s>) -> Result<Lowered, Vec<Diag>> {
+fn of_value_in<'s>(text: &str, ty: types::Tv, (owner, of): (&str, SymId), outer: &types::Types<'s>, tt: &mut types::Types<'s>) -> Result<Lowered, Vec<Diag>> {
     let mut p = parse::Parser::new(text, Some(owner).filter(|o| !o.is_empty()));
     p.lx.marked = tt.sigs.marked;
+    p.allows = tt.sigs.allows(of);
     p.scope.mods = outer.modules();
     p.lx.made = outer.home == modules::NOWHERE;
     let e = p.only_expr();

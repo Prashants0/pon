@@ -411,8 +411,8 @@ pub struct Struct {
 pub struct Field<'s> {
     pub name: &'s str,
     pub ty: Tv,
-    /// Is it one of the library's that programs know nothing of?
-    pub private: bool,
+    /// If it is not `pub`: the type that it is in. See `Types::is_private`.
+    pub closed: Option<SymId>,
 }
 pub struct Variant<'s> {
     pub name: &'s str,
@@ -869,8 +869,10 @@ impl<'s> Types<'s> {
     pub fn holds_text(&self, t: Tv) -> bool { matches!(t, STRING | REF_STR) || self.owner(t).is_some_and(|o| o.1 == STR && self.sigs.name(o.0) != "Weak") }
     /// The number of the field with this name.
     pub fn field_named(&self, s: &Struct, name: &[u8]) -> Option<usize> {
-        self.fields_of(s).iter().position(|f| f.name.as_bytes() == name && (!f.private || self.frame.std))
+        self.fields_of(s).iter().position(|f| f.name.as_bytes() == name && !self.is_private(f))
     }
+    /// Can this field not be seen from here? The same type may be looked at from several modules.
+    pub fn is_private(&self, f: &Field) -> bool { f.closed.is_some_and(|of| !self.sees_all(of)) }
     pub fn fields_of(&self, s: &Struct) -> &[Field<'s>] { &self.fields[s.first as usize..(s.first + s.count) as usize] }
 
     /// How many items `into_iter` gives: the length of an array, u64::MAX - 1 for one at most, u64::MAX if nobody knows.
@@ -1093,7 +1095,7 @@ impl<'s> Types<'s> {
                 _ => { let parts = self.parts_of(d); return self.is_many(parts) || parts.iter().any(|p| self.owns(vars, *p)) }
             }
         }
-        self.as_struct(t).map_or(is_param(t), |s| s.owns || s.custom & Known::Drop.bit() != 0 || (s.closure.is_some() || !s.args.is_empty()) && { let all = self.fields_of(s); all.len() > 1 && self.is_enough(1) || all.iter().any(|f| self.owns(vars, f.ty)) })
+        self.as_struct(t).map_or_else(|| is_param(t) && !self.is_copy(vars, t), |s| s.owns || s.custom & Known::Drop.bit() != 0 || (s.closure.is_some() || !s.args.is_empty()) && { let all = self.fields_of(s); all.len() > 1 && self.is_enough(1) || all.iter().any(|f| self.owns(vars, f.ty)) })
     }
     /// Matches `std::mem::needs_drop::<T>()`, including unsized slices and trait objects.
     pub fn needs_drop(&self, vars: &Vars, t: Tv) -> bool {
@@ -2262,7 +2264,7 @@ impl<'s> Types<'s> {
     pub fn closure(&mut self, sym: SymId, keeps: &[Tv]) -> Tv {
         let bulk = self.bulk_of_kept(keeps).unwrap_or_else(|| { self.too_large(); Bulk::ONE });
         let first = self.fields.len() as u32;
-        self.fields.extend(keeps.iter().map(|ty| Field { name: "", ty: *ty, private: false }));
+        self.fields.extend(keeps.iter().map(|ty| Field { name: "", ty: *ty, closed: None }));
         self.structs.push(Struct {
             sym, args: vec![], closure: Some(self.closures.len() as u32 - 1), object: false, markers: 0, proven: Cell::new(0), slots: Cell::new(0), lives: 0, state: State::Done, first, count: keeps.len() as u32, variants: None,
             shape: OnceCell::new(), known: 0, needs: [0; Known::NAMES.len()], custom: 0, special: 0, owns: false, varies: false, bulk,
@@ -2274,7 +2276,7 @@ impl<'s> Types<'s> {
     pub fn keeps(&mut self, t: Tv, fields: &[Tv]) {
         if fields.is_empty() && self.structs[(t - STRUCT) as usize].count == 0 { return }
         let first = self.fields.len() as u32;
-        self.fields.extend(fields.iter().map(|ty| Field { name: "", ty: *ty, private: false }));
+        self.fields.extend(fields.iter().map(|ty| Field { name: "", ty: *ty, closed: None }));
         let bulk = self.bulk_of_kept(fields).unwrap_or_else(|| { self.too_large(); Bulk::ONE });
         let s = &mut self.structs[(t - STRUCT) as usize];
         (s.first, s.count, s.bulk) = (first, fields.len() as u32, bulk);
@@ -2510,7 +2512,6 @@ impl<'s> Types<'s> {
     /// The fields of a struct or variant. Here one declaration leads to the next.
     fn fill_list(&mut self, i: usize, s: &'s StructSig, list: &'s [FieldSig], n: &mut usize, fields: &mut Vec<Field<'s>>) -> Result<(), Fault> {
         let sym = self.structs[i].sym;
-        let open = !is_std(sym) && self.sees_all(sym);
         let mut met = Met::new(sym, list.len());
         for (k, f) in list.iter().enumerate() {
             let resolved = if is_box(sym) { self.resolve_unsized(&f.ty) } else { self.resolve(&f.ty, self.sigs.name(sym), At::Field) };
@@ -2527,7 +2528,7 @@ impl<'s> Types<'s> {
             };
             let ty = self.lasting(ty);
             if let Err((code, m)) = self.field_fits(i, s, f, met.again(k, f.name.as_bytes(), |j| list[j].name.as_bytes()), ty) { return Err(Fault::Field(*n, Report(code, m, None))) }
-            fields.push(Field { name: &f.name, ty, private: s.variants.is_none() && !f.public && !open });
+            fields.push(Field { name: &f.name, ty, closed: (s.variants.is_none() && !f.public).then_some(sym) });
             *n += 1;
         }
         Ok(())

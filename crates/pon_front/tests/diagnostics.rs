@@ -195,7 +195,7 @@ fn unsupported_refusals_give_help() {
         ("fn f(p: *const i32) { let _ = p; }", "use `&T`"),
         ("async fn f() -> i32 { 1 }", "synchronous functions"),
         ("extern \"C\" fn f() -> i32 { 1 }", "no FFI or C ABI"),
-        ("#![allow(unused)]\nfn f() {}", "put `#[allow(..)]` on each item"),
+        ("#![recursion_limit = \"99\"]\nfn f() {}", "others have no replacement"),
         ("#[deny(unused)] fn f() {}", "other attributes have no replacement"),
         ("fn f(#[allow(unused)] x: i32) {}", "move `#[allow(..)]` to the enclosing function"),
         ("struct S { #[inline] a: i32 }", "other attributes have no replacement"),

@@ -16,22 +16,26 @@ use std::collections::{HashMap, HashSet};
 /// What `#[allow(..)]` lets be: `arithmetic_overflow` and `unconditional_panic`.
 pub const TOO_LARGE: u8 = 1;
 pub const PANICS: u8 = 2;
+/// Numbers that do not fit their type may stay, and lose what is too much.
+pub const CUT: u8 = 4;
+/// `forbid(unsafe_code)` stands around this, so nothing may allow it again.
+pub const FORBIDS: u8 = 8;
 
-/// `body`: the node of the whole. `params`: how many of the variables are parameters. `allows`: what may stay.
-pub fn wrong(p: &Parser, checked: &Checked, tt: &Types, body: u32, params: usize, allows: u8) -> Vec<Diag> {
-    if allows == TOO_LARGE | PANICS { return vec![] }
+/// `body`: the node of the whole. `params`: how many of the variables are parameters.
+pub fn wrong(p: &Parser, checked: &Checked, tt: &Types, body: u32, params: usize) -> Vec<Diag> {
+    if p.allows & (TOO_LARGE | PANICS) == TOO_LARGE | PANICS { return vec![] }
     let c = Typed { tys: &checked.tys, vars: &tt.vars, tt, wraps: None };
     // Nearly always this finds nothing. It takes every variable for one that rustc follows.
     let mut known = Known { p, c, count: checked.decls.len(), of: vec![], vars: Default::default(), was: vec![], follows: Follows::All };
-    if known.fails(allows).is_empty() { return vec![] }
-    report(known, checked, body, params, allows)
+    if known.fails().is_empty() { return vec![] }
+    report(known, checked, body, params)
 }
 #[cold]
-fn report(all: Known, checked: &Checked, body: u32, params: usize, allows: u8) -> Vec<Diag> {
+fn report(all: Known, checked: &Checked, body: u32, params: usize) -> Vec<Diag> {
     let (p, c, count) = (all.p, all.c, all.count);
-    let without = Known { p, c, count, of: vec![], vars: Default::default(), was: vec![], follows: Follows::None }.fails(allows);
+    let without = Known { p, c, count, of: vec![], vars: Default::default(), was: vec![], follows: Follows::None }.fails();
     let mut known = Known { p, c, count, of: vec![], vars: Default::default(), was: vec![], follows: Follows::Some(Followed::new(&all, checked)) };
-    let found = known.fails(allows);
+    let found = known.fails();
     let targets: Vec<u32> = found.iter().map(|f| f.0).collect();
     let mut w = Walk { known: &known, checked, given: Given::new(p, checked, params), met: vec![None; targets.len()], left: targets.len(), targets, now: State::Runs, loops: vec![], endless: Default::default(), truths: Default::default() };
     w.given.settle(p, checked);
@@ -83,8 +87,10 @@ struct Followed {
     later: Nest,
     /// Which of these conditions are known, as far as somebody asked.
     sure: std::cell::RefCell<HashMap<u32, bool>>,
-    /// Where the program may leave a block early: from where to where, in order.
-    exits: Vec<(u32, u32)>,
+    /// Where the program may leave a block early: from where to where, in order, and the loop that a `break` or `continue`
+    /// is about. What is declared before that lives on, but after a `break` rustc first looks at what follows the loop,
+    /// so in the rest of the loop it has forgotten that too.
+    exits: Vec<(u32, u32, (u32, u32))>,
 }
 impl Followed {
     fn new(all: &Known, checked: &Checked) -> Followed {
@@ -120,40 +126,51 @@ impl Followed {
         for (i, n) in p.nodes.iter().enumerate().rev() { if reads[i] && matches!(n.kind, K::Field | K::Index) && !all.is_behind(n.a) { reads[n.a as usize] = true } }
         let mut vars: Vec<Option<bool>> = count.iter().zip(&checked.decls[..]).map(|(count, d)| all.is_followed(d.ty).then_some(*count == 1)).collect();
         for (n, read) in p.nodes.iter().zip(&reads) { if n.kind == K::Path && !read && let Some(v) = vars.get_mut(n.c as usize) { *v = None } }
+        // Nothing happens in a number or bool. Those of `matches!` stand where all of it does.
+        let arm = |a: u32| if a != NONE && is_in(p.nodes[a as usize].kind, WRITTEN) { NONE } else { a };
         let mut forks = vec![];
         for (i, n) in p.nodes.iter().enumerate() {
             match n.kind {
                 K::If => forks.extend([n.b, n.c]),
                 K::And | K::Or | K::Assert => forks.push(n.b),
                 K::Bind => forks.push(n.c),
-                K::Match => forks.extend(p.extra[n.b as usize..(n.b + n.c * 3) as usize].chunks(3).flat_map(|a| [a[1], a[2]])),
+                K::Match => forks.extend(p.extra[n.b as usize..(n.b + n.c * 3) as usize].chunks(3).flat_map(|a| [a[1], arm(a[2])])),
                 K::While | K::For | K::Loop | K::Closure | K::AssertCmp => forks.push(i as u32),
                 _ => {}
             }
         }
-        // `!` and patterns turn the order around.
-        let turned = |c: u32| { let start = p.nodes[c as usize].start; p.nodes[..=c as usize].iter().rev().take_while(|n| n.start >= start).any(|n| matches!(n.kind, K::Not | K::Is)) };
+        forks.retain(|f| *f != NONE);
+        forks.sort_unstable();
+        let places = Nest::new(p, forks.iter().map(|f| (*f, *f)));
+        // `!` and patterns turn the order around. May the part be visited last that runs if this is true, and the other one?
+        let order = |mut c: u32| {
+            let (start, mut other) = (p.nodes[c as usize].start, false);
+            while p.nodes[c as usize].kind == K::Not { (c, other) = (p.nodes[c as usize].a, !other) }
+            if p.nodes[..=c as usize].iter().rev().take_while(|n| n.start >= start).any(|n| matches!(n.kind, K::Not | K::Is) || other && matches!(n.kind, K::And | K::Or)) { (true, true) } else { (other, !other) }
+        };
         let (mut later, mut exits) = (vec![], vec![]);
         for n in p.nodes.iter() {
             match n.kind {
-                K::If => { later.push((n.c, n.a)); if turned(n.a) { later.push((n.b, n.a)) } }
-                K::While | K::And if turned(n.a) => later.push((n.b, n.a)),
+                K::If => { let (yes, no) = order(n.a); if yes { later.push((n.b, n.a)) } if no { later.push((n.c, n.a)) } }
+                K::While | K::And if order(n.a).0 => later.push((n.b, n.a)),
                 K::Or => later.push((n.b, n.a)),
                 K::Assert => later.push((n.b, NONE)),
                 K::AssertCmp | K::Bind => later.push((n.c, NONE)),
                 K::Match => {
                     let arms = p.extra[n.b as usize..(n.b + n.c * 3) as usize].chunks(3);
                     let on = if arms.clone().all(|a| a[1] == NONE) { n.a } else { NONE };
-                    later.extend(arms.flat_map(|a| [(a[1], on), (a[2], on)]));
+                    later.extend(arms.flat_map(|a| [(a[1], on), (arm(a[2]), on)]));
                 }
-                K::Return | K::Break | K::Continue | K::Try => exits.push((n.start, n.end)),
+                K::Return | K::Try => exits.push((n.start, n.end, (0, 0))),
+                K::Break | K::Continue => {
+                    let mut loops = places.around(n.start).map(|l| p.nodes[l.3 as usize]).filter(|n| matches!(n.kind, K::While | K::For | K::Loop));
+                    exits.push((n.start, n.end, loops.nth(n.b as usize).map_or((0, 0), |l| (l.start, if n.kind == K::Break { l.end } else { 0 }))))
+                }
                 _ => {}
             }
         }
-        forks.retain(|f| *f != NONE);
-        forks.sort_unstable();
         exits.sort_unstable();
-        Followed { vars, places: Nest::new(p, forks.iter().map(|f| (*f, *f))), forks, decls: checked.decls.iter().map(|d| d.start).collect(), later: Nest::new(p, later.into_iter()), sure: Default::default(), exits }
+        Followed { vars, places, forks, decls: checked.decls.iter().map(|d| d.start).collect(), later: Nest::new(p, later.into_iter()), sure: Default::default(), exits }
     }
     /// The innermost of the forks around a place. `closures`: only of those.
     fn around(&self, p: &Parser, at: u32, closures: bool) -> Option<u32> {
@@ -169,8 +186,8 @@ impl Followed {
         once && !self.forgets(known, self.decls[of as usize], at(here)) || self.around(p, at(here), false) == self.around(p, at(from), false)
             && p.nodes.get(from as usize + 1..here as usize).is_some_and(|b| b.iter().zip(from + 1..).all(|(n, i)| is_in(n.kind, GOES_ON) && self.forks.binary_search(&i).is_err()))
     }
-    /// Is there a way out between two places?
-    fn leaves(&self, from: u32, to: u32) -> bool { self.exits[self.exits.partition_point(|e| e.0 < from)..].iter().take_while(|e| e.0 < to).any(|e| e.1 <= to) }
+    /// Is there a way between two places out of the block of what is declared at the first?
+    fn leaves(&self, decl: u32, to: u32) -> bool { self.exits[self.exits.partition_point(|e| e.0 < decl)..].iter().take_while(|e| e.0 < to).any(|e| e.1 <= to && (e.2.0 <= decl || to < e.2.1)) }
     /// May rustc have left the block of a variable before it comes to a place?
     fn forgets(&self, known: &Known, decl: u32, here: u32) -> bool {
         if self.leaves(decl, here) { return true }
@@ -180,7 +197,8 @@ impl Followed {
     }
     fn is_sure(&self, known: &Known, on: u32) -> bool {
         let found = self.sure.borrow().get(&on).copied();
-        found.unwrap_or_else(|| { let sure = known.get(on).is_some(); self.sure.borrow_mut().insert(on, sure); sure })
+        // Until its value is found it is not known, also where that leads back here.
+        found.unwrap_or_else(|| { self.sure.borrow_mut().insert(on, false); let sure = known.get(on).is_some(); self.sure.borrow_mut().insert(on, sure); sure })
     }
 }
 
@@ -223,7 +241,7 @@ const PARTS: u32 = 1 << 30;
 struct Known<'k, 'a, 's> { p: &'k Parser<'a>, c: Typed<'k, 's>, /** How many variables there are. */ count: usize, /** The values of nodes that are made of others, in order. */ of: Vec<(u32, u128)>, /** By declaration; empty as long as nothing is known. */ vars: List<Var>, /** What variables had before that. */ was: Vec<(u32, Var)>, follows: Follows }
 impl Known<'_, '_, '_> {
     /// The nodes that always fail, and why.
-    fn fails(&mut self, allows: u8) -> Vec<(u32, String)> {
+    fn fails(&mut self) -> Vec<(u32, String)> {
         let p = self.p;
         let mut found = vec![];
         // By far the most common are shifts and divisions of what nobody knows by a small number, which are right.
@@ -265,7 +283,7 @@ impl Known<'_, '_, '_> {
                 Ok(v) => v,
                 Err(m) => {
                     let what = if n.kind == K::Index || matches!(n.kind, K::Bin | K::AssignOp) && matches!(n.op, 3 | 4) { PANICS } else { TOO_LARGE };
-                    if allows & what == 0 { found.push((id, m)) }
+                    if p.allowed_at(id) & what == 0 { found.push((id, m)) }
                     None
                 }
             };

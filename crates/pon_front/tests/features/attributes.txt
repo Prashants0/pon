@@ -18,7 +18,7 @@ ok | #[allow(reason = "later")] fn f() {} fn main() { println!("m"); }
 unsupported | #[allow(reason = "later", dead_code)] fn f() {} fn main() { println!("m"); }
 unsupported | #[deny(unused_variables)] fn f() { let x = 1; } fn main() { println!("m"); }
 rust unsupported | #[deny(unused_variables)] fn f() { } fn main() { println!("m"); }
-rust unsupported | #[forbid(unsafe_code)] fn f() { } fn main() { println!("m"); }
+ok | #[forbid(unsafe_code)] fn f() { } fn main() { println!("m"); }
 ok | #[doc = "x"] fn f() {} fn main() { println!("m"); }
 ok | #[doc(hidden)] fn f() {} fn main() { println!("m"); }
 rust unsupported | #[doc(alias = "x")] fn f() {} fn main() { println!("m"); }

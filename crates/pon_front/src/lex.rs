@@ -587,6 +587,15 @@ pub fn parse_float(s: &[u8]) -> Result<(u64, Option<crate::Prim>), (&'static str
     }
 }
 
+/// The same where a number may be too large, which makes it endless.
+#[cold]
+pub fn cut_float(s: &[u8]) -> Result<(u64, Option<crate::Prim>), (&'static str, String)> {
+    let r = parse_float(s);
+    if !matches!(r, Err(("literal-out-of-range", _))) { return r }
+    let (_, suffix) = split_float(s)?;
+    Ok(match &*suffix { "f32" => (f32::INFINITY.to_bits() as u64, Some(crate::Prim::F32)), s => (f64::INFINITY.to_bits(), (s == "f64").then_some(crate::Prim::F64)) })
+}
+
 /// Parse an unsuffixed decimal token directly as `f32` (no double rounding).
 pub fn parse_f32(s: &[u8]) -> Result<u32, (&'static str, String)> {
     let (text, _) = split_float(s)?;
