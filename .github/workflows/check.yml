@@ -3,19 +3,23 @@ on: [push]
 permissions:
   contents: read
 jobs:
-  jumps:
+  speed:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
         part: [0, 1, 2]
     runs-on: ${{ matrix.os }}
-    name: jumps ${{ matrix.os }} ${{ matrix.part }}
-    timeout-minutes: 15
+    name: all ${{ matrix.os }} ${{ matrix.part }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: 1
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
     steps:
       - uses: actions/checkout@v7
-      - run: lscpu | grep Model
+      - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1; lscpu | grep Model
+      - run: CARGO_TARGET_DIR=$RUNNER_TEMP/t cargo build --release -p pon && cp $RUNNER_TEMP/t/release/pon now
       - run: |
-          cd jumps
-          if [ $(uname -m) = x86_64 ]; then gcc -O1 fib.c fib_x86.s -o t; else gcc -O1 stack.c stack_arm.S -o t; fi
-          ./t; ./t
+          for x in base:3 copies:2 early:1 both:0; do printf '#!/bin/sh\nPON_OFF=%s exec ./now "$@"\n' ${x#*:} > ${x%:*}; chmod +x ${x%:*}; done
+      - run: python3 speed/run.py 9 base=./base copies=./copies early=./early both=./both -- --large programs/large/*.rs crates/pon_fuzz/bench/*.pon

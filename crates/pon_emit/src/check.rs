@@ -33,6 +33,8 @@ pub enum Ev {
     Side(u32, u32),
     /// The parameters of an edge get their values.
     Rename(u32, u32),
+    /// Control goes to a block, a copy of which follows right here.
+    Into(u32),
 }
 
 /// Id of a piece of code: a block, or an edge's own code.
@@ -101,6 +103,7 @@ pub fn check_for(x64: bool, t: &Trace, cfg: &Cfg, is: &Isel) -> Result<(), Strin
                 Ev::Clobber => s.retain(|&l, _| if x64 { survives_calls_for::<X64Regs>(l) } else { survives_calls(l) }),
                 Ev::ClobberLight => s.retain(|&l, _| if x64 { survives_light_calls_for::<X64Regs>(l) } else { survives_light_calls(l) }),
                 Ev::Rename(b, k) => rename(&mut s, (b, k)),
+                Ev::Into(_) => {}
                 Ev::Side(b, k) => out.push(((b, k), s.clone())),
                 Ev::Edge(to, r) => {
                     let mut n = s.clone();
@@ -121,13 +124,21 @@ pub fn check_for(x64: bool, t: &Trace, cfg: &Cfg, is: &Isel) -> Result<(), Strin
             if states[j].as_ref() != Some(&merged) { states[j] = Some(merged); if !work.contains(&j) { work.push_back(j); } }
         }
     }
-    // Every edge of the graph has to be in the trace.
-    for &b in &cfg.order {
-        let Some(&i) = index.get(&(b, BLOCK)) else { return Err(format!("block {b} was not emitted")) };
+    // Every edge of the graph has to be in the trace, those of a copy behind its start.
+    let all_edges = |b: u32, events: &[Ev]| {
+        let end = events.iter().position(|e| matches!(e, Ev::Into(_))).map_or(events.len(), |i| i + 1);
         for (k, &s) in cfg.succs(b).iter().enumerate() {
-            let there = t.blocks[i].1.iter().any(|e| match *e { Ev::Edge(to, _) => to == s, Ev::Side(_, j) => j == k as u32, _ => false });
+            let there = events[..end].iter().any(|e| match *e { Ev::Edge(to, _) | Ev::Into(to) => to == s, Ev::Side(_, j) => j == k as u32, _ => false });
             if !there { return Err(format!("block {b} does not go to {s}")); }
         }
+        Ok(())
+    };
+    for &b in &cfg.order {
+        let Some(&i) = index.get(&(b, BLOCK)) else { return Err(format!("block {b} was not emitted")) };
+        all_edges(b, &t.blocks[i].1)?;
+    }
+    for (_, events) in &t.blocks {
+        for (n, e) in events.iter().enumerate() { if let Ev::Into(b) = *e { all_edges(b, &events[n + 1..])?; } }
     }
     Ok(())
 }

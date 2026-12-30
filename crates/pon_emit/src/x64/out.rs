@@ -6,7 +6,8 @@
 use crate::cfg::{Cfg, End};
 use crate::check::{Ev, Trace};
 use crate::isel::{Con, FLOAT, Isel, K, Mi, Place, STORES, T_BOUNDS, Trap};
-use crate::ra::{AT_START, BEFORE, Loc, Move, REMAT, Ra, SLOT};
+use crate::out::{MAX_COPIED, worth_copy};
+use crate::ra::{AT_START, BEFORE, Loc, Move, REMAT, Ra, SLOT, each_use};
 use crate::table::{Edge, Tables};
 use crate::x64::{INT_ARG_REGS, MemAt, PARAM_STACK, PacketAddr, XOp};
 use crate::NONE;
@@ -102,8 +103,12 @@ pub struct X64Out {
     tables: Tables,
     /// Where the address of a table is, and which one.
     table_at: Vec<(usize, u32)>,
-    /// Where the moves of edges from tables are.
-    table_sides: Vec<(Edge, usize)>,
+    /// Per edge, if there is a table: where its moves are, 0 if they are still to come, or NONE.
+    table_sides: Vec<u32>,
+    /// Per block, if there is a copy: the block written once more where this one would jump to it, or NONE.
+    copies: Vec<u32>,
+    /// More branches to the moves of an edge, given as `b * 2 + k`.
+    side_fixes: Vec<(usize, u32)>,
     panics: Vec<Tail>,
 
     // Frame layout (all offsets negative from rbp)
@@ -147,6 +152,7 @@ impl X64Out {
         self.panics.clear();
         self.table_at.clear();
         self.table_sides.clear();
+        self.side_fixes.clear();
         self.labels.clear();
         self.labels.resize(cfg.blocks.len(), usize::MAX);
         self.pend.clear();
@@ -174,7 +180,8 @@ impl X64Out {
         self.plan_frame(f, is, ra);
         self.forward(cfg, is, ra);
         let edges = &self.edge_at;
-        self.tables.find(cfg, is, ra, None, false, |(b, k)| { let (from, to) = edges[b as usize * 2 + k]; from != to });
+        self.tables.find(cfg, is, ra, None, false, |(b, k)| edges[b as usize * 2 + k]);
+        self.plan_copies(cfg, is, ra);
 
         if self.framed {
             self.prologue();
@@ -278,69 +285,7 @@ impl X64Out {
                 self.edge(ra, p, k as usize);
                 self.note(Ev::Rename(p, k));
             }
-            let s = is.spans[b as usize];
-            for i in s.start..s.end {
-                if m < ra.moves.len() && ra.moves[m].key < (i + 1) * 2 {
-                    for phase in [AT_START, BEFORE] {
-                        while m < ra.moves.len() && ra.moves[m].key == i * 2 + phase {
-                            self.pend.push(ra.moves[m]);
-                            m += 1;
-                        }
-                        if !self.pend.is_empty() {
-                            self.moves();
-                        }
-                    }
-                }
-                let mi = &is.code[i as usize];
-                self.held = 0;
-                let table = self.tables.at[b as usize];
-                if table != NONE {
-                    if mi.k == K::Branch { self.table_jump(cfg, is, ra, b, i); continue; }
-                    if i >= self.tables.list[table as usize].cut { continue; }
-                }
-                match mi.k {
-                    K::Op => self.emit_op(is, ra, mi, i),
-                    K::Slot => self.emit_slot(is, ra, mi, i),
-                    K::Packet => self.emit_packet(f, is, ra, mi, i),
-                    K::Copy => self.emit_copy(is, ra, mi, i),
-                    K::Const => {
-                        let loc = ra.at(mi.d, i * 2 + 1);
-                        if loc < SLOT {
-                            self.make(loc, is.vregs[mi.d as usize].con);
-                            self.note(Ev::Def(mi.d, loc));
-                        }
-                    }
-                    K::Bounds => self.emit_bounds(is, ra, mi, i),
-                    K::Call => self.emit_call(f, is, ra, mi, i),
-                    K::Print => self.emit_print(is, ra, mi, i),
-                    K::Frame | K::Trap => {}
-                    K::Jump => {
-                        self.edge(ra, b, 0);
-                        self.to_edge(x.succ[0], Some((b, 0)));
-                        self.jump(x.succ[0], next);
-                    }
-                    K::Branch => self.emit_branch(cfg, is, ra, mi, i, b, next),
-                    K::Ret => {
-                        if mi.n != NONE {
-                            let a = is.pool[mi.n as usize];
-                            let src = if a.v == NONE { REMAT } else { ra.at(a.v, i * 2) };
-                            let c = if a.v == NONE { a.c } else { is.vregs[a.v as usize].con };
-                            let dst = a.float as Loc * FLOAT;
-                            self.pend.push(Move { key: 0, src, dst, c });
-                            self.moves();
-                            self.note(if a.v != NONE { Ev::Use(a.v, dst) } else { Ev::UseConst(a.c, dst) });
-                        }
-                        self.epilogue();
-                    }
-                    K::Panic => {
-                        let Trap { kind, loc, .. } = is.traps[mi.n as usize];
-                        let text = self.str_from_func(kind);
-                        self.addr(RDI, text);
-                        self.panic_at(loc.pos, loc.func, false);
-                    }
-                    K::Brk => ud2(&mut self.code),
-                }
-            }
+            self.body(f, cfg, is, ra, b, next, &mut m);
         }
 
         self.side_blocks(cfg, ra);
@@ -359,6 +304,7 @@ impl X64Out {
         }
         self.trap_stubs(f, is);
 
+        for (at, e) in std::mem::take(&mut self.side_fixes) { patch_rel32(&mut self.code, at, self.table_sides[e as usize] as usize); }
         // Patch all block jumps.
         for Fix { at, to } in std::mem::take(&mut self.fixes) {
             let dst = self.labels[self.fwd[to as usize] as usize];
@@ -368,9 +314,9 @@ impl X64Out {
 
         for (at, n) in std::mem::take(&mut self.table_at) {
             let (sides, labels, fwd) = (&self.table_sides, &self.labels, &self.fwd);
-            let to = self.tables.list[n as usize].plan.to.iter().map(|e| match sides.iter().find(|s| s.0 == *e) {
-                Some(s) => s.1,
-                None => labels[fwd[cfg.blocks[e.0 as usize].succ[e.1] as usize] as usize],
+            let to = self.tables.list[n as usize].plan.to.iter().map(|e| match sides[e.0 as usize * 2 + e.1] {
+                NONE => labels[fwd[cfg.blocks[e.0 as usize].succ[e.1] as usize] as usize],
+                at => at as usize,
             });
             table_words(&mut self.code, at, to);
         }
@@ -589,6 +535,132 @@ impl X64Out {
 
     // ------------------------------------------------------------ Control flow
 
+    /// The instructions of `b`, before `next`. `m` is the next of the moves.
+    #[allow(clippy::too_many_arguments)]
+    fn body(&mut self, f: &Func, cfg: &Cfg, is: &Isel, ra: &Ra, b: u32, next: u32, m: &mut usize) {
+        let x = &cfg.blocks[b as usize];
+        let s = is.spans[b as usize];
+        for i in s.start..s.end {
+            if *m < ra.moves.len() && ra.moves[*m].key < (i + 1) * 2 {
+                for phase in [AT_START, BEFORE] {
+                    while *m < ra.moves.len() && ra.moves[*m].key == i * 2 + phase {
+                        self.pend.push(ra.moves[*m]);
+                        *m += 1;
+                    }
+                    if !self.pend.is_empty() {
+                        self.moves();
+                    }
+                }
+            }
+            let mi = &is.code[i as usize];
+            self.held = 0;
+            let table = self.tables.at[b as usize];
+            if table != NONE {
+                if mi.k == K::Branch { self.table_jump(cfg, is, ra, b, i); continue; }
+                if i >= self.tables.list[table as usize].cut { continue; }
+            }
+            match mi.k {
+                K::Op => self.emit_op(is, ra, mi, i),
+                K::Slot => self.emit_slot(is, ra, mi, i),
+                K::Packet => self.emit_packet(f, is, ra, mi, i),
+                K::Copy => self.emit_copy(is, ra, mi, i),
+                K::Const => {
+                    let loc = ra.at(mi.d, i * 2 + 1);
+                    if loc < SLOT {
+                        self.make(loc, is.vregs[mi.d as usize].con);
+                        self.note(Ev::Def(mi.d, loc));
+                    }
+                }
+                K::Bounds => self.emit_bounds(is, ra, mi, i),
+                K::Call => self.emit_call(f, is, ra, mi, i),
+                K::Print => self.emit_print(is, ra, mi, i),
+                K::Frame | K::Trap => {}
+                K::Jump => {
+                    self.edge(ra, b, 0);
+                    match self.copies.get(b as usize) {
+                        Some(&to) if to != NONE => {
+                            self.into_copy(cfg, b);
+                            let mut m = ra.moves.partition_point(|m| m.key < is.spans[to as usize].start * 2);
+                            self.body(f, cfg, is, ra, to, next, &mut m);
+                        }
+                        _ => {
+                            self.to_edge(x.succ[0], Some((b, 0)));
+                            self.jump(x.succ[0], next);
+                        }
+                    }
+                }
+                K::Branch => self.emit_branch(cfg, is, ra, mi, i, b, next),
+                K::Ret => {
+                    if mi.n != NONE {
+                        let a = is.pool[mi.n as usize];
+                        let src = if a.v == NONE { REMAT } else { ra.at(a.v, i * 2) };
+                        let c = if a.v == NONE { a.c } else { is.vregs[a.v as usize].con };
+                        let dst = a.float as Loc * FLOAT;
+                        self.pend.push(Move { key: 0, src, dst, c });
+                        self.moves();
+                        self.note(if a.v != NONE { Ev::Use(a.v, dst) } else { Ev::UseConst(a.c, dst) });
+                    }
+                    self.epilogue();
+                }
+                K::Panic => {
+                    let Trap { kind, loc, .. } = is.traps[mi.n as usize];
+                    let text = self.str_from_func(kind);
+                    self.addr(RDI, text);
+                    self.panic_at(loc.pos, loc.func, false);
+                }
+                K::Brk => ud2(&mut self.code),
+            }
+        }
+    }
+
+    /// As in `crate::out`: short blocks in loops are written once more instead of a jump to them.
+    fn plan_copies(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra) {
+        self.copies.clear();
+        if cfg.loops.is_empty() || crate::out::off(1) { return; }
+        let mut left = MAX_COPIED.max(is.code.len() / 32);
+        let mut next = NONE;
+        for &b in cfg.order.iter().rev() {
+            if self.fwd[b as usize] != b || self.tables.gone[b as usize] { continue; }
+            let after = std::mem::replace(&mut next, b);
+            let x = &cfg.blocks[b as usize];
+            if x.end != End::Jump || x.cold || x.lp == NONE || self.tables.at[b as usize] != NONE { continue; }
+            let to = self.fwd[x.succ[0] as usize];
+            if to == after || !worth_copy(cfg, is, ra, to, self.tables.at[to as usize]) { continue; }
+            let size = { let s = is.spans[to as usize]; (s.end - s.start) as usize };
+            if size > left { continue; }
+            left -= size;
+            if self.copies.is_empty() {
+                self.copies.resize(cfg.blocks.len(), NONE);
+                if self.table_sides.is_empty() { self.table_sides.resize(cfg.blocks.len() * 2, NONE); }
+            }
+            self.copies[b as usize] = to;
+        }
+    }
+
+    /// Notes that `b` goes on in a copy, through blocks that only jump.
+    fn into_copy(&mut self, cfg: &Cfg, mut b: u32) {
+        if self.trace.is_none() { return; }
+        loop {
+            let to = cfg.blocks[b as usize].succ[0];
+            self.note(Ev::Into(to));
+            self.note(Ev::Rename(b, 0));
+            if self.fwd[to as usize] == to { return; }
+            b = to;
+        }
+    }
+
+    /// The moves of an edge are away from the main line, and the branches at `at` and `at2` go to them.
+    fn side(&mut self, at: usize, at2: usize, b: u32, k: usize) {
+        if let Some(place) = self.table_sides.get_mut(b as usize * 2 + k) {
+            if *place != NONE {
+                for at in [at, at2] { if at != usize::MAX { self.side_fixes.push((at, b * 2 + k as u32)); } }
+                return;
+            }
+            *place = 0;
+        }
+        self.sides.push(Side { at, at2, b, k });
+    }
+
     fn forward(&mut self, cfg: &Cfg, is: &Isel, ra: &Ra) {
         self.fwd.clear();
         self.fwd.extend(0..cfg.blocks.len() as u32);
@@ -674,7 +746,19 @@ impl X64Out {
             s.edge_at[b as usize * 2 + k].0 != s.edge_at[b as usize * 2 + k].1
                 && cfg.preds(x.succ[k]).len() > 1
         };
-        let has = [has_moves(self, 0), has_moves(self, 1)];
+        let mut has = [has_moves(self, 0), has_moves(self, 1)];
+        // Moves can come before the comparison if neither it nor the other way minds.
+        if !ra.simple && (has[0] || has[1]) && !crate::out::off(2) {
+            let freq = |k: usize| cfg.blocks[x.succ[k] as usize].freq.min(x.freq);
+            let hot = (freq(1) > freq(0)) as usize;
+            for k in [hot, 1 - hot] {
+                if has[k] && freq(k) * 4.0 >= freq(hot) && self.can_hoist(cfg, is, ra, i, b, k) {
+                    self.edge(ra, b, k);
+                    has[k] = false;
+                    break;
+                }
+            }
+        }
         let cond = if mi.enc == NONE {
             let r = self.read_gpr(is, ra, mi.a, i, SCRATCH_G0);
             test8_rr(&mut self.code, r, r);
@@ -829,7 +913,7 @@ impl X64Out {
         let (at, at2) = self.emit_br_cond(cond, o);
         if has[o] {
             self.note(Ev::Side(b, o as u32));
-            self.sides.push(Side { at, at2, b, k: o });
+            self.side(at, at2, b, o);
         } else {
             self.fixes.push(Fix { at, to: x.succ[o] });
             if at2 != usize::MAX {
@@ -842,6 +926,18 @@ impl X64Out {
         }
         self.to_edge(x.succ[k], rename(k));
         self.jump(x.succ[k], next);
+    }
+
+    /// Can the moves of edge `k` come before the branch `i` at the end of `b`?
+    #[allow(clippy::too_many_arguments)]
+    fn can_hoist(&self, cfg: &Cfg, is: &Isel, ra: &Ra, i: u32, b: u32, k: usize) -> bool {
+        let (from, to) = self.edge_at[b as usize * 2 + k];
+        let list = &ra.edge_moves[from as usize..to as usize];
+        if list.len() > 32 { return false; }
+        let mut ok = true;
+        each_use(is, i, |v| { let l = ra.at(v, i * 2); ok &= !list.iter().any(|m| m.dst == l) });
+        ra.needed_on(cfg, is, b, 1 - k, |l| ok &= !list.iter().any(|m| m.dst == l));
+        ok
     }
 
     /// Control may take this edge, from the end of a table's block or one that is gone.
@@ -860,9 +956,9 @@ impl X64Out {
         from != to && cfg.preds(cfg.blocks[b as usize].succ[k]).len() > 1
     }
     fn table_side(&mut self, e: Edge) {
-        if self.sides.iter().any(|s| (s.b, s.k) == e) || self.table_sides.iter().any(|s| s.0 == e) {
-            return;
-        }
+        let at = &mut self.table_sides[e.0 as usize * 2 + e.1];
+        if *at != NONE { return; }
+        *at = 0;
         self.sides.push(Side { at: usize::MAX, at2: usize::MAX, b: e.0, k: e.1 });
     }
 
@@ -873,7 +969,9 @@ impl X64Out {
         let (v, bits, from, last, other) = (t.v, t.bits, t.plan.from, t.plan.to.len() as i32 - 1, t.plan.other);
         let r = self.read_gpr(is, ra, v, i, SCRATCH_G0);
         let (at, table) = table_jump(&mut self.code, bits, r, from, last, SCRATCH_G0, SCRATCH_G1);
+        if self.table_sides.is_empty() { self.table_sides.resize(cfg.blocks.len() * 2, NONE); }
         if self.on_the_side(cfg, other) {
+            self.table_sides[other.0 as usize * 2 + other.1] = 0;
             self.sides.push(Side { at, at2: usize::MAX, b: other.0, k: other.1 });
         } else {
             self.fixes.push(Fix { at, to: cfg.blocks[other.0 as usize].succ[other.1] });
@@ -894,7 +992,7 @@ impl X64Out {
     fn side_blocks(&mut self, cfg: &Cfg, ra: &Ra) {
         for Side { at, at2, b, k } in std::mem::take(&mut self.sides) {
             let here = self.here();
-            if !self.table_at.is_empty() { self.table_sides.push(((b, k), here)); }
+            if let Some(at) = self.table_sides.get_mut(b as usize * 2 + k) { *at = here as u32; }
             if at != usize::MAX { patch_rel32(&mut self.code, at, here); }
             if at2 != usize::MAX {
                 patch_rel32(&mut self.code, at2, here);
@@ -3014,31 +3112,44 @@ impl X64Out {
         self.vec_broadcast(V_SB, lane, than);
         let bias = !lane.is_signed() && !matches!(op, CmpOp::Eq | CmpOp::Ne);
         if bias {
-            self.vec_sign_bias(V_REUSE, 4);
+            self.vec_sign_bias(V_REUSE, lane.size());
             pxor(&mut self.code, V_SB, V_REUSE);
         }
-        for k in 0..2 {
+        let bytes = lane.size() == 1;
+        let (eq, gt, add) = if bytes { (pcmpeqb as fn(&mut Vec<u8>, u8, u8), pcmpgtb as fn(&mut Vec<u8>, u8, u8), paddb as fn(&mut Vec<u8>, u8, u8)) } else { (pcmpeqd as _, pcmpgtd as _, paddd as _) };
+        let packets = if bytes { 4 } else { 2 };
+        for k in 0..packets {
             self.held = 0;
             let mem = self.pkt_mem(is, ra, m, i, at, 16 * k);
             movdqu_rm(&mut self.code, V_TMP, mem);
             if bias { pxor(&mut self.code, V_TMP, V_REUSE); }
             let mask = match op {
-                CmpOp::Eq | CmpOp::Ne => { pcmpeqd(&mut self.code, V_TMP, V_SB); V_TMP }
-                CmpOp::Gt | CmpOp::Le => { pcmpgtd(&mut self.code, V_TMP, V_SB); V_TMP }
+                CmpOp::Eq | CmpOp::Ne => { eq(&mut self.code, V_TMP, V_SB); V_TMP }
+                CmpOp::Gt | CmpOp::Le => { gt(&mut self.code, V_TMP, V_SB); V_TMP }
                 CmpOp::Lt | CmpOp::Ge => {
                     movdqa_rr(&mut self.code, V_SC, V_SB);
-                    pcmpgtd(&mut self.code, V_SC, V_TMP);
+                    gt(&mut self.code, V_SC, V_TMP);
                     V_SC
                 }
             };
-            if k == 0 { movdqa_rr(&mut self.code, V_ACC, mask); } else { paddd(&mut self.code, V_ACC, mask); }
+            if k == 0 { movdqa_rr(&mut self.code, V_ACC, mask); } else { add(&mut self.code, V_ACC, mask); }
         }
         self.held = 0;
-        self.vec_hsum_same(V_ACC, V_TMP, Ty::U32, false);
+        if bytes {
+            // Every byte of the sum is minus how often it was so, at most 4.
+            pxor(&mut self.code, V_SC, V_SC);
+            pxor(&mut self.code, V_TMP, V_TMP);
+            psubb(&mut self.code, V_TMP, V_ACC);
+            psadbw(&mut self.code, V_TMP, V_SC);
+            pshufd(&mut self.code, V_ACC, V_TMP, 0x4E);
+            paddd(&mut self.code, V_ACC, V_TMP);
+        } else { self.vec_hsum_same(V_ACC, V_TMP, Ty::U32, false); }
         let (dl, rd) = self.target_gpr(ra, m.d, i);
         mov_gx(&mut self.code, false, rd, V_ACC);
         // The others are counted if it was tested the other way round.
-        if matches!(op, CmpOp::Ne | CmpOp::Le | CmpOp::Ge) { alu_ri(&mut self.code, Alu::Add, false, rd, 8); } else { neg(&mut self.code, false, rd); }
+        let other = matches!(op, CmpOp::Ne | CmpOp::Le | CmpOp::Ge);
+        if bytes { if other { neg(&mut self.code, false, rd); alu_ri(&mut self.code, Alu::Add, false, rd, 64); } }
+        else if other { alu_ri(&mut self.code, Alu::Add, false, rd, 8); } else { neg(&mut self.code, false, rd); }
         self.extend_abi(ret_ty, rd);
         self.finish_gpr(m.d, dl, rd);
     }

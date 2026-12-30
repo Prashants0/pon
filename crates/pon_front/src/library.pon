@@ -327,6 +327,13 @@ fn rfind_byte(at: usize, n: usize, byte: u8) -> usize {
         let x = load_u64(at + i - 8) ^ all;
         if (x - 0x0101010101010101 & !x) & 0x8080808080808080 != 0 { break; }
         i -= 8;
+        // It is not near: 16 at a time.
+        while i >= 16 {
+            let x = load_u64(at + i - 8) ^ all;
+            let y = load_u64(at + i - 16) ^ all;
+            if (x - 0x0101010101010101 & !x | y - 0x0101010101010101 & !y) & 0x8080808080808080 != 0 { break; }
+            i -= 16;
+        }
     }
     while i > 0 {
         i -= 1;
@@ -443,21 +450,52 @@ fn line_text(at: usize, n: usize) -> usize {
 // Is `i` beyond the text or inside of a character?
 fn splits_char(at: usize, n: usize, i: usize) -> bool { if i < n { load_u8(at + i) & 0xC0 == 0x80 } else { i > n } }
 fn count_chars(at: usize, n: usize) -> usize {
+    if n < 8 {
+        if n == 0 { return 0; }
+        // All bytes in one word. The ones it has too many are 0, which count as characters.
+        let x = if n < 4 {
+            load_u8(at) as u64 | (load_u8(at + n / 2) as u64) << 8 * (n / 2) | (load_u8(at + n - 1) as u64) << 8 * (n - 1)
+        } else {
+            load_u32(at) as u64 | (load_u32(at + n - 4) as u64) << 8 * (n - 4)
+        };
+        return (((!x >> 7 | x >> 6) & 0x0101010101010101) * 0x0101010101010101 >> 56) as usize + n - 8;
+    }
     let mut count = 0;
     let mut i = 0;
-    // One bit for each byte that begins a character, of four words at once.
-    while i + 32 <= n {
+    if n >= 16 {
+        i = (n - 1 & !15) + 1;
+        count = count_chars_long(at, i);
+    }
+    if i + 8 <= n {
+        let x = load_u64(at + i);
+        count += (((!x >> 7 | x >> 6) & 0x0101010101010101) * 0x0101010101010101 >> 56) as usize;
+        i += 8;
+    }
+    // At most 7 are left: the upper ones of the last 8.
+    let x = load_u64(at + n - 8);
+    count + ((((!x >> 7 | x >> 6) & 0x0101010101010101) >> 8 >> 8 * (7 - (n - i))) * 0x0101010101010101 >> 56) as usize
+}
+// The same for a multiple of 16 bytes and one.
+fn count_chars_long(at: usize, n: usize) -> usize {
+    let mut count = 0;
+    let mut i = 0;
+    // One bit for each byte that begins a character, of two words at once.
+    while i + 16 <= n {
         let a = load_u64(at + i);
         let b = load_u64(at + i + 8);
-        let c = load_u64(at + i + 16);
-        let d = load_u64(at + i + 24);
         let ab = ((!a >> 7 | a >> 6) & 0x0101010101010101) + ((!b >> 7 | b >> 6) & 0x0101010101010101);
-        let cd = ((!c >> 7 | c >> 6) & 0x0101010101010101) + ((!d >> 7 | d >> 6) & 0x0101010101010101);
-        count += ((ab + cd) * 0x0101010101010101 >> 56) as usize;
-        i += 32;
+        count += (ab * 0x0101010101010101 >> 56) as usize;
+        i += 16;
     }
+    if load_u8(at + i) & 0xC0 != 0x80 { count + 1 } else { count }
+}
+// What stands for `count_chars_long` in release: the optimizer makes packets of it and does the last byte alone.
+// Only bytes within a character are below -64.
+fn count_chars_packets(at: usize, n: usize) -> usize {
+    let mut count = 0;
+    let mut i = 0;
     while i < n {
-        if load_u8(at + i) & 0xC0 != 0x80 { count += 1; }
+        if load_u8(at + i) as i8 >= -64 { count += 1; }
         i += 1;
     }
     count

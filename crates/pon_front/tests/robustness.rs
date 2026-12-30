@@ -270,11 +270,15 @@ fn endless_aliases_behind_types() {
 #[test]
 fn too_many_types() {
     let body = |start: &str, n: usize, each: &dyn Fn(usize) -> String| format!("fn main() {{ {start}\n{} }}", (0..n).map(each).collect::<String>());
+    let nearly = |start: &str, line: &dyn Fn(usize) -> String| body(&format!("{start} let mut c: Vec<Box<dyn Fn(i32) -> i32>> = vec![];"), 17_000, &|i| {
+        if i < 16_400 { "c.push(Box::new(|x| x + 1));\n".into() } else { line(i) + "\n" }
+    });
     for src in [
-        body("let mut m: std::collections::HashMap<u8, Vec<u8>> = Default::default(); let mut s = 0;", 6000, &|_| "m.entry(1).or_default().push(3); s += m[&1].iter().copied().max().unwrap_or(0) as u64;\n".into()),
-        body("let v = vec![1u64, 2]; let mut s = 0;", 5500, &|_| "s += v.iter().enumerate().map(|(i, x)| x + i as u64).filter(|x| x % 2 == 1).collect::<Vec<_>>().len();\n".into()),
-        body("let mut v: Vec<Box<dyn Fn(i32) -> i32>> = vec![];", 13_000, &|_| "v.push(Box::new(|x| x + 1));\n".into()),
-        format!("struct W<const N: usize>([u8; 2]); impl<const N: usize> W<N> {{ fn v(&self) -> usize {{ N }} }} {}", body("let mut s = 0;", 26_000, &|i| format!("s += W::<{i}>([1, 2]).v();\n"))),
+        // Closures come to the limit soonest, and then it is something else that meets it.
+        nearly("let mut m: std::collections::HashMap<u8, Vec<u8>> = Default::default(); let mut s = 0;", &|_| "s += m.iter().map(|(k, v)| v.len() + *k as usize).max().unwrap_or(0);".into()),
+        nearly("let v = vec![1u64, 2]; let mut s = 0;", &|_| "s += v.iter().enumerate().map(|(i, x)| x + i as u64).filter(|x| x % 2 == 1).collect::<Vec<_>>().len();".into()),
+        body("let mut v: Vec<Box<dyn Fn(i32) -> i32>> = vec![];", 20_000, &|_| "v.push(Box::new(|x| x + 1));\n".into()),
+        format!("struct W<const N: usize>([u8; 2]); impl<const N: usize> W<N> {{ fn v(&self) -> usize {{ N }} }} {}", nearly("let mut s = 0;", &|i| format!("s += W::<{i}>([1, 2]).v();"))),
     ] {
         let t = Clock::start();
         assert_eq!(compile(&src).err().map(|d| d[0].code), Some("too-large"), "{:.200}", src);

@@ -442,8 +442,8 @@ pub struct Struct {
 pub struct Field<'s> {
     pub name: &'s str,
     pub ty: Tv,
-    /// If it is not `pub`: the type that it is in. See `Types::is_private`.
-    pub closed: Option<SymId>,
+    /// If it is not `pub`: the type that it is in, and `FieldSig::open`. See `Types::is_private`.
+    pub closed: Option<(SymId, u8)>,
 }
 pub struct Variant<'s> {
     pub name: &'s str,
@@ -596,6 +596,10 @@ pub struct Types<'s> {
     pub tried: Cell<u32>,
     /// The copy of a generic type for some arguments was too big, which nothing says at its declaration.
     huge: bool,
+    /// How many times one of these was made to answer what another one asks.
+    pub asked: u32,
+    /// Nothing more will be known of the types: a number that is still open is an `i32` or `f64`.
+    pub last: bool,
 }
 
 impl<'s> Types<'s> {
@@ -603,7 +607,7 @@ impl<'s> Types<'s> {
         Types {
             sigs, params: Vec::new(), frame: Frame::default(), givens: Vec::new(), equal: Vec::new(), clash: None, found: Vec::new(), found_index: RefCell::default(), named: Vec::new(), named_index: RefCell::default(), wants: Vec::new(), at: (0, 0), closures: Vec::new(), copied: Vec::new(), in_copy: false, no_lives: false, pointed: Vec::new(), hiding: Vec::new(), hides: false, customs: false, first_custom_object: None, first_special: None, home: 0, copying: None, checked: None, declaring: None, vars: Vars::default(), changes: Cell::new(0), unsized_vars: Cell::new(false), defs: Vec::new(), shapes: RefCell::default(), numbers: RefCell::default(), parts: Vec::new(), structs: Vec::new(), plain: Cell::new(0), index: RefCell::default(), filled: Vec::new(), has_cells: false, fields: Vec::new(), variants: Vec::new(), consts: Vec::new(), texts: Vec::new(), trees: Vec::new(), uses: Distinct::default(), tests: true, indirect_uses: RefCell::default(),
             later: Vec::new(), lazy: !AT_ONCE.get(), unmet: false, behind: 0, open: Vec::new(), in_vec: 0,
-            blocked: false, cycle: None, chain: 0, too_deep: false, apart: 0, nest: 0, over: Cell::new(None), loose: Cell::new(0), steps: Cell::new(0), tried: Cell::new(0), huge: false,
+            blocked: false, cycle: None, chain: 0, too_deep: false, apart: 0, nest: 0, over: Cell::new(None), loose: Cell::new(0), steps: Cell::new(0), tried: Cell::new(0), huge: false, asked: 0, last: false,
         }
     }
 
@@ -876,7 +880,7 @@ impl<'s> Types<'s> {
         self.fields_of(s).iter().position(|f| f.name.as_bytes() == name && !self.is_private(f))
     }
     /// Can this field not be seen from here? The same type may be looked at from several modules.
-    pub fn is_private(&self, f: &Field) -> bool { f.closed.is_some_and(|of| !self.sees_all(of)) }
+    pub fn is_private(&self, f: &Field) -> bool { f.closed.is_some_and(|(of, open)| !self.sees_all(of) && !(open > 0 && self.sees_field(of, open))) }
     pub fn fields_of(&self, s: &Struct) -> &[Field<'s>] { self.needs(s); &self.fields[s.first as usize..(s.first + s.count) as usize] }
 
     /// What this is made of is asked for, so it should be known.
@@ -932,7 +936,7 @@ impl<'s> Types<'s> {
     /// 256: it can change behind a `&`, so nobody may be given the address of a copy. 512: something happens when it goes
     /// away. The four bits after that: the number type that says which variant of an enum it is. 16384: the program can see
     /// when it goes away. 32768: the program says how its order is. 65536: Rust's library copies it instead of calling `clone`.
-    /// 131072: the hasher that a map has if the program chooses none.
+    /// 131072: the hasher that a map has if the program chooses none. 262144: it has no size of its own.
     pub fn kind_of(&self, vars: &Vars, t: Tv) -> u64 {
         let t = vars.settle(t);
         // The bits from 1024 up encode the integer used by Discriminant::hash.
@@ -948,8 +952,26 @@ impl<'s> Types<'s> {
         place | self.iterator_kind(t) | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.is_counted(vars, t) { 128 } else { 0 } | if self.tells(vars, t, false) { 16 } else { 0 } | if self.tells(vars, t, true) { 32 } else { 0 } | if self.holds_cell(vars, t) { 256 } else { 0 }
             | if self.needs_drop(vars, t) { 512 } else { 0 } | repr << 10
             | if self.is_loud(vars, t) { 16384 } else { 0 } | if self.custom(vars, t, Known::Ord) { 32768 } else { 0 }
-            | if self.is_trivial(vars, t) { 65536 } else { 0 }
-            | if self.as_struct(t).is_some_and(|s| is_std(s.sym) && self.sigs.name(s.sym) == "RandomState") { 131072 } else { 0 }
+            | if self.is_trivial(vars, t) { 65536 } else { 0 } | if self.is_unsized(t) { 262144 } else { 0 }
+            | if self.is_usual_hasher(t) { 131072 } else { 0 }
+    }
+    /// Is it the hasher of a map for which the program chose none?
+    pub fn is_usual_hasher(&self, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| is_std(s.sym) && self.sigs.name(s.sym) == "RandomState") }
+    /// The arguments of `t`, a type of the library, if `this` is that type with its `n` parameters in their order, and nothing else.
+    /// `slice`: or if it is that of the slice of a list `t`.
+    pub fn args_as(&self, this: &Type, n: usize, t: Tv, slice: bool) -> Option<Vec<Tv>> {
+        let first = |p: &Type| n == 1 && *p == Type::Param(0);
+        match (this, self.get(t)) {
+            (Type::Of(o), None) => {
+                let s = self.as_struct(t).filter(|s| s.closure.is_none() && !s.object && s.args.len() == n && o.args.len() == n)?;
+                (self.sigs.name(s.sym) == &*o.name && o.args.iter().enumerate().all(|(i, a)| *a == Type::Param(i as u8))).then(|| s.args.clone())
+            }
+            (Type::Option(p), Some(d)) if d.kind == Kind::Option && first(p) => Some(self.parts_of(d).to_vec()),
+            (Type::Result(both), Some(d)) if d.kind == Kind::Result && n == 2 && both.0 == Type::Param(0) && both.1 == Type::Param(1) => Some(self.parts_of(d).to_vec()),
+            (Type::Vec(p), Some(d)) if d.kind == Kind::Vec && first(p) => Some(vec![d.elem]),
+            (Type::Slice(p), Some(d)) if (d.kind == Kind::Slice || slice && matches!(d.kind, Kind::Vec | Kind::Array)) && first(p) => Some(vec![d.elem]),
+            _ => None,
+        }
     }
     /// Only what says that a value with a `drop` is still there takes room in it.
     fn is_weightless(&self, vars: &Vars, t: Tv) -> bool {
@@ -966,8 +988,8 @@ impl<'s> Types<'s> {
         match self.sigs.name(s.sym) {
             "FlatMap" | "Flatten" if self.is_loud(vars, t) => true,
             "Rev" => self.tells(vars, s.args[0], !back),
-            // `fold` knows how many there are and does not ask the first one for an item that the second one has none for.
-            "Zip" if !back && self.makes(vars, s.args[0]) && self.iterator_kind(t) & 2 == 0 && self.is_counted(vars, t) => true,
+            // `fold` knows how many there are and does not ask the first one for an item that the second one has none for, or the second one for one more.
+            "Zip" if !back && (self.makes(vars, s.args[0]) || self.lends(vars, s.args[0]) || self.passes_over(vars, s.args[1])) && self.iterator_kind(t) & 2 == 0 && self.is_counted(vars, t) => true,
             // Forwards `take` counts what it got or how often it asked, which is not the same if one goes on after its end.
             "Take" if !back && self.resumes(vars, s.args[0]) => true,
             // Backwards they ask for the length, and `take` lets go of the rest.
@@ -981,6 +1003,16 @@ impl<'s> Types<'s> {
         let t = vars.settle(t);
         if let Some(d) = self.get(t).filter(|d| d.kind == Kind::RefMut) { return self.makes(vars, d.elem) }
         self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| matches!(self.sigs.name(s.sym), "Map" | "Cloned" | "RepeatWith" | "OnceWith" | "RepeatN" | "Repeat" | "FlatMap" | "Flatten") || s.args.iter().any(|a| self.makes(vars, *a)))
+    }
+    /// Does it take from an iterator behind `&mut`, of which the program still sees how far it is?
+    fn lends(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        self.get(t).is_some_and(|d| d.kind == Kind::RefMut) || self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| s.args.iter().any(|a| self.lends(vars, *a)))
+    }
+    /// Can such code run for items that are left out, when it is asked for one that it does not have?
+    fn passes_over(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| matches!(self.sigs.name(s.sym), "Skip" | "StepBy") && self.makes(vars, t) || s.args.iter().any(|a| self.passes_over(vars, *a)))
     }
     fn in_place(&self, vars: &Vars, t: Tv, item: Tv) -> u64 {
         let (mut from, mut counted) = (vars.settle(t), true);
@@ -1046,7 +1078,8 @@ impl<'s> Types<'s> {
         };
         let of = |i: usize| self.iterator_kind(s.args[i]);
         match self.sigs.name(s.sym) {
-            "Iter" | "IterMut" | "Windows" | "Chunks" | "ChunksMut" | "RChunks" | "Bytes" | "DequeIter" | "DequeIterMut" => 3,
+            "Iter" | "IterMut" | "Windows" | "ArrayWindows" | "Chunks" | "ChunksMut" | "ChunksExact" | "ChunksExactMut" | "RChunks" | "RChunksMut" | "RChunksExact" | "RChunksExactMut"
+            | "Bytes" | "DequeIter" | "DequeIterMut" | "ToUppercase" | "ToLowercase" => 3,
             "Range" => if matches!(s.args[0], CHAR | I128 | U128) { 1 } else { 3 },
             "Map" | "Cloned" => of(0) | 4,
             "Copied" | "Enumerate" | "Fuse" => of(0),
@@ -1056,10 +1089,10 @@ impl<'s> Types<'s> {
             "Chain" => of(0) & of(1) & 1,
             "Rev" | "Take" | "Peekable" => of(0) & 1,
             "FlatMap" if self.width_of(s.args[1]) < u64::MAX - 1 => of(0) & 1,
+            "Flatten" if let Some(i) = self.as_struct(s.args[0]) && matches!(self.sigs.name(i.sym), "Iter" | "IterMut" | "IntoIter" | "ArrayIter") && self.width_of(i.args[0]) < u64::MAX - 1 => 1,
             "RangeInclusive" | "RangeFrom" | "Once" | "OptionIter" | "OptionIterMut" | "OptionIntoIter" | "ResultIter" | "ResultIterMut" | "ResultIntoIter" | "OnceWith" | "RepeatN" | "Repeat" | "RepeatWith" | "Empty" | "IntoIter" | "ArrayIter" | "Drain"
-            | "HeapIter" | "HeapIntoIter" | "HeapDrain"
-            | "DequeIntoIter" | "BTreeIter" | "BTreeIterMut" | "BTreeIntoIter" | "BTreeKeys" | "BTreeValues" | "BTreeValuesMut" | "BTreeSetIter"
-            | "BTreeSetIntoIter" => 1,
+            | "BoxedArrayIter" | "DequeIntoIter" | "BTreeIter" | "BTreeIterMut" | "BTreeIntoIter" | "BTreeKeys" | "BTreeValues" | "BTreeValuesMut" | "BTreeSetIter"
+            | "BTreeSetIntoIter" | "BTreeIntoKeys" | "BTreeIntoValues" | "LinkedIter" | "LinkedIterMut" | "LinkedIntoIter" => 1,
             _ => 0,
         }
     }
@@ -1104,6 +1137,8 @@ impl<'s> Types<'s> {
         if is_param(t) { return self.param(t).known & k.bit() != 0 }
         !(k == Known::Display && t == UNIT || matches!(k, Known::Eq | Known::Ord | Known::Hash) && (is_float_ty(t) || is_var(t) && vars.state(t) == FLOAT))
     }
+    /// Is there a type of which only its `impl` can say whether it has some trait?
+    pub fn has_special(&self) -> bool { self.structs.iter().any(|s| s.special != 0 && !is_std(s.sym)) }
     pub fn param(&self, t: Tv) -> &Param { &self.params[(t - PARAM) as usize] }
     /// Is it copied when used?
     pub fn is_copy(&self, vars: &Vars, t: Tv) -> bool { t < PRIMS || self.has(vars, t, Known::Copy) }
@@ -1145,7 +1180,7 @@ impl<'s> Types<'s> {
                 _ => self.owns(vars, t),
             };
         }
-        if let Some(s) = self.as_struct(t) && (s.object || is_std(s.sym) && matches!(self.sigs.name(s.sym), "ArrayIter" | "Args" | "ArgsOs")) { return true }
+        if let Some(s) = self.as_struct(t) && (s.object || is_std(s.sym) && matches!(self.sigs.name(s.sym), "ArrayIter" | "BoxedArrayIter" | "Args" | "ArgsOs")) { return true }
         self.owns(vars, t)
     }
 
@@ -1302,7 +1337,7 @@ impl<'s> Types<'s> {
             }
             if s.args.is_empty() { return name.into() }
             // As in Rust, a map does not say that its hasher is the usual one.
-            let usual = is_std(s.sym) && s.args.len() > 1 && s.args.last().and_then(|a| self.as_struct(vars.find(*a))).is_some_and(|h| is_std(h.sym) && self.sigs.name(h.sym) == "RandomState");
+            let usual = is_std(s.sym) && s.args.len() > 1 && s.args.last().is_some_and(|a| self.is_usual_hasher(vars.find(*a)));
             return format!("{name}<{}>", s.args[..s.args.len() - usual as usize].iter().map(|a| self.show(vars, *a)).collect::<Vec<_>>().join(", "));
         }
         if is_param(t) { return self.param(t).name.clone() }
@@ -1364,10 +1399,16 @@ impl<'s> Types<'s> {
     pub fn is_near(&self, name: &str) -> bool { self.modules().is_none_or(|(m, home)| crate::modules::SPACES.into_iter().any(|s| m.real(home, name, s) == name)) }
     /// Is this a function or constant of an `impl` that only another module can see?
     pub fn is_hidden(&self, sym: SymId) -> bool { self.modules().is_some_and(|(m, home)| m.hides(home, self.sigs.name(sym))) }
-    /// Can the fields of this struct that are not `pub` be seen here?
+    /// Can all fields of this struct be seen here, even those without `pub`?
     pub fn sees_all(&self, sym: SymId) -> bool {
         if is_std(sym) { return self.frame.std }
         self.sigs.modules().is_none_or(|m| m.sees(self.home, m.home_of(self.sigs.name(sym))))
+    }
+
+    /// Can one of its fields be seen here that says so with `open`? See `FieldSig`.
+    pub fn sees_field(&self, sym: SymId, open: u8) -> bool {
+        if is_std(sym) || open == crate::OPEN { return open == crate::OPEN || self.frame.std }
+        self.sigs.modules().is_none_or(|m| m.sees(self.home, m.further_out(m.home_of(self.sigs.name(sym)), open)))
     }
 
     /// Does a `use` of a file without modules bring in something of which `is` holds for the path?
@@ -2284,6 +2325,8 @@ impl<'s> Types<'s> {
             if self.lazy && s.variants.is_some() { variants = Some((0, 0)) }
             (known, lives) = (s.derives & !(crate::NOTHING_DERIVED | crate::CLONE_COPIES), s.generics.as_ref().map_or(0, |g| g.lives.len() as u32));
             if self.sigs.has_impls() || is_std(sym) { (custom, special) = self.written_traits(sym, &mut known, &mut needs) }
+            // Its `drop` is for the order of the entries, which nobody can know with the usual hasher: then the fields say it all.
+            if custom & Known::Drop.bit() != 0 && args.len() == 3 && is_std(sym) && self.sigs.name(sym) == "HashMap" && self.is_usual_hasher(args[2]) { custom &= !Known::Drop.bit() }
             self.customs |= custom != 0;
         }
         self.has_cells |= instance::is_cell(sym, self.sigs);
@@ -2304,12 +2347,13 @@ impl<'s> Types<'s> {
         self.in_vec -= 1;
         known.unwrap_or(t)
     }
+    /// Does it name a variable, also one that stands for something or is gone already? So nobody may look it up.
     pub fn mentions_var(&self, t: Tv) -> bool {
         if is_var(t) { return true }
         if t < STRUCT { return false }
         let all = |parts: &[Tv]| self.is_many(parts) || parts.iter().any(|p| self.mentions_var(*p));
         if let Some(s) = self.as_struct(t) { return all(&s.args) }
-        self.get(t).is_some_and(|d| t < STR && if d.kind.is_compound() { all(self.parts_of(d)) } else { self.mentions_var(d.elem) })
+        (DEF..STR).contains(&t) && self.defs.get((t - DEF) as usize).is_some_and(|d| if d.kind.is_compound() { all(self.parts_of(*d)) } else { d.kind == Kind::Array && is_open(d.len) && is_var(d.len as Tv) || self.mentions_var(d.elem) })
     }
 
     /// Look at a struct's declaration, for the first time.
@@ -2460,7 +2504,7 @@ impl<'s> Types<'s> {
             };
             let ty = self.lasting(ty);
             if let Err((code, m)) = self.field_fits(i, s, f, met.again(k, f.name.as_bytes(), |j| list[j].name.as_bytes()), ty) { return Err(Fault::Field(*n, Report(code, m, None))) }
-            fields.push(Field { name: &f.name, ty, closed: (s.variants.is_none() && !f.public).then_some(sym) });
+            fields.push(Field { name: &f.name, ty, closed: (s.variants.is_none() && f.open < crate::OPEN).then_some((sym, f.open)) });
             *n += 1;
         }
         Ok(())
@@ -2863,7 +2907,7 @@ impl Types<'_> {
                     "Discriminant" => continue,
                     // Library storage often uses integers in place of Rust's
                     // pointers. Only audited types may inherit from their fields.
-                    "Alignment" | "Ancestors" | "ArrayIter" | "AtomicBool" | "AtomicI16" | "AtomicI32" | "AtomicI64" | "AtomicI8" |
+                    "Alignment" | "Ancestors" | "ArrayIter" | "BoxedArrayIter" | "AtomicBool" | "AtomicI16" | "AtomicI32" | "AtomicI64" | "AtomicI8" |
                     "AtomicIsize" | "AtomicOrdering" | "AtomicU16" | "AtomicU32" | "AtomicU64" | "AtomicU8" |
                     "AtomicUsize" | "BTreeDifference" | "BTreeEntry" | "BTreeExtractIf" | "BTreeSetExtractIf" | "BuildHasherDefault" | "BTreeIntersection" | "BTreeIntoIter" |
                     "BTreeIter" | "BTreeIterMut" | "BTreeMap" | "BTreeOccupied" | "BTreeRange" | "BTreeRangeMut" |
@@ -2874,7 +2918,7 @@ impl Types<'_> {
                     "Copied" | "Cow" | "Cycle" | "DefaultHasher" | "DequeDrain" | "DequeIntoIter" | "DequeIter" |
                     "DequeIterMut" | "Drain" | "DrainText" | "Enumerate" | "EscapeAscii" | "ExtractIf" | "Filter" | "FilterMap" | "FlatMap" |
                     "Flatten" | "FmtError" | "FpCategory" | "FromFn" | "FromUtf8Error" | "FromUtf16Error" | "FromUtf16ErrorKind" | "DecodeUtf16" | "DecodeUtf16Error" | "EncodeUtf16" | "EscapeByte" | "Fuse" | "HashDifference" | "HashDrain" |
-                    "HashEntry" | "HashExtractIf" | "HashIndex" | "HashIter" | "HashSetExtractIf" | "HashTable" | "RandomState" | "HashIntersection" | "HashMap" | "HashOccupied" | "HashSet" |
+                    "HashEntry" | "HashExtractIf" | "HashIndex" | "HashIter" | "HashSetExtractIf" | "RandomState" | "HashIntersection" | "HashMap" | "HashOccupied" | "HashSet" |
                     "HashSetDrain" | "HashSymmetricDifference" | "HashUnion" | "HashVacant" | "HeapIntoIter" | "HeapIter" | "HeapDrain" | "Infallible" | "Inspect" | "IntErrorKind" |
                     "IntoIter" | "LinkedList" | "LinkedIter" | "LinkedIterMut" | "LinkedIntoIter" | "IoError" | "IoLines" | "Iter" | "IterMut" | "LazyState" | "LineWriter" | "Lines" | "Map" | "MapWhile" |
                     "MatchIndices" | "Matches" | "NonZero" |
@@ -2883,7 +2927,7 @@ impl Types<'_> {
                     "RangeInclusive" | "RangeTo" | "RangeToInclusive" | "Repeat" | "RepeatN" | "RepeatWith" | "Rev" |
                     "Reverse" | "Saturating" | "Scan" | "Skip" | "SkipWhile" | "SliceRSplit" | "SliceRSplitMut" | "SliceRSplitN" | "SliceRSplitNMut" | "SliceSplit" | "SliceSplitInclusive" | "SliceSplitInclusiveMut" | "SliceSplitMut" | "SliceSplitN" | "SliceSplitNMut" | "Splice" | "Split" | "SplitTerminator" | "SplitInclusive" | "SplitAsciiWhitespace" | "SplitN" | "SplitWhitespace" | "Stdin" |
                     "Stdout" | "StepBy" | "StrEscapeDebug" | "StrEscapeDefault" | "StrEscapeUnicode" | "Successors" | "Take" | "TakeWhile" | "TextError" | "ToLowercase" |
-                    "ToUppercase" | "TryFromCharError" | "TryFromIntError" | "TryFromSliceError" | "Utf8Error" |
+                    "ToUppercase" | "TryFromCharError" | "TypeId" | "TryFromIntError" | "TryFromSliceError" | "Utf8Error" |
                     "Utf8Chunk" | "Utf8Chunks" | "VarError" | "VecDeque" | "Walk" | "Windows" | "Wrapping" | "Zip" => {}
                     _ => return No,
                 }
