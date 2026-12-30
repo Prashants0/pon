@@ -70,7 +70,7 @@ fn text(e: Box<dyn std::any::Any + Send>) -> String { match e.downcast::<String>
                 elif c==24: v=new('v'); L.append(f'{p}let {v} = thread::scope(|s| s.spawn(|| {{ let t = D::new(3000, {R.choice(fs)}); if {se(vs)} < 6 {{ panic!("scoped {{}}", t.0) }} {R.choice(vs)} }}).join().unwrap_or_else(|e| text(e).len() as i64));' if SC else f'{p}let {v} = {{ let (q, z) = ({R.choice(vs)}, {R.choice(fs)}); thread::spawn(move || {{ let t = D::new(3000, z); if (q & 7) < 4 {{ panic!("thread {{}}", t.0) }} q }}).join().unwrap_or_else(|e| text(e).len() as i64) }};'); vs.append(v)
             if depth==0:
                 L.append(f'{p}println!("  f{k} {{}} {{:.3}}", {" ^ ".join(vs[-6:])}, {" + ".join(fs[-5:])});'); L.append(f'{p}({ie(vs)}, {fe(fs,vs)})')
-        SC=False
+        SC=R.random()<.5
         L.append(f'{R.choice(["#[inline(never)] ","",""])}fn f{k}(n: i64, x: f64, d: &D) -> (i64, f64) {{'); block(1,['n','d.0'],['x','d.1'],[('d',-1)] if False else [],0,False); L.append('}')
         o.append('\n'.join(L).replace('&&','&'))
     o.append('fn main() {\n    set_hook(Box::new(|i| { let l = i.location().unwrap(); println!("  panic at {}:{}", l.line(), l.column()); }));')
