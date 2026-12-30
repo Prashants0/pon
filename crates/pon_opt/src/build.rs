@@ -123,7 +123,16 @@ struct Build<'a, 'b> {
     /// Constants standing for locals that are read before they are set, which
     /// the front end rules out.
     undefined: Vec<Value>,
+    begins: Vec<Begin>,
 }
+
+/// Where a call in a loop was inlined: what a slot has there from the turn before is undefined. `at`: an address of the slot,
+/// made just there. `from`: a slot that has the size of this one, is in use, and gets the result right after the call. The
+/// bytes that the call leaves undefined can be those that are there already.
+#[derive(Clone, Copy)]
+pub struct Begin { pub at: Value, pub from: Option<SlotId> }
+/// Larger slots do not begin again; few of them become values.
+const MAX_BEGIN: u32 = 128;
 
 /// For large functions: where a local can be read without looking at every
 /// block on the way, because none of them sets it.
@@ -284,13 +293,13 @@ fn rotatable(ir: &IrFn, b: u32, tails: &[Tail]) -> bool {
     true
 }
 
-pub fn build<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> crate::Use>, checks: bool, inline: bool, rotate: bool, tail: bool) -> (Func, Vec<SymId>, Vec<Lent>) {
+pub fn build<'a>(f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> crate::Use>, checks: bool, inline: bool, rotate: bool, tail: bool) -> (Func, Vec<SymId>, Vec<Lent>, Vec<Begin>) {
     let size = f.insts.len();
     let mut b = Build {
         inl: Inliner::new(f, body, uses, inline, tail.then_some(checks)), checks, rotate, tail,
         nodes: Vec::with_capacity(size + size / 2), pool: vec![],
         blocks: Vec::with_capacity(f.blocks.len() + 4), changed_cfg: false,
-        joins: Joins::take(), slots: vec![], mixes: false, strs: vec![], tables: vec![], str_maps: vec![], undefined: vec![],
+        joins: Joins::take(), slots: vec![], mixes: false, strs: vec![], tables: vec![], str_maps: vec![], undefined: vec![], begins: vec![],
     };
     let entry = b.block();
     let params: Vec<Value> = f.locals[..f.param_count as usize].iter().map(|&ty| b.node(Op::Param, ty)).collect();
@@ -446,6 +455,7 @@ impl<'a> Build<'a, '_> {
         // is in them at the start of a call is undefined.
         let base = self.slots.len() as u32;
         self.slots.extend_from_slice(&ir.slots);
+        if depth > 0 && self.inl.stack.len() > 1 { for s in base..self.slots.len() as u32 { self.begin(cur, SlotId(s), None) } }
         self.mixes |= ir.mixes;
         let mut vals = std::mem::take(&mut pb.vals);
         vals.clear();
@@ -517,6 +527,10 @@ impl<'a> Build<'a, '_> {
                         if let Some(inner) = self.inl.choose(callee, consts as u32, slot, depth + bl.loop_depth) {
                             let args: Vec<Value> = args.iter().map(v).collect();
                             self.changed_cfg = true;
+                            if depth + bl.loop_depth > 0 && let Some(p) = inner.promises.iter().find(|p| p.out) && let Op::SlotAddr(to) = self.nodes[args[p.param as usize].0 as usize].op {
+                                let from = self.goes_to(ir, i, bl.end as usize, base, &vals, &args, p.param as usize);
+                                if self.slots[to.0 as usize].size == p.size { self.begin(cur, to, from) }
+                            }
                             self.inl.stack.push(callee);
                             let (next, r) = self.frame(inner, &args, cur, depth + bl.loop_depth, (caller.pos != pon_ir::Pos::default()).then_some(caller));
                             self.inl.stack.pop();
@@ -654,6 +668,30 @@ impl<'a> Build<'a, '_> {
         (next, Some(v))
     }
 
+    /// See `Begin`.
+    fn begin(&mut self, cur: u32, s: SlotId, from: Option<SlotId>) {
+        if self.slots[s.0 as usize].size > MAX_BEGIN || std::env::var_os("PON_NO_BEGIN").is_some() { return } // TEMPORARY switch
+        let at = self.node(Op::SlotAddr(s), Ty::Usize);
+        self.blocks[cur as usize].nodes.push(at);
+        self.begins.push(Begin { at, from });
+    }
+
+    /// The slot that the result of call `i` in `ir` is copied to by the next instructions, if the call or the ones just before it
+    /// use what is there.
+    fn goes_to(&self, ir: &IrFn, i: usize, end: usize, base: u32, vals: &[Value], args: &[Value], param: usize) -> Option<SlotId> {
+        let slot = |v: Value| if v != NO && let Op::SlotAddr(s) = self.nodes[v.0 as usize].op { Some(s) } else { None };
+        // What comes later has no value here yet.
+        let place = |a: &pon_ir::Value| match ir.insts[a.0 as usize] { Inst::SlotAddr(s) => Some(SlotId(base + s.0)), _ => slot(vals[a.0 as usize]) };
+        let result = slot(args[param])?;
+        let to = ir.insts[i + 1..end.min(i + 5)].iter().find_map(|x| match x {
+            Inst::Copy { to, from, size, .. } if place(from) == Some(result) => place(to).filter(|&s| s != result && self.slots[s.0 as usize].size == *size),
+            _ => None,
+        })?;
+        let used = args.iter().any(|&a| slot(a) == Some(to))
+            || ir.insts[i.saturating_sub(12)..i].iter().any(|x| matches!(x, Inst::Copy { from, .. } if place(from) == Some(to)));
+        used.then_some(to)
+    }
+
     /// Value of a local at the end of a block as far as it has been built.
     fn read(&mut self, fr: &mut Frame, first: u32, l: u32, nest: u32) -> Value {
         let mut b = first;
@@ -704,7 +742,7 @@ impl<'a> Build<'a, '_> {
         v
     }
 
-    fn finish(mut self, f: &IrFn) -> (Func, Vec<SymId>, Vec<Lent>) {
+    fn finish(mut self, f: &IrFn) -> (Func, Vec<SymId>, Vec<Lent>, Vec<Begin>) {
         let mut rep = vec![];
         let any = if self.joins.is_empty() {
             false
@@ -722,6 +760,6 @@ impl<'a> Build<'a, '_> {
         if any { rewrite(&mut out, &rep) }
         if !rep.is_empty() { crate::cfg::recycle(rep) }
         if self.changed_cfg { crate::cfg::reorder(&mut out); }
-        (out, self.inl.consulted, self.inl.lent)
+        (out, self.inl.consulted, self.inl.lent, self.begins)
     }
 }

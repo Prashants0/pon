@@ -79,7 +79,7 @@ borrowed-too-short | trait I { type O; } struct P<'p>(&'p str); impl<'p> I for P
 borrowed-too-short | struct S<T>(T) where Vec<T>: 'static; fn main() { let s = String::from("a"); let r = S(&s); println!("{}", r.0); }
 ok | struct S<T>(T) where Vec<T>: 'static; fn main() { let r = S("a"); println!("{}", r.0); }
 ok | struct S<'a, T>(T, &'a i32) where (T, i32): 'a; fn f<'a, T>(t: T, a: &'a i32) -> S<'a, T> { S(t, a) } fn main() { let r = f("a", &1); println!("{}{}", r.0, r.1); }
-rust unsupported | use std::any::Any; fn b<T: Any>(t: T) -> Box<dyn Any> { Box::new(t) } fn main() { println!("{}", b(1).is::<i32>()); }
+ok | use std::any::Any; fn b<T: Any>(t: T) -> Box<dyn Any> { Box::new(t) } fn main() { println!("{}", b(1).is::<i32>()); }
 ok | trait S: 'static {} impl S for i32 {} struct W<T: S> { r: &'static T } fn main() { let w = W { r: &1 }; println!("{}", w.r); }
 ok | trait S<'a>: 'a {} impl<'a> S<'a> for i32 {} fn f<'a, 'b, T: S<'a>>(t: &'b T) -> &'a T where 'b: 'a { t } fn main() { println!("{}", f(&1)); }
 ok | use std::fmt::Debug; trait S<'a>: Debug + 'a {} impl<'a> S<'a> for &'a str {} fn b<T>(t: T) -> Box<dyn Debug> where T: for<'a> S<'a> { Box::new(t) } fn main() { println!("1"); }
@@ -159,7 +159,7 @@ ok | fn ap(f: impl Fn(&str, &str) -> bool) { println!("{}", f("ab", "a")); } fn 
 wrong-lifetime | struct W<'a, 'l> { f: Box<dyn Fn(&'_ &'l str) -> &'a &'l str + 'a> } fn mk<'a, 'l>() -> W<'a, 'l> { W { f: Box::new(|x| x) } } fn main() { println!("{}", (mk().f)(&"a")); } 
 ok | struct W<'a> { f: Box<dyn Fn(&&'a str) -> &'a str + 'a> } fn mk<'a>() -> W<'a> { W { f: Box::new(|x| *x) } } fn main() { println!("{}", (mk().f)(&"a")); }
 ok | struct W<'a> { f: Box<dyn for<'x> Fn(&'x mut Vec<&'a str>) -> &'x str + 'a> } fn main() { let w = W { f: Box::new(|v| v[0]) }; println!("{}", (w.f)(&mut vec!["a"])); }
-rust unsupported | trait T<'t> { fn t(&self) -> &'t str; } struct W<'a> { f: Box<dyn for<'x> Fn(&'x dyn T<'a>) -> &'a str + 'a> } struct A; impl<'t> T<'t> for A { fn t(&self) -> &'t str { "k" } } fn main() { let w = W { f: Box::new(|v| v.t()) }; println!("{}", (w.f)(&A)); }
+ok | trait T<'t> { fn t(&self) -> &'t str; } struct W<'a> { f: Box<dyn for<'x> Fn(&'x dyn T<'a>) -> &'a str + 'a> } struct A; impl<'t> T<'t> for A { fn t(&self) -> &'t str { "k" } } fn main() { let w = W { f: Box::new(|v| v.t()) }; println!("{}", (w.f)(&A)); }
 ok | struct W<'a, 'b> { f: for<'x> fn(&'x &'a str, &'x &'b str) -> &'x str } fn main() { let w = W { f: |a, _| *a }; println!("{}", (w.f)(&"a", &"b")); }
 wrong-lifetime | struct W<'a, 'b> { f: for<'x> fn(&'x &'a str) -> &'x &'b str } fn mk<'a, 'b>() -> W<'a, 'b> { W { f: |x| x } } fn main() { println!("{}", (mk().f)(&"a")); }
 ok | fn f<T>(t: T) -> Box<dyn std::fmt::Debug> where for<'a> T: 'a + std::fmt::Debug { Box::new(t) } fn main() { println!("{:?}", f(1)); }

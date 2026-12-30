@@ -22,6 +22,7 @@ mod hoist;
 mod group;
 mod inline;
 mod lend;
+mod lookup;
 mod lower;
 mod mem;
 mod pairs;
@@ -84,11 +85,14 @@ pub mod pass {
     pub const LATE: u32 = 2097152;
     /// The same operation on several floating-point numbers at once.
     pub const PAIRS: u32 = 4194304;
-    pub const ALL: [(u32, &str); 23] = [
+    /// Constants that a number decides between, from a table.
+    pub const LOOKUP: u32 = 8388608;
+    pub const ALL: [(u32, &str); 24] = [
         (INLINE, "inline"), (ROTATE, "rotate"), (SIMPLIFY, "simplify"), (RANGES, "ranges"), (CLEAN, "clean"),
         (SELECT, "select"), (HOIST, "hoist"), (DIVISION, "division"), (STRENGTH, "strength"), (TAIL, "tail"),
         (PROMOTE, "promote"), (MEMORY, "memory"), (CARRY, "carry"), (PEEL, "peel"),
         (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"), (SOON, "soon"), (AMONG, "among"), (LATE, "late"), (PAIRS, "pairs"),
+        (LOOKUP, "lookup"),
     ];
 }
 
@@ -174,7 +178,7 @@ fn run<'a>(
     f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> Use>, o: Options, platform: Platform, trace: &mut dyn FnMut(&'static str, &Func),
 ) -> Optimized {
     let mut passes = o.passes;
-    let (mut func, consulted, lent) = build::build(f, body, uses, o.overflow_checks, passes & pass::INLINE != 0, passes & pass::ROTATE != 0, passes & pass::TAIL != 0);
+    let (mut func, consulted, lent, begins) = build::build(f, body, uses, o.overflow_checks, passes & pass::INLINE != 0, passes & pass::ROTATE != 0, passes & pass::TAIL != 0);
     trace("build", &func);
     if func.nodes.len() > LARGE { passes &= pass::SIMPLIFY | pass::RANGES | pass::CLEAN }
     let on = |p: u32| passes & p != 0;
@@ -192,7 +196,8 @@ fn run<'a>(
         // once it is known that what was moved out of it needs no drop.
         let settled = round > 0 && on(pass::SETTLE) && settle::settle(&mut func, &lent);
         if settled { trace("settle", &func) }
-        if on(pass::PROMOTE) && promote::promote(&mut func) { trace("promote", &func) } else if round > 0 && !settled { break }
+        // Once they are values, the slots are gone.
+        if on(pass::PROMOTE) && promote::promote(&mut func, if round == 0 { &begins } else { &[] }) { trace("promote", &func) } else if round > 0 && !settled { break }
         simplify(&mut func, &mut ranges, trace);
         // Each round can decide the next branch of a `match`.
         for _ in 0..MAX_THREAD {
@@ -206,7 +211,7 @@ fn run<'a>(
                 if !peel::unroll(&mut func, &mut left) { break }
                 trace("unroll", &func);
                 simplify(&mut func, &mut ranges, trace);
-                if on(pass::PROMOTE) && promote::promote(&mut func) {
+                if on(pass::PROMOTE) && promote::promote(&mut func, &[]) {
                     trace("promote", &func);
                     simplify(&mut func, &mut ranges, trace);
                 }
@@ -220,6 +225,7 @@ fn run<'a>(
     }
     clean::unmark(&mut func);
     if on(pass::LATE) && clean::late(&mut func) { trace("late", &func) }
+    if on(pass::LOOKUP) && lookup::lookup(&mut func, &ranges) { trace("lookup", &func) }
     if on(pass::SELECT) && select::select(&mut func, &lent, &ranges) { trace("select", &func) }
     // On ARM64 one instruction adds a test to the one before it.
     let x64 = !matches!(platform, Platform::MacArm64 | Platform::LinuxArm64);
@@ -242,7 +248,7 @@ fn run<'a>(
         // Addresses found in the first turn are now the same all through the loop.
         if on(pass::CARRY) && on(pass::PROMOTE) && carry::carry(&mut func, &lent, &ranges) {
             trace("carry", &func);
-            if promote::promote(&mut func) { trace("promote", &func) }
+            if promote::promote(&mut func, &[]) { trace("promote", &func) }
             simplify(&mut func, &mut ranges, trace);
         }
         if hoist::hoist(&mut func, &lent, &ranges, &mut again, &mut layout, hoist_room, hoist_calls) { trace("hoist", &func) }

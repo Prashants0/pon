@@ -148,8 +148,13 @@ impl<'a> Parser<'a> {
                 if mutable { self.lx.next() }
                 self.binding(start, BY_REFERENCE | mutable as u8 * MUTABLE)
             }
-            T::Ident | T::SelfType | T::Up | T::SelfValue => self.named_pattern(false),
-            T::Lt | T::Shl => { self.limit(); self.pat_node(P::Err, start, [0; 2], 0) }
+            T::Ident | T::SelfType | T::Up | T::SelfValue | T::Lt | T::Shl => self.named_pattern(false),
+            T::PathSep => {
+                self.rooted();
+                if self.lx.tok != T::Ident { self.unexpected("a pattern"); return self.pat_node(P::Err, start, [0; 2], 0) }
+                if self.made.checking && !self.lx.ahead().starts_with(b"::") { self.lx.next(); return self.pat_node(P::Wild, start, [0; 2], 0) }
+                self.named_pattern(false)
+            }
             T::Int | T::Float | T::Str | T::Char | T::True | T::False | T::Minus => { let v = self.limit(); self.ranged(start, v) }
             T::DotDot => {
                 let next = self.lx.ahead().first().copied().unwrap_or(b')');
@@ -208,7 +213,8 @@ impl<'a> Parser<'a> {
                 let up = self.up(0, &[e]);
                 self.mk(K::Neg, 0, start, self.lx.prev_end, [e, 0, 0], up)
             }
-            T::Ident | T::SelfType => match (self.lx.start, self.path()) {
+            T::PathSep => { self.rooted(); if self.lx.tok == T::Ident { self.limit() } else { self.unexpected("a constant") } }
+            T::Ident | T::SelfType | T::Lt | T::Shl => match (self.lx.start, self.path()) {
                 (start, Some(name)) if name[1] != 0 => {
                     let a = self.extra.len() as u32;
                     self.extra.extend(name);
@@ -218,7 +224,6 @@ impl<'a> Parser<'a> {
                 (_, None) => self.err(self.lx.start, self.lx.end),
             },
             T::Open => self.group_limit(),
-            T::Lt | T::Shl => self.stop_unsupported("a path that begins with `<` is not supported in a pattern"),
             _ => self.unexpected("a constant"),
         }
     }
@@ -227,14 +232,25 @@ impl<'a> Parser<'a> {
         if self.lx.tok != T::DotDot { return self.pat_node(P::Value, start, [from, 0], 0) }
         let closed = match text(&self.lx) { b".." => 0, b"..=" => CLOSED, _ => { self.unexpected("`..` or `..=`"); 0 } };
         self.lx.next();
-        let open = !matches!(self.lx.tok, T::Int | T::Float | T::Str | T::Char | T::True | T::False | T::Minus | T::Ident | T::SelfType | T::Lt | T::Shl | T::Open);
+        let open = !matches!(self.lx.tok, T::Int | T::Float | T::Str | T::Char | T::True | T::False | T::Minus | T::Ident | T::SelfType | T::Lt | T::Shl | T::PathSep | T::Open);
         if open && (closed != 0 || from == NONE) { self.unexpected("the end of the range"); }
         let to = if open { NONE } else { self.limit() };
         self.pat_node(P::Range, start, [from, to], closed)
     }
 
-    /// `Name` or `Type::Name`: as in `extra`. None after an error.
+    /// Pass over the `::` that a path begins with. Where only the grammar counts, any name can come after it.
+    fn rooted(&mut self) {
+        let mut next = self.lx.clone();
+        next.next();
+        if self.made.checking && next.tok == T::Ident { self.lx = next } else { crate::written::from_root(&mut self.lx) }
+    }
+    /// `Name`, `Type::Name` or `<Type as Trait>::Name`: as in `extra`. None after an error.
     fn path(&mut self) -> Option<[u32; NAME]> {
+        if matches!(self.lx.tok, T::Lt | T::Shl) {
+            let (name, typed) = self.qualified_name(self.lx.start)?;
+            if typed[1] > 0 || matches!(self.lx.tok, T::LParen | T::LBrace) { self.stop_unsupported("only a constant can stand in a pattern after a path that begins with `<`"); return None }
+            return Some(name);
+        }
         let (start, mut end, mut hash) = (self.lx.start, self.lx.end, self.lx.hash);
         let first = self.lx.tok;
         self.lx.next();
@@ -268,6 +284,11 @@ impl<'a> Parser<'a> {
             return self.pat_node(P::Err, start, [0; 2], 0);
         }
         let Some(name) = self.path() else { return self.pat_node(P::Err, start, [0; 2], 0) };
+        // What a macro gives is a pattern.
+        if self.lx.tok == T::Not && self.strips() {
+            self.skip_given();
+            return self.pat_node(P::Wild, start, [0; 2], 0);
+        }
         let long = name[1] != 0;
         if whole {
             if self.lx.tok != T::Close { self.unexpected("the end of the path that the macro got"); return self.pat_node(P::Err, start, [0; 2], 0) }

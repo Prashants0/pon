@@ -890,6 +890,20 @@ pub fn operator(sym: SymId) -> Option<usize> {
     let list = if let Some(p) = crate::pre::get() { &p.operators[..] } else { &std().operators[..] };
     list.iter().position(|k| *k == sym)
 }
+/// Each comparison on references forwards to that same method on the
+/// referents. The default `lt`, for example, would call `partial_cmp`
+/// instead, even when the program supplies its own `lt`.
+pub fn forwarded(name: &str, args: &[Type], text: &str) -> Option<String> {
+    if !matches!(args, [Type::Ref(..), Type::Ref(..)] | [Type::RefMut(..), Type::RefMut(..)]) { return None }
+    let head = match name {
+        "PartialEq::ne" | "PartialOrd::lt" | "PartialOrd::le" | "PartialOrd::gt" | "PartialOrd::ge" => text.split_once('{')?.0,
+        // The raw order operation expects the same layout on both sides.
+        "PartialOrd::partial_cmp" if args[0] != args[1] => text.strip_suffix(';')?,
+        _ => return None,
+    };
+    Some(format!("{head}{{ {name}(&**self, &**other) }}"))
+}
+
 /// What the compiler itself writes for a function of a trait of the library that has no body there.
 pub fn built(name: &str) -> &'static str {
     match name {
@@ -1098,7 +1112,7 @@ fn components_in(sigs: &Sigs, std: bool, t: &Type, lives: &mut Vec<Lt>, types: &
         Type::Of(of) if !std::ptr::eq(u, t.as_ref()) && matches!(sigs.look(&of.name, std), Some((_, Sig::Alias(_)))) => { components_in(sigs, std, u, lives, types, (depth - 1, left)); false }
         Type::Named(_) if !std::ptr::eq(u, t.as_ref()) => { components_in(sigs, std, u, lives, types, (depth - 1, left)); false }
         Type::Of(of) => { lives.extend(&of.lives); true }
-        Type::Dyn(of) => { lives.extend(Some(of.1).filter(|l| *l != LINK)); lives.extend(of.0.lives.iter().filter(|l| **l < crate::written::BOUND)); true }
+        Type::Dyn(of) => { lives.extend(Some(of.1).filter(|l| *l != LINK)); lives.extend(&of.0.lives); true }
         _ => true,
     });
 }
@@ -1243,11 +1257,15 @@ fn std_impls() -> &'static Impls {
 }
 impl Sigs {
     fn own_impls(&self, tests: bool) -> &Impls { if tests { self.known_impls.get_or_init(|| list_impls(self, false, None, true)) } else { self.known_impls_without.get_or_init(|| list_impls(self, false, None, false)) } }
-    pub(crate) fn permits_closed_copy(&self, queries: &[(SymId, Heads)], methods: &[Box<str>]) -> bool {
+    pub(crate) fn can_use_closed_copies(&self) -> bool {
         if net_cache().get().is_some() { return false }
         if !self.has_impls() { return true }
         let own = self.own_impls(true);
-        if own.foreign_receiver || own.for_some || own.ref_written != 0 { return false }
+        !own.foreign_receiver && !own.for_some && own.ref_written == 0
+    }
+    pub(crate) fn permits_closed_copy(&self, queries: &[(SymId, Heads)], methods: &[Box<str>]) -> bool {
+        if !self.has_impls() { return true }
+        let own = self.own_impls(true);
         if methods.iter().any(|name| own.methods.contains_key(name)) { return false }
         !queries.iter().any(|(of, heads)| {
             own.heads.get(of).is_some_and(|list| list.iter().any(|(_, h)| compatible(*h, *heads)))

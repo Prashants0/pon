@@ -166,6 +166,8 @@ pub const fn adr(d: u32) -> u32 { 0x1000_0000 | d }
 pub const fn br(n: u32) -> u32 { 0xD61F_0000 | n << 5 }
 /// xt = the signed 16 bits at xn + wm * 2.
 pub const fn ldrsh_index(t: u32, n: u32, m: u32) -> u32 { 0x78A0_5800 | m << 16 | n << 5 | t }
+/// xt = the signed 32 bits at xn + wm * 4.
+pub const fn ldrsw_index(t: u32, n: u32, m: u32) -> u32 { 0xB8A0_5800 | m << 16 | n << 5 | t }
 
 /// `slot` counts 8-byte words and is below 4096.
 pub const fn ldr_x(t: u32, n: u32, slot: u32) -> u32 { 0xF940_0000 | slot << 10 | n << 5 | t }
