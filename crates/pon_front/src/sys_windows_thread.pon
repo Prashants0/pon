@@ -1,0 +1,31 @@
+// Use the same four arguments as the Darwin wait import. The bridge
+// supplies an address for the comparison value and the word size.
+fn sys_sleep_on(at: usize, value: u32, micros: u32) {
+    let ms = if micros == 0 { u32::MAX } else { (micros - 1) / 1000 + 1 };
+    c___ulock_wait(0, at, value as u64, ms);
+}
+fn sys_wake_one(at: usize) { c___ulock_wake(0, at, 0); }
+fn sys_wake_all(at: usize) { c___ulock_wake(1, at, 0); }
+fn sys_thread(stack: usize, code: usize, data: usize) -> Result<usize, i32> {
+    let mut handle = 0usize;
+    let error = c_pthread_create(address(&mut handle), stack, code, data);
+    if error != 0 { Err(error) } else { Ok(handle) }
+}
+fn sys_thread_join(id: usize) {
+    let result = w_WaitForSingleObject(id, 0xffffffff);
+    w_CloseHandle(id);
+    if result as u32 != 0 { panic!("failed to join thread") }
+}
+fn sys_thread_leave(id: usize) { w_CloseHandle(id); }
+fn sys_name_thread(name: &str) {
+    if let Ok(wide) = wide_name(name.as_bytes()) { c_pthread_setname_np(address(&wide[..])); }
+}
+fn sys_key() -> usize {
+    let mut key = 0usize;
+    if c_pthread_key_create(address(&mut key), 0) != 0 { std::process::abort() }
+    key
+}
+fn sys_set_key(key: usize, value: usize) {
+    if c_pthread_setspecific(key, value) == 0 { std::process::abort() }
+}
+fn sys_processors() -> usize { (c_sysconf(0xffff) as usize).max(1) }

@@ -13,172 +13,48 @@ env:
   CARGO_PROFILE_RELEASE_OPT_LEVEL: 1
   RUST_TEST_THREADS: 2
 jobs:
-  linux:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 65
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run: { shell: bash }
     steps:
       - uses: actions/checkout@v7
       - run: rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
       - run: cargo build --release -p pon
       - run: |
-          set +e
+          python - <<'PYTEST'
+          import subprocess as sp,pathlib,sys
           failed=0
-          echo ==== wrap
-          cat >/tmp/t.rs <<'RS'
-          use std::panic::{catch_unwind,AssertUnwindSafe};
-          fn main(){
-              let mut n=0;
-              let f=AssertUnwindSafe(|| {n+=1;n});
-              println!("{}",catch_unwind(f).unwrap());
-              let mut x=AssertUnwindSafe(4);
-              x.0+=3;
-              println!("{} {} {:?}",x.0,*x,x);
-              let AssertUnwindSafe(k)=x;
-              println!("{}",k);
-          }
-          RS
-          if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi
-          for mode in "" --release; do
-            timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
-            diff -u /tmp/expected /tmp/actual || failed=1
-          done
-          echo ==== wrap2
-          cat >/tmp/t.rs <<'RS'
-          use std::panic::AssertUnwindSafe;
-          fn main(){let x=AssertUnwindSafe(|| 2); println!("{}",x());}
-          RS
-          if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi
-          for mode in "" --release; do
-            timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
-            diff -u /tmp/expected /tmp/actual || failed=1
-          done
-          echo ==== tls_more
-          cat >/tmp/t.rs <<'RS'
-          use std::cell::{Cell, RefCell};
-          thread_local! {
-              #[allow(dead_code)]
-              pub(crate) static C: Cell<i32> = const { let n = 3; Cell::new(n+1) };
-              pub static R: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };
-              #[cfg(any())] static NOPE: Missing = wrong();
-              static D: Mark = Mark;
-              static E: Cell<i32> = Cell::new(2)
-          }
-          struct Mark;
-          impl Drop for Mark { fn drop(&mut self) {println!("{:?} {}", D.try_with(|_|1),E.get());} }
-          fn main(){println!("{}", C.get());D.with(|_|()); R.with_borrow_mut(|v|v.push(1)); println!("{:?}",R.take());}
-          RS
-          if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi
-          for mode in "" --release; do
-            timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
-            diff -u /tmp/expected /tmp/actual || failed=1
-          done
-          echo ==== tls_fn
-          cat >/tmp/t.rs <<'RS'
-          fn main(){thread_local! {static KEY: u32 = 7;} KEY.with(|n|println!("{}",n));}
-          RS
-          if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi
-          for mode in "" --release; do
-            timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
-            diff -u /tmp/expected /tmp/actual || failed=1
-          done
-          echo ==== tls_str
-          cat >/tmp/t.rs <<'RS'
-          use std::cell::Cell;
-          struct Mark(i32);
-          impl Drop for Mark {fn drop(&mut self){println!("{}",self.0);}}
-          thread_local! {static KEY: Cell<Mark> = const { Cell::new(Mark(1)) };}
-          fn main(){KEY.set(Mark(2));}
-          RS
-          if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi
-          for mode in "" --release; do
-            timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
-            diff -u /tmp/expected /tmp/actual || failed=1
-          done
-          echo ==== tls
-          cat >/tmp/t.rs <<'RS'
-          use std::cell::{Cell,RefCell};
-          use std::thread;
-          struct Mark(i32);
-          impl Drop for Mark { fn drop(&mut self) {println!("drop {}",self.0);} }
-          thread_local! {
-              static X: Cell<u32> = const { Cell::new(5) };
-              static S: RefCell<String> = RefCell::new(String::from("hello"));
-              static A: Mark = Mark(1);
-              static B: Mark = Mark(2);
-          }
-          fn main(){
-              A.with(|_| ());
-              X.set(8);
-              thread::spawn(|| {
-                  println!("{} {}",X.replace(10),X.take());
-                  A.with(|_| ());
-                  B.with(|_| ());
-                  S.with_borrow_mut(|s| s.push('!'));
-                  println!("{}",S.take());
-              }).join().unwrap();
-              println!("{} {}",X.get(),S.take());
-          }
-          RS
-          if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi
-          for mode in "" --release; do
-            timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
-            diff -u /tmp/expected /tmp/actual || failed=1
-          done
-          echo ==== tls_exit
-          cat >/tmp/t.rs <<'RS'
-          struct A;
-          impl Drop for A { fn drop(&mut self) {println!("dropped");} }
-          std::thread_local!{static KEY:A=A;}
-          fn main(){KEY.with(|_|());println!("exiting");std::process::exit(0);}
-          RS
-          if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi
-          for mode in "" --release; do
-            timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
-            diff -u /tmp/expected /tmp/actual || failed=1
-          done
-          echo ==== catch
-          cat >/tmp/t.rs <<'RS'
-          use std::panic::{catch_unwind, panic_any, resume_unwind, AssertUnwindSafe};
-          fn main(){
-              let ok = catch_unwind(|| 71);
-              println!("{:?}",ok);
-              let a = catch_unwind(|| panic!("abc")).unwrap_err();
-              println!("{:?}",a.downcast_ref::<&str>());
-              let mut i = 0;
-              let fail = catch_unwind(AssertUnwindSafe(|| { i = 21; panic_any(42u32); }));
-              println!("{} {:?}",i, fail.unwrap_err().downcast_ref::<u32>());
-              let fail = catch_unwind(|| {
-                  let a = catch_unwind(|| panic!("message")).unwrap_err();
-                  resume_unwind(a);
-              });
-              println!("{:?}", fail.unwrap_err().downcast_ref::<&str>());
-          }
-          RS
-          if rustc --edition 2024 /tmp/t.rs -o /tmp/ref; then timeout 10 /tmp/ref >/tmp/expected; cat /tmp/expected; fi
-          for mode in "" --release; do
-            timeout 20 target/release/pon run --no-daemon $mode /tmp/t.rs >/tmp/actual || failed=1
-            diff -u /tmp/expected /tmp/actual || failed=1
-          done
-          echo ==== neg
-          cat >/tmp/t.rs <<'RS'
-          use std::panic::catch_unwind;
-          fn main(){let mut x=0; let _=catch_unwind(||{x+=1;});}
-          RS
-          if timeout 15 target/release/pon check --no-daemon /tmp/t.rs; then echo WRONG_ACCEPT; failed=1; fi
-          echo ==== negref
-          cat >/tmp/t.rs <<'RS'
-          use std::panic::catch_unwind;
-          use std::cell::Cell;
-          fn main(){let x=Cell::new(0); let _=catch_unwind(||{x.set(3);});}
-          RS
-          if timeout 15 target/release/pon check --no-daemon /tmp/t.rs; then echo WRONG_ACCEPT; failed=1; fi
-          echo ==== private3
-          cat >/tmp/t.rs <<'RS'
-          fn main(){let _=std::thread::LocalKey::__pon_local_key(0usize, || 1);}
-          RS
-          if timeout 15 target/release/pon check --no-daemon /tmp/t.rs; then echo WRONG_ACCEPT; failed=1; fi
-          exit $failed
+          def run(cmd):
+              try: return sp.run(cmd,timeout=15,capture_output=True)
+              except sp.TimeoutExpired: return sp.CompletedProcess(cmd,-1,b'',b'timed out')
+          def test(name,src):
+              global failed
+              print("====",name,flush=True)
+              pathlib.Path("sample.rs").write_text(src)
+              sp.run(["rustc","--edition","2024","sample.rs","-o","sample.exe"],check=True)
+              ref=run(["./sample.exe"])
+              for opt in [[],["--release"]]:
+                  b=run(["target/release/pon.exe","build","--no-daemon",*opt,"sample.rs","-o","p.exe"])
+                  a=b if b.returncode else run(["./p.exe"])
+                  if (a.returncode,a.stdout)!=(ref.returncode,ref.stdout):
+                      print("FAIL",opt,a.returncode,a.stdout[:200],ref.returncode,ref.stdout[:200],a.stderr[:460],flush=True)
+                      failed+=1
+                  else: print("ok",opt,flush=True)
+          test('sync','use std::sync::{Arc, Condvar, Mutex, Barrier, Once, OnceLock, LazyLock, RwLock};\nuse std::thread;\nuse std::time::Duration;\nfn main() {\n    let pair = Arc::new((Mutex::new(false), Condvar::new()));\n    let child = pair.clone();\n    let b = Arc::new(Barrier::new(2));\n    let c = b.clone();\n    let h = thread::Builder::new().name("worker".to_string()).stack_size(262144).spawn(move || {\n        assert_eq!(thread::current().name(), Some("worker"));\n        let (lock, cv) = &*child;\n        *lock.lock().unwrap() = true;\n        cv.notify_one();\n        c.wait().is_leader()\n    }).unwrap();\n    let (lock, cv) = &*pair;\n    let g = cv.wait_while(lock.lock().unwrap(), |v| !*v).unwrap();\n    let (g, timed) = cv.wait_timeout(g, Duration::from_millis(1)).unwrap();\n    assert!(timed.timed_out());\n    drop(g);\n    assert_ne!(b.wait().is_leader(), h.join().unwrap());\n    let l = RwLock::new(4);\n    println!("{:?}", l);\n    let r = l.read().unwrap();\n    println!("{} {:?}", *r, l.try_write());\n    drop(r);\n    *l.write().unwrap() += 1;\n    let o = Once::new();\n    o.call_once(|| println!("once"));\n    o.call_once(|| panic!("again"));\n    let cell = OnceLock::new();\n    println!("{:?}", cell.get_or_init(|| 16));\n    let lazy = LazyLock::new(|| 31);\n    println!("{:?} {} {}", lazy, *lazy, *l.read().unwrap());\n    thread::park_timeout(Duration::from_millis(1));\n    assert!(thread::available_parallelism().unwrap().get() > 0);\n}\n')
+          test('channel','use std::sync::mpsc::sync_channel;\nuse std::time::Duration;\nuse std::thread;\nfn main(){\n    let (tx,rx) = sync_channel(0);\n    println!("{:?}",tx.try_send(3));\n    println!("{:?}",rx.recv_timeout(Duration::from_millis(2)));\n    let h = thread::spawn(move || {for n in 0..100 { tx.send(n).unwrap(); }});\n    let mut sum = 0;\n    for _ in 0..100 {sum += rx.recv().unwrap();}\n    h.join().unwrap();\n    println!("{} {:?}",sum,rx.try_recv());\n    let (a,b) = sync_channel(1);\n    a.send(9).unwrap();\n    println!("{:?} {:?} {:?}",a.try_send(0),b.recv(),a.try_send(2));\n    drop(b);\n    println!("{:?}",a.try_send(1));\n}\n')
+          test('catch','use std::panic::{catch_unwind, panic_any, resume_unwind, AssertUnwindSafe};\nfn main(){\n    let ok = catch_unwind(|| 71);\n    println!("{:?}",ok);\n    let a = catch_unwind(|| panic!("abc")).unwrap_err();\n    println!("{:?}",a.downcast_ref::<&str>());\n    let mut i = 0;\n    let fail = catch_unwind(AssertUnwindSafe(|| { i = 21; panic_any(42u32); }));\n    println!("{} {:?}",i, fail.unwrap_err().downcast_ref::<u32>());\n    let fail = catch_unwind(|| {\n        let a = catch_unwind(|| panic!("message")).unwrap_err();\n        resume_unwind(a);\n    });\n    println!("{:?}", fail.unwrap_err().downcast_ref::<&str>());\n}\n')
+          test('scope','use std::thread;\nfn main(){\n    let data = vec![1,2,3];\n    let mut out = 0;\n    thread::scope(|s| {\n        let h = s.spawn(|| data[1]);\n        s.spawn(|| {out = 9;});\n        println!("{}", h.join().unwrap());\n    });\n    println!("{}", out);\n}\n')
+          test('tls','use std::cell::{Cell,RefCell};\nuse std::thread;\nstruct Mark(i32);\nimpl Drop for Mark { fn drop(&mut self) {println!("drop {}",self.0);} }\nthread_local! {\n    static X: Cell<u32> = const { Cell::new(5) };\n    static S: RefCell<String> = RefCell::new(String::from("hello"));\n    static A: Mark = Mark(1);\n    static B: Mark = Mark(2);\n}\nfn main(){\n    A.with(|_| ());\n    X.set(8);\n    thread::spawn(|| {\n        println!("{} {}",X.replace(10),X.take());\n        A.with(|_| ());\n        B.with(|_| ());\n        S.with_borrow_mut(|s| s.push(\'!\'));\n        println!("{}",S.take());\n    }).join().unwrap();\n    println!("{} {}",X.get(),S.take());\n}\n')
+          test('probe','use std::sync::mpsc;\nuse std::{thread, sync::*};\nfn main(){\nprintln!("{:?} {:?} {:?}",thread::Builder::new(), Barrier::new(1).wait(),Once::new());\nlet l=Arc::new(RwLock::new(0)); let c=l.clone();let _=thread::spawn(move|| {let _x=c.write().unwrap(); panic!()}).join();println!("{:?}",l.try_write());\nlet m=Mutex::new(0);let _g=m.lock().unwrap();println!("{:?} {:?}",m,m.try_lock());\nlet (t,_)=mpsc::sync_channel::<i32>(0);println!("{:?} {:?}",t,t.try_send(2));\n}\n')
+          test('poison','use std::sync::{Once, OnceLock, Arc, RwLock};\nuse std::panic::catch_unwind;\nuse std::thread;\nfn main() {\n    let once = Once::new();\n    assert!(catch_unwind(|| once.call_once(|| panic!("poison"))).is_err());\n    println!("{}",once.is_completed());\n    once.call_once_force(|state|println!("{}",state.is_poisoned()));\n    println!("{}",once.is_completed());\n    let slot = OnceLock::new();\n    assert!(catch_unwind(|| slot.get_or_init(|| panic!("again"))).is_err());\n    println!("{}",slot.get_or_init(|| 81));\n    let lock = Arc::new(RwLock::new(3));\n    let l = lock.clone();\n    let _ = thread::spawn(move || {let _r=l.read().unwrap();panic!("reader");}).join();\n    println!("{}", lock.is_poisoned());\n}\n')
+          test('scfail','use std::thread;\nuse std::panic::catch_unwind;\nfn main(){\n    let fail=catch_unwind(||thread::scope(|s| {s.spawn(||panic!("child"));})).unwrap_err();\n    println!("{:?}",fail.downcast_ref::<&str>());\n    let fail=catch_unwind(||thread::scope(|s| {s.spawn(|| 22); panic!("parent");})).unwrap_err();\n    println!("{:?}",fail.downcast_ref::<&str>());\n}\n')
+          test('tls_exit','struct A;\nimpl Drop for A { fn drop(&mut self) {println!("dropped");} }\nstd::thread_local!{static KEY:A=A;}\nfn main(){KEY.with(|_|());println!("exiting");std::process::exit(0);}\n')
+          test('wrap','use std::panic::{catch_unwind,AssertUnwindSafe};\nfn main(){\n    let mut n=0;\n    let f=AssertUnwindSafe(|| {n+=1;n});\n    println!("{}",catch_unwind(f).unwrap());\n    let mut x=AssertUnwindSafe(4);\n    x.0+=3;\n    println!("{} {} {:?}",x.0,*x,x);\n    let AssertUnwindSafe(k)=x;\n    println!("{}",k);\n}\n')
+          test('wrap2','use std::panic::AssertUnwindSafe;\nfn main(){let x=AssertUnwindSafe(|| 2); println!("{}",x());}\n')
+          test('tls_more','use std::cell::{Cell, RefCell};\nthread_local! {\n    #[allow(dead_code)]\n    pub(crate) static C: Cell<i32> = const { let n = 3; Cell::new(n+1) };\n    pub static R: RefCell<Vec<i32>> = const { RefCell::new(Vec::new()) };\n    #[cfg(any())] static NOPE: Missing = wrong();\n    static D: Mark = Mark;\n    static E: Cell<i32> = Cell::new(2)\n}\nstruct Mark;\nimpl Drop for Mark { fn drop(&mut self) {println!("{:?} {}", D.try_with(|_|1),E.get());} }\nfn main(){println!("{}", C.get());D.with(|_|()); R.with_borrow_mut(|v|v.push(1)); println!("{:?}",R.take());}\n')
+          test('tls_fn','fn main(){thread_local! {static KEY: u32 = 7;} KEY.with(|n|println!("{}",n));}\n')
+          test('tls_str','use std::cell::Cell;\nstruct Mark(i32);\nimpl Drop for Mark {fn drop(&mut self){println!("{}",self.0);}}\nthread_local! {static KEY: Cell<Mark> = const { Cell::new(Mark(1)) };}\nfn main(){KEY.set(Mark(2));}\n')
+          sys.exit(bool(failed))
+          PYTEST

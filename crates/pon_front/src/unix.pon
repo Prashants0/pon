@@ -399,3 +399,5 @@ impl Debug for SystemTime {
 impl Debug for Instant {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_struct("Instant").field("tv_sec", &self.time.seconds).field("tv_nsec", &self.time.nanos).finish() }
 }
+fn sys_pipe_read(fd: i32, buf: &mut [u8]) -> IoResult<usize> { sys_read(fd, buf) }
+fn sys_pipe_write(fd: i32, buf: &[u8]) -> IoResult<usize> { sys_write(fd, buf) }

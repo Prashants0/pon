@@ -40,7 +40,12 @@ const HALF: i32 = WIDE + 2 * READ_ROOM;
 /// The last text that `strerror` gave.
 const MESSAGE: i32 = HALF + 4;
 const MESSAGE_ROOM: i32 = 3 * WIDE_ROOM + 8;
-const _: () = assert!(MESSAGE + MESSAGE_ROOM == WIN_STATE as i32);
+#[path = "win_thread.rs"]
+mod win_thread;
+const TLS_EXIT: i32 = MESSAGE + MESSAGE_ROOM;
+const STDERR: i32 = TLS_EXIT + 8;
+const LOCKS: i32 = STDERR + 8;
+const _: () = assert!(LOCKS + 3 * 40 == WIN_STATE as i32);
 const UTF8: i32 = 65001;
 const INVALID_HANDLE: i32 = 6;
 const NO_UNICODE: i32 = 1113;
@@ -134,7 +139,7 @@ fn shim(i: Import) -> Option<CompiledFn> {
             CFn::ClockGetTime => clock_gettime(),
             CFn::Mmap => mmap(),
             CFn::Abort => abort(),
-            _ => return None,
+            c => return win_thread::shim(c),
         },
         _ => return None,
     })
@@ -204,7 +209,8 @@ fn standard(a: &mut XAsm) -> usize {
     a.skip_jcc(Cc::BE)
 }
 
-/// write(edi: 1 or 2, rsi, rdx) that goes on until all is written: `rdx`, or -1 with `errno`. A console gets UTF-16.
+/// write(edi: 1, 2 or a handle, rsi, rdx) that goes on until all is written: `rdx`, or -1 with `errno`. A console gets UTF-16.
+/// No handle is 1 or 2. `pon test` gives one to the program for the messages of panics.
 /// As in Rust, everything goes well where there is no such stream, and a console takes nothing but UTF-8, whose
 /// characters may come in parts.
 fn write() -> CompiledFn {
@@ -250,9 +256,13 @@ fn write() -> CompiledFn {
     a.addr(RAX, Target::Argv);
     lea(a.buf(), true, RAX, Mem::index(RAX, RDI, 3, PARTS - 8));
     mov_mr(a.buf(), true, Mem::base(RSP, PENDING), RAX);
+    mov_rr(a.buf(), false, RAX, RDI);
+    alu_ri(a.buf(), Alu::Cmp, false, RDI, 2);
+    let handle = a.skip_jcc(Cc::A);
     mov_imm32(a.buf(), false, RCX, -10);
     alu_rr(a.buf(), Alu::Sub, false, RCX, RDI);
     let absent = standard(&mut a);
+    a.land(handle);
     mov_rr(a.buf(), true, R13, RAX);
     mov_rr(a.buf(), true, RCX, RAX);
     lea(a.buf(), true, RDX, Mem::base(RSP, DONE));
@@ -837,6 +847,12 @@ fn exit() -> CompiledFn {
     let mut a = XAsm::default();
     alu_ri(a.buf(), Alu::Sub, true, RSP, 40);
     mov_mr(a.buf(), false, Mem::base(RSP, 32), RDI);
+    a.addr(RAX, Target::Argv);
+    mov_rm(a.buf(), true, RAX, Mem::base(RAX, TLS_EXIT));
+    test_rr(a.buf(), true, RAX, RAX);
+    let empty = a.skip_jcc(Cc::E);
+    call_reg(a.buf(), RAX);
+    a.land(empty);
     a.import(Import::C(CFn::Flush));
     mov_rm(a.buf(), false, RCX, Mem::base(RSP, 32));
     call(&mut a, kernel("ExitProcess"));
@@ -995,7 +1011,11 @@ pub(super) fn start() -> CompiledFn {
     let mut a = XAsm::default();
     push(a.buf(), RBP);
     mov_rr(a.buf(), true, RBP, RSP);
-    alu_ri(a.buf(), Alu::Sub, true, RSP, 32);
+    alu_ri(a.buf(), Alu::Sub, true, RSP, 48);
+    // As in Rust: room to tell that the stack is full, which takes more than Windows keeps when a processor has many registers.
+    mov_mi(a.buf(), false, Mem::base(RSP, 40), 0x5000);
+    lea(a.buf(), true, RCX, Mem::base(RSP, 40));
+    call(&mut a, kernel("SetThreadStackGuarantee"));
     a.addr(RCX, Target::Argv);
     lea(a.buf(), true, RAX, Mem::base(RCX, IN));
     mov_mr(a.buf(), true, Mem::base(RCX, STDIN), RAX);
@@ -1005,6 +1025,12 @@ pub(super) fn start() -> CompiledFn {
     for field in [BEGIN, NEXT, FIRST] { mov_mr(a.buf(), true, Mem::base(RCX, OUT + field), RAX); }
     lea(a.buf(), true, RAX, Mem::base(RCX, BUFFER + ROOM));
     mov_mr(a.buf(), true, Mem::base(RCX, OUT + END), RAX);
+    mov_mi(a.buf(), true, Mem::base(RCX, STDERR), 3);
+    for i in 0..3 {
+        a.addr(RCX, Target::Argv);
+        alu_ri(a.buf(), Alu::Add, true, RCX, LOCKS + 40 * i);
+        call(&mut a, kernel("InitializeCriticalSection"));
+    }
     a.call(Target::Main);
     alu_rr(a.buf(), Alu::Xor, false, RDI, RDI);
     a.import(Import::Exit);

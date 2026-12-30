@@ -167,15 +167,16 @@ fn sys_path(path: &Path) -> IoResult<Vec<u16>> {
     out.push(0);
     Ok(out)
 }
-// The other way, if the path means the same without.
-fn user_path(name: Vec<u16>) -> IoResult<PathBuf> {
-    if !name.starts_with(&[92, 92, 63, 92]) { return Ok(PathBuf::from(os_text(&name))); }
-    let mut short = if name.len() > 6 && name[5] == 58 && name[6] == 92 { name[4..].to_vec() }
-        else if name[4..].starts_with(&[85, 78, 67, 92]) { let mut s = name[6..].to_vec(); s[0] = 92; s }
-        else { return Ok(PathBuf::from(os_text(&name))); };
-    short.push(0);
-    let full = whole_path(&short)?;
-    Ok(PathBuf::from(os_text(if full[..] == short[..short.len() - 1] { &full } else { &name })))
+// A name that ends with a zero, without `\\?\` before it if the path means the same then, and without the zero.
+fn plain_path(name: &[u16]) -> IoResult<Vec<u16>> {
+    let own = name[..name.len() - 1].to_vec();
+    if !own.starts_with(&[92, 92, 63, 92]) { return Ok(own); }
+    let mut short = if own.len() > 6 && own[5] == 58 && own[6] == 92 { name[4..].to_vec() }
+        else if own[4..].starts_with(&[85, 78, 67, 92]) { let mut s = name[6..].to_vec(); s[0] = 92; s }
+        else { return Ok(own); };
+    if whole_path(&short)?[..] != short[..short.len() - 1] { return Ok(own); }
+    short.pop();
+    Ok(short)
 }
 pub fn absolute<P: AsRef<Path>>(path: P) -> IoResult<PathBuf> {
     let p = path.as_ref();
@@ -390,6 +391,25 @@ fn sys_write(fd: usize, buf: &[u8]) -> IoResult<usize> {
     sys_done(w_WriteFile(fd, address(buf), buf.len().min(0x7ffff000), address(&mut n), 0))?;
     Ok(n as usize)
 }
+// Our side of a pipe from `sys_pipe`, which is made for waiting: reading and writing have to be told where to say that they
+// are done. OVERLAPPED: four words, the last one is the event.
+fn sys_piped(fd: usize, at: usize, len: usize, read: bool) -> IoResult<usize> {
+    let event = w_CreateEventW(0, 1, 0, 0);
+    if event == 0 { return Err(IoError::last_os_error()); }
+    let event = File { live: 1, fd: event };
+    let mut over = [0, 0, 0, event.fd];
+    let len = len.min(0x7ffff000);
+    let begun = if read { w_ReadFile(fd, at, len, 0, address(&mut over)) } else { w_WriteFile(fd, at, len, 0, address(&mut over)) };
+    let mut n = 0u32;
+    // ERROR_IO_PENDING = 997
+    if (begun as u32 != 0 || sys_errno() == 997) && w_GetOverlappedResult(fd, address(&mut over), address(&mut n), 1) as u32 != 0 {
+        return Ok(n as usize);
+    }
+    let code = sys_errno();
+    if read && code == 109 { Ok(0) } else { Err(IoError::from_raw_os_error(code)) }
+}
+fn sys_pipe_read(fd: usize, buf: &mut [u8]) -> IoResult<usize> { sys_piped(fd, address(buf), buf.len(), true) }
+fn sys_pipe_write(fd: usize, buf: &[u8]) -> IoResult<usize> { sys_piped(fd, address(buf), buf.len(), false) }
 // FILETIME: steps of 100 ns since 1601.
 fn sys_moment(at: usize) -> SystemTime {
     let t = (load_u32(at + 4) as u64) << 32 | load_u32(at) as u64;
@@ -572,7 +592,7 @@ fn sys_read_link(path: &Path) -> IoResult<PathBuf> {
     let found: &[u16] = refer(names + load_u16(at + 8) as usize, load_u16(at + 10) as usize / 2);
     let mut name = found.to_vec();
     // `\??\` is `\\?\` inside of the system.
-    if !relative && name.starts_with(&[92, 63, 63, 92]) { name[1] = 92; return user_path(name); }
+    if !relative && name.starts_with(&[92, 63, 63, 92]) { name[1] = 92; name.push(0); name = plain_path(&name)?; }
     Ok(PathBuf::from(os_text(&name)))
 }
 fn sys_hard_link(original: &Path, link: &Path) -> IoResult<()> {
@@ -778,13 +798,298 @@ impl DoubleEndedIterator for Args {
 }
 
 
-// Networking takes the part for Linux until it has its own, and the linker refuses it.
-fn sys_status(result: i32) -> IoResult<()> { if result < 0 { Err(IoError::last_os_error()) } else { Ok(()) } }
-// The linker refuses programs with other processes until this is written.
-fn sys_spawn(cmd: &Command, capture: bool) -> IoResult<Child> { c_fork(); Err(IoError::from_raw_os_error(120)) }
-fn sys_wait(child: &Child, nonblocking: bool) -> IoResult<Option<ExitStatus>> { c_fork(); Ok(None) }
-fn sys_kill(child: &Child) -> IoResult<()> { c_fork(); Ok(()) }
-fn sys_drain(child: &Child, out: &mut Vec<u8>, err: &mut Vec<u8>) -> IoResult<()> { c_fork(); Ok(()) }
+// Other programs. The text of a command line is made as Rust makes it, so that both take it apart alike.
+fn plain_text(s: &OsStr) -> IoResult<Vec<u16>> {
+    let out = wide(s.as_encoded_bytes());
+    if out.contains(&0) { Err(io_message(ErrorKind::InvalidInput, "nul byte found in provided data")) } else { Ok(out) }
+}
+fn put_again(to: &mut Vec<u16>, c: u16, n: usize) { for _ in 0..n { to.push(c); } }
+fn sys_quote(line: &mut Vec<u16>, arg: &OsStr) -> IoResult<()> {
+    let text = plain_text(arg)?;
+    let quote = text.is_empty() || text.contains(&32) || text.contains(&9);
+    if quote { line.push(34); }
+    let mut slashes = 0;
+    for &c in &text {
+        if c == 92 { slashes += 1; } else {
+            if c == 34 { put_again(line, 92, slashes + 1); }
+            slashes = 0;
+        }
+        line.push(c);
+    }
+    if quote { put_again(line, 92, slashes); line.push(34); }
+    Ok(())
+}
+// For cmd.exe, which takes a line apart by rules of its own.
+fn sys_quote_batch(line: &mut Vec<u16>, arg: &OsStr) -> IoResult<()> {
+    let text = plain_text(arg)?;
+    let mut quote = text.is_empty() || text[text.len() - 1] == 92;
+    for &c in &text {
+        let known = c > 0x9F || c < 128 && ((c as u8).is_ascii_alphanumeric() || b"#$*+-./:?@\\_".contains(&(c as u8)));
+        if !known { quote = true; }
+    }
+    if quote { line.push(34); }
+    let mut slashes = 0;
+    for &c in &text {
+        if c == 92 { slashes += 1; } else {
+            if c == 34 { put_again(line, 92, slashes); line.push(34); }
+            else if c == 37 { line.extend_from_slice(&wide(b"%%cd:~,")); }
+            slashes = 0;
+        }
+        line.push(c);
+    }
+    if quote { put_again(line, 92, slashes); line.push(34); }
+    Ok(())
+}
+fn sys_batch_line(script: &[u16], args: &[OsString]) -> IoResult<Vec<u16>> {
+    if script.contains(&34) || script[script.len() - 1] == 92 {
+        return Err(io_message(ErrorKind::InvalidInput, "Windows file names may not contain `\"` or end with `\\`"));
+    }
+    let mut line = wide(b"cmd.exe /e:ON /v:OFF /d /c \"\"");
+    line.extend_from_slice(script);
+    line.push(34);
+    for a in args {
+        // cmd.exe would take the end of a line for the end of the command.
+        let b = a.as_encoded_bytes();
+        if b.contains(&13) || b.contains(&10) { return Err(io_message(ErrorKind::InvalidInput, "batch file arguments are invalid")); }
+        line.push(32);
+        sys_quote_batch(&mut line, a)?;
+    }
+    line.push(34);
+    Ok(line)
+}
+// INVALID_FILE_ATTRIBUTES = -1
+fn sys_program_at(path: &Path) -> Option<Vec<u16>> {
+    let mut name = plain_path(&wide_name(path.bytes()).ok()?).ok()?;
+    name.push(0);
+    if w_GetFileAttributesW(address(&name[..])) as u32 == 0xFFFFFFFF { return None; }
+    name.pop();
+    Some(name)
+}
+fn sys_program(cmd: &Command) -> IoResult<Vec<u16>> {
+    let b = cmd.program.as_encoded_bytes();
+    let last = match b.last() { Some(&c) => c, None => 92 };
+    if last == 92 || last == 47 { return Err(io_message(ErrorKind::InvalidInput, "program path has no file name")); }
+    let exe = b.len() >= 4 && b[b.len() - 4..].eq_ignore_ascii_case(b".exe");
+    if b.contains(&92) || b.contains(&47) || path_prefix(b).is_some() {
+        if !exe {
+            let mut longer = b.to_vec();
+            longer.extend_from_slice(b".exe");
+            if let Some(name) = sys_program_at(path_bytes(&longer)) { return Ok(name); }
+        }
+        return plain_path(&wide_name(b)?);
+    }
+    plain_text(&cmd.program)?;
+    let mut name = b.to_vec();
+    if !b.contains(&46) { name.extend_from_slice(b".exe"); }
+    let mut places: Vec<PathBuf> = Vec::new();
+    // Those that the new program will see come first, if they were changed.
+    for (k, v) in &cmd.changes {
+        if env_order(k, OsStr::new("PATH")) == Ordering::Equal { if let Some(v) = v { places.extend(split_paths(v)); } }
+    }
+    places.retain(|p| !p.as_os_str().is_empty());
+    if let Ok(mut p) = current_exe() { p.pop(); places.push(p); }
+    if let Ok(p) = wide_answer(|buf, n| w_GetSystemDirectoryW(buf, n)) { places.push(PathBuf::from(os_text(&p))); }
+    if let Ok(p) = wide_answer(|buf, n| w_GetWindowsDirectoryW(buf, n)) { places.push(PathBuf::from(os_text(&p))); }
+    if let Some(all) = var_os("PATH") { places.extend(split_paths(&all).filter(|p| !p.as_os_str().is_empty())); }
+    for p in places {
+        if let Some(name) = sys_program_at(&p.join(path_bytes(&name))) { return Ok(name); }
+    }
+    Err(io_message(ErrorKind::NotFound, "program not found"))
+}
+// A handle that the new program gets too. None if there is nothing to give.
+fn sys_given(fd: usize) -> IoResult<File> {
+    let own = w_GetCurrentProcess();
+    let mut h = 0usize;
+    let args = [own, fd, own, address(&mut h), 0, 1, 2];
+    sys_done(w_DuplicateHandle(address(&args)))?;
+    Ok(File { live: 1, fd: h })
+}
+// Our side of a pipe can wait together with another one, which needs a pipe with a name.
+fn sys_pipe(read: bool) -> IoResult<(File, File)> {
+    let mut tries = 0u32;
+    let mut name;
+    let ours = loop {
+        let mark = time_nanos(sys_time(true));
+        name = wide(format!("\\\\.\\pipe\\__pon_pipe__.{}.{}.{}", sys_pid(), mark, tries).as_bytes());
+        name.push(0);
+        // PIPE_ACCESS_INBOUND = 1, PIPE_ACCESS_OUTBOUND = 2, FILE_FLAG_FIRST_PIPE_INSTANCE = 0x80000,
+        // FILE_FLAG_OVERLAPPED = 0x40000000. PIPE_REJECT_REMOTE_CLIENTS = 8
+        let args = [address(&name[..]), if read { 0x40080001 } else { 0x40080002 }, 8, 1, 65536, 65536, 0, 0];
+        let h = w_CreateNamedPipeW(address(&args));
+        if h != usize::MAX { break File { live: 1, fd: h }; }
+        let code = sys_errno();
+        tries += 1;
+        if code != 5 && code != 231 || tries > 10 { return Err(IoError::from_raw_os_error(code)); }
+    };
+    let theirs = sys_create(&name, if read { 0x40000000 } else { 0x80000000 }, 3, 0)?;
+    Ok((ours, sys_given(theirs.fd)?))
+}
+// What the program gets as its stream, and our side of it.
+fn sys_stream(target: i32, config: &Option<Stdio>, capture: bool) -> IoResult<(Option<File>, Option<File>)> {
+    let how = match config {
+        Some(s) => s.how,
+        None => if !capture { 0 } else if target == 0 { 1 } else { 2 }
+    };
+    if how == 0 { let h = sys_standard(target); return Ok((if h == 0 { None } else { Some(sys_given(h)?) }, None)); }
+    if how == 1 {
+        let f = OpenOptions::new().read(target == 0).write(target != 0).open("NUL")?;
+        return Ok((Some(sys_given(f.fd)?), None));
+    }
+    if how == 2 { let (ours, theirs) = sys_pipe(target != 0)?; return Ok((Some(theirs), Some(ours))); }
+    match config { Some(Stdio { file: Some(f), .. }) => Ok((Some(sys_given(f.fd)?), None)), _ => Ok((None, None)) }
+}
+fn sys_variables(cmd: &Command) -> IoResult<Vec<u16>> {
+    let mut all: Vec<(OsString, Option<OsString>)> = Vec::new();
+    if !cmd.clear { for (k, v) in sys_environment() { all.push((k, Some(v))); } }
+    for (k, v) in &cmd.changes { all.push((k.clone(), v.clone())); }
+    // Of the same name in several spellings, the first spelling and the last value count.
+    all.sort_by(|a, b| env_order(&a.0, &b.0));
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < all.len() {
+        let k = &all[i].0;
+        while i + 1 < all.len() && env_order(k, &all[i + 1].0) == Ordering::Equal { i += 1; }
+        let value = &all[i].1;
+        i += 1;
+        let v = match value { Some(v) => v, None => continue };
+        out.extend_from_slice(&plain_text(k)?);
+        out.push(61);
+        out.extend_from_slice(&plain_text(v)?);
+        out.push(0);
+    }
+    if out.is_empty() { out.push(0); }
+    out.push(0);
+    Ok(out)
+}
+fn sys_spawn(cmd: &Command, capture: bool) -> IoResult<Child> {
+    let mut program = sys_program(cmd)?;
+    let whole = if path_begins(&narrow(&program), b"\\\\?\\") { program.clone() } else {
+        program.push(0);
+        let whole = whole_path(&program)?;
+        program.pop();
+        whole
+    };
+    let end = narrow(&whole[whole.len().saturating_sub(4)..]);
+    let mut line;
+    if end.eq_ignore_ascii_case(b".bat") || end.eq_ignore_ascii_case(b".cmd") {
+        line = sys_batch_line(&program, &cmd.arguments)?;
+        program = wide_answer(|buf, n| w_GetSystemDirectoryW(buf, n))?;
+        program.extend_from_slice(&wide(b"\\cmd.exe"));
+    } else {
+        // The name of the program is always in quotes.
+        line = vec![34u16];
+        line.extend_from_slice(&plain_text(&cmd.program)?);
+        line.push(34);
+        for a in &cmd.arguments { line.push(32); sys_quote(&mut line, a)?; }
+    }
+    program.push(0);
+    line.push(0);
+    let variables = if cmd.clear || !cmd.changes.is_empty() { sys_variables(cmd)? } else { Vec::new() };
+    let folder = match &cmd.cwd {
+        Some(d) => { let mut d = plain_text(d.as_os_str())?; d.push(0); d = plain_path(&d)?; d.push(0); d }
+        None => Vec::new()
+    };
+    let (input, stdin) = sys_stream(0, &cmd.input, capture)?;
+    let (output, stdout) = sys_stream(1, &cmd.output, capture)?;
+    let (errors, stderr) = sys_stream(2, &cmd.errors, capture)?;
+    // STARTUPINFOW: its size at 0, dwFlags at 60 with STARTF_USESTDHANDLES = 0x100, three handles at 80.
+    let mut start = [0u64; 13];
+    let at = address(&mut start);
+    store_u32(at, 104);
+    let fd = |f: &Option<File>| match f { Some(f) => f.fd, None => 0 };
+    if input.is_some() || output.is_some() || errors.is_some() {
+        store_u32(at + 60, 0x100);
+        store_usize(at + 80, fd(&input));
+        store_usize(at + 88, fd(&output));
+        store_usize(at + 96, fd(&errors));
+    }
+    // PROCESS_INFORMATION: hProcess, hThread, dwProcessId
+    let mut made = [0usize; 3];
+    let or_none = |v: &Vec<u16>| if v.is_empty() { 0 } else { address(&v[..]) };
+    // CREATE_UNICODE_ENVIRONMENT = 0x400
+    let args = [address(&program[..]), address(&mut line[..]), 0, 0, 1, 0x400, or_none(&variables), or_none(&folder), at, address(&mut made)];
+    sys_done(w_CreateProcessW(address(&args)))?;
+    w_CloseHandle(made[1]);
+    Ok(Child {
+        pid: made[2] as u32 as i32, status: None, handle: Some(File { live: 1, fd: made[0] }),
+        stdin: stdin.map(|file| ChildStdin { file }), stdout: stdout.map(|file| ChildStdout { file }), stderr: stderr.map(|file| ChildStderr { file })
+    })
+}
+fn sys_wait(child: &Child, nonblocking: bool) -> IoResult<Option<ExitStatus>> {
+    let h = child.handle.as_ref().unwrap().fd;
+    let r = w_WaitForSingleObject(h, if nonblocking { 0 } else { 0xFFFFFFFF }) as u32;
+    // WAIT_TIMEOUT
+    if r == 258 { return Ok(None); }
+    if r != 0 { return Err(IoError::last_os_error()); }
+    let mut code = 0u32;
+    sys_done(w_GetExitCodeProcess(h, address(&mut code)))?;
+    Ok(Some(ExitStatus { status: code as i32 }))
+}
+fn sys_kill(child: &Child) -> IoResult<()> {
+    let result = sys_done(w_TerminateProcess(child.handle.as_ref().unwrap().fd, 1));
+    // One that has ended already is refused.
+    if let Err(e) = &result { if e.raw_os_error() == Some(5) && sys_wait(child, true).is_ok() { return Ok(()); } }
+    result
+}
+// Reads from both at the same time, so that none of them has to wait for the other.
+struct SysReading { fd: usize, over: [usize; 4], event: File, buf: Vec<u8>, busy: bool }
+impl SysReading {
+    fn new(fd: usize) -> IoResult<SysReading> {
+        let event = w_CreateEventW(0, 1, 0, 0);
+        if event == 0 { return Err(IoError::last_os_error()); }
+        Ok(SysReading { fd, over: [0; 4], event: File { live: 1, fd: event }, buf: vec![0; 8192], busy: false })
+    }
+    // False at the end.
+    fn begin(&mut self) -> IoResult<bool> {
+        self.over = [0, 0, 0, self.event.fd];
+        self.busy = true;
+        if w_ReadFile(self.fd, address(&mut self.buf[..]), 8192, 0, address(&mut self.over)) as u32 != 0 { return Ok(true); }
+        let code = sys_errno();
+        // ERROR_IO_PENDING
+        if code == 997 { return Ok(true); }
+        self.busy = false;
+        if code == 109 { Ok(false) } else { Err(IoError::from_raw_os_error(code)) }
+    }
+    fn finish(&mut self, to: &mut Vec<u8>) -> IoResult<bool> {
+        let mut n = 0u32;
+        let done = w_GetOverlappedResult(self.fd, address(&mut self.over), address(&mut n), 1) as u32 != 0;
+        let code = sys_errno();
+        self.busy = false;
+        if !done { return if code == 109 || code == 38 { Ok(false) } else { Err(IoError::from_raw_os_error(code)) }; }
+        to.extend_from_slice(&self.buf[..n as usize]);
+        self.begin()
+    }
+}
+impl Drop for SysReading {
+    // The system must not write into the block after it is gone.
+    fn drop(&mut self) {
+        if self.busy {
+            w_CancelIo(self.fd);
+            let mut n = 0u32;
+            w_GetOverlappedResult(self.fd, address(&mut self.over), address(&mut n), 1);
+        }
+        dropped::<File>(address(&self.event), 1);
+        dropped::<Vec<u8>>(address(&self.buf), 1);
+    }
+}
+fn sys_drain(child: &Child, out: &mut Vec<u8>, err: &mut Vec<u8>) -> IoResult<()> {
+    let mut a = match &child.stdout { Some(s) => Some(SysReading::new(s.file.fd)?), None => None };
+    let mut b = match &child.stderr { Some(s) => Some(SysReading::new(s.file.fd)?), None => None };
+    if let Some(r) = &mut a { if !r.begin()? { a = None; } }
+    if let Some(r) = &mut b { if !r.begin()? { b = None; } }
+    loop {
+        let mut events = [0usize; 2];
+        let mut n = 0;
+        if let Some(r) = &a { events[n] = r.event.fd; n += 1; }
+        if let Some(r) = &b { events[n] = r.event.fd; n += 1; }
+        if n == 0 { return Ok(()); }
+        let which = w_WaitForMultipleObjects(n, address(&events), 0, 0xFFFFFFFF) as u32 as usize;
+        if which >= n { return Err(IoError::last_os_error()); }
+        if which == 0 && a.is_some() {
+            if let Some(r) = &mut a { if !r.finish(out)? { a = None; } }
+        } else if let Some(r) = &mut b { if !r.finish(err)? { b = None; } }
+    }
+}
 fn sys_code(status: i32) -> Option<i32> { Some(status) }
 fn sys_status_text(status: i32, f: &mut Formatter<'_>) -> FmtResult {
     if status < 0 { write!(f, "exit code: {:#x}", status as u32) } else { write!(f, "exit code: {}", status) }
@@ -805,8 +1110,8 @@ pub const ENV_DLL_PREFIX: &str = "";
 pub const ENV_DLL_SUFFIX: &str = ".dll";
 pub const ENV_DLL_EXTENSION: &str = "dll";
 
-// Only one thread runs on Windows. Nonzero tokens keep the lock guards live.
-fn sys_lock_stdin() -> usize { 1 }
-fn sys_lock_stdout() -> usize { 2 }
-fn sys_lock_stderr() -> usize { 3 }
-fn sys_unlock(_token: usize) {}
+// Nonzero stream numbers also keep the lock guards live.
+fn sys_lock_stdin() -> usize { c_flock(1); 1 }
+fn sys_lock_stdout() -> usize { c_flock(2); 2 }
+fn sys_lock_stderr() -> usize { c_flock(3); 3 }
+fn sys_unlock(token: usize) { c_funlock(token); }

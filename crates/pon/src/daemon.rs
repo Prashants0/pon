@@ -191,8 +191,10 @@ impl Daemon {
             None => spare.insert(Engine::new(Real::HOST)),
         };
         let io = [stdin.as_raw_fd(), stdout.as_raw_fd(), stderr.as_raw_fd()];
+        // Tests run here even if some limits of the caller cannot be had here.
+        let limits = pon_link::prepare_limits(&mut req.process);
         let run_target = (req.cmd == exec::Cmd::Run).then(|| exec::RunTarget {
-            client: !pon_link::prepare_limits(&mut req.process),
+            client: !limits,
             pool: &mut self.pool, standby: &mut self.standby, io, cwd: cwd.as_raw_fd(),
         });
         let step = exec::execute(engine, &req, source, t.elapsed(), run_target);

@@ -1354,26 +1354,3 @@ pub fn panic_policy(src: &str, items: &[Item], release: bool) -> pon_ir::Cleanup
     }
     if observable { Cleanup::Observable { release } } else { Cleanup::Off }
 }
-
-/// Windows has sleep and atomics, but no pthread runtime. Diagnose use
-/// before lookup, since this target does not load the thread library.
-pub fn uses_thread_api(src: &str) -> bool {
-    let mut l = lex::Lexer::new(src, false);
-    let (mut thread, mut sync, mut start, mut shared) = (false, false, false, false);
-    loop {
-        l.next();
-        if l.tok == lex::T::Eof { break }
-        if l.tok != lex::T::Ident { continue }
-        match &src[l.start as usize..l.end as usize] {
-            "thread_local" | "catch_unwind" | "panic_any" | "resume_unwind" | "AssertUnwindSafe" => return true,
-            "thread" => thread = true,
-            "sync" => sync = true,
-            "spawn" | "scope" | "Builder" | "Thread" | "ThreadId" | "JoinHandle" | "ScopedJoinHandle" |
-            "LocalKey" | "park" | "park_timeout" | "current" | "panicking" | "available_parallelism" | "yield_now" => start = true,
-            "Arc" | "Weak" | "Once" | "OnceLock" | "LazyLock" | "Mutex" | "MutexGuard" | "RwLock" |
-            "Condvar" | "mpsc" | "Barrier" | "PoisonError" | "TryLockError" => shared = true,
-            _ => {}
-        }
-    }
-    thread && start || sync && shared
-}

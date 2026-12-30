@@ -1071,6 +1071,31 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let at = (name[2], name[3]);
         let short = if self.writes(n) { b"write_fmt" } else { self.p.src(at.0, at.1) };
         let t = self.res(self.c.tys[n.a as usize]);
+        // A concrete proxy must not require Copy or Default just because a
+        // key exists. Only instantiate LocalKey::get/take at the actual call.
+        if matches!(short, b"get" | b"take")
+            && let Some(proxy) = self.tt.as_struct(self.behind(t))
+            && let Some(key_id) = self.sigs.name(proxy.sym).rsplit("::").next()?.strip_prefix("Pon__pon_tls_proxy")
+        {
+            let helper = format!("__pon_tls_key{key_id}");
+            let key = self.probe(t, helper.as_bytes(), at)?;
+            let recv = self.add(self.node(n.a));
+            self.keys.push((recv, iterate::HEAD | id));
+            let key_ty = self.call_method(recv, Node { c: 0, ..n }, [0, 0, at.0, at.1, 0], key, false, Exp::None);
+            self.c.tys[recv as usize] = key_ty;
+            let cell = self.tt.as_struct(key_ty)?.args.first().copied()?;
+            let inner = self.tt.as_struct(self.res(cell))?;
+            let method = match (self.sigs.name(inner.sym), short) {
+                ("Cell", b"get") => "LocalKey::get",
+                ("Cell", b"take") => "LocalKey::take",
+                ("RefCell", b"take") => "LocalKey::__ref_take",
+                _ => return None,
+            };
+            let (sym, _) = instance::std_item(method)?;
+            let callee = Callee { sym, f: self.sigs.function(sym)?, env: vec![], says: vec![] };
+            let pick = Pick { callee, stars: 0, borrow: Some(Kind::Ref) };
+            return Some(self.call_method(id, Node { a: recv, ..n }, name, pick, false, exp))
+        }
         let pick = match self.planned(id) {
             Some(p) => {
                 let env = p.env.iter().map(|t| self.tt.known(t)).collect();

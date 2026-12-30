@@ -4,62 +4,6 @@ type SysSocket = i32;
 fn sys_socket_name() -> &'static str { "fd" }
 fn sys_net_close(fd: i32) { c_close(fd); }
 
-fn sys_pack_addr(addr: SocketAddr, buf: &mut [u8; 128]) -> u32 {
-    let at = address(&mut buf[..]);
-    match addr {
-        SocketAddr::V4(v4) => {
-            sys_net_header(at, false);
-            let p = v4.port();
-            buf[2] = (p >> 8) as u8;
-            buf[3] = p as u8;
-            let o = v4.ip().octets();
-            buf[4] = o[0];
-            buf[5] = o[1];
-            buf[6] = o[2];
-            buf[7] = o[3];
-            16
-        }
-        SocketAddr::V6(v6) => {
-            sys_net_header(at, true);
-            let p = v6.port();
-            buf[2] = (p >> 8) as u8;
-            buf[3] = p as u8;
-            store_u32(at + 4, v6.flowinfo());
-            let o = v6.ip().octets();
-            let mut i = 0usize;
-            while i < 16 {
-                buf[8 + i] = o[i];
-                i += 1;
-            }
-            store_u32(at + 24, v6.scope_id());
-            28
-        }
-    }
-}
-
-fn sys_unpack_addr(at: usize, len: u32) -> IoResult<SocketAddr> {
-    if len < 2 { return Err(io_message(ErrorKind::InvalidInput, "invalid argument")); }
-    let fam = sys_net_family(at);
-    if fam == 2 && len >= 16 {
-        let port = ((load_u8(at + 2) as u16) << 8) | (load_u8(at + 3) as u16);
-        let ip = Ipv4Addr::new(load_u8(at + 4), load_u8(at + 5), load_u8(at + 6), load_u8(at + 7));
-        return Ok(SocketAddr::V4(SocketAddrV4::new(ip, port)));
-    }
-    if fam == sys_net_inet6() && len >= 28 {
-        let port = ((load_u8(at + 2) as u16) << 8) | (load_u8(at + 3) as u16);
-        let flowinfo = load_u32(at + 4);
-        let mut o = [0u8; 16];
-        let mut i = 0usize;
-        while i < 16 {
-            o[i] = load_u8(at + 8 + i);
-            i += 1;
-        }
-        let scope_id = load_u32(at + 24);
-        return Ok(SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::from(o), port, flowinfo, scope_id)));
-    }
-    Err(io_message(ErrorKind::InvalidInput, "invalid argument"))
-}
-
 fn sys_net_bind(fd: i32, addr: SocketAddr, reuse: bool) -> IoResult<()> {
     if reuse {
         let one = 1i32;

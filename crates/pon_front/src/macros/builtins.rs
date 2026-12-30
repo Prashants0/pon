@@ -298,7 +298,7 @@ fn local_keys(args: &[Tree], site: &Tree, file: &str) -> Res<Vec<Tree>> {
         for a in attrs {
             if a.is_idle() { continue }
             if a.name != "cfg" { return Err("unsupported: thread-local attribute".into()) }
-            if a.ts.len() == 2 && a.ts[1].kids.len() == 2 && a.ts[1].kids[1].kind == T::Open && a.ts[1].kids[1].kids.is_empty() {
+            if a.ts.len() == 2 && a.ts[1].kids.len() == 2 && a.ts[1].kids[1].kind == T::LParen && a.ts[1].kids[1].kids.is_empty() {
                 if &*a.ts[1].kids[0].text == "any" { skip = true; continue }
                 if &*a.ts[1].kids[0].text == "all" { continue }
             }
@@ -307,7 +307,7 @@ fn local_keys(args: &[Tree], site: &Tree, file: &str) -> Res<Vec<Tree>> {
         if skip { continue }
         let mut p = &part[i..];
         let vis = if p.first().is_some_and(|t| t.kind == T::Pub) {
-            let n = if p.get(1).is_some_and(|t| t.kind == T::Open) { 2 } else { 1 };
+            let n = if p.get(1).is_some_and(|t| t.kind == T::LParen) { 2 } else { 1 };
             let v = stringify(&p[..n])? + " ";
             p = &p[n..];
             v
@@ -340,11 +340,8 @@ fn local_keys(args: &[Tree], site: &Tree, file: &str) -> Res<Vec<Tree>> {
                 let set = if eager { "replace" } else { "set" };
                 writeln!(text, "
                     pub fn set(&self, v: {value}) {{ self.__pon_tls_key{id}().{prefix}{set}(v); }}
-                    pub fn replace(&self, v: {value}) -> {value} {{ self.__pon_tls_key{id}().{prefix}replace(v) }}
-                    pub fn take(&self) -> {value} {{ self.__pon_tls_key{id}().{prefix}take() }}").unwrap();
-                if cell == "Cell" {
-                    writeln!(text, "pub fn get(&self) -> {value} {{ self.__pon_tls_key{id}().get() }}").unwrap();
-                } else {
+                    pub fn replace(&self, v: {value}) -> {value} {{ self.__pon_tls_key{id}().{prefix}replace(v) }}").unwrap();
+                if cell == "RefCell" {
                     writeln!(text, "
                         pub fn with_borrow<F: FnOnce(&{value}) -> R, R>(&self, f: F) -> R {{ self.__pon_tls_key{id}().with_borrow(f) }}
                         pub fn with_borrow_mut<F: FnOnce(&mut {value}) -> R, R>(&self, f: F) -> R {{ self.__pon_tls_key{id}().with_borrow_mut(f) }}").unwrap();
