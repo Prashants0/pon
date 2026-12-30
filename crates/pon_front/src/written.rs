@@ -178,7 +178,7 @@ impl Type {
     /// The lifetimes written in it, or missing.
     pub fn lifetimes(&self) -> Vec<Lt> { self.lifetimes_in(true) }
     /// `every`: also what only says which associated type is meant.
-    fn lifetimes_in(&self, every: bool) -> Vec<Lt> {
+    pub fn lifetimes_in(&self, every: bool) -> Vec<Lt> {
         let mut all = vec![];
         self.walk_if(&mut |t| {
             match t {
@@ -299,45 +299,49 @@ impl TraitRef {
 /// The type parameters and lifetimes of an `impl` that its header does not settle. `assoc`: the types
 /// in it, where such a lifetime does harm.
 pub fn unsettled<'g>(g: &'g Generics, this: &Type, of: Option<&TraitRef>, assoc: &[&Type]) -> Vec<&'g str> {
-    fn settles(t: &Type, types: &mut u64, lives: &mut u64) {
-        let mut life = |l: Lt| if (FIRST..LINK).contains(&l) { *lives |= 1 << (l - FIRST).min(63) };
-        match t {
-            Type::Number(n) => if let Len::Param(i) = **n { *types |= 1 << i },
-            // What a type follows from is not known by it.
-            Type::Assoc(_) => {}
-            Type::Param(i) => *types |= 1 << i,
-            Type::Ref(l, t) | Type::RefMut(l, t) => { life(*l); settles(t, types, lives) }
-            Type::Slice(t) | Type::Vec(t) | Type::Option(t) => settles(t, types, lives),
-            Type::Array(a) => { settles(&a.0, types, lives); if let Len::Param(i) = a.1 { *types |= 1 << i } }
-            Type::Tuple(parts) => for p in parts { settles(p, types, lives) },
-            Type::Result(b) => { settles(&b.0, types, lives); settles(&b.1, types, lives) }
-            Type::Of(o) => { for l in &o.lives { life(*l) } for a in &o.args { settles(a, types, lives) } }
-            Type::Dyn(of) => { life(of.1); for a in of.0.parts() { settles(a, types, lives) } }
-            Type::Pointer(of) => for a in of.parts() { settles(a, types, lives) },
-            _ => {}
-        }
-    }
     let (mut types, mut lives) = (0, 0);
     settles(this, &mut types, &mut lives);
     if let Some(of) = of {
         for a in &of.args { settles(a, &mut types, &mut lives) }
         for l in &of.lives { settles(&Type::Ref(*l, Box::default()), &mut types, &mut lives) }
     }
-    // `F: Fn(A) -> B` settles `B` once `F` and `A` are.
-    let mut before = !types;
-    while before != types {
-        before = types;
-        for b in &g.bounds {
-            let mut from = 0;
-            for t in [&b.ty].into_iter().chain(&b.of.args) { t.walk(&mut |t| if let Type::Param(i) = t { from |= 1u64 << i }) }
-            if from & !types == 0 { for (_, t) in &b.of.assoc { settles(t, &mut types, &mut lives) } }
-        }
-    }
+    follow(g, &mut types, &mut lives);
     let mut used = 0u64;
     for t in assoc { t.walk(&mut |t| match t { Type::Ref(l, _) | Type::RefMut(l, _) if *l >= FIRST => used |= 1 << (l - FIRST).min(63), Type::Of(o) => for l in &o.lives { if *l >= FIRST { used |= 1 << (l - FIRST).min(63) } }, _ => {} }) }
     let missing = |all: u64, i: usize| all >> i.min(63) & 1 == 0;
     let types = g.types.iter().enumerate().filter(move |t| missing(types, t.0)).map(|t| &**t.1);
     types.chain(g.lives.iter().enumerate().filter(|l| missing(lives, l.0) && !missing(used, l.0)).map(|l| &**l.1)).collect()
+}
+/// What a type says of the parameters: which types and lifetimes are known if it is.
+fn settles(t: &Type, types: &mut u64, lives: &mut u64) {
+    let mut life = |l: Lt| if (FIRST..LINK).contains(&l) { *lives |= 1 << (l - FIRST).min(63) };
+    match t {
+        Type::Number(n) => if let Len::Param(i) = **n { *types |= 1 << i },
+        // What a type follows from is not known by it.
+        Type::Assoc(_) => {}
+        Type::Param(i) => *types |= 1 << i,
+        Type::Ref(l, t) | Type::RefMut(l, t) => { life(*l); settles(t, types, lives) }
+        Type::Slice(t) | Type::Vec(t) | Type::Option(t) => settles(t, types, lives),
+        Type::Array(a) => { settles(&a.0, types, lives); if let Len::Param(i) = a.1 { *types |= 1 << i } }
+        Type::Tuple(parts) => for p in parts { settles(p, types, lives) },
+        Type::Result(b) => { settles(&b.0, types, lives); settles(&b.1, types, lives) }
+        Type::Of(o) => { for l in &o.lives { life(*l) } for a in &o.args { settles(a, types, lives) } }
+        Type::Dyn(of) => { life(of.1); for a in of.0.parts() { settles(a, types, lives) } }
+        Type::Pointer(of) => for a in of.parts() { settles(a, types, lives) },
+        _ => {}
+    }
+}
+/// `F: Fn(A) -> B` settles `B` once `F` and `A` are. The same for each bound in `g`.
+pub fn follow(g: &Generics, types: &mut u64, lives: &mut u64) {
+    let mut before = !*types;
+    while before != *types {
+        before = *types;
+        for b in &g.bounds {
+            let mut from = 0;
+            for t in [&b.ty].into_iter().chain(&b.of.args) { t.walk(&mut |t| if let Type::Param(i) = t { from |= 1u64 << i }) }
+            if from & !*types == 0 { for (_, t) in &b.of.assoc { settles(t, types, lives) } }
+        }
+    }
 }
 
 /// Of how many of these lifetimes could one that is left out be the same?
@@ -371,6 +375,8 @@ pub struct Scope<'a> {
     pub known: Vec<(Box<str>, Box<str>)>,
     /// The modules of the file, and the one that this stands in.
     pub mods: Option<(&'a Modules, u16)>,
+    /// Something like `T::Name<'a>` or `<T as Trait<'a>>::Name` was read, which may be another type for each lifetime.
+    pub lasts: bool,
 }
 
 /// Is it the `super` in `super::super::name`?
@@ -560,7 +566,7 @@ pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scop
             lx.next();
             let this = scope.self_type();
             if this.is_none() { diags.push(diag("unknown-type", start, end, "`Self` is only allowed inside `impl`".into())) }
-            return if lx.tok == T::PathSep { associated(lx, diags, this?, scope.of.as_ref().map(TraitRef::or_above)) } else { this };
+            return if lx.tok == T::PathSep { let of = scope.of.as_ref().map(TraitRef::or_above); associated(lx, diags, scope, generic, this?, of) } else { this };
         }
         T::Underscore if lx.open => { lx.next(); return Some(Type::Open) }
         T::LParen => {
@@ -608,7 +614,7 @@ pub fn ty(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scop
             let of = if lx.tok == T::As { lx.next(); Some(trait_ref(lx, diags, scope, nest + 1)?) } else { None };
             if !lx.close_angle() { diags.push(unexpected(lx, "`>`")); return None }
             if lx.tok != T::PathSep { diags.push(unexpected(lx, "`::`")); return None }
-            return associated(lx, diags, t, of);
+            return associated(lx, diags, scope, generic, t, of);
         }
         T::Impl if matches!(scope.hidden, 1 | 2) => {
             lx.next();
@@ -732,11 +738,13 @@ impl Scope<'_> {
 }
 
 /// `::Name` after a type.
-fn associated(lx: &mut Lexer, diags: &mut Vec<Diag>, t: Type, of: Option<TraitRef>) -> Option<Type> {
+fn associated(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, generic: bool, t: Type, mut of: Option<TraitRef>) -> Option<Type> {
     lx.next();
     if lx.tok != T::Ident { diags.push(unexpected(lx, "the name of an associated type")); return None }
     let name = shown(text(lx)).into();
     lx.next();
+    if generic && lx.at_angle() { of = Some(crate::families::written(of, own_lives(lx, diags, scope)?)) }
+    scope.lasts |= of.as_ref().is_some_and(|of| !of.lives.is_empty());
     let t = Type::Assoc(Box::new((t, of, name)));
     if lx.tok == T::PathSep {
         // Rust looks for a name only in the trait around, or in what the bounds of a parameter say.
@@ -748,6 +756,20 @@ fn associated(lx: &mut Lexer, diags: &mut Vec<Diag>, t: Type, of: Option<TraitRe
     Some(t)
 }
 
+/// The lifetimes of `T::Name<'a>`, from the `<`.
+#[cold]
+fn own_lives(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> Option<Vec<Lt>> {
+    scope.lasts = true;
+    lx.next();
+    let mut lives = vec![];
+    while !lx.close_angle() {
+        if lx.tok != T::Lifetime { diags.push(diag("unsupported", lx.start, lx.end, "an associated type can only have lifetimes here; types are not supported".into())); return None }
+        lives.push(scope.life(lx, diags));
+        lx.next();
+        if lx.tok == T::Comma { lx.next() } else if !matches!(lx.tok, T::Gt | T::Shr | T::Ge | T::ShrEq) { diags.push(unexpected(lx, "`,` or `>`")); return None }
+    }
+    Some(lives)
+}
 /// A name, perhaps with a path before it, and its arguments.
 fn named(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scope, nest: u32) -> Option<Type> {
     let (start, end) = (lx.start, lx.end);
@@ -781,7 +803,7 @@ fn named(lx: &mut Lexer, diags: &mut Vec<Diag>, generic: bool, scope: &mut Scope
         return None;
     }
     if let Some(i) = param {
-        if lx.tok == T::PathSep { return associated(lx, diags, Type::Param(i as u8), None) }
+        if lx.tok == T::PathSep { return associated(lx, diags, scope, generic, Type::Param(i as u8), None) }
         diags.push(diag("wrong-count", lx.start, lx.end, format!("the type parameter `{}` takes no arguments", shown(s))));
         return None;
     }
@@ -848,6 +870,13 @@ fn argument_list(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest:
                     lx.next();
                 }
                 extra.push((name, list));
+            } else if let Some(extra) = constraints.as_deref_mut() && start.tok == T::Ident && is_own_name(lx) {
+                // `Item<'a> = T`, of an associated type with lifetimes: a bound of its own.
+                let name: Box<str> = shown(text(&start)).into();
+                let mut of = crate::families::written(None, own_lives(lx, diags, scope)?);
+                lx.next();
+                of.assoc.push((name.clone(), ty(lx, diags, true, scope, nest + 1)?));
+                extra.push((name, vec![of]));
             } else if lx.tok == T::Eq && start.tok == T::Ident {
                 let name = shown(text(&start)).into();
                 lx.next();
@@ -953,6 +982,11 @@ fn bound_trait(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u
                 diags.push(unexpected(lx, "a single bound per associated type"));
                 return None
             }
+            if let [own] = &list[..] && crate::families::is_family(&own.name) {
+                let of = TraitRef { name: base.name.clone(), lives: base.lives.clone(), args: base.args.clone(), assoc: vec![] };
+                scope.gen_.bounds.push(Bound { ty: t.clone(), of: TraitRef { assoc: own.assoc.clone(), ..crate::families::written(Some(of), own.lives.clone()) } });
+                continue;
+            }
             let ty = Type::Assoc(Box::new((t.clone(), Some(base.or_above()), name.clone())));
             scope.gen_.bounds.extend(list.iter().map(|of| Bound { ty: ty.clone(), of: of.clone() }));
         }
@@ -1032,6 +1066,37 @@ pub fn each_life(t: &mut Type, count: &dyn Fn(&str) -> usize, f: &mut dyn FnMut(
     }
 }
 
+/// Does `<'a, ..> =` stand here?
+fn is_own_name(lx: &Lexer) -> bool {
+    let mut look = lx.clone();
+    if !look.at_angle() { return false }
+    look.next();
+    if look.tok != T::Lifetime { return false }
+    while matches!(look.tok, T::Lifetime | T::Comma) { look.next() }
+    look.close_angle() && look.tok == T::Eq
+}
+/// A parameter in `t` whose associated type is another one for each lifetime that `for<..>` declares, and that `known` does not
+/// say. If a call does not write it, rustc does not wait until it is known.
+fn waits(t: &Type, known: &dyn Fn(u8) -> bool) -> Option<u8> {
+    let mut found = None;
+    t.walk(&mut |t| if let Type::Assoc(a) = t && a.1.as_ref().is_some_and(|of| of.lives.iter().any(|l| *l >= BOUND)) { a.0.walk(&mut |t| if let Type::Param(i) = t && !known(*i) { found = Some(*i) }) });
+    found
+}
+/// Is `t` this parameter, or does it have it so that its type says what that is?
+fn says_param(t: &Type, i: u8) -> bool { let mut has = false; t.walk_if(&mut |t| { has |= *t == Type::Param(i); !matches!(t, Type::Assoc(_)) }); has }
+/// The same as in `waits`, for a function pointer as a parameter that stands before the one which says it.
+pub fn waits_in_pointer(params: &[crate::item::Param], this: Option<&Type>) -> Option<(u8, (u32, u32))> {
+    let says = |list: &[crate::item::Param], i: u8| list.iter().any(|p| says_param(&p.ty, i));
+    for (k, p) in params.iter().enumerate() {
+        let mut found = None;
+        p.ty.walk(&mut |t| if let Type::Pointer(of) = t && found.is_none() {
+            found = of.parts().find_map(|t| waits(t, &|i| this.is_some_and(|t| says_param(t, i)) || says(&params[..k], i) || !says(&params[k..], i)));
+        });
+        if let Some(i) = found { return Some((i, p.ty_at)) }
+    }
+    None
+}
+
 /// `for<'a, 'b>`, where `for` is the current token: these belong to what follows.
 fn declared_lives(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> Option<()> {
     lx.next();
@@ -1067,11 +1132,16 @@ pub fn bounds(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, nest: u3
                 let group = lx.tok == T::LParen;
                 if group { lx.next() }
                 if lx.tok == T::For { declared_lives(lx, diags, scope)?; }
-                let from = lx.start;
+                let (from, made) = (lx.start, scope.gen_.bounds.len());
                 list.push(bound_trait(lx, diags, scope, nest, of.filter(|t| matches!(t, Type::Param(_))))?);
                 // The copies know what gives `!` only as something that gives `()`.
                 if let Some([(_, Type::Prim(Prim::Never))]) = list.last().map(|b| &b.assoc[..]) {
                     diags.push(diag("unsupported", from, lx.prev_end, "a bound for functions that never return is not supported; take a pointer such as `fn(i32) -> !`, or let the bound end with a result, as in `F: Fn(i32) -> R`".into()));
+                    return None;
+                }
+                if scope.lasts && let Some(i) = list.last().into_iter().chain(scope.gen_.bounds[made..].iter().map(|b| &b.of)).filter(|b| !b.is_call()).flat_map(TraitRef::parts).find_map(|t| waits(t, &|i| of.is_none_or(|t| { let mut has = false; t.walk(&mut |t| has |= *t == Type::Param(i)); has }) || scope.this.as_ref().is_some_and(|t| says_param(t, i)))) {
+                    let name = scope.gen_.types.get(i as usize).filter(|n| !n.is_empty()).map_or("impl Trait", |n| n);
+                    diags.push(diag("unsupported", from, lx.prev_end, format!("a bound with `for<..>` that names a type of `{name}` is only supported for something that has `{name}` in it: Rust often cannot tell in a call what it is; use one named lifetime instead of `for<..>`")));
                     return None;
                 }
                 scope.bound.truncate(mark);
@@ -1108,7 +1178,7 @@ pub fn generics(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope) -> boo
             } else if list.len() >= 32 {
                 diags.push(diag("unsupported", s, e, "more than 32 type parameters or lifetimes are not supported".into()));
                 return false;
-            } else if !life && (prim(name).is_some() || matches!(name, b"String" | b"Vec" | b"Option" | b"Result" | b"str")) {
+            } else if !life && (prim(name).is_some() || matches!(name, b"String" | b"Vec" | b"Option" | b"Result" | b"str" | b"std" | b"core")) {
                 diags.push(diag("reserved-name", s, e, format!("`{}` is the name of a built-in type", shown(name))));
             }
             list.push(shown(name).into());
@@ -1177,8 +1247,10 @@ fn default(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, i: u8) -> b
     true
 }
 /// Only a type or trait can have them.
-pub fn no_defaults(diags: &mut Vec<Diag>, scope: &mut Scope, at: (u32, u32)) {
-    if scope.gen_.defaults.is_empty() { return }
+#[inline]
+pub fn no_defaults(diags: &mut Vec<Diag>, scope: &mut Scope, at: (u32, u32)) { if !scope.gen_.defaults.is_empty() { refuse_defaults(diags, scope, at) } }
+#[cold]
+fn refuse_defaults(diags: &mut Vec<Diag>, scope: &mut Scope, at: (u32, u32)) {
     scope.gen_.defaults = Few(None);
     diags.push(diag("syntax", at.0, at.1, "defaults for parameters are only possible in a `struct`, `enum`, `type` or `trait`".into()))
 }

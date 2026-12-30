@@ -20,6 +20,8 @@ pub(super) const NOBODY: u32 = u32::MAX - 1;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum How {
     Read,
+    /// Look at the length of a slice.
+    Length,
     /// The start of a two-phase borrow.
     Reserve,
     /// Borrowed as `&mut`.
@@ -138,7 +140,10 @@ impl Loans {
     pub fn hush(&mut self, r: u32) { if r != ALWAYS && r < NOBODY { self.quiet.insert(r); } }
     pub fn is_quiet(&self, r: u32) -> bool { !self.quiet.is_empty() && self.quiet.contains(&r) }
     pub fn owned_by(&mut self, r: u32, owner: u32) { self.owner[r as usize] = owner }
-    pub fn flow(&mut self, from: u32, to: u32, at: (u32, u32)) { if from != to && from != NOBODY && to != NOBODY { self.edges.push((from, to, at)) } }
+    #[cfg_attr(debug_assertions, track_caller)]
+    pub fn flow(&mut self, from: u32, to: u32, at: (u32, u32)) {
+        debug_assert!(from.max(to) < EACH || from.max(to) == NOBODY, "a lifetime that is new for each call has no region");
+        if from != to && from != NOBODY && to != NOBODY { self.edges.push((from, to, at)) } }
     /// How much has been asked for so far.
     pub fn asked(&self) -> usize { self.edges.len() }
     /// Of what was asked for since then, keep only which of these must last for ever.
@@ -190,16 +195,17 @@ impl Loans {
     fn overlap(&self, l: &Loan, root: u32, steps: Steps) -> bool {
         if l.root != root { return false }
         let (held, accessed) = (self.steps(l.steps), self.steps(steps));
-        // A shallow guard loan of a reference protects the reference itself.
-        // The pattern has separate loans for the places it uses behind it.
-        if l.shallow && accessed.get(held.len()) == Some(&DEREF) { return false }
+        // That of what a pattern has tested is not about the parts of it, which have their own if they are tested as well.
+        if l.shallow && accessed.len() > held.len() { return false }
         held.iter().zip(accessed).all(|(a, b)| meet(*a, *b))
     }
     /// Must the access not happen while the loan is active?
     fn forbids(&self, l: &Loan, a: &Access, begun: bool) -> bool {
         if !self.overlap(l, a.root, a.steps) { return false }
         match a.how {
-            How::Read => l.mutable && (begun || !l.waits),
+            // It stands beside the address, so nobody who has borrowed an element minds.
+            How::Length if l.steps.1 - l.steps.0 > a.steps.1 - a.steps.0 => false,
+            How::Read | How::Length => l.mutable && (begun || !l.waits),
             How::Reserve => l.mutable,
             How::Take => true,
             How::Move => !l.shallow,
@@ -328,6 +334,16 @@ impl Flow<'_, '_, '_> {
                 }
                 self.advance(e, (&kept, &of), &mut s);
             }
+        }
+        // A lifetime from outside goes on wherever the body is left, also where it panics or never ends: nothing in here lasts for that.
+        if is_constant(self.tt, self.sym) { return }
+        let mut given = vec![0u64; words];
+        for r in self.l.outer.iter().map(|o| o.region).chain(self.l.hidden.iter().copied()).chain([ALWAYS]) { for (g, w) in given.iter_mut().zip(sets.row(r as usize)) { *g |= w } }
+        for l in bits(&given) {
+            let loan = &self.l.loans[l as usize];
+            let root = loan.root;
+            if root == NONE || !self.l.forbids(loan, &Access { root, steps: (0, 0), how: How::Dead, at: (0, 0) }, true) { continue }
+            if let Some(node) = self.kept(root, self.sure) { self.keeps.push(node) } else { self.clash(l, How::Dead, (0, 0), (NONE, 0), &sets, &mut told) }
         }
     }
 
@@ -536,8 +552,9 @@ impl Flow<'_, '_, '_> {
         Some(insert((src.len() - ty.len()) as u32, &format!("'{name} "), "give it the lifetime of the result"))
     }
 
-    /// The next use of something that has the loan, after an event of a block.
+    /// The next use of something that has the loan, after an event of a block; none after the end of all.
     fn next_use(&self, loan: u32, (b, e): (u32, u32), sets: &Table) -> Option<(u32, (u32, u32))> {
+        if b == NONE { return None }
         let mut seen = vec![false; self.blocks.len()];
         let mut work = std::collections::VecDeque::from([(b, e + 1)]);
         while let Some((b, from)) = work.pop_front() {
@@ -572,7 +589,7 @@ impl Flow<'_, '_, '_> {
         let later = match next {
             _ if returned => "and may be returned".to_string(),
             Some((r, _)) if self.l.owner[r as usize] == LOOP => format!("by the loop on line {} until it ends", self.line(self.span_of_loop(r).0)),
-            Some((_, u)) if u.0 <= at.0 && u.1 >= at.1 => "by the call, macro or operator around it".to_string(),
+            Some((_, u)) if u.0 <= at.0 && u.1 >= at.1 => "by the call, macro, operator or `match` around it".to_string(),
             Some((r, u)) => {
                 let holder = self.c.decls.get(self.l.owner[r as usize] as usize).map_or(String::new(), |d| format!(" through `{}`", self.text((d.start, d.end))));
                 format!("and used again{holder} on line {}", self.line(u.0))
@@ -591,6 +608,8 @@ impl Flow<'_, '_, '_> {
                 (None, _) if constant => ("unsupported", borrow, "in a constant, `&` of a temporary value is only supported where the reference is itself a part of the value".into()),
                 (None, _) if self.kept(root, crate::consts::IN_RUST).is_some() =>
                     ("unsupported", borrow, "Rust keeps this value for ever, but Pon only does so for numbers, text and what is made of them, with no statement or branch in it; put it into a variable that lasts long enough, or write the `&` right before the value, as in `{ f(); &2 }` instead of `&{ f(); 2 }`".into()),
+                (None, _) if self.p.nodes.iter().any(|n| n.kind == K::Ref && (n.start, n.end) == borrow && crate::consts::formats(self.p, self.node(n.a))) && self.only_literals(borrow) =>
+                    ("unsupported", borrow, "Rust keeps some of what `format_args!` makes for ever, but Pon does not; print it right away, or make a `String` of it with `format!`".into()),
                 (Some(p), Some(g)) if returned => ("returns-local-reference", g, format!("this returns a reference to `{p}`, which is gone when the function ends; return the value itself")),
                 (None, Some(g)) if returned => ("returns-local-reference", g, "this returns a reference to a temporary value, which is gone when the function ends; return the value itself".into()),
                 (Some(p), _) if next.is_none() && reached.contains(&ALWAYS) => ("borrowed-too-short", borrow, format!("`{p}` does not live long enough: it goes away at the end of the block it is declared in, but a `'static` reference to it is needed here, which lasts for ever, as a literal does")),
@@ -614,6 +633,16 @@ impl Flow<'_, '_, '_> {
             ("borrow-conflict", format!("`{name}` cannot be {how} here, because `{held}` is borrowed{since} {later}"))
         };
         self.diags.push(diag(code, at.0, at.1, m));
+    }
+    /// Are all values literals that the `format_args!` with this closure borrows? rustc makes them a part of its text, and Pon does too, but not
+    /// where a macro gave them.
+    fn only_literals(&self, closure: (u32, u32)) -> bool {
+        let child = |i: u32| self.node(self.p.extra[i as usize]);
+        let Some(values) = self.p.nodes.iter().filter(|n| n.kind == K::Call && n.c == 2).find_map(|n| {
+            let last = child(n.b + 1);
+            (last.kind == K::Ref && (last.start, last.end) == closure).then(|| child(n.b)).filter(|v| v.kind == K::Ref).map(|v| self.node(v.a))
+        }) else { return false };
+        values.kind == K::Tuple && (values.a..values.a + values.b).all(|i| { let v = child(i); v.kind == K::Ref && matches!(self.node(v.a).kind, K::Str | K::Lit) })
     }
     /// Where the head of the loop stands that a region is for.
     fn span_of_loop(&self, r: u32) -> (u32, u32) {

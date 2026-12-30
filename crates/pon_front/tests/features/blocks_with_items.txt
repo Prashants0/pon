@@ -1,0 +1,57 @@
+// Items in functions and blocks: where they are known, and what they hide.
+ok | struct S; fn f() { impl S { fn v() -> i32 { 4 } } } fn main() { println!("{}", S::v()); }
+ok | struct S(i32); fn f() { impl S { fn v(&self) -> i32 { self.0 } const K: i32 = 9; } f2() } fn f2() {} fn main() { f(); println!("{} {}", S(3).v(), S::K); }
+ok | fn main() { let x = 2; { const x: i32 = 3; println!("{}", x); } println!("{}", x); }
+ok | fn main() { let x = 2; { fn x() -> i32 { 3 } println!("{}", x()); } println!("{x}"); }
+ok | fn main() { const K: i32 = 1; { const K: i32 = 2; println!("{K}"); } println!("{K}"); }
+ok | fn main() { fn g() -> i32 { 1 } { fn g() -> i32 { 2 } println!("{}", g()); } println!("{}", g()); }
+ok | fn g() -> i32 { 1 } fn main() { println!("{}", g()); fn g() -> i32 { 2 } }
+ok | const K: i32 = 7; fn main() { println!("{K}"); { const K: i32 = 2; println!("{K}"); } }
+ok | const K: i32 = 7; fn f() -> i32 { K } fn main() { const K: i32 = 2; println!("{K} {}", f()); }
+ok | fn a() -> i32 { struct P(i32); P(1).0 } fn b() -> i32 { struct P { x: i32 } P { x: 2 }.x } fn main() { println!("{} {}", a(), b()); }
+ok | fn a() -> i32 { struct P(i32); impl P { fn g(&self) -> i32 { self.0 } } P(1).g() } fn b() -> i32 { struct P(i32); impl P { fn g(&self) -> i32 { self.0 * 10 } } P(2).g() } fn main() { println!("{} {}", a(), b()); }
+ok | #[derive(Debug, Clone, PartialEq)] struct Q(i32); fn main() { #[derive(Debug, Clone, PartialEq)] struct Q { a: u8 } let q = Q { a: 3 }; println!("{:?} {}", q, q == q.clone()); }
+ok | fn main() { enum E { A, B(i32) } use E::*; let v = [A, B(4)]; for e in &v { println!("{}", match e { A => 0, B(n) => *n }); } }
+ok | fn main() { trait T { fn t(&self) -> i32; } impl T for i32 { fn t(&self) -> i32 { *self + 1 } } println!("{}", 4.t()); }
+ok | trait T { fn t(&self) -> i32; } fn f() { impl T for i32 { fn t(&self) -> i32 { *self + 1 } } } fn main() { println!("{}", 4.t()); }
+unknown-variable | fn main() { println!("{}", K); } fn f() { const K: i32 = 2; }
+unknown-function | fn main() { println!("{}", h()); } fn f() { fn h() -> i32 { 2 } }
+unknown-variable | fn main() { { const K: i32 = 2; } println!("{}", K); }
+unknown-variable | fn main() { { struct S; } let s = S; }
+type-mismatch | struct S; fn main() { let s: S = S; { struct S; let t: S = s; } }
+ok | fn fact(n: u64) -> u64 { fn go(n: u64, acc: u64) -> u64 { if n == 0 { acc } else { go(n - 1, acc * n) } } go(n, 1) } fn main() { println!("{}", fact(10)); }
+ok | fn outer<T: Copy>(x: T) -> T { fn id<U>(u: U) -> U { u } id(x) } fn main() { println!("{} {}", outer(3), outer('a')); }
+unknown-type | fn outer<T: Copy>(x: T) -> T { fn id(u: T) -> T { u } id(x) } fn main() { println!("{}", outer(3)); }
+ok | fn main() { static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1); fn inc() -> u32 { N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) } inc(); inc(); println!("{}", inc()); }
+ok | fn count() -> u32 { static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1); N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) } fn main() { count(); count(); println!("{}", count()); }
+ok | fn main() { let k = 3; const N: usize = 4; let a = [k; N]; println!("{}", a.len()); }
+unknown-variable | fn main() { let k = 3; const N: i32 = k; println!("{N}"); }
+unknown-variable | fn main() { let k = 3; fn f() -> i32 { k } println!("{}", f()); }
+ok | fn main() { const N: usize = M * 2; const M: usize = 3; let a = [0u8; N]; println!("{}", a.len()); }
+reserved-name | fn main() { let N = 3; const N: i32 = 4; println!("{N}"); }
+ok | fn main() { const N: i32 = 4; match 4 { N => println!("n"), _ => println!("other") } }
+ok | fn main() { match 4 { N => println!("n {N}"), } { const N: i32 = 5; println!("{N}"); } }
+ok | fn main() { let r = { const N: i32 = 5; N + 1 }; let N = r; println!("{N}"); }
+ok | fn main() { type A = i32; let x: A = 3; { type A = String; let y: A = "a".into(); println!("{x}{y}"); } }
+ok | fn main() { fn f(v: &[i32]) -> i32 { v.iter().sum() } let f2 = |v: &[i32]| f(v) + 1; println!("{}", f2(&[1, 2])); }
+ok | mod m { pub fn f() -> i32 { fn g() -> i32 { K } const K: i32 = 2; g() * super::K } } const K: i32 = 5; fn main() { println!("{}", m::f()); }
+ok | fn main() { fn a() -> i32 { fn b() -> i32 { fn c() -> i32 { 1 } c() + 1 } b() + 1 } println!("{}", a()); }
+ok | fn main() { fn a() -> i32 { b() } fn b() -> i32 { 7 } println!("{}", a()); }
+ok | fn main() { if true { fn a() -> i32 { 1 } println!("{}", a()); } else { fn a() -> i32 { 2 } println!("{}", a()); } }
+ok | struct S { v: Vec<i32> } impl S { fn f(&self) -> i32 { fn add(v: &[i32]) -> i32 { v.iter().sum() } add(&self.v) } fn g(&self) -> i32 { fn add(v: &[i32]) -> i32 { v.len() as i32 } add(&self.v) } } fn main() { let s = S { v: vec![5, 6] }; println!("{} {}", s.f(), s.g()); }
+ok | #[test] fn t() { fn h() -> i32 { 2 } assert_eq!(h(), 2); } fn main() { fn h() -> i32 { 3 } println!("{}", h()); }
+ok | fn main() { use std::collections::HashMap; fn f() -> HashMap<i32, i32> { HashMap::new() } println!("{}", f().len()); }
+ok | use std::collections::HashMap; fn main() { fn f() -> HashMap<i32, i32> { HashMap::new() } println!("{}", f().len()); }
+ok | fn main() { use std::collections::HashMap; { fn f() -> HashMap<i32, i32> { HashMap::new() } println!("{}", f().len()); } }
+ok | fn main() { const fn sq(x: i32) -> i32 { x * x } const A: i32 = sq(5); println!("{A} {}", sq(2)); }
+ok | fn main() { struct N { v: i32, next: Option<Box<N>> } fn sum(n: &Option<Box<N>>) -> i32 { match n { Some(b) => b.v + sum(&b.next), None => 0 } } println!("{}", sum(&Some(Box::new(N { v: 1, next: Some(Box::new(N { v: 2, next: None })) })))); }
+ok | fn f() -> impl Fn(i32) -> i32 { const K: i32 = 3; move |x| x * K } fn main() { println!("{}", f()(4)); }
+ok | fn f<const N: usize>() -> usize { const M: usize = 2; N * M } fn main() { println!("{}", f::<4>()); }
+ok | fn main() { let v = 1; { let v = 2; const C: i32 = 3; fn v2() -> i32 { C } println!("{} {}", v, v2()); } println!("{v}"); }
+ok | fn len(s: &str) -> usize { s.len() } fn main() { let n = len("abc"); { fn len(_: &str) -> usize { 99 } println!("{} {}", n, len("a")); } println!("{}", len("ab")); }
+ok | fn main() { struct Max; impl Max { const K: i32 = 3; } println!("{}", Max::K); } fn other() -> i32 { i32::MAX }
+ok | struct A; impl A { fn new() -> A { A } fn n(&self) -> i32 { 1 } } fn main() { let a = A::new(); { struct A; impl A { fn new() -> A { A } fn n(&self) -> i32 { 2 } } println!("{} {}", a.n(), A::new().n()); } }
+ok | fn main() { let x = x(); fn x() -> i32 { 5 } println!("{}", x); }
+reserved-name | fn main() { const X: i32 = 5; let f = |X: i32| X; println!("{}", f(1)); }
+ok | fn main() { fn show<T: std::fmt::Display>(t: T) { println!("{t}"); } show(1); show("a"); }
+ok | fn a() { #[derive(Default, Debug)] struct C { n: u8 } println!("{:?}", C::default()); } fn b() { #[derive(Default, Debug)] struct C(i8); println!("{:?}", C::default()); } fn main() { a(); b(); }

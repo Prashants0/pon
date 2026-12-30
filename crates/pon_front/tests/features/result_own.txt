@@ -1,0 +1,31 @@
+// An own type or alias with the name Result, beside the one of the library
+ok | type Result<T>=std::result::Result<T,String>;fn f(a:i32)->Result<i32>{if a>0{Ok(a)}else{Err("neg".into())}} fn main(){println!("{:?} {:?}",f(1),f(-1));}
+wrong-count | type Result<T>=std::result::Result<T,String>;fn f(a:i32)->Result<i32,u8>{Ok(a)} fn main(){println!("{:?}",f(1));}
+ok | type Result<T>=std::result::Result<T,String>;fn f(a:i32)->Result<Vec<(i32,u8)>>{Ok(vec![(a,1)])} fn main(){println!("{:?}",f(1));}
+ok | type Result<T>=std::result::Result<T,String>;fn f<'a>(a:&'a str)->Result<&'a str>{Ok(a)} fn main(){println!("{:?}",f("x"));}
+rust unknown-type | type Result<T>=std::result::Result<T,String>;fn main(){let r=Result::Ok(1);println!("{:?}",r);}
+ok | type Result<T>=std::result::Result<T,String>;fn main(){let v:Vec<Result<i32>>=vec![Ok(1),Err("a".into())];println!("{} {:?}",v.iter().all(Result::is_ok),v);}
+wrong-count | type Result<T>=std::result::Result<T,String>;fn main(){let r:Result<i32,u8>=Ok(1);println!("{:?}",r);}
+ok | type Result<T>=std::result::Result<T,String>;fn main(){let v=["1","2"];let r:std::result::Result<Vec<i32>,std::num::ParseIntError>=v.iter().map(|s|s.parse::<i32>()).collect();println!("{:?}",r);}
+ok | type Result<T>=std::result::Result<T,String>;fn main(){let v=["1","x"];let r=v.iter().map(|s|s.parse::<i32>().map_err(|e|e.to_string())).collect::<Result<Vec<_>>>();println!("{:?}",r);}
+wrong-count | type Result<T>=std::result::Result<T,String>;fn main(){let v=["1","x"];let r=v.iter().map(|s|s.parse::<i32>().map_err(|e|e.to_string())).collect::<Result<Vec<_>,_>>();println!("{:?}",r);}
+ok | type Result<T>=std::result::Result<T,Box<dyn std::error::Error>>;fn f(s:&str)->Result<i32>{let n:i32=s.parse()?;if n<0{return Err("neg".into())}Ok(n)} fn main()->Result<()>{println!("{} {:?}",f("4")?,f("-1").map_err(|e|e.to_string()));println!("{}",f("q").unwrap_err());Ok(())}
+ok | type Result<T>=std::result::Result<T,String>;fn f(g:impl Fn(i32)->Result<i32>)->Result<i32>{g(1)} fn h(p:fn(i32,i32)->Result<fn(i32,u8)->i32>){} fn main(){println!("{:?}",f(|a|Ok(a+1)));}
+missing-type | type Result<T>=std::result::Result<T,String>;fn main(){let x:Result=Ok(1);}
+ok | use std::io::Result;fn f()->Result<i32>{Ok(1)} fn main(){println!("{}",f().unwrap());}
+wrong-count | use std::io::Result;fn f()->Result<i32,u8>{Ok(1)} fn main(){println!("{}",f().unwrap());}
+ok | use std::io::{self,Result};fn f()->Result<()>{Err(io::Error::new(io::ErrorKind::Other,"no"))} fn main(){println!("{}",f().unwrap_err());}
+ok | use std::fmt::{self,Result};struct A;impl fmt::Display for A{fn fmt(&self,f:&mut fmt::Formatter)->Result{f.write_str("A")}} fn main(){println!("{}",A);}
+ok | type Result<T,E=String>=std::result::Result<T,E>;fn f()->Result<i32>{Err("q".into())} fn g()->Result<i32,u8>{Ok(1)} fn main(){println!("{:?} {:?}",f(),g());}
+ok | type Result=std::result::Result<i32,String>;fn f()->Result{Ok(1)} fn main(){println!("{:?}",f());}
+ok | type Result<T>=std::result::Result<T,String>;impl From<A> for String{fn from(a:A)->String{"a".into()}} struct A;fn g()->std::result::Result<i32,A>{Err(A)} fn f()->Result<i32>{Ok(g()?)} fn main(){println!("{:?}",f());}
+ok | type Result<T>=std::result::Result<T,String>;struct R<T>(Result<T>);impl<T:Clone> R<T>{fn get(&self)->Result<T>{self.0.clone()}} fn main(){println!("{:?}",R(Ok(3)).get());}
+wrong-count | type Result < T > = std::result::Result<T, String>;fn f()->Result < i32 , u8 >{Ok(1)} fn main(){println!("{:?}",f());}
+wrong-count | type Result<T>=std::result::Result<T,String>;macro_rules! m{($a:ty,$b:ty)=>{Result<$a,$b>}} fn main(){let x:m!(i32,u8)=Ok(1);println!("{:?}",x);}
+wrong-count | type Result<T>=std::result::Result<T,String>;macro_rules! m{($($a:ty),*)=>{Result<$($a),*>}} fn main(){let x:m!(i32,u8)=Ok(1);println!("{:?}",x);}
+ok | type Result<T>=std::result::Result<T,String>;fn f<const N:usize>()->Result<[u8;N]>{Ok([1;N])} fn main(){println!("{:?}",f::<2>());}
+ok | type Result<T>=core::result::Result<T,String>;fn f()->Result<Result<i32>>{Ok(Err("x".into()))} fn main(){println!("{:?}",f());}
+rust reserved-name | struct Result<T>(T);fn f()->Result<i32>{Result(4)} fn main(){println!("{}",f().0);}
+reserved-name | struct Result<T>(T);fn f()->Result<i32>{Ok(4)} fn main(){println!("{}",f().0);}
+rust reserved-name | enum Result<T>{Good(T),Bad} fn f(a:i32)->Result<i32>{if a>1{Result::Good(a)}else{Result::Bad}} fn main(){for i in 1..3{match f(i){Result::Good(x)=>println!("{x}"),Result::Bad=>println!("bad")}}}
+ok | type Result<T>=std::result::Result<T,String>;fn main(){let f=|a:i32|->Result<i32>{Ok(a)};match f(3){Result::Ok(x)=>println!("{x}"),Result::Err(e)=>println!("{e}")}}

@@ -26,6 +26,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 mod capture;
+mod deciding;
 mod formed;
 pub(crate) const ONLY_SOMETIMES: &str = "a temporary value that is only made in some cases cannot be kept by a reference; put it into a variable first, with `let`";
 mod generic;
@@ -222,11 +223,10 @@ struct Flow<'p, 'a, 's> {
     lasting: Vec<u32>,
     /// What the pattern before the current guard binds.
     guarded: Vec<u32>,
-    /// What the patterns before have looked at already, and in which way: `NONE` for which variant or how long it is, `SWITCH` for a
-    /// number, or else the pattern.
-    seen: Vec<(Place, u32)>,
-    /// Are the tests of a pattern only added to `seen`?
-    noting: bool,
+    /// The references among them that the arm goes on with.
+    bound: Vec<u32>,
+    /// The part of each `|` in a pattern that is bound, if that is known.
+    chosen: Vec<(u32, u32)>,
     /// The line of the file that the function's text starts on.
     first_line: u32,
 }
@@ -263,7 +263,7 @@ fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (
         checked_bounds: HashSet::new(),
         projections: HashMap::new(),
         calls: listed.0, says: listed.1,
-        sure, temp: c.decls.len() as u32, late: vec![], last: vec![], made: vec![], keeps: vec![], scope: vec![], lasting: vec![], guarded: vec![], seen: vec![], noting: false, first_line,
+        sure, temp: c.decls.len() as u32, late: vec![], last: vec![], made: vec![], keeps: vec![], scope: vec![], lasting: vec![], guarded: vec![], bound: vec![], chosen: vec![], first_line,
     }
 }
 /// What is known of the lifetimes of the types of a file, for all of its functions.
@@ -505,6 +505,7 @@ impl Flow<'_, '_, '_> {
                 if self.l.is_quiet(from) { self.l.hush(to) }
                 self.l.flow(from, to, at)
             }
+            let own = if is_decl { let used = self.late_in(self.c.decls[v as usize].ty, own, &mut vec![]); self.pooled(&used) } else { own };
             self.last.push((v, own));
             own
         };
@@ -519,7 +520,7 @@ impl Flow<'_, '_, '_> {
         for i in (base..self.borrows.len()).rev() {
             let b = &self.borrows[i];
             let (val, ty) = (b.val, b.ty);
-            if b.by.is_none() && val.n > 0 && ty != ERR && (b.kind == Kind::Mut || self.ends_late(ty)) { self.uses(val, at) }
+            if b.by.is_none() && val.n > 0 && ty != ERR { let used = if b.kind == Kind::Mut { val } else { let used = self.late_in(ty, val, &mut vec![]); self.pooled(&used) }; self.uses(used, at) }
         }
     }
     /// The program panics or stops here. Then too everything goes away.
@@ -532,14 +533,13 @@ impl Flow<'_, '_, '_> {
                 if t != ERR && self.tt.owns(&self.tt.vars, t) { let a = self.l.access(v, &[], How::Dead, (0, 0)); self.event(Event::Check(a)) }
                 if held != NO && (t == ERR || self.ends_late(t)) { self.ends(held, v) }
             }
-            // Nothing is used from here on, so this is about what a lifetime from outside has been given.
-            for i in (0..self.scope.len()).rev() { let a = self.l.access(self.scope[i], &[], How::Dead, (0, 0)); self.event(Event::Check(a)) }
         }
         self.end([NONE; 2]);
     }
     /// In a loop that may have no end, something can still panic.
     fn may_stop(&mut self, at: (u32, u32)) {
-        if !self.full || self.dead || self.scope.is_empty() { return }
+        let late = |v: &u32| if let Some(d) = self.c.decls.get(*v as usize) { self.held[*v as usize] != NO && self.ends_late(d.ty) } else { self.late.iter().any(|t| t.0 == *v) };
+        if !self.full || self.dead || !self.scope.iter().any(late) { return }
         let (on, out) = (self.label(), self.label());
         self.end([on, out]);
         self.place(out);
@@ -683,7 +683,8 @@ impl Flow<'_, '_, '_> {
             K::Ref if !self.full => {
                 let mutable = n.op & PASS_MUT != 0;
                 let mut p = self.find(n.a, mutable);
-                if mutable { self.writable(&p, self.span(id)) }
+                // `&mut &a[..]` changes the reference, which is a value of its own, and not what that leads to.
+                if mutable && matches!(self.node(n.a).kind, K::Ref | K::Method) && self.refers(n.a) { self.clash = true } else if mutable { self.writable(&p, self.span(id)) }
                 (p.exclusive, p.frozen) = (p.exclusive || mutable, !mutable);
                 p
             }
@@ -816,9 +817,8 @@ impl Flow<'_, '_, '_> {
     fn access(&mut self, how: Access, p: &Place, at: (u32, u32)) {
         if !self.full {
             self.clash |= !self.dead && self.borrows.iter().any(|b| match b.kind {
-                Kind::Shallow => matches!(how, Access::Write | Access::Borrow),
                 Kind::Mut => true,
-                Kind::Shared | Kind::Waiting => how != Access::Read,
+                Kind::Shared | Kind::Waiting | Kind::Shallow => how != Access::Read,
             } && overlap(&b.place, p));
             return;
         }
@@ -1202,7 +1202,9 @@ impl Flow<'_, '_, '_> {
         self.relate(p.val, r.inner(), p.ty, !matches!(kind, Kind::Shared | Kind::Shallow), at);
         let mut loan = NONE;
         if p.root != NONE && !p.shared {
-            loan = self.l.loan(to, p, kind, at);
+            // The condition of an arm has only a `&` of a `&mut` that the pattern binds.
+            let looks = self.guarded.contains(&p.root) && self.tt.kind(self.tt.vars.settle(self.c.decls[p.root as usize].ty)) == Some(crate::types::Kind::RefMut);
+            loan = if looks { self.l.loan(to, &Place { within: Some((ERR, u32::MAX)), ..p.clone() }, kind, at) } else { self.l.loan(to, p, kind, at) };
             self.event(Event::Issue(loan));
         }
         self.touch(p, at);
@@ -1434,10 +1436,10 @@ impl Flow<'_, '_, '_> {
         if !self.full || self.dead { return }
         for i in n.a + n.b..n.a + n.b + n.c {
             let piece = p.extra[i as usize];
-            if piece & crate::parse::PIECE != 0 { continue }
-            let (k, radix) = (piece & ((1 << crate::parse::SPEC) - 1), p.specs[(piece >> crate::parse::SPEC) as usize].radix);
+            if piece & PIECE != 0 { continue }
+            let (k, Spec { radix, debug, .. }) = (piece & ((1 << SPEC) - 1), p.specs[(piece >> SPEC) as usize]);
             let mut t = self.tt.vars.settle(self.c.ty(p.extra[(n.a + k) as usize]));
-            if radix == 0 || t < STRUCT { continue }
+            if radix == 0 || debug || t < STRUCT { continue }
             let of = &self.borrows[self.borrows.len() - (n.b - k) as usize];
             let (all, at) = (self.regions_of(of.val).to_vec(), of.at);
             let mut run = &all[all.len().saturating_sub(self.slots(t))..];
@@ -1447,6 +1449,7 @@ impl Flow<'_, '_, '_> {
         }
     }
     /// What `write!` hands on, of type `t`: something that leads to all of these.
+    /// The list of them is in a temporary value.
     fn arguments_of(&mut self, n: Node, t: Tv, at: (u32, u32)) -> Val {
         let base = self.borrows.len();
         let p = self.p;
@@ -1463,7 +1466,26 @@ impl Flow<'_, '_, '_> {
         }
         self.use_from(base, at);
         self.borrows.truncate(base);
+        // What leads to the arguments is itself a list in a temporary value.
+        if self.has_list(n) {
+            let list = Place::new(self.temporary(), vec![]);
+            let lent = self.regions_for(1, NONE);
+            self.lend(&list, Kind::Shared, at, lent);
+            let from = self.regions_of(lent)[0];
+            self.l.flow(from, to, at);
+        }
         r
+    }
+    /// Is something written that rustc does not make a part of the text itself? It does that with whole numbers and texts
+    /// that stand there, if they are written plainly.
+    fn has_list(&self, n: Node) -> bool {
+        let (args, pieces) = self.p.extra[n.a as usize..][..(n.b + n.c) as usize].split_at(n.b as usize);
+        pieces.iter().filter(|p| **p & PIECE == 0).any(|p| {
+            let mut arg = self.node(args[(p & ((1 << SPEC) - 1)) as usize]);
+            while arg.kind == K::Ref { arg = self.node(arg.a) }
+            let known = match arg.kind { K::Lit | K::Str => arg.flags & NEGLIT == 0, _ => false };
+            !known || !self.p.specs[(p >> SPEC) as usize].is_plain()
+        })
     }
     /// The same, but the borrows stay.
     fn look_on(&mut self, ids: &[u32]) {
@@ -1612,7 +1634,7 @@ impl Flow<'_, '_, '_> {
     fn arguments(&mut self, id: u32, n: Node, base: usize) -> Val {
         // ptr::eq converts each operand to a raw pointer before evaluating
         // the next. Its body only compares the two addresses and metadata.
-        if n.kind == K::Call && self.calls.get(&id).is_some_and(|i| crate::instance::std_item("ptr_eq").is_some_and(|p| self.c.calls[*i].sym == p.0)) {
+        if n.kind == K::Call && self.calls.get(&id).is_some_and(|i| { let sym = self.c.calls[*i].sym; crate::instance::is_std(sym) && self.tt.sigs.name(sym) == "ptr_eq" }) {
             for i in 0..n.c {
                 let a = self.p.extra[(n.b + i) as usize];
                 self.operands(Node { b: n.b + i, c: 1, ..n }, &[]);

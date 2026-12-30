@@ -1,0 +1,96 @@
+// Functions and closures that never return
+ok | fn usage()->!{eprintln!("usage");std::process::exit(2)} fn main(){let n=3;if n>5{usage()} println!("{n}")}
+ok | fn usage()->!{panic!("no")} fn main(){let x=match "4".parse::<i32>(){Ok(n)=>n,Err(_)=>usage()};println!("{x}")}
+ok | fn usage()->!{panic!("no")} fn main(){let x="4".parse::<i32>().unwrap_or_else(|_|usage());println!("{x}")}
+ok | fn usage()->!{panic!("no")} fn main(){let x=Some(4).unwrap_or_else(||usage());println!("{x}")}
+type-mismatch | fn usage()->!{panic!("no")} fn main(){let x=Some(4u8).unwrap_or_else(usage);println!("{x}")}
+ok | struct S{n:u8}impl S{fn die(&self)->!{panic!("{}",self.n)} fn get(&self)->u8{if self.n>200{self.die()} self.n}} fn main(){println!("{}",S{n:3}.get())}
+ok | struct S{n:u8}impl S{fn die(self)->!{panic!("{}",self.n)} fn get(self)->u8{if self.n>2{self.die()}else{self.n}}} fn main(){println!("{}",S{n:2}.get())}
+syntax | fn die()->!{panic!()} fn main(){let f:fn()->!=die;if std::env::args().count()>9{f()} println!("a")}
+ok | fn die()->!{loop{}} fn call(f:fn()->!)->i32{if false{f()} 3} fn main(){println!("{}",call(die))}
+ok | fn die(m:&str)->!{panic!("{m}")} fn f(n:u8)->u8{if n==0{die("x");} n} fn main(){println!("{}",f(1))}
+ok | fn die(m:&str)->!{panic!("{m}")} fn f(n:u8)->u8{match n{0=>die("x"),n=>n}} fn main(){println!("{}",f(1))}
+ok | fn die(m:&str)->!{panic!("{m}")} fn f(n:Option<u8>)->u8{let Some(n)=n else{die("x")};n} fn main(){println!("{}",f(Some(1)))}
+ok | fn die(m:&str)->!{panic!("{m}")} fn f(n:Option<u8>)->u8{let Some(n)=n else{die("x");};n} fn main(){println!("{}",f(Some(1)))}
+ok | fn die()->!{panic!()} fn f()->u8{die();} fn main(){}
+ok | fn die()->!{panic!()} fn f()->u8{die()} fn main(){}
+ok | fn die()->!{panic!()} fn f()->String{die();println!("a");} fn main(){}
+ok | fn die()->!{panic!()} fn f(b:bool)->String{if b{die()}else{die()}} fn main(){}
+missing-return | fn f()->!{} fn main(){}
+type-mismatch | fn f()->!{3} fn main(){}
+type-mismatch | fn f(b:bool)->!{if b{panic!()}} fn main(){}
+ok | fn f(b:bool)->!{if b{panic!()}else{loop{}}} fn main(){}
+missing-return-value | fn f()->!{return} fn main(){}
+type-mismatch | fn f()->!{loop{break}} fn main(){}
+type-mismatch | fn f()->!{while true{}} fn main(){}
+ok | fn f()->!{f()} fn main(){}
+ok | fn f()->!{loop{if std::env::args().count()>0{panic!()}}} fn main(){}
+ok | trait T{fn stop(&self)->!;} struct A;impl T for A{fn stop(&self)->!{panic!("t")}} fn g<X:T>(x:&X,b:bool)->u8{if b{x.stop()} 4} fn h(x:&dyn T,b:bool)->u8{if b{x.stop()}else{5}} fn main(){println!("{}{}",g(&A,false),h(&A,false))}
+wrong-signature | trait T{fn stop(&self)->u8;} struct A;impl T for A{fn stop(&self)->!{panic!("t")}} fn main(){}
+wrong-signature | trait T{fn stop(&self)->!;} struct A;impl T for A{fn stop(&self)->u8{1}} fn main(){}
+ok | trait T{fn stop(&self)->!{panic!("default")} fn v(&self,b:bool)->i32{if b{self.stop()} 1}} struct A;impl T for A{} fn main(){println!("{}",A.v(false))}
+ok | fn main()->!{println!("a");panic!("end")}
+ok | fn main()->!{std::process::exit(0)}
+ok | fn never<T>(_:T)->!{panic!("g")} fn main(){let v:Vec<u8>=if true{vec![1]}else{never("x")};println!("{v:?}")}
+ok | fn die()->!{panic!()} fn main(){let s=String::from("a");if false{drop(s);die()} println!("{s}")}
+use-after-move | fn die()->!{panic!()} fn main(){let s=String::from("a");if false{drop(s)} println!("{s}")}
+ok | fn die()->!{panic!()} fn f(b:bool){let x;if b{x=1}else{die()} println!("{x}")} fn main(){f(true)}
+uninitialised | fn die()->!{panic!()} fn f(b:bool){let x:i32;if b{die()} println!("{x}")} fn main(){}
+ok | fn die()->!{panic!()} fn main(){let c=||->!{die()};if false{c()} println!("c")}
+ok | fn die()->!{panic!()} fn main(){let c=||die();let r:Result<u8,u8>=Ok(1);println!("{}",r.unwrap_or_else(|_|c()))}
+ok | fn die()->!{panic!()} fn main(){let v:u8=[1u8].iter().copied().next().unwrap_or_else(||die());let w:Option<u8>=None;println!("{} {}",v,w.map_or(7,|_|die()))}
+ok | fn die()->!{panic!()} fn main(){let n:i32=3;let x=if n>1{n}else{die()}+1;println!("{x}")}
+ok | fn die(c:i32)->!{panic!("{c}")} fn main(){let r:Result<u8,String>=Err("bad".into());let v=match r{Ok(v)=>v,Err(e)if e=="bad"=>9,Err(e)=>{eprintln!("{e}");die(1)}};println!("{v}")}
+rust unsupported | fn die()->!{panic!()} fn f(x:!){} fn main(){}
+rust unsupported | fn die()->!{panic!()} struct S(!);fn main(){}
+syntax | fn die()->!{panic!()} fn main(){let x:!=die();}
+rust unsupported | fn die()->!{panic!()} fn f()->Result<!,u8>{Err(1)} fn main(){}
+rust unsupported | fn die()->!{panic!()} fn f()->impl Fn()->!{die} fn main(){f();println!("i")}
+rust unsupported | fn go(f:impl Fn()->!){if false{f()}} fn die()->!{panic!()} fn main(){go(die);go(||panic!());go(||die());println!("k")}
+ok | fn go(f:&dyn Fn(i32)->!){if false{f(1)}} fn main(){go(&|n|panic!("{n}"));println!("k")}
+ok | type N=fn(&str)->!;fn die(s:&str)->!{panic!("{s}")} const D:N=die;struct H{f:N} fn main(){let h=H{f:D};if false{(h.f)("x")} println!("k")}
+ok | enum E{A,B}fn fail(e:E)->!{match e{E::A=>panic!("a"),E::B=>std::process::exit(3)}} fn main(){if false{fail(E::A)}else if false{fail(E::B)} println!("k")}
+ok | fn fail<E:std::fmt::Display>(e:E)->!{panic!("{e}")} fn main(){let n:usize="12".parse().unwrap_or_else(|e|fail(e));println!("{n}")}
+ok | fn fail(e:impl std::fmt::Display)->!{panic!("{e}")} fn main(){let n:usize="12".parse::<usize>().map_err(|e|e.to_string()).unwrap_or_else(|e|fail(e));println!("{n}")}
+ok | const fn bad()->!{panic!("c")} const X:u8=if true{3}else{bad()};fn main(){println!("{X}")}
+constant-overflow | const fn bad()->!{panic!("c")} const X:u8=bad();fn main(){println!("{X}")}
+ok | fn f()->u8{loop{let x:u8=match Some(1){Some(n)=>break n,None=>die()};}} fn die()->!{panic!()} fn main(){println!("{}",f())}
+ok | fn die()->!{todo!()} fn e()->!{unimplemented!("x")} fn g()->!{unreachable!()} fn main(){println!("k")}
+ok | fn usage()->!{eprintln!("usage");std::process::exit(2)} fn main(){println!("a");let n:Option<u8>=None;let n=n.unwrap_or_else(||usage());println!("{n}")}
+ok | fn usage()->!{std::process::exit(2)} fn main(){let args:Vec<String>=std::env::args().skip(1).collect();let[a,b]=args.as_slice()else{println!("need two");usage()};println!("{a}{b}")}
+ok | struct D(u8);impl Drop for D{fn drop(&mut self){println!("d{}",self.0)}} fn die()->!{std::process::exit(4)} fn main(){let _a=D(1);{let _b=D(2);}let _c=D(3);die()}
+ok | struct D(u8);impl Drop for D{fn drop(&mut self){println!("d{}",self.0)}} fn die(d:D)->!{println!("in {}",d.0);drop(d);std::process::exit(5)} fn main(){let _a=D(1);die(D(2));}
+ok | struct D(u8);impl Drop for D{fn drop(&mut self){println!("d{}",self.0)}} fn die()->!{std::process::exit(4)} fn f(n:u8)->D{let a=D(n);if n>3{die()} a} fn main(){let _x=f(1);f(2);println!("m");f(9);println!("never")}
+ok | struct D(u8);impl Drop for D{fn drop(&mut self){println!("d{}",self.0)}} fn die()->!{std::process::exit(4)} fn f(n:Option<u8>)->u8{let a=D(9);let b=match n{Some(n)=>n,None=>{drop(a);die()}};b+a.0} fn main(){println!("{}",f(Some(1)));println!("{}",f(None))}
+ok | fn die()->!{std::process::exit(4)} fn main(){println!("x");die();println!("y");let z=3;println!("{z}")}
+ok | fn die()->!{std::process::exit(4)} fn main(){println!("x");let s=String::from("a");die();drop(s);println!("{s}")}
+ok | fn die()->!{std::process::exit(4)} fn main(){let mut v=vec![1];let r=&mut v;die();v.push(1);r.push(2);}
+ok | fn die()->!{std::process::exit(4)} fn main(){let x:u8=die();println!("{x}")}
+ok | fn die()->!{std::process::exit(4)} fn main(){let x=die();}
+ok | fn die()->!{std::process::exit(4)} fn main(){let v=vec![1,die(),3];println!("{v:?}")}
+ok | fn die()->!{std::process::exit(4)} fn g(a:u8,b:u8){} fn main(){g(1,die())}
+ok | fn die()->!{std::process::exit(4)} fn main(){let b=true||die();println!("{b}");let c=false||die();}
+ok | fn die()->!{std::process::exit(4)} fn main(){println!("{}",die())}
+ok | fn die()->!{std::process::exit(4)} fn main(){let n=5;loop{if n>4{die()}else{continue}}}
+ok | fn die()->!{std::process::exit(4)} #[derive(Debug)]struct S{a:u8}fn main(){let s=S{a:if true{3}else{die()}};println!("{s:?}");let t=S{a:die()};}
+ok | fn die()->!{std::process::exit(4)} fn main(){for i in 0..3{println!("{i}");if i==1{die()}}}
+ok | fn die()->!{std::process::exit(4)} fn main(){let r:Result<u8,String>="x".parse::<u8>().map_err(|e|e.to_string());let n=r.unwrap_or_else(|e|{println!("{e}");die()});println!("{n}")}
+ok | fn die()->!{std::process::exit(4)} fn f()->Result<(),String>{let n:u8="7".parse().map_err(|_|"bad".to_string())?;if n==7{die()} Ok(())} fn main(){f().unwrap()}
+ok | fn die()->!{panic!("gone")} fn main(){let _s=String::from("a");die()}
+rust unknown-type | fn main(){let f:fn(i32)->! =std::process::exit;if false{f(1)} f(7)}
+ok | fn main(){let n:u8="300".parse().unwrap_or_else(|_|std::process::exit(8));println!("{n}")}
+ok | fn main(){std::process::exit(if true{3}else{4});}
+ok | fn main(){let c=|x:i32|->!{panic!("got {x}")};let v:u8=if std::env::args().count()>9{c(3)}else{4};println!("{v}")}
+type-mismatch | fn main(){let c=||->!{4};}
+type-mismatch | fn main(){let c=||->!{};}
+missing-return-value | fn main(){let c=||->!{return;};}
+type-mismatch | fn main(){let c=||->!{loop{}};let f:fn()->! =c;let g:fn()->u8=c;}
+ok | fn main(){let c=||->!{loop{}};let f:fn()->! =c;println!("{}",std::env::args().count()>0||f())}
+ok | fn main(){let o:Option<u8>=Some(3);let bad=||->!{std::process::exit(2)};println!("{}",o.unwrap_or_else(||bad()));let n:Option<u8>=None;println!("{}",n.unwrap_or_else(||bad()));}
+missing-trait | fn main(){let o:Option<u8>=Some(3);println!("{}",o.unwrap_or_else(||->!{panic!()}));}
+ok | fn main(){let mut n=0;let mut c=||->!{n+=1;panic!("{n}")};c()}
+ok | fn f(c:fn()->!){if std::env::args().count()>5{c()}} fn main(){f(||->!{panic!("a")});f(||panic!("b"));println!("d")}
+ok | fn main(){let fail=|m:&str|->!{eprintln!("error: {m}");std::process::exit(3)};let a:Vec<String>=std::env::args().skip(1).collect();let n:i32=match a.first(){Some(x)=>x.parse().unwrap_or(7),None=>fail("no number")};println!("{n}")}
+ok | fn main(){let fail=|m:&str|->!{eprintln!("error: {m}");std::process::exit(3)};let r:Result<u8,String>=Ok(1);let v=r.unwrap_or_else(|e|fail(&e));println!("{v}")}
+ok | fn main(){let c=||->!{panic!()};c();println!("x")}
+ok | fn main(){let c=||->!{panic!()};let x=c();}

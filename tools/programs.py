@@ -34,6 +34,13 @@ def run(seconds, *command, stdin=b''):
 
 def first(text): return next((l for l in text.split('\n') if l), '')[:150]
 
+def apart(ours, theirs):
+    """Where two outputs begin to differ, with some of what stands there on both sides."""
+    at = next((i for i, (a, b) in enumerate(zip(ours, theirs)) if a != b), min(len(ours), len(theirs)))
+    if ours == theirs: return 'the same output'
+    line = theirs.count('\n', 0, at) + 1
+    return f'line {line}, character {at}: {ours[max(at - 30, 0):at + 50]!r}, rustc {theirs[max(at - 30, 0):at + 50]!r}'
+
 KEPT = os.environ.get('PON_RUSTC_ANSWERS')
 VERSION = subprocess.run(['rustc', '-vV'], capture_output=True, text=True).stdout
 if options.rosetta and (options.target != 'x86_64-apple-darwin' or 'host: aarch64-apple-darwin' not in VERSION):
@@ -78,7 +85,7 @@ def look(job):
             got = run(30, d + '/p', *args, stdin=stdin)
             if options.rosetta and name == 'ordinary/fs_inspect':
                 want[1] = want[1].replace('consts: os=macos arch=aarch64 ', 'consts: os=macos arch=x86_64 ', 1)
-            if want != list(got[:2]): return name, 'DIFFERENT', f'{mode}: {got[0]} {got[1][-60:]!r}, rustc {want[0]} {want[1][-60:]!r}'
+            if want != list(got[:2]): return name, 'DIFFERENT', f'{mode}: ends with {got[0]}, rustc {want[0]}; {apart(got[1], want[1])}'
     return name, 'same', ''
 
 inputs = json.load(open(ROOT + '/usage/inputs.json'))

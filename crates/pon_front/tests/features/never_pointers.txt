@@ -51,14 +51,14 @@ ok | trait T { fn h(&self) -> fn(&str) -> !; } struct A; impl T for A { fn h(&se
 rust unsupported | fn main() { let f: fn() -> (!) = || panic!(); f() }
 rust unsupported | fn main() { let f: fn(!) = |x| (); }
 rust unsupported | fn main() { let f: fn() -> Option<!> = || None; }
-rust unsupported | fn main() { let f = || -> ! { panic!("c") }; f() }
-rust unsupported | fn main() { let f = |x: i32| -> ! { panic!("c {x}") }; let y: i32 = if false { f(1) } else { 2 }; println!("{y}"); f(3); }
-unsupported | fn main() { let f = || -> ! { 1 }; f() }
-unsupported | fn main() { let f = || -> ! { }; f() }
-rust unsupported | fn main() { let f = || -> ! { loop {} }; if false { f() } println!("a"); }
-rust unsupported | fn main() { let f = |a: &[i32]| -> ! { println!("{}", a.len()); panic!("end") }; let v = vec![1, 2]; if v.len() == 2 { f(&v) } println!("no"); }
-unsupported | fn main() { let f = || -> ! { return }; f() }
-rust unsupported | fn main() { let f = || -> ! { return panic!("r") }; f() }
+ok | fn main() { let f = || -> ! { panic!("c") }; f() }
+ok | fn main() { let f = |x: i32| -> ! { panic!("c {x}") }; let y: i32 = if false { f(1) } else { 2 }; println!("{y}"); f(3); }
+type-mismatch | fn main() { let f = || -> ! { 1 }; f() }
+type-mismatch | fn main() { let f = || -> ! { }; f() }
+ok | fn main() { let f = || -> ! { loop {} }; if false { f() } println!("a"); }
+ok | fn main() { let f = |a: &[i32]| -> ! { println!("{}", a.len()); panic!("end") }; let v = vec![1, 2]; if v.len() == 2 { f(&v) } println!("no"); }
+missing-return-value | fn main() { let f = || -> ! { return }; f() }
+ok | fn main() { let f = || -> ! { return panic!("r") }; f() }
 ok | fn main() { let f = |x: i32| -> i32 { panic!("q{x}") }; let g: fn(i32) -> i32 = f; println!("{}", if true { 1 } else { g(1) }); }
 ok | fn main() { let g: fn(i32) = |x| panic!("q{x}"); println!("{}", 1); if false { g(1) } }
 ok | fn main() { let c = |x: i32| panic!("q{x}"); let g: fn(i32) = c; println!("{}", 1); if false { g(1) } }

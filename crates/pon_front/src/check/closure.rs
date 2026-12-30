@@ -81,8 +81,8 @@ impl Checker<'_, '_, '_> {
     pub(super) fn closure(&mut self, id: u32, n: Node, exp: Exp) -> Tv {
         let words = |c: &Self, i: usize| c.p.extra[n.a as usize + i];
         let count = words(self, 0) as usize;
-        let wanted = match exp { Exp::Has(t) => self.wanted_call(t), _ => None };
-        let points = match exp { Exp::Has(t) => Some(self.res(t)).filter(|t| self.tt.is_pointer(*t) || self.tt.object_calls(*t).is_some()), _ => None };
+        let wanted = match exp { Exp::Has(t) | Exp::Like(t) => self.wanted_call(t), _ => None };
+        let points = match exp { Exp::Has(t) | Exp::Like(t) => Some(self.res(t)).filter(|t| self.tt.is_pointer(*t) || self.tt.object_calls(*t).is_some()), _ => None };
         let ret = self.written(words(self, 1) as u8, words(self, 2));
         let ret = ret.or(wanted.as_ref().and_then(|w| w.1)).unwrap_or_else(|| self.new_var(ANY));
         let mut params = Vec::with_capacity(count);
@@ -166,6 +166,10 @@ impl Checker<'_, '_, '_> {
             None if name[1] == IN_TYPES => None,
             None => { let (q, short) = self.real(name); Some((Names::Path([&q[..], b"::", &short[..]].concat().into()), vec![])) }
         };
+        // rustc then reports the function itself, or a place of the library.
+        if let Some((Names::Function(of), _)) = &names && let Some(Sig::Fn(f)) = self.sigs.signature(*of) && f.tracked {
+            self.report("unsupported", (s, e), "a function with `#[track_caller]` is only supported in a call, not as a value; write a closure that calls it, as in `|x| f(x)`".into(), None);
+        }
         if let Some(l) = self.tt.as_struct(t).and_then(|s| s.closure) { self.tt.closures[l as usize].names = names }
         self.exact = outer;
         // `!` does not turn into another type here.
@@ -190,7 +194,7 @@ impl Checker<'_, '_, '_> {
         let at = self.span(n.a);
         let mut t = self.single(n.a);
         // What is called once is moved, and with it the `Box`.
-        while let Some(to) = self.tt.boxed(t).filter(|to| self.tt.object_calls(*to) != Some(Calls::Once)).or_else(|| self.leads_to(t)) {
+        while let Some(to) = self.tt.boxed(t).filter(|to| self.tt.object_calls(*to) != Some(Calls::Once)).or_else(|| self.tt.shared_target(t)).or_else(|| self.tt.custom_target(t)) {
             if self.is_reference(self.res(self.c.tys[n.a as usize])) { self.star(n.a) }
             self.star(n.a);
             t = if self.is_reference(to) { self.single(n.a) } else { to };

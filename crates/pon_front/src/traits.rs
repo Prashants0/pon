@@ -44,6 +44,9 @@ const FEW_FOUND: usize = 32;
 /// How many lifetimes may be in them.
 const MAX_SLOTS: usize = 1 << 14;
 
+/// So often `deref` may lead on to another type with one.
+const MOST_TARGETS: usize = 50;
+
 impl<'s> Types<'s> {
     // -------------------------------------------- Equal types
 
@@ -459,6 +462,7 @@ impl<'s> Types<'s> {
             Some((sym, Sig::Trait(t))) => Ok((sym, t)),
             Some(_) => Err(Trouble::Report("unknown-trait", format!("`{name}` is not a trait"), None)),
             None => {
+                if crate::families::is_family(name) { return Err(Trouble::Report("unknown-type", "there is no associated type with these lifetimes here, or more than one; write which trait has it, as in `<T as Trait>::Name<'a>`".into(), None)) }
                 if let Some(m) = crate::rust_names::lacking(&self.real(name)) { return Err(Trouble::Report("unsupported", m.into(), None)) }
                 // The suggestion must not depend on what the daemon compiled before.
                 if name == "ToSocketAddrs" { crate::instance::load_net(); }
@@ -486,6 +490,7 @@ impl<'s> Types<'s> {
             if found.of != is.of && t.assoc.is_empty() && !self.frame.std {
                 return Err(Trouble::Report("unknown-type", format!("the type `{name}` is not of `{}` itself, but of `{}`, which that asks for; write that one before the `>`", self.sigs.name(is.of), self.show_trait(&found)), None));
             }
+            if self.sigs.defaults > 0 && !crate::families::is_family(&t.name) { self.has_lives(&found, name)? }
             return Ok((found, Some(t.clone())));
         }
         // The bounds of the declaration that it is written in say which trait is meant.
@@ -514,7 +519,69 @@ impl<'s> Types<'s> {
             return Err(Trouble::Report("ambiguous-type", format!("both `{}` and `{}` have a type `{name}`; write which one is meant, as in `<Type as Trait>::{name}`", self.show_trait(&a.0), self.show_trait(&b.0)), None));
         }
         let found = all.into_iter().next();
+        if self.sigs.defaults > 0 && let Some((is, _)) = &found { self.has_lives(is, name)? }
         found.ok_or_else(|| Trouble::Report("unknown-type", format!("`{}` has no associated type `{name}` here; write `<{0} as Trait>::{name}`", self.show(&self.vars, base)), None))
+    }
+    /// One that has lifetimes of its own cannot be named without them.
+    fn has_lives(&self, is: &Trait, name: &str) -> Result<(), Trouble> {
+        if !crate::families::is_family(self.sigs.name(is.of)) { return Ok(()) }
+        Err(Trouble::Report("wrong-count", format!("the type `{name}` has lifetimes here; write them after it, as in `{name}<'_>`"), None))
+    }
+    /// What the shared owners and borrow guards of the library lead to.
+    pub fn shared_target(&self, t: Tv) -> Option<Tv> {
+        let s = self.as_struct(t)?;
+        if !instance::is_std(s.sym) { return None }
+        match self.sigs.name(s.sym) {
+            "Cow" | "Rc" | "Ref" | "RefMut" | "LazyCell" | "PeekMut" => s.args.first().map(|t| self.vars.find(*t)),
+            _ => None,
+        }
+    }
+    /// Rust can look through this type, but only by calling Deref::deref.
+    pub fn custom_deref(&mut self, t: Tv) -> bool {
+        if self.as_struct(t).is_none() && !self.may_lead_on(t) || self.boxed(t).is_some() { return false }
+        let Some((of, _)) = instance::std_item("Deref") else { return false };
+        self.used(of);
+        self.attempt(|tt| matches!(tt.ask(&Trait { of, args: vec![t] }, 0), Answer::Yes(_)))
+    }
+
+    /// Is it a type of the program, and is there a `Deref` for any of them? Or a parameter that has it by a bound?
+    /// Most programs have none, and then this is quick.
+    pub fn may_lead_on(&self, t: Tv) -> bool {
+        if !self.may_lead() { return false }
+        if is_param(t) { return !self.givens.is_empty() && instance::std_item("Deref").is_some_and(|d| self.givens.iter().any(|g| g.of == d.0 && self.same(g.args[0], t))) }
+        self.as_struct(t).is_some_and(|s| s.closure.is_none() && !instance::is_std(s.sym)) && self.has_own_deref()
+    }
+    /// The same for any type.
+    #[inline]
+    pub fn may_lead(&self) -> bool { !self.givens.is_empty() || self.has_own_deref() }
+    #[inline]
+    fn has_own_deref(&self) -> bool { *self.leads.get_or_init(|| self.sigs.has_impls() && instance::std_item("Deref").is_some_and(|d| self.sigs.has_own_impl(d.0, self.tests))) }
+    /// What the `Deref` of a type of the program leads to.
+    pub fn own_target(&mut self, t: Tv) -> Option<Tv> {
+        if !self.may_lead_on(t) || !self.custom_deref(t) { return None }
+        let is = Trait { of: instance::std_item("Deref")?.0, args: vec![t] };
+        self.project(is, "Target").ok().map(|t| self.vars.find(t))
+    }
+    /// The same, if going on like this comes to an end.
+    pub fn custom_target(&mut self, t: Tv) -> Option<Tv> {
+        let to = self.own_target(t)?;
+        let mut last = to;
+        for _ in 0..MOST_TARGETS {
+            last = self.last_target(last);
+            let Some(next) = self.own_target(last) else { return Some(to) };
+            last = next;
+        }
+        None
+    }
+    /// What stands behind all references and pointers of the library.
+    pub fn last_target(&self, mut t: Tv) -> Tv {
+        loop {
+            t = self.vars.find(t);
+            while let Some(d) = self.get(t).filter(|d| matches!(d.kind, Kind::Ref | Kind::RefMut)) { t = self.vars.find(d.elem) }
+            if t == REF_STR { return STR }
+            let Some(to) = self.boxed(t).or_else(|| self.shared_target(t)) else { return t };
+            t = to;
+        }
     }
     /// What the associated type `name` of a trait is.
     pub fn project(&mut self, is: Trait, name: &str) -> Result<Tv, Trouble> {
@@ -974,7 +1041,7 @@ impl<'s> Types<'s> {
                     }
                 }
                 _ if method == "clamp" && is.of == instance::known_sym(Known::Ord as usize)
-                    && let t = self.find(is.args[0]) && (crate::types::is_int_ty(t) || t == CHAR)
+                    && let t = self.vars.settle(is.args[0]) && (crate::types::is_int_ty(t) || t == CHAR)
                     && let Some((f, _)) = instance::std_item(&format!("{}::clamp", crate::item::prim_name(t))) => {
                     (of, env) = (f, vec![]);
                 }

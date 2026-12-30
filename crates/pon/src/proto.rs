@@ -7,6 +7,7 @@
 //! On Windows there are no descriptors. After the request come the full name of the file and its text,
 //! each with its length before it.
 use crate::exec::{Cmd, Done, Request};
+use pon_front::macros::{Outside, Variables};
 use std::io;
 use std::time::Duration;
 
@@ -23,6 +24,8 @@ pub const BINARY: u8 = b'B';
 pub const STARTED: u8 = b'S';
 /// Tests start now.
 pub const TESTING: u8 = b'T';
+/// Last frame: the program asks for variables of the environment with `env!`, which the command has to send. Nothing was done.
+pub const ASKING: u8 = b'V';
 /// Last frame; carries the exit code.
 pub const EXIT: u8 = b'X';
 
@@ -37,6 +40,10 @@ pub fn encode(key: u64, r: &Request) -> Vec<u8> {
     b.extend_from_slice(&(r.limit.as_nanos().min(u64::MAX as u128) as u64).to_le_bytes());
     b.extend_from_slice(r.file.as_bytes());
     b.push(0);
+    match &r.variables {
+        Some(v) => { b.extend_from_slice(&(v.len() as u32 + 1).to_le_bytes()); b.extend_from_slice(v); }
+        None => b.extend_from_slice(&[0; 4]),
+    }
     b.extend_from_slice(&r.process);
     let len = (b.len() - 4) as u32;
     b[..4].copy_from_slice(&len.to_le_bytes());
@@ -49,16 +56,32 @@ pub fn decode(key: u64, body: &[u8]) -> Option<Request> {
     let (&[cmd, json, time, release], rest) = rest.split_first_chunk::<4>()?;
     let (limit, file) = rest.split_first_chunk::<8>()?;
     let end = file.iter().position(|&b| b == 0)?;
-    let process = file[end + 1..].to_vec();
+    let (len, rest) = file[end + 1..].split_first_chunk::<4>()?;
+    let len = u32::from_le_bytes(*len) as usize;
+    let (variables, process) = rest.split_at_checked(len.saturating_sub(1))?;
     let file = &file[..end];
     Some(Request {
-        process,
+        process: process.to_vec(),
+        variables: (len > 0).then(|| variables.to_vec()),
         cmd: [Cmd::Check, Cmd::Build, Cmd::Run, Cmd::Test].into_iter().find(|&c| c as u8 == cmd)?,
         json: json != 0, time: time != 0, release: release != 0,
         target: pon_ir::Platform::host(),
         limit: Duration::from_nanos(u64::from_le_bytes(*limit)),
         file: String::from_utf8(file.to_vec()).ok()?,
     })
+}
+
+/// What macros may ask for, on the side of the background process.
+pub fn outside(r: &mut Request, folder: Option<std::path::PathBuf>) -> Outside {
+    Outside { folder, variables: r.variables.take().map_or(Variables::Unknown, Variables::Given), ..Outside::default() }
+}
+/// All variables of this process, for `ASKING`.
+pub fn variables() -> Vec<u8> {
+    let mut all = vec![];
+    for (name, value) in std::env::vars_os() {
+        for part in [name.as_encoded_bytes(), b"=", value.as_encoded_bytes(), b"\0"] { all.extend_from_slice(part) }
+    }
+    all
 }
 
 pub fn frame(out: &mut Vec<u8>, tag: u8, body: &[u8]) {
@@ -78,7 +101,7 @@ pub fn answer(out: &mut Vec<u8>, d: &Done) {
 
 /// What had happened when an answer broke off.
 #[derive(Debug, PartialEq)]
-pub enum Cut { /** Nothing. */ Before, /** Tests had started, maybe. */ Testing, /** The program with this process id had. */ Running(i32) }
+pub enum Cut { /** Nothing. */ Before, /** `ASKING` came. */ Asking, /** Tests had started, maybe. */ Testing, /** The program with this process id had. */ Running(i32) }
 
 /// Read an answer. Err if it is not whole.
 pub fn read_answer(mut read: impl FnMut(&mut [u8]) -> io::Result<usize>) -> Result<Done, Cut> {
@@ -96,6 +119,7 @@ pub fn read_answer(mut read: impl FnMut(&mut [u8]) -> io::Result<usize>) -> Resu
                 BINARY => done.binary = Some(b.to_vec()),
                 STARTED => so_far = Cut::Running(number()),
                 TESTING => so_far = Cut::Testing,
+                ASKING => return Err(Cut::Asking),
                 EXIT => { done.code = number(); return Ok(done); }
                 _ => {}
             }
@@ -123,12 +147,16 @@ mod tests {
     use super::*;
     #[test]
     fn round_trip() {
-        let r = Request { process: vec![0, 255], cmd: Cmd::Test, json: true, time: false, release: true, target: pon_ir::Platform::host(), limit: Duration::from_millis(1500), file: "a é.pon".into() };
+        let r = Request { process: vec![0, 255], variables: None, cmd: Cmd::Test, json: true, time: false, release: true, target: pon_ir::Platform::host(), limit: Duration::from_millis(1500), file: "a é.pon".into() };
         let b = encode(7, &r);
         assert_eq!(u32::from_le_bytes(b[..4].try_into().unwrap()) as usize, b.len() - 4);
-        assert_eq!(decode(7, &b[4..]), Some(r));
+        assert_eq!(decode(7, &b[4..]), Some(r.clone()));
         assert_eq!(decode(8, &b[4..]), None);
-        for n in 0..28 { assert_eq!(decode(7, &b[4..4 + n]), None); }
+        for v in [vec![], b"A=1\0".to_vec()] {
+            let r = Request { variables: Some(v), ..r.clone() };
+            assert_eq!(decode(7, &encode(7, &r)[4..]), Some(r));
+        }
+        for n in 0..32 { assert_eq!(decode(7, &b[4..4 + n]), None); }
         assert_eq!(STOP.len() - 4, STOP[0] as usize);
 
         let mut f = vec![];

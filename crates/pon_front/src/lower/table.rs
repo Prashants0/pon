@@ -113,8 +113,10 @@ impl Lower<'_, '_, '_> {
                 if matches!(self.tt.kind(t), Some(Kind::Vec | Kind::String)) { return }
                 let shape = self.shape(t);
                 if let Some((off, _)) = shape.mark { put(table, at + off as usize, 1, 8) }
-                let first = if *way == NONE { 0 } else { put(table, at, *way as u64, shape.tag.size() as usize); shape.ways[*way as usize].0 };
+                // A type that is only in the value of a constant may not be complete. That was noticed, and all of this is done again.
+                let first = if *way == NONE { 0 } else if let Some(w) = shape.ways.get(*way as usize) { w.0 } else { debug_assert!(crate::types::was_missed()); return };
                 for (part, x) in shape.parts[first as usize..].iter().zip(parts) { self.fill_table(table, at + part.off as usize, part.ty, x) }
+                if *way != NONE && let Some(n) = shape.number(*way) { put(table, at + shape.tag_at.0 as usize, n, shape.tag.size() as usize) }
             }
             _ => {}
         }

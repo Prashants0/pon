@@ -1,0 +1,42 @@
+// Methods of the library as functions: map(str::trim), filter_map(Option::as_ref)
+ok | fn up<'a,'b>(o:Option<&'a Option<&'b str>>)->Option<&'a &'b str>{o.and_then(Option::as_ref)} fn main(){println!("{:?}",up(Some(&Some("a"))));}
+ok | fn up<'a>(o:Option<&'a Option<u8>>)->Option<&'a u8>{o.and_then(Option::as_ref)} fn main(){println!("{:?}",up(Some(&Some(1))));}
+ok | fn up<T>(o:&Option<T>)->Option<&T>{let f=Option::as_ref;f(o)} fn main(){println!("{:?}",up(&Some(1)));}
+ok | fn up<T>(o:&Option<T>)->Option<&T>{Option::as_ref(o)} fn main(){println!("{:?}",up(&Some(1)));}
+ok | fn up<T>(o:Option<&Vec<T>>)->Option<&T>{o.and_then(|v|v.first())} fn main(){println!("{:?}",up(Some(&vec![1])));}
+ok | fn up<T>(o:Option<&[T]>)->Option<&T>{o.and_then(<[T]>::first)} fn main(){println!("{:?}",up(Some(&[1])));}
+ok | fn up<T>(o:Option<&Vec<T>>)->Option<&[T]>{o.map(Vec::as_slice)} fn main(){println!("{:?}",up(Some(&vec![1])));}
+ok | fn up<T,E>(o:Option<&Result<T,E>>)->Option<Result<&T,&E>>{o.map(Result::as_ref)} fn main(){println!("{:?}",up(Some(&Ok::<u8,u8>(1))));}
+ok | fn up<T>(v:&[Option<T>])->Vec<&T>{v.iter().filter_map(Option::as_ref).collect()} fn main(){println!("{:?}",up(&[Some(1),None]));}
+ok | fn up<T>(v:&mut [Option<T>])->Vec<&mut T>{v.iter_mut().filter_map(Option::as_mut).collect()} fn main(){println!("{:?}",up(&mut [Some(1),None]));}
+ok | fn up<T>(v:&[Option<T>])->Vec<&T>{v.iter().filter_map(|x|x.as_ref()).collect()} fn main(){println!("{:?}",up(&[Some(1),None]));}
+ok | fn up<T>(v:&[Option<T>])->Option<&T>{v.iter().find_map(Option::as_ref)} fn main(){println!("{:?}",up(&[Some(1),None]));}
+ok | fn up<T>(v:&[Option<T>],i:usize)->Option<&T>{v.get(i).map(Option::as_ref).flatten()} fn main(){println!("{:?}",up(&[Some(1),None],0));}
+returns-local-reference | fn up<T>(v:Vec<Option<T>>)->Option<&'static T>{v.iter().find_map(Option::as_ref)} fn main(){}
+wrong-lifetime | fn up<'a,'b,T>(v:&'a [Option<T>],w:&'b T)->Option<&'b T>{v.iter().find_map(Option::as_ref)} fn main(){}
+ok | fn up<'a>(o:Option<&'a Option<String>>)->Option<&'a str>{o.and_then(Option::as_deref)} fn main(){println!("{:?}",up(Some(&Some("a".into()))));}
+ok | fn up<'a,T>(o:Option<&'a Option<Vec<T>>>)->Option<&'a [T]>{o.and_then(Option::as_deref)} fn main(){println!("{:?}",up(Some(&Some(vec![1]))));}
+rust unknown-method | fn up<T>(o:Option<&Option<Box<T>>>)->Option<&T>{o.and_then(Option::as_deref)} fn main(){println!("{:?}",up(Some(&Some(Box::new(1)))));}
+wrong-lifetime | fn up<'a,'b>(o:Option<&'a Option<&'b str>>)->Option<&'b &'b str>{o.and_then(Option::as_ref)} fn main(){}
+ok | fn up<'a,'b>(o:Option<&'a Option<&'b str>>)->Option<&'a &'a str>{o.and_then(Option::as_ref)} fn main(){println!("{:?}",up(Some(&Some("a"))));}
+wrong-lifetime | fn up<'a,'b>(o:Option<&'a mut Option<&'b str>>)->Option<&'a mut &'a str>{o.and_then(Option::as_mut)} fn main(){}
+ok | fn up<'a,'b>(o:Option<&'a mut Option<&'b str>>)->Option<&'a mut &'b str>{o.and_then(Option::as_mut)} fn main(){println!("{:?}",up(Some(&mut Some("a"))));}
+wrong-lifetime | fn up<'a,T>(o:Option<&'a [T]>)->Option<&'static T>{o.and_then(<[T]>::first)} fn main(){}
+borrowed-too-short | fn main(){let r;{let v=vec![Some(1)];r=v.iter().filter_map(Option::as_ref).next();}println!("{r:?}");}
+borrow-conflict | fn main(){let mut v=vec![Some(1)];let r=v.iter_mut().filter_map(Option::as_mut).next();v.clear();println!("{r:?}");}
+ok | fn main(){let mut v=vec![Some(1),None];for x in v.iter_mut().filter_map(Option::as_mut){*x+=1}println!("{v:?}");}
+ok | fn f<'a>(v:&'a [Option<&'static str>])->Vec<&'static str>{v.iter().filter_map(Option::as_ref).copied().collect()} fn main(){println!("{:?}",f(&[Some("a")]));}
+wrong-lifetime | fn f<'a>(v:&'a [Option<&'static str>])->Vec<&'static &'static str>{v.iter().filter_map(Option::as_ref).collect()} fn main(){}
+ok | fn f<T>(v:&[Vec<T>])->Vec<&T>{v.iter().filter_map(|x|x.first()).collect()} fn main(){println!("{:?}",f(&[vec![1]]));}
+ok | fn f<T>(v:&[Vec<T>])->Vec<&[T]>{v.iter().map(Vec::as_slice).collect()} fn main(){println!("{:?}",f(&[vec![1]]));}
+ok | fn f<T>(v:&[Vec<T>])->usize{v.iter().map(Vec::len).sum()} fn main(){println!("{:?}",f(&[vec![1]]));}
+ok | fn f<T>(v:&[Vec<T>])->bool{v.iter().all(Vec::is_empty)} fn main(){println!("{:?}",f(&[vec![1]]));}
+ok | fn f<T:Clone>(v:&[Option<T>])->Vec<Option<T>>{v.iter().map(Option::clone).collect()} fn main(){println!("{:?}",f(&[Some(1)]));}
+ok | fn f<'a,T>(a:Option<&'a T>,b:&'a T)->&'a T{let g=Option::unwrap_or;g(a,b)} fn main(){println!("{}",f(None,&1));}
+wrong-lifetime | fn f<'a,'b,T>(a:Option<&'a T>,b:&'b T)->&'a T{let g=Option::unwrap_or;g(a,b)} fn main(){}
+ok | fn f<'a,T>(a:&'a Option<T>,b:&'a T)->&'a T{a.as_ref().unwrap_or(b)} fn main(){println!("{}",f(&None,&1));}
+ok | fn f<T>(v:Vec<Option<T>>)->Vec<T>{v.into_iter().filter_map(std::convert::identity).collect()} fn main(){println!("{:?}",f(vec![Some(1)]));}
+ok | fn f<'a>(v:&'a [&'a str])->Vec<&'a str>{v.iter().copied().map(str::trim).collect()} fn main(){println!("{:?}",f(&[" a "]));}
+ok | fn f<'a>(v:&'a [String])->Vec<&'a str>{v.iter().map(String::as_str).map(str::trim).collect()} fn main(){println!("{:?}",f(&[" a ".into()]));}
+wrong-lifetime | fn f<'a>(v:&'a [String])->Vec<&'static str>{v.iter().map(String::as_str).collect()} fn main(){}
+ok | fn f<K:Clone,V>(v:&[(K,Option<V>)])->Vec<(K,&V)>{v.iter().filter_map(|(k,v)|v.as_ref().map(|v|(k.clone(),v))).collect()} fn main(){println!("{:?}",f(&[(1,Some(2))]));}

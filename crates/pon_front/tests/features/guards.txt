@@ -9,7 +9,7 @@ ok | fn f(v: &mut Vec<(u32, String)>, i: usize) -> Option<&mut String> { let r =
 ok | fn main() { let mut v = vec![(1, String::from("a"))]; let mut out: Vec<&mut String> = vec![]; for p in &mut v { match p { (n, s) if *n == 1 => out.push(s), _ => {} } } for s in out { s.push('?') } println!("{v:?}"); }
 ok | fn main() { let mut v = vec![(1, String::from("a"))]; let mut out: Vec<&mut String> = vec![]; for p in v.iter_mut() { match p { (n, s) if *n == 1 => out.push(s), _ => {} } } for s in out { s.push('?') } println!("{v:?}"); }
 ok | enum N { L(i32), B(Box<N>, Box<N>) } fn left(n: &mut N, d: u32) -> Option<&mut i32> { match n { N::L(v) if d > 0 && *v > 0 => Some(v), N::B(a, _) if d > 0 => left(a, d - 1), _ => None } } fn main() { let mut n = N::B(Box::new(N::L(3)), Box::new(N::L(4))); if let Some(v) = left(&mut n, 3) { *v += 1; println!("{v}"); } }
-borrow-conflict | fn f<'a>(v: &'a mut Option<String>, w: &mut Vec<&'a String>) { match v { Some(s) if { w.push(s); true } => s.push('a'), _ => {} } } fn main() { let mut v = Some("q".to_string()); let mut w = vec![]; f(&mut v, &mut w); println!("{w:?}"); }
+borrowed-too-short | fn f<'a>(v: &'a mut Option<String>, w: &mut Vec<&'a String>) { match v { Some(s) if { w.push(s); true } => s.push('a'), _ => {} } } fn main() { let mut v = Some("q".to_string()); let mut w = vec![]; f(&mut v, &mut w); println!("{w:?}"); }
 ok | fn f<'a>(v: &'a mut Option<String>) -> Option<&'a mut String> { let mut k = None; match v { Some(s) if { k = Some(&*s); true } => Some(s), _ => None } } fn main() { let mut v = Some("q".to_string()); println!("{:?}", f(&mut v)); }
 borrow-conflict | fn f<'a>(v: &'a mut Option<String>) -> usize { let k; match v { Some(s) if { k = &*s; true } => { s.push('a'); k.len() }, _ => 0 } } fn main() { let mut v = Some("q".to_string()); println!("{:?}", f(&mut v)); }
 borrowed-too-short | use std::cell::Cell; fn main() { let a = 1; let o = Some(Cell::new(&a)); match o { Some(c) if { let l = 5; c.set(&l); false } => println!("{}", c.get()), Some(c) => println!("{}", c.get()), None => {} } }
@@ -29,9 +29,9 @@ ok | struct L { v: i32, n: Option<Box<L>> } fn find(l: &mut L, k: i32) -> Option
 borrow-conflict | fn main() { let mut v = vec![Some(1), Some(5)]; let mut r = vec![]; for o in v.iter_mut() { match o { Some(x) if *x > 3 => r.push(x), o => *o = None } } *r[0] = 8; println!("{v:?}"); }
 ok | fn main() { let mut v = Some(String::from("a")); let r; match &mut v { Some(s) if s.len() == 1 => r = s, _ => return } r.push('b'); println!("{v:?}"); }
 assign-while-borrowed | fn main() { let mut v = Some(String::from("a")); let r; match &mut v { Some(s) if s.len() == 1 => r = s, _ => return } v = None; r.push('b'); println!("{v:?}"); }
-borrow-conflict | fn main() { let mut v = Some(String::from("a")); let mut g: &str = ""; match &mut v { Some(s) if { g = s; true } => s.push('q'), _ => return } println!("{g}"); }
-borrow-conflict | fn main() { let mut v = Some(String::from("a")); let mut g: &str = ""; match &mut v { Some(s) if { g = s; false } => s.push('q'), _ => {} } println!("{g}"); v = None; }
-borrow-conflict | fn main() { let mut v = Some(String::from("a")); let mut g: &str = ""; match &mut v { Some(s) if { g = s; false } => s.push('q'), _ => { v = None } } println!("{g}"); }
+borrowed-too-short | fn main() { let mut v = Some(String::from("a")); let mut g: &str = ""; match &mut v { Some(s) if { g = s; true } => s.push('q'), _ => return } println!("{g}"); }
+borrowed-too-short | fn main() { let mut v = Some(String::from("a")); let mut g: &str = ""; match &mut v { Some(s) if { g = s; false } => s.push('q'), _ => {} } println!("{g}"); v = None; }
+borrowed-too-short | fn main() { let mut v = Some(String::from("a")); let mut g: &str = ""; match &mut v { Some(s) if { g = s; false } => s.push('q'), _ => { v = None } } println!("{g}"); }
 borrowed-too-short | fn main() { let mut v = Some(String::from("a")); let mut g: &str = ""; match v { Some(s) if { g = &s; false } => drop(s), _ => { } } println!("{g}"); }
 borrowed-too-short | fn main() { let mut v = Some(String::from("a")); let mut g: &str = ""; match v { Some(s) if { g = &s; true } => drop(s), _ => { } } println!("{g}"); }
 ok | fn main() { let mut v = Some(String::from("a")); let mut g = 0; match v { Some(s) if { g = s.len(); true } => drop(s), _ => { } } println!("{g}"); }

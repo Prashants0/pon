@@ -92,20 +92,20 @@ impl<'s> Types<'s> {
     fn not_an_object(&self, sym: SymId) -> Option<String> {
         for (i, of) in self.asked_for(sym).into_iter().enumerate() {
             let (name, sig) = (last(self.sigs.name(of)), self.trait_sig(of)?);
-            let what = if i == 0 { "it".to_string() } else { format!("it asks for `{}`, which", crate::names::shown(name)) };
+            let what = || if i == 0 { "it".to_string() } else { format!("it asks for `{}`, which", crate::names::shown(name)) };
             if is_std(of) && !FROM_LIBRARY.contains(&name) || i > 0 && !sig.assoc.is_empty() {
-                return Some(match i { 0 => "that trait of the library is not supported here".into(), _ if instance::is_sized(of) => "it is only for types with a fixed size".into(), _ => format!("{what} is not supported in one") });
+                return Some(match i { 0 => "that trait of the library is not supported here".into(), _ if instance::is_sized(of) => "it is only for types with a fixed size".into(), _ => format!("{} is not supported in one", what()) });
             }
             if is_std(of) { continue }
             let g = &sig.around.gen_;
             if g.bounds.iter().skip(1).any(|b| matches!(b.ty, Type::Param(0)) && !sig.supers.contains(&b.of)) {
-                return Some(format!("{what} has a `where` bound on `Self`, which is not supported in one"));
+                return Some(format!("{} has a `where` bound on `Self`, which is not supported in one", what()));
             }
-            if !g.lives.is_empty() || sig.supers.iter().any(|s| !s.lives.is_empty()) { return Some(format!("{what} has lifetime parameters, which are not supported in one")) }
-            if !g.lasting.is_empty() || !g.outlives.is_empty() { return Some(format!("{what} says how long something lasts, which is not supported in one")) }
+            if !g.lives.is_empty() || sig.supers.iter().any(|s| !s.lives.is_empty()) { return Some(format!("{} has lifetime parameters, which are not supported in one", what())) }
+            if !g.lasting.is_empty() || !g.outlives.is_empty() { return Some(format!("{} says how long something lasts, which is not supported in one", what())) }
             // One that is not written is `Self`.
             let own = |s: &TraitRef| s.parts().any(names_self) || self.look(&s.name).is_some_and(|f| if let crate::Sig::Trait(t) = f.1 { is_std(f.0) && t.around.gen_.types.len() > 1 + s.args.len() } else { false });
-            if sig.supers.iter().any(own) { return Some(format!("{what} asks for a trait that is about `Self`")) }
+            if sig.supers.iter().any(own) { return Some(format!("{} asks for a trait that is about `Self`", what())) }
             for m in &sig.methods { if let Some(why) = refused(sig, m) { return Some(format!("{} {why}", if i == 0 { format!("its function `{}`", m.name) } else { format!("it asks for `{name}`, whose function `{}`", m.name) })) } }
         }
         None

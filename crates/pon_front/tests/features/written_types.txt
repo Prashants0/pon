@@ -83,3 +83,15 @@ rust unsupported | struct P<'a, T> { a: &'a T } fn main() { let x = 1; let p = P
 rust unsupported | type A<T> = P<T, u8>; struct P<X, Y> { a: X, b: Y } fn main() { let p = A::<i32> { a: 1, b: 200 }; println!("{}", p.b.wrapping_add(100)); }
 not-a-function | type A<T> = P<T, u8>; struct P<X, Y>(X, Y); fn main() { let p = A::<i32>(1, 200); println!("{}", p.1.wrapping_add(100)); }
 rust unsupported | type A<X, Y> = P<Y, X>; struct P<X, Y> { a: X, b: Y } fn main() { let p = A::<u8, i32> { a: 300, b: 200 }; println!("{}", p.b); }
+// Types stand after the name of an enum or after that of its variant, not after both, and not after a variant of an alias or of `Self`.
+wrong-count | enum E<T> { A(T), B } fn main() { let _ = E::<i32>::A::<i32>(1); }
+wrong-count | enum E<T> { A(T), B } fn main() { let f = E::<i32>::A::<i32>; f(1); }
+wrong-count | enum E<T> { A(T), B } fn main() { let _ = <E<i32>>::A::<i32>(1); }
+wrong-count | enum E<T> { A { x: T } } fn main() { let _ = E::<i32>::A::<i32> { x: 1 }; }
+wrong-count | enum E<T> { A(T), B } type F<T> = E<T>; fn main() { let _ = F::A::<i32>(1); }
+wrong-count | enum E<T> { A(T), B } impl<T> E<T> { fn n(x: T) -> Self { Self::A::<T>(x) } } fn main() { E::n(1); }
+wrong-count | type O = Option<i32>; fn main() { let _ = O::Some::<i32>(1); }
+wrong-count | fn main() { let _ = Option::<i32>::None::<i32>; }
+ok | enum E<T> { A(T), B } fn main() { let _ = E::A::<i32>(1); let _ = E::B::<i32>; let f = E::<i32>::A; f(1); }
+ok | enum E<T> { A { x: T } } fn main() { let _ = E::A::<i32> { x: 1 }; let _ = E::<i32>::A { x: 1 }; }
+ok | fn main() { let _ = std::option::Option::Some::<i32>(1); let _ = Option::<i32>::None; let _ = Option::None::<i32>; }

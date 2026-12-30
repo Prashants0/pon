@@ -63,35 +63,34 @@ impl Checker<'_, '_, '_> {
         if self.tt.is_ref(self.res(self.c.tys[inner as usize])) { self.keep_place(inner) } else { self.fix_address(inner) }
     }
 
-    /// What the shared owners and borrow guards of the library lead to.
-    pub(super) fn shared_target(&self, t: Tv) -> Option<Tv> {
-        let s = self.tt.as_struct(t)?;
-        if !instance::is_std(s.sym) { return None }
-        match self.sigs.name(s.sym) {
-            "Cow" | "Rc" | "Ref" | "RefMut" | "LazyCell" | "PeekMut" => s.args.first().map(|t| self.res(*t)),
-            _ => None,
+    /// What a `Box`, an owner or guard of the library, or a type of the program leads to.
+    pub(super) fn led_to(&mut self, t: Tv) -> Option<Tv> { self.tt.boxed(t).or_else(|| self.tt.shared_target(t)).or_else(|| self.tt.custom_target(t)) }
+    /// Does a value lead to a type that must be asked for its `Deref`? In a copy, did it in the template?
+    pub(super) fn leads_on(&self, id: u32, at: (u32, u32)) -> bool {
+        match self.plan { Some(p) => p.behind.contains(&(at.1, at.0)), None => self.tt.may_lead() && self.tt.may_lead_on(self.tt.last_target(self.c.tys[id as usize])) }
+    }
+    /// Go through references, pointers of the library and the `Deref` of types of the program and of parameters until
+    /// there is a type that has what is looked for, which stands at `at`. False if there is none. A copy takes as many
+    /// steps as the template did: what only its own types have does not count.
+    pub(super) fn walk(&mut self, id: u32, at: (u32, u32), mut has: impl FnMut(&mut Self, Tv) -> bool) -> bool {
+        let key = (at.1, at.0);
+        if let Some(p) = self.plan {
+            for _ in p.behind.iter().filter(|b| **b == key) { self.star(id) }
+            return true;
         }
-    }
-    /// Does a type of the program behind these references lead to another one?
-    pub(super) fn leads_on(&mut self, mut t: Tv) -> bool {
-        while let Some((_, to)) = self.pointee(t) { t = to }
-        self.tt.as_struct(t).is_some_and(|s| !instance::is_std(s.sym)) && self.leads_to(t).is_some()
-    }
-    /// The same, and what a type of the program leads to by its own `Deref`.
-    pub(super) fn leads_to(&mut self, t: Tv) -> Option<Tv> {
-        // A bound may say it of a parameter.
-        let given = is_param(t) && !self.tt.givens.is_empty() && instance::std_item("Deref").is_some_and(|d| self.tt.givens.iter().any(|g| g.of == d.0 && self.tt.same(g.args[0], t)));
-        let std = !given && instance::is_std(self.tt.as_struct(t)?.sym);
-        // The library knows its own fields by their names.
-        if std && (self.tt.frame.std || !matches!(self.sigs.name(self.tt.as_struct(t)?.sym), "PeekMut")) { return self.shared_target(t) }
-        if !std && !given && !self.sigs.has_impls() { return None }
-        let (of, _) = instance::std_item("Deref")?;
-        let is = Trait { of, args: vec![t] };
-        if !self.tt.attempt(|tt| matches!(tt.ask(&is, 0), Answer::Yes(_))) { return None }
-        self.tt.used(of);
-        let to = self.tt.project(is, "Target").ok()?;
-        self.select();
-        Some(self.res(to))
+        let (mut t, mut asked) = (self.tt.last_target(self.c.tys[id as usize]), 0);
+        while !has(self, t) {
+            let Some(to) = self.tt.custom_target(t) else { return false };
+            (t, asked) = (self.tt.last_target(to), asked + 1);
+        }
+        loop {
+            let t = self.res(self.c.tys[id as usize]);
+            let asks = self.tt.may_lead_on(t);
+            if asks && asked == 0 || !asks && asked == 0 && self.tt.last_target(t) == self.base_of(t) { return true }
+            asked -= asks as u32;
+            self.star(id);
+            self.c.behind.push(key);
+        }
     }
     pub(super) fn shared_deref(&mut self, id: u32, base: u32, t: Tv, target: Tv) {
         if self.tt.as_struct(t).is_some_and(|s| instance::is_std(s.sym) && self.sigs.name(s.sym) == "LazyCell")

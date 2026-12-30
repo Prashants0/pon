@@ -10,19 +10,28 @@ const MAX_DEPTH: u32 = 16;
 
 impl Sig {
     /// The parameters of a type or trait.
+    #[inline]
     fn open(&self) -> Option<&Generics> {
         match self { Sig::Struct(s) => s.generics.as_deref(), Sig::Alias(a) => a.generics.as_deref(), Sig::Trait(t) => Some(&t.around.gen_), _ => None }
     }
-    pub(crate) fn has_defaults(&self) -> bool { self.open().is_some_and(|g| !g.defaults.is_empty()) }
+    #[inline]
+    pub(crate) fn has_defaults(&self) -> bool { self.open().is_some_and(|g| !g.defaults.is_empty()) || matches!(self, Sig::Trait(t) if !t.families.is_empty()) }
 }
 
 /// Put them into what the items of a file declare, if there are any.
+pub(crate) fn fill_items(items: &mut Vec<Item>, src: &str) -> Result<(), Vec<Diag>> {
+    // Nearly no file has any, and most items are functions.
+    let any = items.iter().any(|i| match &i.sig { Sig::Fn(_) => false, Sig::Trait(t) if t.assoc.iter().any(|a| a.own.is_some()) => true, Sig::Impl(s) => !s.families.is_empty(), s => s.has_defaults() });
+    if any { fill_these(items, src) } else { Ok(()) }
+}
+#[cold]
 #[inline(never)]
-pub(crate) fn fill_items(items: &mut [Item], src: &str) -> Result<(), Vec<Diag>> {
+fn fill_these(items: &mut Vec<Item>, src: &str) -> Result<(), Vec<Diag>> {
+    if items.iter().any(|i| match &i.sig { Sig::Trait(t) => t.assoc.iter().any(|a| a.own.is_some()), Sig::Impl(s) => !s.families.is_empty(), _ => false }) { crate::families::split(items)? }
     if !items.iter().any(|i| i.sig.has_defaults()) { return Ok(()) }
     let mut sigs = Sigs::new();
     for i in items.iter() { let s = sigs.intern(&i.name); sigs.set(s, Some(i.sig.clone())) }
-    let f = Filler { sigs: &sigs, endless: Default::default() };
+    let f = Filler { sigs: &sigs, endless: Default::default(), known: Default::default() };
     for i in items.iter() {
         for d in i.sig.open().iter().flat_map(|g| g.defaults.iter()) { f.fill(&mut d.1.clone(), 0) }
         if f.endless.get() {
@@ -32,9 +41,11 @@ pub(crate) fn fill_items(items: &mut [Item], src: &str) -> Result<(), Vec<Diag>>
         }
     }
     for i in items {
+        f.enter(match &i.sig { Sig::Trait(t) => Some(&t.around), Sig::Impl(s) => Some(&s.around), _ => None });
         match &mut i.sig {
             Sig::Fn(s) => { f.function(s); f.own_block(&i.name, s) }
             Sig::Struct(s) => {
+                if let Some(g) = &s.generics { f.known.replace(g.clone()); }
                 f.shared(&mut s.generics);
                 for x in s.fields.iter_mut().chain(s.variants.iter_mut().flatten().flat_map(|v| &mut v.fields)) { f.fill(&mut x.ty, 0) }
             }
@@ -62,27 +73,37 @@ pub(crate) fn fill_items(items: &mut [Item], src: &str) -> Result<(), Vec<Diag>>
 /// The same for the types in the body of a function.
 #[cold]
 #[inline(never)]
-pub(crate) fn fill_body(sigs: &Sigs, types: &mut [(Type, (u32, u32))]) { let f = Filler { sigs, endless: Default::default() }; for t in types { f.fill(&mut t.0, 0) } }
+pub(crate) fn fill_body(sigs: &Sigs, scope: &crate::written::Scope, types: &mut [(Type, (u32, u32))]) { if types.is_empty() { return } let f = Filler { sigs, endless: Default::default(), known: known(scope).into() }; for t in types { f.fill(&mut t.0, 0) } }
 
 /// The same for the header of a function, which is read again there.
 #[cold]
 #[inline(never)]
 pub(crate) fn fill_header(sigs: &Sigs, h: &mut crate::item::Header) {
-    let f = Filler { sigs, endless: Default::default() };
+    let f = Filler { sigs, endless: Default::default(), known: known(&h.scope).into() };
     for t in h.params.iter_mut().map(|p| &mut p.ty).chain([&mut h.ret]).chain(&mut h.scope.this) { f.fill(t, 0) }
     f.generics(&mut h.scope.gen_);
     if let Some(of) = &mut h.scope.of { f.of_trait(of, h.scope.this.as_ref(), 0) }
+}
+
+/// What is known in a function of its types.
+fn known(scope: &crate::written::Scope) -> Arc<Generics> {
+    let around = scope.this.clone().map(|this| Arc::new(Around { gen_: Generics::default(), this, of: scope.of.clone() }));
+    Arc::new(Generics { bounds: scope.gen_.bounds.clone(), around, ..Generics::default() })
 }
 
 struct Filler<'a> {
     sigs: &'a Sigs,
     /// A default needs itself.
     endless: std::cell::Cell<bool>,
+    /// What the declaration that is looked at says of its types.
+    known: std::cell::RefCell<Arc<Generics>>,
 }
 impl Filler<'_> {
     fn look(&self, name: &str) -> Option<(SymId, &Generics)> { let (s, sig) = self.sigs.look(name, false)?; Some((s, sig.open().filter(|g| !g.defaults.is_empty())?)) }
 
+    fn enter(&self, around: Option<&Arc<Around>>) { self.known.replace(Arc::new(Generics { around: around.cloned(), ..Generics::default() })); }
     fn function(&self, s: &mut FnSig) {
+        if let Some(g) = &s.generics { self.known.replace(g.clone()); }
         for t in s.params.iter_mut().chain([&mut s.ret]) { self.fill(t, 0) }
         self.shared(&mut s.generics);
     }
@@ -121,6 +142,12 @@ impl Filler<'_> {
     }
     /// `this`: what has the trait, if it is known. A default may name that.
     fn of_trait(&self, t: &mut TraitRef, this: Option<&Type>, depth: u32) {
+        // `Trait<Item<'a> = T>` is written with a number until here.
+        if crate::families::is_family(&t.name) && let (Some(this), [(name, _)]) = (this, &t.assoc[..]) {
+            let (name, assoc) = (name.clone(), t.assoc.clone());
+            crate::families::find(self.sigs, &self.known.borrow(), this, t, &name, true);
+            t.assoc = assoc;
+        }
         for a in t.args.iter_mut().chain(t.assoc.iter_mut().map(|a| &mut a.1)) { self.fill(a, depth) }
         let Some((_, g)) = self.look(&t.name) else { return };
         if depth > MAX_DEPTH || t.args.len() + 1 >= g.types.len() { return }
@@ -142,7 +169,10 @@ impl Filler<'_> {
                 for a in &mut of.args { self.fill(a, depth) }
                 if let Some((_, g)) = self.look(&of.name) && of.args.len() < g.types.len() && let Some(args) = self.missing(g, &of.lives, of.args.clone(), depth) { of.args = args }
             }
-            Type::Assoc(a) => { self.fill(&mut a.0, depth); if let Some(of) = &mut a.1 { self.of_trait(of, Some(&a.0), depth) } }
+            Type::Assoc(a) => {
+                self.fill(&mut a.0, depth);
+                if let Some(of) = &mut a.1 { if crate::families::is_family(&of.name) { crate::families::find(self.sigs, &self.known.borrow(), &a.0, of, &a.2, false) } self.of_trait(of, Some(&a.0), depth) }
+            }
             Type::Array(a) => self.fill(&mut a.0, depth),
             Type::Slice(t) | Type::Ref(_, t) | Type::RefMut(_, t) | Type::Vec(t) | Type::Option(t) => self.fill(t, depth),
             Type::Tuple(parts) => for p in parts { self.fill(p, depth) },

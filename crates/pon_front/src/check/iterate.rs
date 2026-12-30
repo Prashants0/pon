@@ -91,8 +91,11 @@ impl Checker<'_, '_, '_> {
             self.report("bad-try", (n.start, n.end), m, None);
             return ERR;
         }
-        self.set_aside(n.a);
         let head = self.node(n.a);
+        let mut root = head;
+        while root.kind == K::Field { root = self.node(root.a) }
+        let is_kept = root.kind == K::Path;
+        self.set_aside(n.a);
         let name = [head.start, head.end, HIDDEN];
         let node = |kind: K, a: u32| Node { kind, op: 0, a, b: NONE, c: NONE, flags: CF, ..head };
         let way = |c: &mut Self, number: u32| {
@@ -109,7 +112,9 @@ impl Checker<'_, '_, '_> {
         let leave = self.add(Node { flags: CF | JUMP, ..node(K::Return, broken) });
         let arms = self.p.extra.len() as u32;
         self.p.extra.extend([go, NONE, value, stop, NONE, leave]);
-        let whole = Node { kind: K::Match, op: 0, a: n.a, b: arms, c: 2, flags: n.flags | CF | JUMP, ..n };
+        // `?` takes all of a variable, not only the part that goes on: `match { x } { .. }`.
+        let head = if is_kept { self.add(Node { b: 0, c: n.a, ..node(K::Block, 0) }) } else { n.a };
+        let whole = Node { kind: K::Match, op: 0, a: head, b: arms, c: 2, flags: n.flags | CF | JUMP, ..n };
         self.p.nodes[id as usize] = whole;
         self.match_expr(id, whole, Exp::None)
     }

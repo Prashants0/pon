@@ -1,0 +1,647 @@
+// Pairs of an attribute and a place for it, chosen by chance from all of them.
+ok | enum E { #[doc = "x"] A, B } fn main() { let _e = E::B; println!("a"); }
+ok | fn main() { #[macro_use] const N: i32 = 1; println!("{}", N); }
+ok | fn f(#[warn(unused)] x: i32) -> i32 { x } fn main() { println!("{}", f(1)); }
+rust unsupported | struct P; impl P { #[crate_type = "bin"] const N: i32 = 1; } fn main() { println!("{}", P::N); }
+ok | struct P; #[doc(inline)] impl P { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | fn main() { let x = [#[deprecated(since = "1", note = "x")] 1, 2]; println!("{}", x.len()); }
+ok | trait T { #![allow(unused, reason = "x")] fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+ok | fn main() { #[cfg(all())] for i in 0..2 { println!("{}", i); } }
+ok | fn main() { #[forbid(unsafe_code)] struct P { x: i32 } println!("{}", P { x: 1 }.x); }
+ok | struct P { x: i32 } fn main() { let P { #[forbid(unsafe_code)] x } = P { x: 1 }; println!("{}", x); }
+ok | fn f() -> i32 { #[cfg_attr(test, inline)] 1 } fn main() { println!("{}", f()); }
+ok | #![allow(dead_code)] fn main() { println!("a"); }
+ok | #[ignore] enum E { A } fn main() { let _e = E::A; println!("a"); }
+ok | fn main() { #[cfg_attr(debug_assertions, allow(dead_code))] println!("a"); println!("b"); }
+rust unsupported | fn main() { #![cfg(debug_assertions)] println!("a"); }
+ok | fn f() -> i32 { #[automatically_derived] 1 } fn main() { println!("{}", f()); }
+rust unsupported | struct P; impl P { #![cfg(not(test))] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | fn main() { match 1 { #[deny()] 1 => println!("a"), _ => println!("b") } }
+ok | enum E { A { #[doc(inline)] x: i32 } } fn main() { let E::A { x } = E::A { x: 1 }; println!("{}", x); }
+ok | enum E { A { #[cfg(all())] x: i32 } } fn main() { let E::A { x } = E::A { x: 1 }; println!("{}", x); }
+ok | enum E { A { #[should_panic] x: i32 } } fn main() { let E::A { x } = E::A { x: 1 }; println!("{}", x); }
+ok | enum E { A { #[cfg_attr(test, inline)] x: i32 } } fn main() { let E::A { x } = E::A { x: 1 }; println!("{}", x); }
+ok | #[forbid(unsafe_code)] trait T { fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+ok | fn main() { #[cfg(any())] { println!("a"); } println!("b"); }
+rust unsupported | fn main() { #[crate_type = "bin"] struct P { x: i32 } println!("{}", P { x: 1 }.x); }
+ok | enum E { A { #[rustfmt::skip] x: i32 } } fn main() { let E::A { x } = E::A { x: 1 }; println!("{}", x); }
+ok | #[deprecated = "x"] enum E { A } fn main() { let _e = E::A; println!("a"); }
+rust unsupported | mod m { pub fn f() -> i32 { 1 } } #[feature(x)] use m::f; fn main() { println!("{}", f()); }
+ok | #[deprecated] const N: i32 = 1; fn main() { println!("{}", N); }
+rust unsupported | #[recursion_limit = "128"] type T = i32; fn main() { let x: T = 1; println!("{}", x); }
+ok | fn f() {} fn main() { #[deny()] f(); println!("a"); }
+ok | #[cold] mod m { pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); }
+ok | #[cfg(debug_assertions)] trait T { fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+ok | struct P { #[allow(unused, reason = "x")] x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+ok | fn main() { #[doc = "x"] const N: i32 = 1; println!("{}", N); }
+ok | #[cfg(debug_assertions)] enum E { A } fn main() { let _e = E::A; println!("a"); }
+ok | #[allow(unused, clippy::all)] trait T { fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+ok | #[inline] fn f() -> i32 { 1 } fn main() { println!("{}", f()); }
+rust unsupported | fn f(#[deny(unused_must_use)] x: i32) -> i32 { x } fn main() { println!("{}", f(1)); }
+ok | trait T { fn f(&self) -> i32; } #[macro_use] impl T for i32 { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+rust unsupported | fn main() { #[unsafe(no_mangle)] match 1 { _ => println!("a") } println!("b"); }
+ok | #[must_use = "x"] trait T { fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+ok | struct P(#[deprecated = "x"] i32); fn main() { println!("{}", P(1).0); }
+ok | fn main() { #[deprecated = "x"] const N: i32 = 1; println!("{}", N); }
+ok | #[expect(unused)] struct P { x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+ok | #[cfg_attr(test, inline)] const N: i32 = 1; fn main() { println!("{}", N); }
+ok | #[macro_use] type T = i32; fn main() { let x: T = 1; println!("{}", x); }
+rust unsupported | fn main() { #[crate_type = "bin"] const N: i32 = 1; println!("{}", N); }
+ok | enum E { #[cfg(any())] A, B } fn main() { let _e = E::B; println!("a"); }
+ok | trait T { fn f(&self) -> i32; } #[automatically_derived] impl T for i32 { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+rust unsupported | struct P; impl P { #[feature(x)] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | struct P(#[deprecated(since = "1", note = "x")] i32); fn main() { println!("{}", P(1).0); }
+ok | fn main() { #[doc(inline)] const N: i32 = 1; println!("{}", N); }
+rust unsupported | struct P(#[crate_type = "bin"] i32); fn main() { println!("{}", P(1).0); }
+ok | fn main() { #[expect(unused)] { println!("a"); } println!("b"); }
+ok | struct P; #[forbid(unsafe_code)] impl P { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | #[macro_export] trait T { fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+rust unsupported | trait T { #![doc(alias = "x")] fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+rust unsupported | fn main() { #[deprecated = "x"] { println!("a"); } println!("b"); }
+ok | fn main() { #[cfg(all())] { println!("a"); } println!("b"); }
+rust unsupported | fn main() { #[unsafe(no_mangle)] { println!("a"); } println!("b"); }
+ok | struct P; impl P { #[automatically_derived] const N: i32 = 1; } fn main() { println!("{}", P::N); }
+ok | #[deprecated] static N: i32 = 1; fn main() { println!("{}", N); }
+ok | trait T { fn f(&self) -> i32; } #[cfg_attr(test, inline)] impl T for i32 { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+ok | #![should_panic] fn main() { println!("a"); }
+ok | struct P(#[inline(never)] i32); fn main() { println!("{}", P(1).0); }
+ok | #![allow(unused, clippy::all)] fn main() { println!("a"); }
+ok | trait T { #[cfg_attr(not(test), inline)] fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+ok | fn main() { #[cfg_attr(any(), nonsense)] { println!("a"); } println!("b"); }
+rust unsupported | fn main() { match 1 { #![deprecated] _ => println!("a") } }
+ok | fn main() { let x = [#[doc(inline)] 1, 2]; println!("{}", x.len()); }
+rust unsupported | #[doc(alias = "x")] mod m { pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); }
+ok | #[allow(dead_code)] struct P { x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+ok | #[automatically_derived] type T = i32; fn main() { let x: T = 1; println!("{}", x); }
+rust unsupported | fn main() { #[deprecated(since = "1", note = "x")] match 1 { _ => println!("a") } println!("b"); }
+rust unsupported | struct P(#[feature(x)] i32); fn main() { println!("{}", P(1).0); }
+ok | trait T { fn f(&self) -> i32; } #[cfg(all())] impl T for i32 { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+ok | fn main() { let x = [#[deprecated] 1, 2]; println!("{}", x.len()); }
+ok | fn main() { match 1 { #[must_use] 1 => println!("a"), _ => println!("b") } }
+ok | #[doc = "x"] struct P { x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+ok | mod m { #![cfg_attr(debug_assertions, allow(dead_code))] pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); }
+ok | struct P; impl P { #[inline(always)] const N: i32 = 1; } fn main() { println!("{}", P::N); }
+ok | struct P { x: i32 } fn main() { let p = P { #[cfg(debug_assertions)] x: 1 }; println!("{}", p.x); }
+ok | #[cfg(debug_assertions)] static N: i32 = 1; fn main() { println!("{}", N); }
+ok | fn main() { let x = [#[cfg(any())] 1, 2]; println!("{}", x.len()); }
+rust unsupported | trait T { #![deny(unused_must_use)] fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+ok | trait T { #[deprecated(since = "1", note = "x")] fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+ok | fn main() { #[automatically_derived] for i in 0..2 { println!("{}", i); } }
+rust unsupported | enum E { #[deny(unused_must_use)] A, B } fn main() { let _e = E::B; println!("a"); }
+ok | #[automatically_derived] mod m { pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); }
+ok | struct P(#[ignore] i32); fn main() { println!("{}", P(1).0); }
+rust unsupported | fn main() { #![deny(unused_must_use)] println!("a"); }
+ok | #[cfg(debug_assertions)] macro_rules! m { () => { 1 } } fn main() { println!("{}", m!()); }
+ok | fn main() { #[cfg(debug_assertions)] match 1 { _ => println!("a") } println!("b"); }
+ok | fn main() { match 1 { #[inline] 1 => println!("a"), _ => println!("b") } }
+ok | fn main() { #![cfg_attr(any(), nonsense)] println!("a"); }
+ok | fn main() { #[macro_use] if true { println!("a"); } println!("b"); }
+ok | struct P { #[cfg_attr(all(), must_use, inline)] x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+ok | struct P { x: i32 } fn main() { let p = P { #[allow(unused, clippy::all)] x: 1 }; println!("{}", p.x); }
+ok | fn main() { #[allow(unused, reason = "x")] const N: i32 = 1; println!("{}", N); }
+rust unsupported | fn main() { { #![deprecated(since = "1", note = "x")] println!("a"); } }
+ok | fn main() { #![allow(unused, reason = "x")] println!("a"); }
+ok | mod m { #![cfg_attr(any(), nonsense)] pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); }
+ok | trait T { #![cfg(all())] fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+ok | #[allow(unused, clippy::all)] type T = i32; fn main() { let x: T = 1; println!("{}", x); }
+rust unsupported | struct P; impl P { #![deprecated = "x"] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | struct P; impl P { #[doc = "x"] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | fn main() { { #![ignore] println!("a"); } }
+rust unsupported | struct P; impl P { #![recursion_limit = "128"] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | #[clippy::cognitive_complexity = "9"] macro_rules! m { () => { 1 } } fn main() { println!("{}", m!()); }
+ok | #[doc(inline)] type T = i32; fn main() { let x: T = 1; println!("{}", x); }
+ok | fn main() { #[should_panic] for i in 0..2 { println!("{}", i); } }
+rust unsupported | fn main() { #[deprecated] if true { println!("a"); } println!("b"); }
+ok | struct P<#[ignore] T>(T); fn main() { println!("{}", P(1).0); }
+ok | #[non_exhaustive] struct P { x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+rust unsupported | #[doc(alias = "x")] struct P { x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+ok | struct P; impl P { #![must_use = "x"] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | trait T { fn f(&self) -> i32; } impl T for i32 { #[allow(dead_code)] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+ok | fn main() { #[allow(unused, clippy::all)] { println!("a"); } println!("b"); }
+rust unsupported | trait T { #[deny(unused_must_use)] fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+ok | #[must_use] type T = i32; fn main() { let x: T = 1; println!("{}", x); }
+ok | fn main() { let x = [#[cold] 1, 2]; println!("{}", x.len()); }
+ok | fn main() { #[cfg(debug_assertions)] const N: i32 = 1; println!("{}", N); }
+ok | struct P(#[allow(unused, clippy::all)] i32); fn main() { println!("{}", P(1).0); }
+ok | fn main() { #[inline(never)] println!("a"); println!("b"); }
+ok | fn main() { { #![allow(unused, clippy::all)] println!("a"); } }
+ok | struct P<#[allow(unused, clippy::all)] T>(T); fn main() { println!("{}", P(1).0); }
+ok | struct P(#[doc(inline)] i32); fn main() { println!("{}", P(1).0); }
+ok | enum E { #[must_use] A, B } fn main() { let _e = E::B; println!("a"); }
+ok | #[allow(unused, reason = "x")] const N: i32 = 1; fn main() { println!("{}", N); }
+rust unsupported | #[cold] macro_rules! m { () => { 1 } } fn main() { println!("{}", m!()); }
+ok | fn main() { #[deprecated = "x"] println!("a"); println!("b"); }
+ok | #[forbid(unsafe_code)] type T = i32; fn main() { let x: T = 1; println!("{}", x); }
+rust unsupported | struct P { #[recursion_limit = "128"] x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+ok | #[ignore] type T = i32; fn main() { let x: T = 1; println!("{}", x); }
+ok | fn main() { #[should_panic] { println!("a"); } println!("b"); }
+ok | fn main() { #[cfg(debug_assertions)] struct P { x: i32 } println!("{}", P { x: 1 }.x); }
+ok | fn main() { #[macro_export] const N: i32 = 1; println!("{}", N); }
+rust unsupported | fn main() { match 1 { #![feature(x)] _ => println!("a") } }
+ok | #[must_use] fn f() -> i32 { 1 } fn main() { println!("{}", f()); }
+ok | fn main() { #[cfg(not(test))] { println!("a"); } println!("b"); }
+ok | struct P { x: i32 } fn main() { let P { #[allow(dead_code)] x } = P { x: 1 }; println!("{}", x); }
+ok | struct P(#[allow(dead_code)] i32); fn main() { println!("{}", P(1).0); }
+ok | struct P; impl P { #![cfg(all())] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | struct P { x: i32 } fn main() { let p = P { #[cfg(all())] x: 1 }; println!("{}", p.x); }
+ok | #[forbid(unsafe_code)] static N: i32 = 1; fn main() { println!("{}", N); }
+rust unsupported | fn main() { match 1 { #![cfg(any())] _ => println!("a") } }
+ok | struct P { x: i32 } fn main() { let P { #[cfg(all())] x } = P { x: 1 }; println!("{}", x); }
+ok | struct P; #[must_use] impl P { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | enum E { A { #[warn(unused)] x: i32 } } fn main() { let E::A { x } = E::A { x: 1 }; println!("{}", x); }
+ok | fn main() { #![ignore] println!("a"); }
+ok | fn f(x: i32) -> i32 { x } fn main() { println!("{}", f(#[cfg_attr(debug_assertions, allow(dead_code))] 1)); }
+ok | mod m { #![must_use] pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); }
+rust unsupported | #[doc(alias = "x")] type T = i32; fn main() { let x: T = 1; println!("{}", x); }
+ok | fn main() { #[cfg_attr(debug_assertions, allow(dead_code))] { println!("a"); } println!("b"); }
+ok | mod m { pub fn f() -> i32 { 1 } } #[deprecated] use m::f; fn main() { println!("{}", f()); }
+ok | fn f() {} fn main() { #[cfg_attr(debug_assertions, allow(dead_code))] f(); println!("a"); }
+rust unsupported | fn main() { #![crate_type = "bin"] println!("a"); }
+ok | struct P { x: i32 } fn main() { let p = P { #[allow(dead_code)] x: 1 }; println!("{}", p.x); }
+ok | struct P { #[cfg(all())] x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+ok | #[doc = "x"] static N: i32 = 1; fn main() { println!("{}", N); }
+ok | struct P; impl P { #![automatically_derived] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | struct P<#[must_use = "x"] T>(T); fn main() { println!("{}", P(1).0); }
+ok | enum E { A { #[cfg_attr(all(), must_use, inline)] x: i32 } } fn main() { let E::A { x } = E::A { x: 1 }; println!("{}", x); }
+ok | fn main() { #[rustfmt::skip] println!("a"); println!("b"); }
+ok | enum E { A { #[deny()] x: i32 } } fn main() { let E::A { x } = E::A { x: 1 }; println!("{}", x); }
+rust unsupported | #![deprecated(since = "1", note = "x")] fn main() { println!("a"); }
+ok | struct P<#[expect(unused)] T>(T); fn main() { println!("{}", P(1).0); }
+ok | #[expect(unused)] mod m { pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); }
+rust unsupported | #[macro_export] mod m { pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); }
+ok | struct P; #[cfg_attr(debug_assertions, allow(dead_code))] impl P { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | #[doc(hidden)] struct P { x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+ok | fn main() { #[deny()] fn f() -> i32 { 1 } println!("{}", f()); }
+ok | fn main() { #[macro_export] println!("a"); println!("b"); }
+rust unsupported | struct P; impl P { #![crate_type = "bin"] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | struct P { x: i32 } fn main() { let P { #[doc = "x"] x } = P { x: 1 }; println!("{}", x); }
+ok | trait T { fn f(&self) -> i32; } #[cfg(debug_assertions)] impl T for i32 { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+rust unsupported | fn main() { #[feature(x)] const N: i32 = 1; println!("{}", N); }
+rust unsupported | fn main() { match 1 { #![allow(unused, clippy::all)] _ => println!("a") } }
+ok | fn main() { #[must_use] const N: i32 = 1; println!("{}", N); }
+ok | struct P { x: i32 } fn main() { let P { #[cold] x } = P { x: 1 }; println!("{}", x); }
+ok | struct P(#[track_caller] i32); fn main() { println!("{}", P(1).0); }
+ok | #[must_use = "x"] mod m { pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); }
+ok | fn main() { match 1 { #[doc(hidden)] 1 => println!("a"), _ => println!("b") } }
+ok | fn main() { match 1 { #[doc = "x"] 1 => println!("a"), _ => println!("b") } }
+ok | struct P; #[automatically_derived] impl P { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | #[deprecated = "x"] fn f() -> i32 { 1 } fn main() { println!("{}", f()); }
+ok | #[should_panic] fn f() -> i32 { 1 } fn main() { println!("{}", f()); }
+rust unsupported | struct P<#[doc(alias = "x")] T>(T); fn main() { println!("{}", P(1).0); }
+rust unsupported | struct P { x: i32 } fn main() { let p = P { #[feature(x)] x: 1 }; println!("{}", p.x); }
+ok | #[warn(unused)] trait T { fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+ok | fn main() { #[forbid(unsafe_code)] match 1 { _ => println!("a") } println!("b"); }
+ok | #![ignore] fn main() { println!("a"); }
+ok | trait T { fn f(&self) -> i32; } #[allow(dead_code)] impl T for i32 { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+ok | #[allow(dead_code)] type T = i32; fn main() { let x: T = 1; println!("{}", x); }
+rust unsupported | fn main() { match 1 { #![allow(dead_code)] _ => println!("a") } }
+ok | #[allow(unused, reason = "x")] type T = i32; fn main() { let x: T = 1; println!("{}", x); }
+ok | struct P; impl P { #[no_std] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | #[must_use] macro_rules! m { () => { 1 } } fn main() { println!("{}", m!()); }
+ok | trait T { fn f(&self) -> i32; } impl T for i32 { #[deny()] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+ok | fn main() { #[automatically_derived] if true { println!("a"); } println!("b"); }
+rust unsupported | struct P; impl P { #[doc(alias = "x")] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | mod m { #![macro_export] pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); }
+ok | fn main() { #[cfg(all())] fn f() -> i32 { 1 } println!("{}", f()); }
+ok | struct P { #[doc(hidden)] x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+ok | trait T { #[forbid(unsafe_code)] fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+ok | fn main() { match 1 { #[allow(dead_code)] 1 => println!("a"), _ => println!("b") } }
+rust unsupported | fn main() { #[unsafe(no_mangle)] let x = 1; println!("{}", x); }
+rust unsupported | fn main() { match 1 { #![cfg(all())] _ => println!("a") } }
+rust unsupported | #[path = "x.rs"] enum E { A } fn main() { let _e = E::A; println!("a"); }
+ok | struct P(#[cfg(not(test))] i32); fn main() { println!("{}", P(1).0); }
+ok | fn main() { #[cfg(not(test))] println!("a"); println!("b"); }
+ok | struct P { x: i32 } fn main() { let P { #[automatically_derived] x } = P { x: 1 }; println!("{}", x); }
+ok | fn main() { #[cfg_attr(test, inline)] fn f() -> i32 { 1 } println!("{}", f()); }
+rust unsupported | fn main() { { #![cfg(not(test))] println!("a"); } }
+ok | fn main() { #[cfg(any())] for i in 0..2 { println!("{}", i); } }
+ok | fn main() { #[deny()] let x = 1; println!("{}", x); }
+rust unsupported | fn main() { match 1 { #![warn(unused)] _ => println!("a") } }
+rust unsupported | fn main() { #[unsafe(no_mangle)] if true { println!("a"); } println!("b"); }
+ok | struct P; #[should_panic] impl P { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | fn main() { #[cfg(not(test))] match 1 { _ => println!("a") } println!("b"); }
+ok | trait T { fn f(&self) -> i32; } #[macro_export] impl T for i32 { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+ok | fn main() { #[must_use] match 1 { _ => println!("a") } println!("b"); }
+ok | fn main() { #[expect(unused)] for i in 0..2 { println!("{}", i); } }
+ok | #[no_std] fn f() -> i32 { 1 } fn main() { println!("{}", f()); }
+rust unsupported | fn f() {} fn main() { #[clippy::cognitive_complexity = "9"] f(); println!("a"); }
+ok | fn main() { #![cold] println!("a"); }
+ok | mod m { pub fn f() -> i32 { 1 } } #[cfg(not(test))] use m::f; fn main() { println!("{}", f()); }
+ok | fn main() { #[clippy::cognitive_complexity = "9"] const N: i32 = 1; println!("{}", N); }
+rust unsupported | #[deny(unused_must_use)] fn f() -> i32 { 1 } fn main() { println!("{}", f()); }
+rust unsupported | fn main() { #![track_caller] println!("a"); }
+ok | trait T { fn f(&self) -> i32; } #[rustfmt::skip] impl T for i32 { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+rust unsupported | #[path = "x.rs"] mod m { pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); }
+ok | trait T { fn f(&self) -> i32; } #[forbid(unsafe_code)] impl T for i32 { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+rust unsupported | fn main() { #[deny(unused_must_use)] { println!("a"); } println!("b"); }
+ok | fn main() { #[deprecated(since = "1", note = "x")] struct P { x: i32 } println!("{}", P { x: 1 }.x); }
+ok | struct P<#[doc = "x"] T>(T); fn main() { println!("{}", P(1).0); }
+ok | struct P; #[must_use = "x"] impl P { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+ok | fn main() { match 1 { #[ignore] 1 => println!("a"), _ => println!("b") } }
+ok | #[allow(unused, reason = "x")] enum E { A } fn main() { let _e = E::A; println!("a"); }
+ok | fn f() -> i32 { #[macro_export] 1 } fn main() { println!("{}", f()); }
+ok | fn main() { #[cfg_attr(test, inline)] match 1 { _ => println!("a") } println!("b"); }
+ok | fn main() { match 1 { #[cfg(all())] 1 => println!("a"), _ => println!("b") } }
+ok | fn main() { #![deny()] println!("a"); }
+ok | #[doc(hidden)] trait T { fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+ok | fn main() { match 1 { #[macro_export] 1 => println!("a"), _ => println!("b") } }
+ok | #[clippy::cognitive_complexity = "9"] enum E { A } fn main() { let _e = E::A; println!("a"); }
+rust unsupported | struct P; impl P { #[unsafe(no_mangle)] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+rust unsupported | mod m { pub fn f() -> i32 { 1 } } #[path = "x.rs"] use m::f; fn main() { println!("{}", f()); }
+ok | trait T { fn f(&self) -> i32; } impl T for i32 { #[inline] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+rust unsupported | #[crate_type = "bin"] struct P { x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+ok | fn main() { #![forbid(unsafe_code)] println!("a"); }
+rust unsupported | #[feature(x)] static N: i32 = 1; fn main() { println!("{}", N); }
+ok | fn main() { #[must_use = "x"] for i in 0..2 { println!("{}", i); } }
+ok | fn main() { #[doc = "x"] println!("a"); println!("b"); }
+ok | fn main() { match 1 { #[no_std] 1 => println!("a"), _ => println!("b") } }
+ok | mod m { #![cfg(all())] pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); }
+bad-attribute | #[inline] trait T { fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+bad-attribute | fn main() { #[derive(Debug)] fn f() -> i32 { 1 } println!("{}", f()); }
+unsupported | fn main() { #[repr(C)] { println!("a"); } println!("b"); }
+unsupported | fn f() {} #![allow(unused, clippy::all)] fn main() { f(); println!("a"); }
+unsupported | struct P { x: i32 } fn main() { let P { #[link_section = "x"] x } = P { x: 1 }; println!("{}", x); }
+unsupported | #![cfg_attr(not(test), inline)] fn main() { println!("a"); }
+unsupported | fn f() -> i32 { #[track_caller] 1 } fn main() { println!("{}", f()); }
+unsupported | struct P; impl P { #[cold(1)] const N: i32 = 1; } fn main() { println!("{}", P::N); }
+unsupported | fn main() { { #![track_caller(1)] println!("a"); } }
+unsupported | fn main() { let mut x = 1; #[ignore] x += 1; println!("{}", x); }
+bad-attribute | fn main() { #[inline(never)] const N: i32 = 1; println!("{}", N); }
+unsupported | struct P { x: i32 } fn main() { let P { #[unsafe(inline)] x } = P { x: 1 }; println!("{}", x); }
+unsupported | fn main() { let x = [#[cold(1)] 1, 2]; println!("{}", x.len()); }
+unsupported | struct P { x: i32 } fn main() { let p = P { #[inline(always)] x: 1 }; println!("{}", p.x); }
+unsupported | struct P { x: i32 } fn main() { let P { #[deprecated = "x"] x } = P { x: 1 }; println!("{}", x); }
+unsupported | fn main() { #[inline(always)] let x = 1; println!("{}", x); }
+unsupported | fn main() { match 1 { #![inline(never)] _ => println!("a") } }
+unsupported | fn f() -> i32 { #[diagnostic::on_unimplemented(message = "x")] 1 } fn main() { println!("{}", f()); }
+unsupported | fn main() { #[unsafe(naked)] let x = 1; println!("{}", x); }
+unsupported | struct P<#[cfg_attr(all(), must_use, inline)] T>(T); fn main() { println!("{}", P(1).0); }
+unsupported | fn main() { #[warn(nonsense::x)] fn f() -> i32 { 1 } println!("{}", f()); }
+unsupported | #[cfg_attr(not(test), inline)] type T = i32; fn main() { let x: T = 1; println!("{}", x); }
+unsupported | fn main() { let x = #[non_exhaustive] 1; println!("{}", x); }
+unsupported | mod m { pub fn f() -> i32 { 1 } } #[must_use("x")] use m::f; fn main() { println!("{}", f()); }
+unknown-variable | fn f(#[cfg(any())] x: i32) -> i32 { x } fn main() { println!("{}", f(1)); }
+unknown-function | fn main() { #[cfg(any())] fn f() -> i32 { 1 } println!("{}", f()); }
+unsupported | fn main() { #[must_use("x")] { println!("a"); } println!("b"); }
+unsupported | #[non_exhaustive(1)] trait T { fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+unsupported | struct P; impl P { #![cfg_attr(not(test), inline)] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+unsupported | enum E { A { #[nonsense] x: i32 } } fn main() { let E::A { x } = E::A { x: 1 }; println!("{}", x); }
+unsupported | fn main() { let x = #[allow] 1; println!("{}", x); }
+unsupported | #[warn(nonsense::x)] trait T { fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+unsupported | struct P { #[link_section = "x"] x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+unsupported | struct P; impl P { #![doc(alias = "x")] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+unsupported | fn f() {} fn main() { #[warn(nonsense::x)] f(); println!("a"); }
+bad-attribute | mod m { pub fn f() -> i32 { 1 } } #[non_exhaustive] use m::f; fn main() { println!("{}", f()); }
+unsupported | #[inline(sometimes)] macro_rules! m { () => { 1 } } fn main() { println!("{}", m!()); }
+unsupported | struct P { #![allow(unused, clippy::all)] x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+unsupported | mod m { #![must_use("x")] pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); }
+unsupported | fn main() { #![nonsense] println!("a"); }
+unsupported | fn main() { #[rustfmt::skip] match 1 { _ => println!("a") } println!("b"); }
+unsupported | #[track_caller(1)] type T = i32; fn main() { let x: T = 1; println!("{}", x); }
+unsupported | fn main() { #[derive(Debug)] let x = 1; println!("{}", x); }
+unsupported | #[cfg_attr(all(), must_use, inline)] type T = i32; fn main() { let x: T = 1; println!("{}", x); }
+bad-attribute | fn main() { #[track_caller] struct P { x: i32 } println!("{}", P { x: 1 }.x); }
+unsupported | struct P(#[inline(sometimes)] i32); fn main() { println!("{}", P(1).0); }
+unsupported | trait T { #![must_use("x")] fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+unsupported | trait T { fn f(&self) -> i32; } #[doc(alias = "x")] impl T for i32 { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+unsupported | fn f(#[inline(sometimes)] x: i32) -> i32 { x } fn main() { println!("{}", f(1)); }
+unsupported | struct P { x: i32 } fn main() { let p = P { #[inline(sometimes)] x: 1 }; println!("{}", p.x); }
+unsupported | struct P; impl P { #[no_mangle] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+unsupported | struct P; impl P { #![inline] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+unsupported | struct P(#[unsafe(inline)] i32); fn main() { println!("{}", P(1).0); }
+unknown-method | struct P; impl P { #[cfg(any())] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+unsupported | fn main() { match 1 { #![inline(sometimes)] _ => println!("a") } }
+unsupported | fn main() { let x = #[deny()] 1; println!("{}", x); }
+unsupported | fn f() -> i32 { #[no_mangle] 1 } fn main() { println!("{}", f()); }
+unsupported | fn f(#[feature(x)] x: i32) -> i32 { x } fn main() { println!("{}", f(1)); }
+unsupported | fn main() { #[non_exhaustive(1)] if true { println!("a"); } println!("b"); }
+unsupported | fn main() { let x = #[cfg(debug_assertions)] 1; println!("{}", x); }
+unknown-constant | struct P; impl P { #[cfg(any())] const N: i32 = 1; } fn main() { println!("{}", P::N); }
+unsupported | fn main() { #[cfg_attr(all(), must_use, inline)] { println!("a"); } println!("b"); }
+bad-attribute | trait T { fn f(&self) -> i32; } #[inline(never)] impl T for i32 { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+unsupported | struct P { #![track_caller] x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+unsupported | #[non_exhaustive(1)] struct P { x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+unsupported | fn main() { #[cold(1)] if true { println!("a"); } println!("b"); }
+unsupported | fn f(x: i32) -> i32 { x } fn main() { println!("{}", f(#[unsafe(inline)] 1)); }
+unsupported | fn main() { #[allow] const N: i32 = 1; println!("{}", N); }
+unsupported | fn main() { #[must_use("x")] fn f() -> i32 { 1 } println!("{}", f()); }
+unsupported | fn main() { match 1 { #![no_mangle] _ => println!("a") } }
+unsupported | #[cold(1)] struct P { x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+unsupported | fn f(#[inline(always)] x: i32) -> i32 { x } fn main() { println!("{}", f(1)); }
+unsupported | fn main() { #[doc(alias = "x")] if true { println!("a"); } println!("b"); }
+unsupported | fn f() -> i32 { #[allow] 1 } fn main() { println!("{}", f()); }
+unsupported | fn f() {} #![cfg(all())] fn main() { f(); println!("a"); }
+unsupported | fn f() {} fn main() { #[doc(alias = "x")] f(); println!("a"); }
+unsupported | fn f() -> i32 { #[cfg_attr(not(test), inline)] 1 } fn main() { println!("{}", f()); }
+bad-attribute | #[inline(never)] trait T { fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+unsupported | #[nonsense] mod m { pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); }
+unsupported | enum E { #[derive(Debug)] A, B } fn main() { let _e = E::B; println!("a"); }
+unsupported | trait T { fn f(&self) -> i32; } #[unsafe(naked)] impl T for i32 { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+unsupported | struct P; #[allow] impl P { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+unsupported | fn main() { let mut x = 1; #[deny(unused_must_use)] x += 1; println!("{}", x); }
+unsupported | fn main() { let mut x = 1; #[cfg_attr(not(test), inline)] x += 1; println!("{}", x); }
+unknown-variable | #[cfg(any())] const N: i32 = 1; fn main() { println!("{}", N); }
+unsupported | trait T { fn f(&self) -> i32; } impl T for i32 { #[must_use("x")] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+unsupported | fn main() { let mut x = 1; #[track_caller] x += 1; println!("{}", x); }
+unsupported | trait T { #![non_exhaustive(1)] fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+unsupported | mod m { pub fn f() -> i32 { 1 } } #[non_exhaustive(1)] use m::f; fn main() { println!("{}", f()); }
+unsupported | fn main() { let x = #[cfg(any())] 1; println!("{}", x); }
+unsupported | struct P; impl P { #![allow] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+unsupported | fn main() { #[link_section = "x"] let x = 1; println!("{}", x); }
+unsupported | fn f(#[deprecated = "x"] x: i32) -> i32 { x } fn main() { println!("{}", f(1)); }
+unsupported | #[must_use("x")] macro_rules! m { () => { 1 } } fn main() { println!("{}", m!()); }
+unsupported | fn f() -> i32 { #[derive(Debug)] 1 } fn main() { println!("{}", f()); }
+unsupported | fn main() { let f = #[inline(always)] |x: i32| x; println!("{}", f(1)); }
+unsupported | struct P { x: i32 } fn main() { let P { #[inline(never)] x } = P { x: 1 }; println!("{}", x); }
+unsupported | fn main() { match 1 { #![non_exhaustive] _ => println!("a") } }
+unsupported | fn main() { #[global_allocator] { println!("a"); } println!("b"); }
+unsupported | struct P; #[unsafe(naked)] impl P { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+unsupported | fn main() { let mut x = 1; #[no_mangle] x += 1; println!("{}", x); }
+unsupported | #[inline(sometimes)] static N: i32 = 1; fn main() { println!("{}", N); }
+unsupported | fn main() { { #![derive(Debug)] println!("a"); } }
+missing-item | trait T { fn f(&self) -> i32; } impl T for i32 { #[cfg(any())] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+unsupported | fn main() { let x = #[automatically_derived] 1; println!("{}", x); }
+unsupported | fn main() { let mut x = 1; #[doc(alias = "x")] x += 1; println!("{}", x); }
+unsupported | #[allow] struct P { x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+unsupported | fn f() {} #![macro_export] fn main() { f(); println!("a"); }
+unsupported | fn main() { #[default] let x = 1; println!("{}", x); }
+unsupported | struct P; #[nonsense] impl P { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+unsupported | #![test] fn main() { println!("a"); }
+unsupported | struct P(#[link_section = "x"] i32); fn main() { println!("{}", P(1).0); }
+unsupported | #[cfg_attr(all(), must_use, inline)] trait T { fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+unsupported | fn main() { let mut x = 1; #[allow(unused, clippy::all)] x += 1; println!("{}", x); }
+bad-attribute | fn main() { #[track_caller] const N: i32 = 1; println!("{}", N); }
+bad-attribute | #[inline(always)] struct P { x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+unsupported | fn f(x: i32) -> i32 { x } fn main() { println!("{}", f(#[unsafe(naked)] 1)); }
+unsupported | fn main() { let x = #[cold] 1; println!("{}", x); }
+unsupported | fn main() { let mut x = 1; #[doc = "x"] x += 1; println!("{}", x); }
+unsupported | fn f() {} #![cfg(not(test))] fn main() { f(); println!("a"); }
+unsupported | mod m { pub fn f() -> i32 { 1 } } #[track_caller(1)] use m::f; fn main() { println!("{}", f()); }
+unsupported | #[inline = "x"] const N: i32 = 1; fn main() { println!("{}", N); }
+unsupported | fn main() { let x = [#[non_exhaustive] 1, 2]; println!("{}", x.len()); }
+unknown-field | enum E { A { #[cfg(any())] x: i32 } } fn main() { let E::A { x } = E::A { x: 1 }; println!("{}", x); }
+unsupported | #[cfg_attr(not(test), inline)] mod m { pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); }
+unsupported | fn main() { let mut x = 1; #[inline(never)] x += 1; println!("{}", x); }
+bad-attribute | #[inline(never)] static N: i32 = 1; fn main() { println!("{}", N); }
+unsupported | trait T { #[default] fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+unsupported | struct P; impl P { #[link_section = "x"] const N: i32 = 1; } fn main() { println!("{}", P::N); }
+unsupported | fn main() { #[non_exhaustive(1)] println!("a"); println!("b"); }
+unsupported | fn f() {} #![clippy::cognitive_complexity = "9"] fn main() { f(); println!("a"); }
+unsupported | fn f() {} fn main() { #[global_allocator] f(); println!("a"); }
+unsupported | fn main() { let x = [#[clippy::cognitive_complexity = "9"] 1, 2]; println!("{}", x.len()); }
+unsupported | trait T { #![unsafe(inline)] fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+unknown-field | struct P { #[cfg(any())] x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+unsupported | fn main() { let mut x = 1; #[global_allocator] x += 1; println!("{}", x); }
+unsupported | fn main() { #[inline(sometimes)] fn f() -> i32 { 1 } println!("{}", f()); }
+unsupported | struct P { x: i32 } fn main() { let P { #[derive(Debug)] x } = P { x: 1 }; println!("{}", x); }
+unsupported | struct P; impl P { #![cfg(any())] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", P.f()); }
+bad-attribute | trait T { #[repr(C)] fn f(&self) -> i32 { 1 } } impl T for i32 {} fn main() { println!("{}", 1.f()); }
+unsupported | fn main() { let mut x = 1; #[cold] x += 1; println!("{}", x); }
+unsupported | fn main() { #[doc(alias = "x")] for i in 0..2 { println!("{}", i); } }
+unsupported | fn main() { #[track_caller] let x = 1; println!("{}", x); }
+unsupported | #[must_use("x")] const N: i32 = 1; fn main() { println!("{}", N); }
+bad-attribute | #[test] struct P { x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+unsupported | struct P { #![allow] x: i32 } fn main() { println!("{}", P { x: 1 }.x); }
+unsupported | fn f(x: i32) -> i32 { x } fn main() { println!("{}", f(#[repr(C)] 1)); }
+bad-attribute | trait T { fn f(&self) -> i32; } impl T for i32 { #[repr(C)] fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+unsupported | fn f() -> i32 { #[test] 1 } fn main() { println!("{}", f()); }
+unsupported | fn main() { #[link_section = "x"] struct P { x: i32 } println!("{}", P { x: 1 }.x); }
+unsupported | enum E { A { #[unsafe(naked)] x: i32 } } fn main() { let E::A { x } = E::A { x: 1 }; println!("{}", x); }
+unsupported | fn main() { #[non_exhaustive(1)] fn f() -> i32 { 1 } println!("{}", f()); }
+unsupported | trait T { fn f(&self) -> i32; } #[default] impl T for i32 { fn f(&self) -> i32 { 1 } } fn main() { println!("{}", 1.f()); }
+unsupported | fn main() { #![derive(Debug)] println!("a"); }
+unsupported | mod m { #![inline = "x"] pub fn f() -> i32 { 1 } } fn main() { println!("{}", m::f()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> usize { [P { x: 1, y: 2 }, #[cold] P { x: 1, y: 2 }].len() } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] while a == 7 { } Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+wrong-argument-count | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn g(a: i32, #[cfg(all())] b: i32) -> i32 { a } fn t() -> i32 { g(1) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] &a; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] 1; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(p: P) -> i32 { let P { x, #[allow(unused)] .. } = p; x } fn main() { println!("{:?}", t(P { x: 3, y: 4 })); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] a + 1; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+rust unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { #[cold] unsafe { u() } 1 } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] ; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] o()?.max(1); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] (a, 1); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: i32) -> i32 { if a == 1 #[cfg(all())] { 1 } else { 2 } } fn main() { println!("{:?}", t(1)); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn g<#[cfg(all())] 'a, T>(a: &'a T) -> i32 { 1 } fn t() -> i32 { g(&1) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] !true; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { #[allow(unused)] return 1; #[cfg(all())] 2 } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] [a, 1]; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn g<T>(a: T) -> i32 where #[allow(unused)] T: Copy { 1 } fn t() -> i32 { g(1) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] a == 1 && a == 2; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] P::m(&p); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] assert!(true); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] a == 1 && a == 2; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+wrong-argument-count | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn g(a: i32, #[allow(unused)] b: i32) -> i32 { a } fn t() -> i32 { g(1) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; let _ = loop { #[allow(unused)] break 1; }; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+rust unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] const { 1 }; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] p.n().m(); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() { u(); #[cfg(any())] u() } fn main() { println!("{:?}", { t(); 1 }); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: i32) -> i32 { if a == 1 { 1 } else #[cold] { 2 } } fn main() { println!("{:?}", t(1)); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] !true; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] if a == 1 { 1 } else { 2 }; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] use std::fmt; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] &a; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { #[cfg(all())] return 1 } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { #[cfg(any())] unsafe { u() } 1 } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { f(#[cfg(all())] 1) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] loop { break } Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() { u(); #[allow(unused)] u() } fn main() { println!("{:?}", { t(); 1 }); }
+wrong-argument-count | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { (|a: i32, #[cfg(any())] b: i32| a)(1, 2) } fn main() { println!("{:?}", t()); }
+missing-field | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { let p = P { x: 1, #[cfg(any())] y: 2 }; p.x } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { let q = 1 #[cold] let r = 2; 1 } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; for _ in 0..1 { #[cfg(all())] continue; } Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn k(a: i32, b: i32) -> i32 { a + b } fn t() -> i32 { k(1, #[cfg(any())] 2, 3) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { [1, 2][#[cfg(any())] 0] } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> usize { [1, 2, #[cold] f(3),].len() } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: i32) -> i32 { if a == 1 { } #[allow(unused)] u(); else { } 1 } fn main() { println!("{:?}", t(1)); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] vec![1].len() + 1; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { let _ = match 1 { _ => #[cfg(all())] 1 }; 1 } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { #[cfg(all())] (1) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(p: P) -> i32 { let P { x, #[cfg(all())] y, .. } = p; x } fn main() { println!("{:?}", t(P { x: 3, y: 4 })); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] o()?; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: i32) -> i32 { #[cfg(all())] match a { _ => 1 } } fn main() { println!("{:?}", t(1)); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] v[0]; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> usize { [#[cfg(all())] 1; 3].len() } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] P { x: 1, y: 2 }; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+type-mismatch | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { #[cfg(all())] { 1 } #[allow(unused)] { 2 } } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { let p = P { x: 1, #[cfg(all())] y: 2 }; p.x } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { o()?; #[cfg(all())] o() } fn main() { println!("{:?}", t().is_some()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] ; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: i32) -> i32 { match a { /** d */ #[cfg(any())] /** e */ 1 => 1, _ => 2 } } fn main() { println!("{:?}", t(1)); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] 'a: loop { break 'a } Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] /** doc */ let w = 1; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+wrong-argument-count | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn k(a: i32, b: i32) -> i32 { a + b } fn t() -> i32 { k(1, #[cold] 2, 3) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } enum E { A, #[cfg(all())] B } fn t() -> i32 { let _e = E::A; 1 } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] #[allow(unused)] u(); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] vec![1].len(); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] while a == 7 { } Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] P::m(&p); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { #[cfg(any())] fn z() -> i32 { 1 } #[cfg(any())] fn z() -> i32 { 1 } 3 } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: bool) -> i32 { if #[cfg(all())] a { 1 } else { 2 } } fn main() { println!("{:?}", t(true)); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { let y = 1; P { x: 1, #[cfg(any())] y, ..P { x: 1, y: 2 } }.x } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: i32) -> i32 { match a { /** d */ #[cold] /** e */ 1 => 1, _ => 2 } } fn main() { println!("{:?}", t(1)); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] P::m(&p); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] return None; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { f(#[allow(unused)] 1) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } struct R(i32, #[allow(unused)] i32); fn t() -> i32 { R(1, #[allow(unused)] 2).0 } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Vec<i32> { #[cfg(all())] vec![1] } fn main() { println!("{:?}", t().len()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { #[cfg(all())] { 1 } #[cfg(any())] { 2 } } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { let a = #[cfg(all())] 1; a } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] match a { _ => 1 }.max(2); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(p: P) -> i32 { let P { x, #[cfg(any())] .. } = p; x } fn main() { println!("{:?}", t(P { x: 3, y: 4 })); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] assert!(true); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] if a == 1 { }; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> usize { [1, #[cold] 2, 3].len() } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] o()?.max(1); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { [1, 2][#[allow(unused)] 0] } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(p: P) -> i32 { #[allow(unused)] p.m() } fn main() { println!("{:?}", t(P { x: 3, y: 4 })); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { println!("{}", #[cfg(any())] 1); 1 } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] (a + 1); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: i32) -> i32 { match a { #[cold] 1 => { 1 } _ => 2 } } fn main() { println!("{:?}", t(1)); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { (|| #[cfg(any())] 1)() } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] *&a; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { #[allow(unused)] { return 1 } #[allow(unused)] { 2 } } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] use std::fmt; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] p.n().m(); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { (#[allow(unused)] 1) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] o()?.max(1); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: i32) -> i32 { match a { 1 => #[cold] { 1 } _ => 2 } } fn main() { println!("{:?}", t(1)); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { vec![#[cfg(any())] 1][0] } fn main() { println!("{:?}", t()); }
+wrong-argument-count | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { f(#[cfg(any())] 1) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { let _ = match 1 { _ => #[cfg(any())] 1 }; 1 } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { (|a: i32, #[allow(unused)] b: i32| a)(1, 2) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } enum E { #[cfg(all())] A, B, C } fn t() -> i32 { E::C as i32 } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] match a { _ => 1 }.max(2); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+duplicate-name | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { P { x: 1, #[cold] x: 1, y: 2 }.x } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] println!("m"); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { 1.max(#[cfg(all())] 2) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } enum E { A { x: i32, #[cfg(any())] y: i32 } } fn t() -> i32 { let _e = E::A { x: 1, #[cfg(any())] y: 2 }; 1 } fn main() { println!("{:?}", t()); }
+wrong-argument-count | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn k(a: i32, b: i32) -> i32 { a + b } fn t() -> i32 { k(1, #[cfg(all())] 2, 3) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } impl P { fn g(#[cfg(all())] &self, b: i32) -> i32 { b } } fn t(p: P) -> i32 { p.g(2) } fn main() { println!("{:?}", t(P { x: 3, y: 4 })); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] #[allow(unused)] u(); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] o()?; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; loop { #[cold] break; } Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] if a == 1 { } else { } Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { 5; #[allow(unused)] f(1) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { let y = 1; P { x: 1, #[cfg(all())] y, ..P { x: 1, y: 2 } }.x } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { (#[cfg(all())] 1) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] o()?; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] v[0]; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: i32) -> i32 { if a == 1 { } #[cfg(any())] u(); else { } 1 } fn main() { println!("{:?}", t(1)); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { let y = 1; P { x: 1, #[cold] y, ..P { x: 1, y: 2 } }.x } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] loop { break } Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { let _ = match 1 { _ => #[cold] 1 }; 1 } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { f(#[cold] 1) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } enum E { A { x: i32, #[cfg(all())] y: i32 } } fn t() -> i32 { let _e = E::A { x: 1, #[cfg(all())] y: 2 }; 1 } fn main() { println!("{:?}", t()); }
+duplicate-name | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { #[cold] fn z() -> i32 { 1 } #[cold] fn z() -> i32 { 1 } 3 } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] if a == 1 { }; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(p: P) -> i32 { let P { x, #[allow(unused)] y, .. } = p; x } fn main() { println!("{:?}", t(P { x: 3, y: 4 })); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] ({ 1 }) + 2; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: i32) -> i32 { if a == 1 { 1 } else #[cfg(any())] if a == 2 { 2 } else { 3 } } fn main() { println!("{:?}", t(1)); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] println!("m"); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] p.x = 1; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] /** doc */ let w = 1; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] println!{"m"} Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] (a + 1); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> usize { [1, #[cfg(all())] 2 + 1, 3].len() } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: i32) -> i32 { if a == 1 { } #[cfg(all())] u(); else { } 1 } fn main() { println!("{:?}", t(1)); }
+type-mismatch | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { #[cfg(all())] { 1 } #[cfg(all())] { 2 } } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } enum E { A(i32, #[cfg(all())] i32) } fn t() -> i32 { let _e = E::A(1, #[cfg(all())] 2); 1 } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] a as u8; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: i32) -> i32 { match a { 1 => 3, #[cfg(any())] _ => 2, _ => 4 } } fn main() { println!("{:?}", t(1)); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { let a = #[allow(unused)] { 1 }; a } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] -a; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { let (a, #[allow(unused)] b) = (1, 2); a } fn main() { println!("{:?}", t()); }
+rust unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { #[cfg(all())] unsafe { u() } 1 } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] let z = 1; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] let z = 1; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unknown-lifetime | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn g<#[cfg(any())] 'a, T>(a: &'a T) -> i32 { 1 } fn t() -> i32 { g(&1) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { (|| #[cold] { 1 })() } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] (a + 1); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { let a = #[cold] { 1 }; a } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] let 1 = a else { return None }; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+missing-return | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { #[cfg(any())] (1) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] if let 1 = a { } Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] !true; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+rust unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] unsafe { u() } Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: i32) -> i32 { match a { #[cfg(all())] 1 => { 1 } _ => 2 } } fn main() { println!("{:?}", t(1)); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: i32) -> i32 { match a { #[cold] 1 => 1, _ => 2 } } fn main() { println!("{:?}", t(1)); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { P { x: 1, y: 1, #[cfg(any())] ..P { x: 1, y: 2 } }.x } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] use std::fmt; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] println!{"m"} Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: bool) -> i32 { if #[cfg(any())] a { 1 } else { 2 } } fn main() { println!("{:?}", t(true)); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] if a == 1 { 1 } else { 2 }.max(1); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] || 1; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: i32) -> i32 { if a == 1 #[cfg(any())] { 1 } else { 2 } } fn main() { println!("{:?}", t(1)); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] return None; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] (a, 1); Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(p: P) -> i32 { let P { x, #[cfg(all())] .. } = p; x } fn main() { println!("{:?}", t(P { x: 3, y: 4 })); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { (|| #[cfg(all())] 1)() } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { let _ = (1, #[cfg(any())] 2); 1 } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cold] || 1; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] a += 1; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { #[cfg(all())] { return 1 } #[cfg(all())] { 2 } } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { f(#[cfg(any())] 1 + 2) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(any())] [a, 1]; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] if a == 1 { } Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+ok | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[cfg(all())] if a == 1 { }; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { let mut a = 5; let mut p = P { x: 1, y: 2 }; let mut v = [1, 2]; #[allow(unused)] a = 1; Some(a + p.x + v[0]) } fn main() { println!("{:?}", t()); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t(a: i32) -> i32 { if a == 1 { } #[cold] u(); else { } 1 } fn main() { println!("{:?}", t(1)); }
+unsupported | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> i32 { let a = #[cfg(any())] 1; a } fn main() { println!("{:?}", t()); }
+missing-return | #[derive(Clone, Copy)] struct P { x: i32, y: i32 } impl P { fn m(&self) -> i32 { 1 } fn n(self) -> P { self } } fn f(x: i32) -> i32 { x } fn u() {} fn o() -> Option<i32> { Some(1) } fn t() -> Option<i32> { o()?; #[cfg(any())] o() } fn main() { println!("{:?}", t().is_some()); }
+ok | struct P; impl P { #[inline] const N: i32 = 1; } fn main() { println!("{}", P::N); }
+ok | trait T { #[inline(always)] const N: i32 = 1; } impl T for u8 {} fn main() { println!("{}", u8::N); }
+bad-attribute | trait T { #[inline] type N; } fn main() {}
+bad-attribute | #[inline] const N: i32 = 1; fn main() {}
+ok | #[doc(inline)] fn f() {} fn main() {}
+unsupported | #[doc(inline)] #[doc(no_inline)] use std::fmt; fn main() {}
+unsupported | #[deprecated] #[cfg_attr(all(), deprecated)] fn f() {} fn main() {}
+ok | #[deprecated] #[cfg_attr(any(), deprecated)] fn f() {} fn main() {}
+unsupported | struct S { #[deprecated] #[deprecated] a: i32 } fn main() {}
+ok | #[must_use] #[must_use = "x"] #[cold] #[cold] #[inline] #[inline(always)] fn f() {} fn main() {}
+ok | #[should_panic(expected = "x")] fn f() {} #[ignore = "x"] fn g() {} fn main() { #[cfg(any())] let x = 1; }
+ok | trait T { #[inline] const N: i32 = 1; } impl T for u8 { #[inline] const N: i32 = 2; } fn main() { println!("{}", u8::N); #[cfg(any())] { nope } }
+unsupported | struct S { #[deprecated] #[deprecated] a: i32 } fn main() { #[cfg(any())] { nope } }
+
+// `forbid(..)` cannot be weakened (zd01)
+unsupported | #[forbid(unsafe_code)]mod m{#[allow(unsafe_code)]pub fn f(){}} fn main(){println!("ok");}
+unsupported | #[forbid(unsafe_code)] #[allow(unsafe_code)] fn main(){}
+ok | #[allow(unsafe_code)] #[forbid(unsafe_code)] fn main(){}
+ok | #[forbid(unsafe_code)] #[deny(unsafe_code)] fn main(){}
+unsupported | #[forbid(unsafe_code)] #[warn(unsafe_code)] fn main(){}
+unsupported | #[forbid(unsafe_code)] #[expect(unsafe_code)] fn main(){}
+unsupported | #![forbid(unsafe_code)] #[allow(unsafe_code)] fn main(){}
+unsupported | #![forbid(unsafe_code)] fn main(){#[allow(unsafe_code)] let x=1;}
+ok | #![forbid(unsafe_code)] fn main(){println!("k");}
+ok | #![forbid(unsafe_code)] #![allow(unused)] fn main(){println!("k");}
+ok | #![allow(unsafe_code)] #![forbid(unsafe_code)] fn main(){println!("k");}
+unsupported | #![forbid(unsafe_code)] #![allow(unsafe_code)] fn main(){println!("k");}
+ok | #![deny(unsafe_code)] #[allow(unsafe_code)] fn main(){println!("k");}
+ok | #[forbid(unsafe_code)] mod m { #[allow(warnings)] fn f(){} } fn main(){}
+unsupported | #[forbid(unsafe_op_in_unsafe_fn)] mod m { #[allow(rust_2024_compatibility)] fn f(){} } fn main(){}
+ok | #[forbid(unsafe_op_in_unsafe_fn)] mod m { #[allow(unsafe_code)] fn f(){} } fn main(){}
+ok | #[forbid(unsafe_code)] mod m {} #[allow(unsafe_code)] mod n {} fn main(){}
+ok | mod m {#![forbid(unsafe_code)]} #[allow(unsafe_code)] mod n {} fn main(){}
+ok | #[cfg_attr(test,forbid(unsafe_code))] #[allow(unsafe_code)] fn main(){}
+unsupported | #[cfg_attr(not(test),forbid(unsafe_code))] #[allow(unsafe_code)] fn main(){}
+ok | #[forbid(unsafe_code)] #[cfg_attr(test,allow(unsafe_code))] fn main(){}
+unsupported | #[forbid(unsafe_code)] #[cfg_attr(unix,allow(unsafe_code))] fn main(){}
+ok | #[forbid(unsafe_code)] mod m{#[cfg(any())] #[allow(unsafe_code)] fn f(){}} fn main(){}
+ok | #[forbid(unsafe_code)] mod m{#[cfg(any())] mod n{#[allow(unsafe_code)] fn f(){}}} fn main(){}
+unsupported | #![forbid(unsafe_code)] macro_rules! m{()=>{#[allow(unsafe_code)] fn f(){}}} m!{} fn main(){f()}
+unsupported | #![forbid(unsafe_code)] macro_rules! m{($a:ident)=>{#[allow($a)] fn f(){}}} m!{unsafe_code} fn main(){f()}
+ok | #![forbid(unsafe_code)] macro_rules! m{()=>{fn f(){}}} m!{} fn main(){f()}
+ok | #![forbid(unsafe_code)] macro_rules! m{()=>{fn f(){}}} m!{} #[allow(unused)] fn main(){f()}
+ok | #[allow(unsafe_code)] mod a{} #[forbid(unsafe_code)] mod b{} macro_rules! m{()=>{fn f(){}}} m!{} fn main(){f()}
+unsupported | macro_rules! m{()=>{#[forbid(unsafe_code)] mod a{#[allow(unsafe_code)] fn f(){}}}} m!{} fn main(){}
+ok | macro_rules! m{()=>{#[forbid(unsafe_code)] mod a{}}} m!{} #[allow(unsafe_code)] fn main(){println!("k");}
+ok | #[forbid(clippy::all)] mod m { #[allow(clippy::all)] fn f(){} } fn main(){}
+unsupported | #[forbid(unsafe_code,reason="a ) b")] mod m { #[allow(unsafe_code)] fn f(){} } fn main(){}
+unsupported | #[forbid(unsafe_code)] mod m { #[allow(unused,unsafe_code)] fn f(){} } fn main(){}
+unsupported | #[forbid(clippy::all,unsafe_code)] mod m { #[allow(unused,unsafe_code,reason="x")] fn f(){} } fn main(){}
+unsupported | fn main(){#[forbid(unsafe_code)] {#[allow(unsafe_code)] let x=1;}}
+unsupported | fn main(){#[forbid(unsafe_code)] let y={#[allow(unsafe_code)] let x=1;};}
+ok | fn main(){#[forbid(unsafe_code)] let y=1; #[allow(unsafe_code)] let x=1;}
+rust unsupported | fn f(#[forbid(unsafe_code)] x:i32,#[allow(unsafe_code)] y:i32){} fn main(){}
+unsupported | #[forbid(unsafe_code)] fn f(#[allow(unsafe_code)] x: i32) {} fn main(){}

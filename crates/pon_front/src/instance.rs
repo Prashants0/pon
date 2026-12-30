@@ -348,6 +348,7 @@ impl Sigs {
         if name.starts_with("std::") { return std_item(crate::names::find(name)?) }
         self.lookup(name).or_else(|| if crate::names::is_prelude(name) { std_item(name) } else { None })
     }
+    #[inline]
     pub(crate) fn signature(&self, sym: SymId) -> Option<&Sig> {
         if is_net(sym) { return net_std().sigs.own(SymId(sym.0 - (STD | NET))) }
         if is_std(sym) {
@@ -372,6 +373,7 @@ pub(crate) struct Std {
     pub(crate) operators: Vec<SymId>,
     pub(crate) sized: SymId,
     pub(crate) box_sym: SymId,
+    pub(crate) cell_sym: SymId,
     pub(crate) pointer_sym: SymId,
     impls: OnceLock<Impls>,
 }
@@ -391,9 +393,8 @@ pub(crate) fn build_std_from(files: &[(&'static str, &str)]) -> Result<(Std, Vec
     let calls = ["Fn", "FnMut", "FnOnce"].map(&mut find);
     let operators = ["", "Assign"].iter().flat_map(|end| OPERATORS.iter().map(move |o| format!("{}{end}", o.0))).chain(["Neg".into(), "Not".into()]).map(|n| find(&n)).collect();
     let sized = find("Sized");
-    let box_sym = sigs.lookup("Box").map_or(SymId(0), |(s, _)| SymId(s.0 | STD));
-    let pointer_sym = sigs.lookup("FnPointer").map_or(SymId(0), |(s, _)| SymId(s.0 | STD));
-    Ok((Std { sigs, known, calls, operators, sized, box_sym, pointer_sym, impls: OnceLock::new() }, origins))
+    let [box_sym, cell_sym, pointer_sym] = ["Box", "RefCell", "FnPointer"].map(|n| sigs.lookup(n).map_or(SymId(0), |(s, _)| SymId(s.0 | STD)));
+    Ok((Std { sigs, known, calls, operators, sized, box_sym, cell_sym, pointer_sym, impls: OnceLock::new() }, origins))
 }
 static TARGET_PLATFORM: AtomicU8 = AtomicU8::new(Platform::host() as u8);
 pub fn set_target(platform: Platform) { TARGET_PLATFORM.store(platform as u8, Relaxed); }
@@ -515,16 +516,16 @@ pub(crate) fn load_net() { let _ = net_cache().get_or_init(build_net_live); }
 fn net_std() -> &'static NetStd { net_cache().get_or_init(build_net_live) }
 /// What differs between the machines in `sys_linux.pon`.
 macro_rules! linux_arch {
-    (arm64) => { "fn sys_stat_mode_off() -> usize { 16 }\nfn sys_o_dir_nofollow() -> i32 { 0x8c000 }\nfn sys_nr_newfstatat() -> i64 { 79 }\nfn sys_nr_fstat() -> i64 { 80 }\nfn sys_nr_statx() -> i64 { 291 }\npub const ENV_ARCH: &str = \"aarch64\";\n" };
-    (x64) => { "fn sys_stat_mode_off() -> usize { 24 }\nfn sys_o_dir_nofollow() -> i32 { 0xb0000 }\nfn sys_nr_newfstatat() -> i64 { 262 }\nfn sys_nr_fstat() -> i64 { 5 }\nfn sys_nr_statx() -> i64 { 332 }\npub const ENV_ARCH: &str = \"x86_64\";\n" };
+    (arm64) => { "fn sys_stat_mode_off() -> usize { 16 }\nfn sys_o_dir_nofollow() -> i32 { 0x8c000 }\nfn sys_nr_newfstatat() -> i64 { 79 }\nfn sys_nr_fstat() -> i64 { 80 }\nfn sys_nr_statx() -> i64 { 291 }\npub const ENV_ARCH: &str = \"aarch64\";\nfn hash_group() -> usize { 8 }\n" };
+    (x64) => { "fn sys_stat_mode_off() -> usize { 24 }\nfn sys_o_dir_nofollow() -> i32 { 0xb0000 }\nfn sys_nr_newfstatat() -> i64 { 262 }\nfn sys_nr_fstat() -> i64 { 5 }\nfn sys_nr_statx() -> i64 { 332 }\npub const ENV_ARCH: &str = \"x86_64\";\nfn hash_group() -> usize { 16 }\n" };
 }
 const LINUX_ARCH_ARM64: &str = linux_arch!(arm64);
 const LINUX_ARCH_X64: &str = linux_arch!(x64);
 // The two Darwin ABIs share stat and dirent layouts when the Intel
 // linker uses the INODE64 entry points. Only the architecture string differs.
 macro_rules! darwin_arch {
-    (arm64) => { "pub const ENV_ARCH: &str = \"aarch64\";\n" };
-    (x64) => { "pub const ENV_ARCH: &str = \"x86_64\";\n" };
+    (arm64) => { "pub const ENV_ARCH: &str = \"aarch64\";\nfn hash_group() -> usize { 8 }\n" };
+    (x64) => { "pub const ENV_ARCH: &str = \"x86_64\";\nfn hash_group() -> usize { 16 }\n" };
 }
 const fn darwin_files(arch: &'static str) -> [(&'static str, &'static str); 12] {
     [
@@ -797,6 +798,12 @@ pub fn is_box(sym: SymId) -> bool {
     if !is_std(sym) { return false }
     if let Some(p) = crate::pre::get() { return p.box_sym == sym }
     std().box_sym == sym
+}
+/// `Box` and `RefCell`, which are asked for too often to compare names.
+pub fn often() -> [SymId; 2] {
+    if let Some(p) = crate::pre::get() { return [p.box_sym, p.cell_sym] }
+    let s = std();
+    [s.box_sym, s.cell_sym]
 }
 /// The library's types whose contents change behind a `&`.
 pub fn is_atomic(name: &str) -> bool { name.starts_with("Atomic") && name != "AtomicOrdering" }
@@ -1194,6 +1201,8 @@ impl Sigs {
     }
     /// Has a trait of the file a function of this name?
     pub(crate) fn own_traits_with(&self, name: &str, tests: bool) -> bool { self.own_impls(tests).methods.contains_key(name) }
+    /// Has the file an implementation of this trait?
+    pub(crate) fn has_own_impl(&self, of: SymId, tests: bool) -> bool { self.has_impls() && self.own_impls(tests).heads.contains_key(&of) }
     /// Those of the file first.
     pub(crate) fn impls_of(&self, of: SymId, tests: bool) -> impl Iterator<Item = SymId> + '_ { self.impls_for(of, tests, None, [ANY_HEAD; 2]) }
     /// Those that can be for a type like that.
@@ -1215,6 +1224,10 @@ impl Sigs {
     /// Does the file implement known trait `k` directly for any reference type?
     pub(crate) fn has_ref_impl(&self, k: Known, tests: bool) -> bool {
         self.has_impls() && (self.own_impls(tests).ref_written >> k as usize & 1 != 0)
+    }
+    /// Has the file something to write to, which can see the pieces in which a text comes?
+    pub(crate) fn sees_pieces(&self, tests: bool) -> bool {
+        self.has_impls() && ["FmtWrite", "IoWrite"].iter().any(|name| std_item(name).is_some_and(|(of, _)| self.own_impls(tests).heads.contains_key(&of)))
     }
     /// Does the file implement this trait for a `dyn` that lasts for ever, as `dyn T` in an `impl` does?
     #[cold]

@@ -122,6 +122,8 @@ pub fn path(name: &str) -> String {
     }
     out
 }
+/// Is it a name like `S::f‹1`? Nearly none ends in a digit.
+pub fn is_twin(name: &str) -> bool { name.as_bytes().last().is_some_and(u8::is_ascii_digit) && name.contains(IN) }
 /// A name or message without the numbers of functions that have the same name, as in `S::f‹1`.
 pub fn unnumbered(m: &str) -> Cow<'_, str> {
     if !m.contains(IN) { return m.into() }
@@ -156,6 +158,12 @@ impl Modules {
             if home == 0 { return false }
             home = self.list[home as usize].up;
         }
+    }
+    /// The module around a module or the one that a block stands in.
+    pub fn above(&self, mut m: u16) -> u16 {
+        let out = |mut m: u16| { while self.is_block(m) { m = self.list[m as usize].up } m };
+        m = out(m);
+        out(self.list[m as usize].up)
     }
     /// The module in which an item stands, or in which its `impl` does.
     pub fn home_of(&self, name: &str) -> u16 {
@@ -262,7 +270,8 @@ impl Modules {
     /// nothing has, from which `explain` can say why. If it means something only in the other space, that is what
     /// it gives: whoever asked sees from its declaration that it is none of what is wanted.
     pub fn real<'n>(&self, home: u16, path: &'n str, space: Space) -> Cow<'n, str> {
-        if path.contains(SEP) || path.starts_with(['<', '#', '{']) || path.starts_with("::") || path.starts_with("std::") { return path.into() }
+        if path.contains(SEP) || path.starts_with(['<', '#', '{']) || path.starts_with("::") { return path.into() }
+        if path.starts_with("std::") { return names::plain(path).into() }
         let wrong = match self.find(home, path, space) {
             Ok(Is::Item(is)) => { let s = names::plain(&is); return s.to_string().into() }
             Ok(Is::Module(_)) => return format!("?module{SEP}{path}").into(),
@@ -410,12 +419,12 @@ pub const BLOCKS: u16 = 0x8000;
 /// An item in `home`, with its short and its whole name, and from where it is seen as a type and as a value.
 pub struct Own { home: u16, name: String, whole: String, seen: [Option<u16>; 2] }
 impl Own {
-    /// `module`: that around it. `home`: the same, or a block in it.
-    pub fn new(module: u16, home: u16, name: &str, whole: &str, sig: &Sig, seen: u16) -> Own {
+    /// `module`: that around it, and `above`, that around that one. `home`: the same as `module`, or a block in it.
+    pub fn new([module, above]: [u16; 2], home: u16, name: &str, whole: &str, sig: &Sig, seen: u16) -> Own {
         let seen = if home >= BLOCKS { home } else { seen };
         let value = match sig {
             Sig::Fn(_) | Sig::Const(_) => Some(seen),
-            Sig::Struct(s) if s.variants.is_none() && s.form != crate::Form::Named => Some(if s.is_closed() && home < BLOCKS { module } else { seen }),
+            Sig::Struct(s) if s.variants.is_none() && s.form != crate::Form::Named => Some(if !s.is_closed() || home >= BLOCKS || seen == module { seen } else if s.fields.iter().all(|f| f.public || f.above) { above } else { module }),
             _ => None,
         };
         Own { home, name: name.into(), whole: whole.into(), seen: [(!matches!(sig, Sig::Fn(_) | Sig::Const(_))).then_some(seen), value] }

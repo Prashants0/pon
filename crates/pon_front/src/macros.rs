@@ -67,6 +67,9 @@ fn unbalanced(l: &Lexer, open: u32, until: &str) -> Diag {
 /// A lexer for text as someone wrote it.
 fn written(src: &str) -> Lexer<'_> { let mut l = Lexer::new(src, false); l.marked = false; l }
 
+/// So many macros can be in each other, as for rustc.
+const LIMIT: u32 = 128;
+const TOO_DEEP: &str = "unsupported: macros in macros are nested too deeply";
 /// The tokens up to `until`, which closes the bracket at `open`. `all`: also of functions without a macro.
 fn trees(l: &mut Lexer, open: u32, until: &str, depth: u32, all: bool) -> Result<Vec<Tree>, Diag> {
     let mut out: Vec<Tree> = vec![];
@@ -147,6 +150,7 @@ enum Place { Items, Statements, Other }
 struct Expander<'a> {
     src: &'a str,
     file: &'a str,
+    outside: &'a Outside,
     /// The macros known here, the last one first.
     defs: Vec<Def>,
     /// Those that have a path from the root.
@@ -191,6 +195,52 @@ struct Expander<'a> {
     body: bool,
     /// How many `concat!` are in each other.
     deep: u32,
+    /// How many macros of rustc's own, which no call here stands for, this is in as well; and the same with all calls.
+    more: u32,
+    level: u32,
+}
+
+/// What macros may ask for besides the file itself.
+#[derive(Clone, Default)]
+pub struct Outside {
+    /// The folder that the file is in, for `include_str!`.
+    pub folder: Option<std::path::PathBuf>,
+    /// For `env!`.
+    pub variables: Variables,
+    /// Was one asked for that is `Unknown`?
+    pub asked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+/// The variables of the environment that a program is built in.
+#[derive(Clone, Default)]
+pub enum Variables {
+    /// Those of this process.
+    #[default]
+    Own,
+    /// Each as `NAME=value`, with a NUL behind it.
+    Given(Vec<u8>),
+    /// Who knows them has not said it.
+    Unknown,
+}
+impl Outside {
+    /// Err if it has a value that is not text.
+    fn variable(&self, name: &str) -> Result<Option<String>, ()> {
+        // No variable has such a name.
+        if name.is_empty() || name.contains(['=', '\0']) { return Ok(None) }
+        match &self.variables {
+            Variables::Own => match std::env::var(name) { Ok(v) => Ok(Some(v)), Err(std::env::VarError::NotPresent) => Ok(None), Err(_) => Err(()) },
+            Variables::Unknown => { self.asked.store(true, std::sync::atomic::Ordering::Relaxed); Ok(None) }
+            Variables::Given(all) => {
+                let same = |n: &[u8]| n == name.as_bytes() || cfg!(windows) && std::str::from_utf8(n).is_ok_and(|n| same_on_windows(n, name));
+                let of = |v: &[u8]| v.iter().skip(1).position(|&b| b == b'=').filter(|&i| same(&v[..i + 1])).map(|i| v[i + 2..].to_vec());
+                all.split(|&b| b == 0).find_map(of).map(|v| String::from_utf8(v).map_err(|_| ())).transpose()
+            }
+        }
+    }
+}
+
+/// Windows has a table of its own for which letters are the same in names of variables, and `Command` asks it.
+fn same_on_windows(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || !(a.is_ascii() && b.is_ascii()) && std::process::Command::new("").env(a, "").env(b, "").get_envs().count() == 1
 }
 
 /// The macros that every Rust program knows.
@@ -260,7 +310,7 @@ impl Expander<'_> {
     /// All between two brackets, or what a call became. `made`: how many calls this is in, which are not in
     /// the file any more. `test`: each item gets a `#[cfg(test)]`, which stood before the call.
     fn scope(&mut self, ts: &[Tree], place: Place, made: u32, nest: u32, test: bool) -> Result<(), Diag> {
-        if nest > 256 && let Some(t) = ts.first() { return Err(diag("too-deep", t.at, t.end, "this code is nested too deeply".into())) }
+        if nest > 1024 && let Some(t) = ts.first() { return Err(diag("too-deep", t.at, t.end, "this code is nested too deeply".into())) }
         let testing = self.testing;
         let whole = std::mem::take(&mut self.whole);
         // The first word that says what item this is.
@@ -327,7 +377,9 @@ impl Expander<'_> {
             }
             if (&*t.text == "assert" || &*t.text == "debug_assert") && text(ts, i + 1) == "!" && matches!(self.meant(&t.text), Ok(None)) && let Some(g) = ts.get(i + 2) && let Some(m) = self.asserted(&g.kids, made) {
                 let m = m.map_err(|m| self.wrong(t, g.end, &t.text, &m))?;
+                let more = self.known(ts, i + 2, made)?;
                 self.with_text(ts, i, &m, made, nest)?;
+                self.more -= more;
                 i += 3;
                 continue;
             }
@@ -355,12 +407,14 @@ impl Expander<'_> {
             let body = self.body;
             self.body |= inside == Place::Statements;
             self.blocks += (inside == Place::Statements) as u32;
+            let more = if i >= 2 && text(ts, i - 1) == "!" { self.known(ts, i, made)? } else { 0 };
             let rooms = if module { std::mem::take(&mut self.rooms) } else { vec![] };
             if inside == Place::Statements {
                 self.rooms.push(vec![]);
                 for (n, m) in t.kids.iter().enumerate().skip(2) { if m.kind == T::LBrace && text(&t.kids, n - 2) == "mod" { self.add_room(&t.kids[n - 1].text) } }
             }
             self.token(t, inside, made, nest)?;
+            self.more -= more;
             if inside == Place::Statements { self.rooms.pop(); }
             (self.first, self.attribute, self.body) = (first, attribute, body);
             self.blocks -= (inside == Place::Statements) as u32;
@@ -374,6 +428,14 @@ impl Expander<'_> {
         }
         self.testing = testing;
         Ok(())
+    }
+    /// The bracket at `i` belongs to a macro of rustc's own that stays as it is. What is in it is in so many more.
+    fn known(&mut self, ts: &[Tree], i: usize, made: u32) -> Result<u32, Diag> {
+        if ts[i - 2].kind != T::Ident || close(&ts[i].text).is_empty() { return Ok(0) }
+        let (own, inside) = builtins::levels(&ts[i - 2].text, &ts[i].kids);
+        if made + self.more + 1 + own > LIMIT { return Err(self.wrong(&ts[i - 2], ts[i].end, &ts[i - 2].text, TOO_DEEP)) }
+        self.more += inside;
+        Ok(inside)
     }
     /// One token, or a bracket with what is in it.
     fn token(&mut self, t: &Tree, inside: Place, made: u32, nest: u32) -> Result<(), Diag> {
@@ -574,7 +636,10 @@ impl Expander<'_> {
     /// Does this file or `builtins` say what the call gives? The parser knows the others.
     fn is_ours(&self, ts: &[Tree], at: usize, n: usize) -> bool {
         let name = &ts[at + n - 3].text;
-        if n > 3 { let names: Vec<&str> = ts[at..at + n - 2].iter().filter(|t| t.kind != T::PathSep).map(|t| &*t.text).collect(); return self.lookup(&names).is_some() }
+        if n > 3 {
+            let names: Vec<&str> = ts[at..at + n - 2].iter().filter(|t| t.kind != T::PathSep).map(|t| &*t.text).collect();
+            return self.lookup(&names).is_some() || matches!(names[..], ["std" | "core", name] if builtins::NAMES[1..].contains(&name) && (names[0] == "std" || name != "dbg"))
+        }
         let meant = self.meant(name);
         if let Ok(def) = &meant { self.take(&ts[at], def.as_ref()) }
         !matches!(meant, Ok(None)) || builtins::NAMES[1..].contains(&&**name)
@@ -619,7 +684,9 @@ impl Expander<'_> {
     fn call(&mut self, ts: &[Tree], at: usize, (n, kind): (usize, Group), place: Place, made: u32, nest: u32, test: bool) -> Result<(), Diag> {
         let (name, group) = (&ts[at + n - 3].text, &ts[at + n - 1]);
         let end = if ts[at].call == 0 { group.end } else { ts[at].end };
-        if made >= 128 { return Err(self.wrong(&ts[at], end, name, "unsupported: macros in macros are nested too deeply")) }
+        let own = self.meant(name).is_ok_and(|d| d.is_none()).then(|| builtins::levels(name, &group.kids));
+        self.level = made + self.more + 1;
+        if self.level + own.map_or(0, |o| o.0) > LIMIT { return Err(self.wrong(&ts[at], end, name, TOO_DEEP)) }
         let site = self.site(ts, at, n);
         let before = self.expansions.len() as u32;
         let body = self.expand(ts, at, n, &site).map_err(|m| self.wrong(&ts[at], end, name, &m))?;
@@ -639,7 +706,10 @@ impl Expander<'_> {
         let first = self.is_first(ts, at, n);
         let first = std::mem::replace(&mut self.first, first);
         self.whole = place == Place::Statements && kind != Group::Call;
+        let more = own.map_or(0, |o| o.1.max(1) - 1);
+        self.more += more;
         self.scope(&body, place, made + 1, nest + 1, test)?;
+        self.more -= more;
         self.first = first;
         self.push(What::Close(ts[at].call == 0), &site);
         self.within = outer;
@@ -963,10 +1033,10 @@ fn may_define(src: &str) -> bool {
     false
 }
 
-pub fn expand(src: &str) -> Result<Option<(String, Map)>, Vec<Diag>> { expand_file(src, "") }
+pub fn expand(src: &str) -> Result<Option<(String, Map)>, Vec<Diag>> { expand_file(src, "", &Outside::default()) }
 
 /// `file`: its name, for `file!()`.
-pub fn expand_file(src: &str, file: &str) -> Result<Option<(String, Map)>, Vec<Diag>> {
+pub fn expand_file(src: &str, file: &str, outside: &Outside) -> Result<Option<(String, Map)>, Vec<Diag>> {
     if !may_define(src) { return Ok(None) }
     let mut lexer = written(src);
     if src.starts_with('\u{feff}') { lexer.pos = 3 }
@@ -981,8 +1051,8 @@ pub fn expand_file(src: &str, file: &str) -> Result<Option<(String, Map)>, Vec<D
     let all = src.bytes().any(marks::is_mark);
     let ts = trees(&mut lexer, 0, "", 0, all).map_err(|d| vec![d])?;
     let mut e = Expander {
-        src, file, defs: vec![], paths: HashMap::new(), count: 0, module: vec![], blocks: 0, rooms: vec![], inner: 0, modules: HashMap::new(), taken: Default::default(), unread: vec![], testing: false, calls: vec![], contexts: vec![(0, 0)], numbers: HashMap::new(),
-        expansions: vec![(0, 0)], within: 0, left: 250_000, out: vec![], edits: vec![], item: 0, attribute: false, first: true, whole: false, body: false, deep: 0,
+        src, file, outside, defs: vec![], paths: HashMap::new(), count: 0, module: vec![], blocks: 0, rooms: vec![], inner: 0, modules: HashMap::new(), taken: Default::default(), unread: vec![], testing: false, calls: vec![], contexts: vec![(0, 0)], numbers: HashMap::new(),
+        expansions: vec![(0, 0)], within: 0, left: 250_000, out: vec![], edits: vec![], item: 0, attribute: false, first: true, whole: false, body: false, deep: 0, more: 0, level: 0,
     };
     e.scope(&ts, Place::Items, 0, 0, false).map_err(|d| vec![d])?;
     e.check_names().map_err(|d| vec![d])?;

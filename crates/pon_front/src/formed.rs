@@ -201,7 +201,7 @@ impl Types<'_> {
         all.push(Said { is: is.clone(), calls, key, gives });
         if depth == 32 { return None }
         let lives = runs.pop()?;
-        self.inside(is.of, is.args.clone(), |tt| sig.supers.iter().find_map(|s| tt.said(this, &runs, Some(&lives), s, depth + 1, all)))
+        self.inside(is.of, is.args.clone(), |tt| sig.supers.iter().filter(|s| !crate::families::is_family(&s.name)).find_map(|s| tt.said(this, &runs, Some(&lives), s, depth + 1, all)))
     }
     /// The lifetimes in a type, in their order. See `said`.
     fn lives_as(&self, t: &Type, types: &[Vec<Lt>], named: Option<&[Lt]>, out: &mut Vec<Lt>) {

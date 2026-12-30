@@ -15,17 +15,17 @@ ok | mod m { pub fn f() -> i32 { 1 } } fn main() { { use m::f; { let f = || 9; p
 ok | mod m { pub fn f() -> i32 { 1 } } fn main() { let f = 3; { use m::f; { println!("{}", f()); } } println!("{}", f); }
 ok | mod m { pub fn f() -> i32 { 1 } } fn main() { let f = || 9; { use m::f; let p: fn() -> i32 = f; println!("{}", p()); } }
 ok | mod m { pub fn f() -> i32 { 1 } } fn main() { let f = || 9; { use m::f; let v: Vec<i32> = (0..2).map(|_| f()).collect(); println!("{v:?}"); } }
-rust unsupported | fn main() { let f = || 9; { fn f() -> i32 { 1 } println!("{}", f()); } println!("{}", f()); }
+ok | fn main() { let f = || 9; { fn f() -> i32 { 1 } println!("{}", f()); } println!("{}", f()); }
 ok | fn main() { let f = || 9; fn f() -> i32 { 1 } println!("{}", f()); }
 ok | fn main() { fn f() -> i32 { 1 } let f = || 9; println!("{}", f()); }
 ok | fn main() { let x = 9; { const X: i32 = 1; println!("{}", X); } const N: i32 = 4; let n = N; { let n = 5; println!("{n} {N}"); } }
-rust reserved-name | fn main() { let x = 9; { const x: i32 = 1; println!("{} {x}", x); } println!("{x}"); }
-rust reserved-name | fn main() { let x = 9; { static x: i32 = 1; println!("{} {x}", x); } println!("{x}"); }
+ok | fn main() { let x = 9; { const x: i32 = 1; println!("{} {x}", x); } println!("{x}"); }
+ok | fn main() { let x = 9; { static x: i32 = 1; println!("{} {x}", x); } println!("{x}"); }
 ok | const x: i32 = 1; fn main() { { println!("{}", x); } }
 reserved-name | const x: i32 = 1; fn f(x: i32) {} fn main() { }
 reserved-name | const x: i32 = 1; fn main() { let x = 3; }
 ok | const x: i32 = 1; fn main() { match 2 { x => println!("a"), _ => println!("b") } }
-rust reserved-name | fn main() { let x = 5; { const x: i32 = 2; match 2 { x => println!("a"), _ => println!("b") } } }
+ok | fn main() { let x = 5; { const x: i32 = 2; match 2 { x => println!("a"), _ => println!("b") } } }
 ok | mod m { pub const X: i32 = 2; } fn main() { let x = 5; { use m::X as x; match 3 { x => println!("a"), _ => println!("b") } } }
 ok | mod m { pub struct S(pub i32); } fn main() { let S = 3; }
 ok | mod m { pub struct S(pub i32); } fn main() { let s = |x: i32| x; { use m::S as s; println!("{}", s(4).0); } println!("{}", s(4)); }
@@ -68,9 +68,9 @@ ok | fn main() { let PI = 2; { use std::f64::consts::*; println!("{PI:.2}"); } p
 ok | fn main() { let swap = |x: i32| println!("{x}"); { use std::mem::swap; let (mut a, mut b) = (1, 2); swap(&mut a, &mut b); println!("{a}{b}"); } swap(3); }
 rust unsupported | fn main() { let f = 3; { struct f; let _a = f; } println!("{f}"); }
 ok | fn main() { let f = 3; { struct f { a: i32 } println!("{f}"); } }
-rust unsupported | fn main() { let f = 3; { const fn f() -> i32 { 4 } println!("{}", f()); } println!("{f}"); }
-rust unsupported | fn main() { let f = 3; { type f = i32; let a: f = 2; println!("{f}{a}"); } }
-rust unsupported | fn main() { let g = |a: i32| a; let r = { println!("{}", g()); fn g() -> i32 { 1 } g() }; println!("{r}"); }
+ok | fn main() { let f = 3; { const fn f() -> i32 { 4 } println!("{}", f()); } println!("{f}"); }
+ok | fn main() { let f = 3; { type f = i32; let a: f = 2; println!("{f}{a}"); } }
+ok | fn main() { let g = |a: i32| a; let r = { println!("{}", g()); fn g() -> i32 { 1 } g() }; println!("{r}"); }
 ok | enum E { A, B } fn main() { let A = 3; { use E::*; println!("{}", matches!(A, E::A)); } }
 ok | enum E { a, B } fn main() { let a = 3; { use E::*; println!("{}", matches!(a, E::a)); } println!("{a}"); }
 ok | mod m { pub fn f() -> i32 { 1 } } fn main() { let f = 2; { use m::f; let f = f() + f(); println!("{f}"); } println!("{f}"); }

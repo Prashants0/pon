@@ -95,7 +95,7 @@ pub fn closures(p: &mut Parser, c: &mut Checked, tt: &mut Types, head: Head, pla
         let l = &mut tt.closures[i];
         (l.kind, l.fixed) = (Some(kind), fixed);
         let before = p.nodes.len() as u32;
-        keep(p, c, tt, k, keeps, &names.of[k]);
+        keep(p, c, tt, k, keeps, &names.of[k], names.around[k] != NONE);
         names.of[k].extend((before..p.nodes.len() as u32).filter(|id| is_name(&p.nodes[*id as usize])));
         if plan.is_none() {
             let mut f = walk(p, c, tt, head, c.inner[k].body, first_line, true, Some(Within::new(p, c, k, false, &names.of[k], &mut room)), known_calls.clone());
@@ -203,7 +203,7 @@ impl Flow<'_, '_, '_> {
             // Only what the text names can be kept for itself.
             let named = |n: usize| n == 0 || nodes.iter().any(|(id, r, s)| *r == root && (s[..] == steps[..n] || steps[n - 1] == DEREF && s[..] == steps[..n - 1] && (self.is_ref(*id) || self.c.ty(*id) == REF_STR)));
             let n = (0..=steps.len()).rev().find(|n| named(*n)).unwrap_or(0);
-            let how = match how { How::Read | How::Dead => Hold::Ref, How::Reserve | How::Take | How::Write => Hold::Mut, How::Move => Hold::Value };
+            let how = match how { How::Read | How::Length | How::Dead => Hold::Ref, How::Reserve | How::Take | How::Write => Hold::Mut, How::Move => Hold::Value };
             // rustc takes just the field that a pattern is about, but all of an enum or array.
             if n < steps.len() && steps[n] != DEREF {
                 let t = types_at(self.c, self.tt, root, &steps[..n])[n];
@@ -466,9 +466,11 @@ impl Flow<'_, '_, '_> {
         let Some(w) = self.within.as_ref().filter(|w| !w.record && !self.dead && value != NO) else { return };
         let i = &self.c.inner[w.number];
         if !i.named || self.node(i.body).kind == K::Call || self.becomes_pointer(i.ty) { return }
-        let (at, params) = (self.span(i.body), w.slots[..w.slots.len() - self.ret.0.n as usize].to_vec());
+        let (at, params, implied) = (self.span(i.body), w.slots[..w.slots.len() - self.ret.0.n as usize].to_vec(), w.implied.clone());
         for (r, to) in self.regions_of(value).to_vec().into_iter().zip(self.regions_of(self.ret.0).to_vec()) {
-            for p in self.sources(r) { if params.contains(&p) { self.l.flow(p, to, at); self.l.flow(to, p, at) } }
+            let all = self.sources(r);
+            // Not what is only there because it lasts as long as the reference to it, as the `T` of a `&T`.
+            for &p in &all { if params.contains(&p) && !implied.iter().any(|l| l.0 == p && l.1 != p && all.contains(&l.1)) { self.l.flow(p, to, at); self.l.flow(to, p, at) } }
         }
     }
     fn becomes_pointer(&self, t: Tv) -> bool { self.tt.as_struct(t).and_then(|s| s.closure).is_some_and(|l| self.tt.closures[l as usize].points.is_some_and(|t| self.tt.is_pointer(self.tt.vars.settle(t)))) }
@@ -520,7 +522,8 @@ impl Flow<'_, '_, '_> {
 
     /// A closure as a value: what it keeps is taken now.
     pub(super) fn made_closure(&mut self, id: u32, n: Node) -> Val {
-        let i = &self.c.inner[n.c as usize];
+        // One with a fault around it may never have been looked at.
+        let Some(i) = self.c.inner.get(n.c as usize) else { self.unknown((n.start, n.end)); return NO };
         let parts: Vec<(u32, u32)> = i.keeps.iter().enumerate().map(|(k, keep)| (keep.node, k as u32)).collect();
         let v = self.collect(self.c.ty(id), &parts, (n.start, n.end));
         // Whoever calls it must have such values, but a lifetime from here cannot be `'static` only because of that.
@@ -578,8 +581,9 @@ impl Flow<'_, '_, '_> {
     pub(super) fn keeper(&self, root: u32) -> Option<u32> { self.within.as_ref().filter(|w| w.env != NONE && root.wrapping_sub(w.own.0) < w.own.1).map(|w| w.env) }
 }
 
-/// The closure `k` keeps these: each gets an expression that takes it, and a variable in the body.
-fn keep(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, mut keeps: Vec<Keep>, names: &[u32]) {
+/// The closure `k` keeps these: each gets an expression that takes it, and a variable in the body. `is_inner`: it stands in
+/// another closure.
+fn keep(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, mut keeps: Vec<Keep>, names: &[u32], is_inner: bool) {
     let nodes = outside(p, c, tt, k, names);
     let node = |p: &mut Parser, c: &mut Checked, n: Node, t: Tv| { p.nodes.push(n); c.tys.push(t); p.nodes.len() as u32 - 1 };
     let mut fields = vec![];
@@ -587,12 +591,14 @@ fn keep(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, mut keeps: Ve
         let types = types_at(c, tt, k.root, &k.steps);
         let plain = Node { kind: K::Path, op: 0, flags: 0, start: k.at.0, end: k.at.1, a: NONE, b: NONE, c: k.root, depth: 1 };
         let (t, copies) = tt.kept(&c.vars, types[0], &k.steps, k.how);
+        // The closure around it must see that only what the reference leads to is needed, not the reference: `&*r` for `r`.
+        let (copies, again) = (copies && !is_inner, copies && is_inner);
         let count = k.steps.len() - copies as usize;
         let mut id = node(p, c, plain, types[0]);
         for (i, &s) in k.steps[..count].iter().enumerate() {
             id = node(p, c, if s == DEREF { Node { kind: K::Deref, a: id, c: NONE, ..plain } } else { Node { kind: K::Field, a: id, b: s, c: NONE, ..plain } }, types[i + 1]);
         }
-        if k.how != Hold::Value && !copies { id = node(p, c, Node { kind: K::Ref, op: if k.how == Hold::Mut { PASS_MUT } else { 0 }, a: id, c: NONE, ..plain }, t) }
+        if again || k.how != Hold::Value && !copies { id = node(p, c, Node { kind: K::Ref, op: if k.how == Hold::Mut { PASS_MUT } else { 0 }, a: id, c: NONE, ..plain }, t) }
         let mut d = c.decls[k.root as usize];
         if k.how != Hold::Value { if !k.steps.contains(&DEREF) { c.decls[k.root as usize].mem = true } (d.mem, d.mutable) = (false, false) }
         (d.ty, d.init, k.node, k.decl) = (t, true, id, c.decls.len() as u32);

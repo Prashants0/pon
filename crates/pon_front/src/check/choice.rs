@@ -192,7 +192,7 @@ impl<'s> Checker<'_, '_, 's> {
         let (sym, found) = self.tt.look(&of)?;
         let (sym, found) = if name == b"Self" { self.tt.behind((sym, found))? } else { (sym, found) };
         let Sig::Struct(sig) = found else { return None };
-        if sig.variants.is_some() || sig.form == Form::Named || sig.fields.iter().any(|f| !f.public) && !self.tt.sees_all(sym) { return None }
+        if sig.variants.is_some() || sig.form == Form::Named || sig.fields.iter().any(|f| !f.public && !self.tt.sees_closed(sym, f.above)) { return None }
         let wanted = match exp { Exp::Has(t) => Some(self.res(t)).filter(|t| self.tt.as_struct(*t).is_some_and(|s| s.sym == sym && !s.args.is_empty())), _ => None };
         let at = (full[2], full[3]);
         let ty = if name == b"Self" { self.qualifier(at) } else { self.tt.named(&of).map_err(|t| self.trouble(at, t)).ok() }.unwrap_or(ERR);
@@ -205,9 +205,7 @@ impl<'s> Checker<'_, '_, 's> {
         let (path, name) = self.real(full);
         if !path.is_empty() { return self.way(full, Exp::None).filter(|w| w.form != Form::Named) }
         // An alias is the name of a type alone.
-        let Some((sym, Sig::Struct(_))) = self.global(full) else { return None };
-        // One of a function is known only in its block.
-        if self.sigs.is_inner(sym) && !self.p.inner.iter().any(|i| (i[0]..i[1]).contains(&s) && self.p.src(i[2], i[3]) == self.p.src(s, e)) { return None }
+        if !matches!(self.global(full), Some((_, Sig::Struct(_)))) { return None }
         self.struct_value(full, &name, Exp::None)
     }
     /// A variable cannot have the name of a tuple struct or variant. That of one without fields is no variable
@@ -249,7 +247,7 @@ impl<'s> Checker<'_, '_, 's> {
     /// `Some(x)` or `Type::Name(x)`, if the call `n` is one.
     pub(super) fn variant_call(&mut self, id: u32, n: Node, name: [u32; NAME], exp: Exp) -> Option<Tv> {
         let w = self.way(name, exp)?;
-        if n.op == TYPED { let at = (n.b + n.c) as usize; self.typed_way(id, w.ty, [self.p.extra[at], self.p.extra[at + 1]], (name[2], name[3])) }
+        if n.op == TYPED { let at = (n.b + n.c) as usize; self.typed_way(id, w.ty, [self.p.extra[at], self.p.extra[at + 1]], name) }
         self.say_type(id, name, w.way == NONE, w.ty);
         let at = (name[2], name[3]);
         let shown = self.text(if name[1] != 0 { (self.before(name).0, name[3]) } else { at });
@@ -273,8 +271,9 @@ impl<'s> Checker<'_, '_, 's> {
         Some(w.ty)
     }
     /// The arguments in `Name::<i32>(x)`.
-    pub(super) fn typed_way(&mut self, id: u32, t: Tv, typed: [u32; 2], at: (u32, u32)) {
-        if typed[1] == 0 || t == ERR { return }
+    pub(super) fn typed_way(&mut self, id: u32, t: Tv, typed: [u32; 2], name: [u32; NAME]) {
+        if typed[1] == 0 || t == ERR || self.has_types(name) { return }
+        let at = (name[2], name[3]);
         let (sym, args) = if let Some(s) = self.tt.as_struct(t) {
             (Some(s.sym), s.args.clone())
         } else if let Some(d) = self.tt.get(t) {
@@ -292,6 +291,18 @@ impl<'s> Checker<'_, '_, 's> {
         }
         if args.len() != count { return self.report("wrong-count", at, format!("`{}` has {} type parameters, but {} are given", self.text(at), args.len(), typed[1]), None) }
         self.typed_args(id, sym, &args, typed)
+    }
+    /// In `E::<i32>::A::<i32>`, `Self::A::<i32>` and `Alias::A::<i32>` the types belong to what stands before the variant, so none may follow it.
+    #[cold]
+    fn has_types(&mut self, name: [u32; NAME]) -> bool {
+        if name[1] == 0 { return false }
+        let (path, _) = self.real(name);
+        let has = name[1] == IN_TYPES || &*path == b"Self" || matches!(self.tt.look(&crate::written::path(&path)), Some((_, Sig::Alias(_))));
+        if has {
+            let at = (name[2], name[3]);
+            self.report("wrong-count", at, format!("type arguments are not allowed after `{}` here; write them once, after the name of the enum or after that of its variant", self.text(at)), None);
+        }
+        has
     }
     fn typed_args(&mut self, id: u32, sym: Option<SymId>, args: &[Tv], typed: [u32; 2]) {
         for (i, &a) in args.iter().enumerate() {
@@ -314,7 +325,7 @@ impl<'s> Checker<'_, '_, 's> {
             self.forget(vars);
             return Some(self.function_value(id, n, name, typed, w.count as usize, exp));
         }
-        self.typed_way(id, w.ty, typed, (name[2], name[3]));
+        self.typed_way(id, w.ty, typed, name);
         self.say_type(id, name, w.way == NONE, w.ty);
         if w.form != Form::Plain {
             let m = format!("`{}` needs its values, as in `{0}{}`", self.text((n.start, n.end)), if misses { "(..)" } else { " { .. }" });
@@ -601,7 +612,7 @@ impl<'s> Checker<'_, '_, 's> {
                 }
                 if ty != ERR && !unknown && p.flags & OPEN == 0 && seen.contains(&false) {
                     let s = self.tt.as_struct(ty).map_or(&[][..], |s| &self.tt.fields_of(s)[first as usize..]);
-                    let missing: Vec<String> = s.iter().zip(&seen).filter(|f| !f.1 && !f.0.private).map(|f| format!("`{}`", f.0.name)).collect();
+                    let missing: Vec<String> = s.iter().zip(&seen).filter(|f| !f.1 && !self.tt.is_private(f.0)).map(|f| format!("`{}`", f.0.name)).collect();
                     let m = format!("the pattern leaves out {}; name it, or write `..` at the end", if missing.is_empty() { "what is private".into() } else { missing.join(", ") });
                     let before = self.p.raw(p.start, p.end - 1).trim_ascii_end();
                     let text = match before.last() { Some(b'{') => " .. ", Some(b',') => " ..", _ => ", .." };
@@ -692,6 +703,7 @@ impl<'s> Checker<'_, '_, 's> {
         let few = |n: u64| n < MOST_ELEMENTS as u64;
         // The pattern may say how long the array is.
         if rest == 0 && let Some(d) = self.tt.get(t) && d.kind == Kind::Array && let len = self.tt.vars.find(self.tt.len_type(d.len)) && is_var(len) && self.unify(len, self.tt.number(given)) { return self.list_of(at, self.res(t), list) }
+        if rest == 0 && self.must_fit && self.may_follow(t) && few(given) { let elem = self.new_var(ANY); let array = self.tt.def(Kind::Array, elem, given); self.unify(t, array); return self.res(t) }
         let m = match self.tt.get(t) {
             _ if t == ERR => return ERR,
             _ if rest > 1 => "`..` can only stand here once".to_string(),
@@ -713,7 +725,7 @@ impl<'s> Checker<'_, '_, 's> {
     pub(super) fn field_number(&self, t: Tv, at: (u32, u32), first: u32, count: u32) -> Option<u32> {
         let s = self.tt.as_struct(t)?;
         let name = self.p.src(at.0, at.1);
-        self.tt.fields_of(s)[first as usize..][..count as usize].iter().position(|f| f.name.as_bytes() == name && (!f.private || self.tt.frame.std)).map(|k| k as u32)
+        self.tt.fields_of(s)[first as usize..][..count as usize].iter().position(|f| f.name.as_bytes() == name && !self.tt.is_private(f)).map(|k| k as u32)
     }
     fn no_pattern(&mut self, id: u32) {
         self.c.pats[id as usize] = Taken { ty: ERR, refs: 0 };
@@ -990,7 +1002,7 @@ impl<'s> Checker<'_, '_, 's> {
         };
         // Of what must fit in any case, `[a, b]` says that it is an array.
         let q = self.p.pats[p as usize];
-        if n.c == NONE && q.kind == P::List && q.flags & BYTES == 0 && let open = self.res(t) && is_var(open) && self.tt.vars.state(open) == ANY
+        if n.c == NONE && q.kind == P::List && q.flags & BYTES == 0 && let open = self.res(t) && self.may_follow(open)
             && !self.p.extra[q.a as usize..(q.a + q.b) as usize].iter().any(|r| self.p.is_rest(*r)) {
             let array = { let elem = self.new_var(ANY); self.tt.def(Kind::Array, elem, q.b as u64) };
             self.unify(open, array);
@@ -999,7 +1011,9 @@ impl<'s> Checker<'_, '_, 's> {
         if t >= DEF && self.tt.holds(&self.tt.vars, t) { self.extend(n.b, LASTS) }
         let base = self.scope.len();
         let by_ref = std::mem::replace(&mut self.by_ref, false);
+        self.must_fit = n.c == NONE;
         self.takes(p, n.b, t);
+        self.must_fit = false;
         if self.by_ref && !matches!(self.node(n.b).kind, K::Path | K::Field | K::Index | K::Deref) && self.holds_on(p) { self.p.nodes[id as usize].flags |= HELD }
         self.by_ref = by_ref;
         self.covers.push((id, t));
@@ -1024,7 +1038,7 @@ impl<'s> Checker<'_, '_, 's> {
         let list: Vec<u32> = (0..n.c).map(|i| self.p.extra[(n.b + 3 * i) as usize]).collect();
         let t = self.taken(n.a, &list);
         let want = match exp { Exp::Has(t) if !self.is_unknown(self.res(t)) => Some(t), _ => None };
-        let branch_exp = match exp { Exp::Elem(_) => exp, _ => want.map_or(Exp::None, Exp::Has) };
+        let branch_exp = match exp { Exp::Elem(_) | Exp::Like(_) => exp, _ => want.map_or(Exp::None, Exp::Has) };
         let mut ty = NEVER;
         let mut all = true;
         let diverges = self.diverges;

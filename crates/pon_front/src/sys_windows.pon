@@ -633,7 +633,7 @@ fn sys_remove_all(p: &Path) -> IoResult<()> {
 }
 
 struct OffsetError(());
-impl Debug for OffsetError { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("TryFromIntError(PosOverflow)") } }
+impl Debug for OffsetError { fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.debug_tuple("TryFromIntError").field(&IntErrorKind::PosOverflow).finish() } }
 impl Display for OffsetError {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { f.write_str("number too large to fit in target type") }
 }
@@ -1103,6 +1103,7 @@ impl f32 {
 }
 pub const ENV_OS: &str = "windows";
 pub const ENV_ARCH: &str = "x86_64";
+fn hash_group() -> usize { 16 }
 pub const ENV_FAMILY: &str = "windows";
 pub const ENV_EXE_SUFFIX: &str = ".exe";
 pub const ENV_EXE_EXTENSION: &str = "exe";

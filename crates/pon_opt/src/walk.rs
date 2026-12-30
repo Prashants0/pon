@@ -57,7 +57,7 @@ impl Range {
         }
     }
     pub fn initial(n: &Node) -> Range {
-        match n.op { Op::Const(c) if !n.ty.is_float() => Range::one(wide(n.ty, c)), _ => Range::of(n.ty) }
+        match n.op { Op::Const(c) if !n.ty.is_float() => Range::one(wide(n.ty, c)), Op::SlotAddr(_) => Range::PLACE, _ => Range::of(n.ty) }
     }
     /// If the numbers are small enough to calculate with.
     pub fn small(self) -> Option<(i64, i64)> {
@@ -65,6 +65,8 @@ impl Range {
         (self.lo >= -MOST && self.hi <= MOST).then_some((self.lo as i64, self.hi as i64))
     }
     fn one(v: i128) -> Range { Range { lo: v, hi: v } }
+    /// What an address or a length may be: `Cast` from Usize to Usize says that a number is one.
+    pub const PLACE: Range = Range { lo: 0, hi: i64::MAX as i128 };
     fn is_one(self) -> bool { self.lo == self.hi }
     pub fn within(self, o: Range) -> bool { self.lo >= o.lo && self.hi <= o.hi }
     fn join(self, o: Range) -> Range { Range { lo: self.lo.min(o.lo), hi: self.hi.max(o.hi) } }
@@ -269,10 +271,14 @@ fn first_ranges(f: &Func, use_ranges: bool) -> Vec<Range> {
     for (i, n) in f.nodes.iter().enumerate() {
         if !n.ty.is_float() && matches!(n.op, Op::Cast(_) | Op::Bin { op: BinOp::And | BinOp::Rem | BinOp::Shr | BinOp::Div, .. } | Op::DivUnchecked { .. } | Op::RemUnchecked { .. } | Op::Select { .. }) {
             range[i] = transfer(n.op, n.ty, |v| range[v.0 as usize], |v| f.node(v).op).meet(range[i]);
+            if marked(f, n.op, n.ty).is_some() { range[i] = range[i].meet(Range::PLACE) }
         }
     }
     range
 }
+
+/// If this only says that a value is an address or a length: that value.
+pub fn marked(f: &Func, op: Op, ty: Ty) -> Option<Value> { if ty == Ty::Usize && let Op::Cast(a) = op && f.ty(a) == ty { Some(a) } else { None } }
 
 /// Returns the range of each value where it is defined, for later passes.
 pub fn walk(f: &mut Func, lent: &[Lent], use_ranges: bool, use_memory: bool) -> Vec<Range> {
@@ -424,9 +430,10 @@ impl Walk<'_> {
                 Op::Const(c) => { self.rep[v.0 as usize] = self.constant(ty, c, Some(v)); continue }
                 Op::Call { .. } | Op::CallAt { .. } | Op::Atomic { .. } | Op::CallC { .. } => {
                     let mut pool = std::mem::take(&mut self.f.pool);
-                    map_operands(&mut op, &mut pool, |x| self.arg(x));
+                    map_operands(&mut op, &mut pool, |x| { let v = self.arg(x); self.bare(v) });
                     self.f.pool = pool;
                 }
+                Op::Bin { .. } | Op::Bounds { .. } | Op::Copy { .. } if ty == Ty::Usize || ty == Ty::Unit => map_operands(&mut op, &mut [], |x| { let v = self.arg(x); self.bare(v) }),
                 _ => map_operands(&mut op, &mut [], |x| self.arg(x)),
             }
             self.rep[v.0 as usize] = match op {
@@ -518,6 +525,8 @@ impl Walk<'_> {
     fn header(&mut self, b: usize, params: &[Value]) {
         // Incoming edges are sorted by source.
         let below = self.preds.of(b).partition_point(|&e| (e as usize / 2) < b);
+        // What the only way into the loop says is about values from before it, so it stays true.
+        if below == 1 { self.assume_edge(self.preds.of(b)[0]) }
         let mut steps = vec![];
         let raw = |w: &Self, e: u32, i: usize| resolve(&w.rep, edge(w.f, e).args[i]);
         // Parameters that only go up or down from their first value.
@@ -850,7 +859,9 @@ impl Walk<'_> {
         look(CmpOp::Le, a, b, false);
         look(CmpOp::Lt, b, a, true);
         look(CmpOp::Le, b, a, true);
-        let (x, y) = (a.min(b), a.max(b));
+        // As `compare` puts them: a constant is on the right.
+        let last = |v: Value| (matches!(self.op(v), Op::Const(_)), v);
+        let (x, y) = if last(a) > last(b) { (b, a) } else { (a, b) };
         look(CmpOp::Eq, x, y, false);
         look(CmpOp::Ne, x, y, false);
         possible & 7
@@ -871,6 +882,9 @@ impl Walk<'_> {
         }
         v
     }
+
+    /// Without the mark that it is an address.
+    fn bare(&self, v: Value) -> Value { marked(self.f, self.op(v), self.ty(v)).unwrap_or(v) }
 
     fn push(&mut self, op: Op, ty: Ty) -> Value {
         let v = Value(self.f.nodes.len() as u32);
@@ -917,6 +931,7 @@ impl Walk<'_> {
             Op::Not(a) => key(30, a.0, 0),
             Op::Neg { a, .. } => key(31, a.0, 0),
             Op::Cast(a) => key(32, a.0, 0),
+            Op::Bits(a) => key(46, a.0, 0),
             Op::Select { cond, a, b } => key(33, a.0, b.0) ^ (cond.0 as u64) << 14,
             Op::MulHi { a, b } => key(34, a.0, b.0),
             Op::Float { op, a } => key(35, a.0, op as u32),
@@ -1003,6 +1018,13 @@ impl Walk<'_> {
                 }
             }
             Op::Cast(a) => match self.cast(own, a, ty) { Ok(v) => return v, Err(op) => op },
+            Op::Bits(a) => match self.op(a) {
+                Op::Const(c) => return self.constant(ty, c, None),
+                Op::Bits(x) => return self.recast(own, x, ty),
+                // Whether the number has a sign makes no difference.
+                Op::Cast(x) if ty.is_float() && self.ty(x).is_int() && self.ty(x).size() == ty.size() => Op::Bits(x),
+                _ => Op::Bits(a),
+            },
             Op::Select { cond, a, b } => match self.select(own, cond, a, b, ty) { Ok(v) => return v, Err(op) => op },
             Op::Float { op, a } => {
                 let whole = |w: &Self, v: Value| match w.op(v) {
@@ -1053,7 +1075,7 @@ impl Walk<'_> {
             op => op,
         };
         let reusable = match op {
-            Op::Bin { .. } | Op::Cmp { .. } | Op::Not(_) | Op::Neg { .. } | Op::Cast(_) | Op::Select { .. } | Op::MulHi { .. } | Op::DivUnchecked { .. }
+            Op::Bin { .. } | Op::Cmp { .. } | Op::Not(_) | Op::Neg { .. } | Op::Cast(_) | Op::Bits(_) | Op::Select { .. } | Op::MulHi { .. } | Op::DivUnchecked { .. }
             | Op::RemUnchecked { .. } | Op::Float { .. } | Op::Fma { .. } | Op::Bit { .. } | Op::Rotate { .. } | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) => true,
             Op::CallC { f, .. } => f.is_pure(),
             _ => false,
@@ -1085,7 +1107,7 @@ impl Walk<'_> {
             let (x, c, sign) = match self.op(addr) {
                 Op::Bin { op: BinOp::Add, a, b, .. } => (a, b, 1),
                 Op::Bin { op: BinOp::Sub, a, b, .. } => (a, b, -1),
-                _ => break,
+                op => match marked(self.f, op, self.ty(addr)) { Some(x) => { addr = x; continue } None => break },
             };
             let Op::Const(c) = self.op(c) else { break };
             // An address below the object may be written as adding nearly 2^64.
@@ -1118,6 +1140,8 @@ impl Walk<'_> {
             let (Write::At(w), source) = m.log[i] else { break };
             match source {
                 Source::Value(v) if mem::same(&w, &p) && self.ty(v) == ty => return Ok(self.arg(v)),
+                // A bool in an enum may also be the byte that says which variant it is.
+                Source::Value(v) if !exact && mem::same(&w, &p) => match self.other_type(v, ty) { Some(v) => return Ok(v), None => break },
                 Source::Copy { from, .. } if w.base == p.base && w.index == p.index && w.index != Index::Other => {
                     let at = p.off.wrapping_sub(w.off);
                     if at < 0 || at + p.size as i64 > w.size as i64 { break }
@@ -1131,6 +1155,17 @@ impl Walk<'_> {
         Err((addr, off))
     }
 
+    /// The bool `v` as a byte, or the other way round if it certainly is one; a decimal as the number with its bits, or back.
+    fn other_type(&mut self, v: Value, ty: Ty) -> Option<Value> {
+        match (self.ty(v), ty, self.op(v)) {
+            (Ty::Bool, Ty::U8, Op::Const(c)) => Some(self.int(ty, c as i128)),
+            (Ty::Bool, Ty::U8, _) => Some(self.make(None, Op::Cast(v), ty)),
+            (Ty::U8, Ty::Bool, Op::Const(c)) if c < 2 => Some(self.int(ty, c as i128)),
+            (Ty::U8, Ty::Bool, Op::Cast(x)) if self.ty(x) == Ty::Bool => Some(x),
+            (from, _, _) if from.is_float() != ty.is_float() && from.size() == ty.size() => Some(self.make(None, Op::Bits(v), ty)),
+            _ => None,
+        }
+    }
     fn load(&mut self, v: Value, addr: Value, off: i32, ty: Ty) -> Value {
         match self.known_at(addr, off, ty, false) {
             Ok(v) => v,
@@ -1164,6 +1199,8 @@ impl Walk<'_> {
     fn store(&mut self, v: Value, addr: Value, off: i32, a: Value) {
         // Writing what is there already.
         if self.mem.is_some() && self.known_at(addr, off, self.ty(a), true) == Ok(a) { return }
+        // The same bytes from the register they are in, unless an address or a length would no longer be written as one.
+        let a = match self.op(a) { Op::Bits(x) if self.f.mixes || self.ty(a) != Ty::Usize && self.ty(x) != Ty::Usize => x, _ => a };
         let (addr, off) = self.flat(addr, off, self.ty(a).size());
         self.keep(v, Op::Store { addr, off, a });
         self.wrote(addr, off as i64, self.ty(a).size() as u64, Some(self.ty(a)), Source::Value(a));
@@ -1246,6 +1283,7 @@ impl Walk<'_> {
     /// did not panic.
     fn learn(&mut self, v: Value, op: Op, ty: Ty) {
         let mut result = transfer(op, ty, |v| self.range[v.0 as usize], |v| self.f.nodes[v.0 as usize].op);
+        if marked(self.f, op, ty).is_some() { result = result.meet(Range::PLACE) }
         let Op::Bin { op: kind, a, b, trap, .. } = op else { return self.define(v, result) };
         if kind == BinOp::Sub && self.compared[a.0 as usize] && self.compared[b.0 as usize] && self.use_ranges {
             let order = self.order_of(a, b);
@@ -1532,6 +1570,8 @@ impl Walk<'_> {
         }
         if let Some(r) = self.known(op, a, b) { return Ok(self.int(Ty::Bool, r as i128)) }
         let ty = self.ty(a);
+        // That they are addresses has said all it can.
+        if let (x, y) = (self.bare(a), self.bare(b)) && (x, y) != (a, b) { return Ok(self.make(own, Op::Cmp { op, a: x, b: y }, Ty::Bool)) }
         let ra = self.range[a.0 as usize];
         let equality = matches!(op, CmpOp::Eq | CmpOp::Ne);
         // Extensions do not change the order.
@@ -1568,6 +1608,7 @@ impl Walk<'_> {
         }
         if let Op::Cast(x) = self.op(a) && self.range[x.0 as usize].within(Range::of(ty)) {
             let from = self.ty(x);
+            if from == Ty::Bool && equality && (c == 0 || c == 1) { return Ok(if (op == CmpOp::Eq) == (c == 1) { x } else { self.make(own, Op::Not(x), Ty::Bool) }) }
             // The ends of the source type were decided by ranges, except where
             // `c` is one past the end.
             if Range::one(c).within(Range::of(from)) {
@@ -1615,9 +1656,11 @@ impl Walk<'_> {
         self.f.blocks[self.at].term.edges().any(|e| e.args.iter().any(|&a| resolve(&self.rep, a) == v))
     }
 
+    /// `x as ty` made of several casts. One that changes nothing goes away, and is not taken for a mark.
+    fn recast(&mut self, own: Option<Value>, x: Value, ty: Ty) -> Value { if self.ty(x) == ty { x } else { self.make(own, Op::Cast(x), ty) } }
     fn cast(&mut self, own: Option<Value>, a: Value, ty: Ty) -> Result<Value, Op> {
         let from = self.ty(a);
-        if from == ty { return Ok(a) }
+        if from == ty { return if ty != Ty::Usize || !self.use_ranges || self.range[a.0 as usize].within(Range::PLACE) { Ok(a) } else { Err(Op::Cast(a)) } }
         match self.op(a) {
             Op::Const(c) => return Ok(self.constant(ty, interp::cast(from, ty, c), None)),
             Op::Cast(x) if self.ty(x).is_float() || from.is_float() || ty.is_float() => {
@@ -1630,12 +1673,12 @@ impl Walk<'_> {
                 };
                 let r = self.range[x.0 as usize];
                 let same = self.ty(x).is_int() && r.within(exact) && (ty.is_float() || r.within(Range::of(ty)));
-                return if same { Ok(self.make(own, Op::Cast(x), ty)) } else { Err(Op::Cast(a)) };
+                return if same { Ok(self.recast(own, x, ty)) } else { Err(Op::Cast(a)) };
             }
-            Op::Cast(x) if from.bits() >= ty.bits() || self.range[x.0 as usize].within(Range::of(from)) => return Ok(self.make(own, Op::Cast(x), ty)),
+            Op::Cast(x) if from.bits() >= ty.bits() || self.range[x.0 as usize].within(Range::of(from)) => return Ok(self.recast(own, x, ty)),
             // Cutting off bits that a mask leaves alone.
             Op::Bin { op: BinOp::And, a: x, b: m, .. } if from.bits() > ty.bits() && matches!(self.op(m), Op::Const(m) if mask(ty, m) == mask(ty, !0)) =>
-                return Ok(self.make(own, Op::Cast(x), ty)),
+                return Ok(self.recast(own, x, ty)),
             _ => {}
         }
         Err(Op::Cast(a))

@@ -79,6 +79,7 @@ fn value_in(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId), leng
 fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) -> Result<Arc<Tree>, (Vec<Diag>, Trouble)> {
     let mut p = Parser::new(text, Some(owner).filter(|o| !o.is_empty()));
     p.lx.marked = tt.sigs.marked;
+    p.allows = tt.sigs.allows(of);
     p.scope.mods = tt.modules();
     p.lx.made = tt.home == NOWHERE;
     let e = p.only_expr();
@@ -524,7 +525,7 @@ pub fn eval128(p: &Parser, c: Typed, id: u32) -> Result<u128, Bad> {
         }
         K::Number if n.op == 0 => (n.a as u64 | (n.b as u64) << 32) as u128,
         K::Float | K::Const => p.lit_value(n),
-        K::Bool if n.op != 0 => return Err(unfit(n)),
+        K::Bool if n.op == IS_DEBUG => return Err(("unsupported", at, "`cfg!(debug_assertions)` is not supported in a constant".into())),
         K::Bool | K::Char => n.a as u128,
         K::Not | K::Neg => unary(p, c, id, eval128(p, c, n.a)?)?,
         K::Bin => {
@@ -585,8 +586,8 @@ pub fn unary(p: &Parser, c: Typed, id: u32, v: u128) -> Result<u128, Bad> {
     if n.kind == K::Not { return Ok(if is_128_ty(t) { !v } else { mask(t, !v as u64) as u128 }) }
     if t == F64 { return Ok((v as u64 ^ 1 << 63) as u128) }
     if t == F32 { return Ok((v as u64 ^ 1 << 31) as u128) }
-    // Something is wrong with it, which is said already.
-    if !is_int_ty(t) { return Ok(v) }
+    // A reference to it, as in `&-5`: the value is the same.
+    if !is_int_ty(t) && !is_128_ty(t) { return Ok(v) }
     let (least, back) = if is_128_ty(t) { (1 << 127, v.wrapping_neg()) } else { (mask(t, 1 << (scalar(t).bits() - 1)) as u128, mask(t, (v as u64).wrapping_neg()) as u128) };
     // For a literal, the sign belongs to the number.
     if v != least || p.nodes[n.a as usize].kind == K::Lit { return Ok(back) }
