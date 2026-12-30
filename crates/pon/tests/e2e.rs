@@ -1222,6 +1222,8 @@ fn bad_usage_and_help() {
         let r = with(before, after);
         assert!(r.code == Some(2) && r.out.is_empty() && r.err.contains("not valid Unicode"), "{before} {after:?} {r:?}");
     }
+    let r = with("build -o -- --json", &[]);
+    assert!(r.code == Some(2) && r.err.is_empty() && r.out.starts_with("{\"type\":\"error\",\"code\":\"usage\""), "{r:?}");
     assert!(!e.path("--").exists() && !e.path("a").exists());
     // The output may have any name, if the disk allows it; on a Mac it does not.
     let r = with("build x\u{fffd}.pon -o", &[]);
