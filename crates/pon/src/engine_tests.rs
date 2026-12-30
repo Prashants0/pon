@@ -1330,7 +1330,7 @@ fn random_files(mut seed: u64, size: usize, steps: usize) {
     tree.place(&mut rnd, true);
     let (mut e, mut last, mut good) = (Engine::new(Real::HOST), tree.clone(), 0);
     // Which of two such `impl` blocks comes second depends on the order of the files.
-    let said = |e: &Engine<Real>| { let (text, _) = e.source(); let mut d: Vec<_> = e.diags().iter().map(|d| (d.code, d.message.clone(), if d.code == "conflicting-impls" { "".into() } else { text[d.start as usize..d.end as usize].to_string() })).collect(); d.sort(); d };
+    let said = |e: &Engine<Real>| { let (text, _) = e.source(); let mut d: Vec<_> = e.diags().iter().map(|d| if d.code == "conflicting-impls" { (d.code, d.message.split(", by").next().unwrap_or("").to_string(), "".into()) } else { (d.code, d.message.clone(), text[d.start as usize..d.end as usize].to_string()) }).collect(); d.sort(); d };
     for step in 0..=steps {
         let (root, files) = tree.files();
         if std::env::var_os("SHOW").is_some() { println!("//### {step}\n{root}"); for (p, t) in &files { println!("//## {p}\n{t}") } }

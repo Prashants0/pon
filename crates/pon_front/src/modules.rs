@@ -694,7 +694,7 @@ impl Draft {
                 for m in all.around(*home) {
                     let named = all.named(m, begins, space);
                     let is = match named {
-                        Some(n) if n.star => { if is_shaky(&all, m, begins, space) { return true } Some(n.is.clone()) }
+                        Some(n) if n.star => { if n.vague || is_shaky(&all, m, begins, space) { return true } Some(n.is.clone()) }
                         // It is only this `use` itself, which hides what a `*` brings here.
                         Some(_) if m == *home && *begins == *i.name => if several(&all, m, begins, space) || is_shaky(&all, m, begins, space) { return true } else { brought(&all, m, begins, space) },
                         Some(n) if derived(&all, m, &n.is) => { if others(&all, m, m, n) { return true } Some(n.is.clone()) }
