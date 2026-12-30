@@ -1,7 +1,8 @@
 //! The same operation on two or four floating-point numbers at once, where a program does it to each of them: the
 //! `x`, `y` and `z` of a vector, the elements of a matrix.
 //!
-//! It begins at stores to places next to each other and at the terms of a sum, and goes from there to the operands. Where
+//! It begins at stores to places next to each other, at the terms of a sum and at the vectors that `sums` has put together,
+//! and goes from there to the operands. Where
 //! these are not made by the same operation, they are put side by side (`Op::Join`), and where one number is needed alone,
 //! it is taken out (`Op::Half`); a tree is used only if it saves clearly more than that takes. Every number is computed by
 //! the operations of the program in their order, so all results are the same to the bit,
@@ -17,6 +18,10 @@ use pon_ssa::{Func, Node, Op, Value};
 /// What a tree has to save, where an addition is 2.
 const ENOUGH: i32 = 3;
 const DEPTH: u32 = 16;
+/// So many nodes between the first root or quotient and the last one are too far for the processor to see both at once, and
+/// so many of them are too many to keep the results (on ARM64 twice as many).
+const APART: usize = 100;
+const MOST: usize = 16;
 /// The largest part in nodes, and in nodes that touch memory.
 const PART: usize = 3000;
 const MEMORY: usize = 400;
@@ -31,14 +36,22 @@ enum Kind {
     Store,
     /// Two groups or, if `kids` is empty, two single values side by side.
     Join,
+    /// Constants, which are read from a table.
+    Table,
     /// Half of a group of four.
     Low, High,
+    /// Instead of a vector that the block puts together already: the node `other`.
+    Given,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Group { kind: Kind, n: usize, lanes: [Value; 4], kids: [u32; 2], /** For `join_of` */ other: u32 }
+struct Group { kind: Kind, n: usize, lanes: [Value; 4], /** Bits of the lanes that are done here and not elsewhere too */ own: u8, kids: [u32; 2], /** For `join_of`, or what is `Given` */ other: u32 }
 impl Group {
     fn lanes(&self) -> &[Value] { &self.lanes[..self.n] }
+    /// The lanes for which no single operation is left, with their numbers. `Do`: at least one.
+    fn mine(&self) -> impl Iterator<Item = (usize, Value)> + use<> { let g = *self; (0..g.n).filter(move |i| g.own >> i & 1 != 0).map(move |i| (i, g.lanes[i])) }
+    /// One of them
+    fn one(&self) -> Value { self.lanes[self.own.trailing_zeros() as usize % 4] }
     /// Do its lanes belong to it, so that no single operations are left for them?
     fn owns(&self) -> bool { matches!(self.kind, Kind::Do | Kind::Load | Kind::Store) }
 }
@@ -91,14 +104,20 @@ struct Plan<'a> {
     trees: i32,
     /// Each tree is tried in the order at once.
     careful: bool,
+    /// Roots and quotients stand first, with what they need.
+    early: bool,
     budget: i64,
+    /// The constant 1 as F32
+    unit: Value,
     mark: Vec<u32>,
     epoch: u32,
 }
 
 fn arithmetic(n: &Node) -> bool {
-    n.ty.is_float() && matches!(n.op, Op::Bin { op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, .. } | Op::Neg { .. } | Op::Float { op: FloatOp::Sqrt, .. })
+    matches!(n.ty, Ty::F32 | Ty::F64) && matches!(n.op, Op::Bin { op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, .. } | Op::Neg { .. } | Op::Float { op: FloatOp::Sqrt, .. })
 }
+/// Does the processor take long for this, while it could do many other things?
+fn slow(n: &Node) -> bool { arithmetic(n) && matches!(n.op, Op::Bin { op: BinOp::Div, .. } | Op::Float { .. }) }
 /// Is this a computation that may stand between the operations of a vector?
 fn simple(n: &Node) -> bool {
     match n.op {
@@ -106,7 +125,7 @@ fn simple(n: &Node) -> bool {
         Op::Float { op, .. } => matches!(op, FloatOp::Sqrt | FloatOp::Abs),
         Op::Const(_) | Op::SlotAddr(_) | Op::StrAddr(_) | Op::TableAddr(_) | Op::FnAddr(_) | Op::Cmp { .. } | Op::Not(_) | Op::Neg { .. } | Op::Cast(_) | Op::Bits(_)
         | Op::Select { .. } | Op::MulHi { .. } | Op::DivUnchecked { .. } | Op::RemUnchecked { .. } | Op::Bit { .. } | Op::Rotate { .. }
-        | Op::Load { .. } | Op::Store { .. } | Op::Bounds { .. } => true,
+        | Op::Load { .. } | Op::Store { .. } | Op::Bounds { .. } | Op::Join { .. } | Op::Half { .. } => true,
         _ => false,
     }
 }
@@ -121,7 +140,23 @@ fn panics(n: &Node) -> bool {
 
 pub fn pairs(f: &mut Func, lent: &[Lent], x64: bool) -> bool {
     if !f.blocks.iter().any(|b| b.nodes.iter().filter(|v| arithmetic(f.node(**v))).nth(1).is_some()) { return false }
+    // Only F32 comes in fours.
+    let unit = f.blocks.iter().any(|b| b.nodes.iter().filter(|v| { let n = f.node(**v); n.ty == Ty::F32 && matches!(n.op, Op::Bin { op: BinOp::Mul, .. }) }).nth(3).is_some());
+    if unit {
+        f.nodes.push(Node { op: Op::Const(1f32.to_bits() as u64), ty: Ty::F32 });
+        let v = Value(f.nodes.len() as u32 - 1);
+        f.blocks[0].nodes.insert(0, v);
+    }
+    let done = make(f, lent, x64, unit);
+    if unit && !done {
+        f.blocks[0].nodes.remove(0);
+        f.nodes.pop();
+    }
+    done
+}
+fn make(f: &mut Func, lent: &[Lent], x64: bool, unit: bool) -> bool {
     let mut p = Plan::new(f, lent, x64);
+    if unit { p.unit = Value(p.f.nodes.len() as u32 - 1) }
     let mut orders: Vec<_> = (0..p.parts.len()).map(|i| p.part(i)).collect();
     // Were all the stores made at once that the loads rely on? If not, those loads stay single.
     for round in 0..4 {
@@ -155,7 +190,7 @@ impl<'a> Plan<'a> {
         let mut p = Plan {
             f, slots: Slots::all(f, lent), x64, all: vec![], pos: vec![NONE; n], places: vec![], place_of: vec![NONE; n], parts: vec![], block_of: vec![NONE; n], depth: vec![], loops: None, copies: vec![], stores: vec![], added_to: if x64 { vec![] } else { vec![Value(NONE); n] },
             need: vec![0; n], groups: vec![], group_of: vec![NONE; n], join_of: vec![NONE; n], now: 0, first: 0, touching: vec![],
-            touch_of: vec![NONE; n], hopeful: true, apart: vec![], level: vec![0; n], total: 0, generous: false, trees: 0, careful: false, budget: BUDGET, mark: vec![0; n], epoch: 0,
+            touch_of: vec![NONE; n], hopeful: true, apart: vec![], level: vec![0; n], total: 0, generous: false, trees: 0, careful: false, early: false, budget: BUDGET, unit: Value(NONE), mark: vec![0; n], epoch: 0,
         };
         for (b, bl) in f.blocks.iter().enumerate() {
             let mut checked = Checked::default();
@@ -175,7 +210,7 @@ impl<'a> Plan<'a> {
                     Op::Load { addr, off } => p.touch(v, addr, off, node.ty, &checked),
                     Op::Store { addr, off, a } => { p.touch(v, addr, off, f.ty(a), &checked); p.stores.push((v, p.parts.len() as u32)) }
                     Op::Copy { to, size, .. } => p.copies.push((v, mem::place(f, &p.slots, to, 0, size as u64, |_| None))),
-                    Op::Bin { op: BinOp::Add, a, b, .. } if !x64 && node.ty.is_float() => (p.added_to[a.0 as usize], p.added_to[b.0 as usize]) = (b, a),
+                    Op::Bin { op: BinOp::Add, a, b, .. } if !x64 && arithmetic(node) => (p.added_to[a.0 as usize], p.added_to[b.0 as usize]) = (b, a),
                     _ => checked.pass(f, &node.op),
                 }
                 if !simple(node) { p.parts.push(Part { block: b, from, to: here - 1 }); from = here }
@@ -242,7 +277,26 @@ impl<'a> Plan<'a> {
             crowded -= self.crowded(&plain) as i64;
             for g in from..to { self.apply(g as u32) }
         }
-        Some((crowded / 8 < saves as i64).then_some(order))
+        if crowded / 8 >= saves as i64 { return Some(None) }
+        Some(Some(self.sooner(&order).unwrap_or(order)))
+    }
+    /// The order with all roots and quotients in front, where they stand so far apart that the processor does not see the next
+    /// one while it waits for the one before. Done at once, all of them take little more time than one.
+    fn sooner(&mut self, order: &[u32]) -> Option<Vec<u32>> {
+        let mut at = order.iter().enumerate().filter(|(_, x)| self.takes_long(**x)).map(|(i, _)| i);
+        let first = at.next()?;
+        let (last, more) = at.fold((first, 0), |(_, n), i| (i, n + 1));
+        if last - first < APART || more >= if self.x64 { MOST } else { 2 * MOST } { return None }
+        self.early = true;
+        let new = self.order();
+        self.early = false;
+        let new = new?;
+        // The numbers in between have to be somewhere, but even ten too many at every node take less time than the waiting.
+        (self.crowded(&new) <= self.crowded(order) + 12 * order.len() as u32).then_some(new)
+    }
+    fn takes_long(&self, x: u32) -> bool {
+        let g = (x as usize).checked_sub(self.f.nodes.len()).map(|g| &self.groups[g]);
+        slow(self.f.node(match g { None => Value(x), Some(g) if g.kind == Kind::Do => g.one(), _ => return false }))
     }
     /// The same groups for a part without the loads that are to stay `apart`, if they are still worth it.
     fn mended(&mut self, i: usize, from: usize, to: usize) -> Option<(usize, usize, Vec<u32>)> {
@@ -295,10 +349,21 @@ impl<'a> Plan<'a> {
             all.sort_unstable();
             for (_, at, n) in all { self.tree(&run[at..at + n]); }
         }
+        // The vectors that are there already, but not halves of others
+        for (i, &v) in nodes.iter().enumerate() {
+            if self.group(v) != NONE { continue }
+            let Op::Join { a, b } = f.node(v).op else { continue };
+            if nodes[i + 1..].iter().any(|&u| matches!(f.node(u).op, Op::Join { a, b } if a == v || b == v)) { continue }
+            match (f.node(a).op, f.node(b).op) {
+                _ if !f.ty(a).is_vector() => self.given(v, &[a, b]),
+                (Op::Join { a: p, b: q }, Op::Join { a: r, b: s }) if self.here(a) && self.here(b) && self.need[a.0 as usize] == 1 && self.need[b.0 as usize] == 1 => self.given(v, &[p, q, r, s]),
+                _ => {}
+            }
+        }
         // The terms of sums
         for &v in nodes.iter().rev() {
             let Op::Bin { op: BinOp::Add | BinOp::Sub, .. } = f.node(v).op else { continue };
-            if !f.ty(v).is_float() || self.group(v) != NONE { continue }
+            if !arithmetic(f.node(v)) || self.group(v) != NONE { continue }
             let mut terms = vec![];
             let mut at = v;
             while let Op::Bin { op: BinOp::Add | BinOp::Sub, a, b, .. } = f.node(at).op && self.here(at) && self.group(at) == NONE && terms.len() < 16 { terms.push(b); at = a }
@@ -309,6 +374,17 @@ impl<'a> Plan<'a> {
                 let (a, b) = (terms[i], terms[i + 1]);
                 let try_it = a != b && self.here(a) && self.here(b) && self.group(a) == NONE && self.group(b) == NONE && arithmetic(f.node(a)) && self.alike(a, b);
                 i += if try_it && self.tree(&[a, b]) { 2 } else { 1 };
+            }
+        }
+        self.left(nodes);
+    }
+
+    /// Pairs of the roots and quotients that are still alone
+    fn left(&mut self, nodes: &[Value]) {
+        let alone: Vec<Value> = nodes.iter().rev().copied().filter(|&v| slow(self.f.node(v)) && self.group(v) == NONE).take(16).collect();
+        for (i, &b) in alone.iter().enumerate() {
+            for &a in &alone[i + 1..] {
+                if self.group(b) == NONE && self.group(a) == NONE && self.alike(a, b) && self.independent(&[a, b]) { self.tree(&[a, b]); }
             }
         }
     }
@@ -336,29 +412,56 @@ impl<'a> Plan<'a> {
         good
     }
 
-    fn push(&mut self, kind: Kind, of: &[Value]) -> u32 {
+    /// Another way to make the vector `v` of these values, if that saves enough.
+    fn given(&mut self, v: Value, lanes: &[Value]) {
+        if self.budget <= 0 || lanes[1..].iter().all(|&l| l == lanes[0]) { return }
+        let len = self.groups.len();
+        let kid = self.build(lanes, 0);
+        // It may be there already.
+        let good = matches!(self.groups[kid as usize].kind, Kind::Do | Kind::Load | Kind::Low | Kind::High);
+        if good {
+            let mut g = Group { kind: Kind::Given, n: lanes.len(), lanes: [lanes[0]; 4], own: !0, kids: [kid, NONE], other: v.0 };
+            g.lanes[..lanes.len()].copy_from_slice(lanes);
+            self.groups.push(g);
+            self.apply(self.groups.len() as u32 - 1);
+        }
+        self.budget -= (self.groups.len() - self.first) as i64;
+        let total = self.saved();
+        if good && total - self.total >= ENOUGH && (!self.careful || self.order().is_some()) { (self.trees, self.total) = (self.trees + 1, total) } else { self.undo(len) }
+    }
+    /// The nodes that a `Given` stands for.
+    fn instead(&self, g: &Group) -> impl Iterator<Item = Value> + use<> {
+        let v = Value(g.other);
+        let parts = match self.f.node(v).op { Op::Join { a, b } if g.n == 4 => [Some(a), Some(b)], _ => [None; 2] };
+        parts.into_iter().flatten().chain([v])
+    }
+
+    fn push(&mut self, kind: Kind, of: &[Value]) -> u32 { self.push_some(kind, of, !0) }
+    fn push_some(&mut self, kind: Kind, of: &[Value], own: u8) -> u32 {
         let g = self.groups.len() as u32;
         let mut lanes = [of[0]; 4];
         lanes[..of.len()].copy_from_slice(of);
-        self.groups.push(Group { kind, n: of.len(), lanes, kids: [NONE; 2], other: NONE });
+        self.groups.push(Group { kind, n: of.len(), lanes, own, kids: [NONE; 2], other: NONE });
         self.apply(g);
         g
     }
     fn apply(&mut self, g: u32) {
         self.count(g, -1);
+        if self.groups[g as usize].kind == Kind::Given { for v in self.instead(&self.groups[g as usize]) { self.group_of[v.0 as usize] = g } }
         let x = &mut self.groups[g as usize];
-        if x.kind == Kind::Join { x.other = std::mem::replace(&mut self.join_of[x.lanes[0].0 as usize], g) }
-        if x.owns() { for &v in x.lanes() { self.group_of[v.0 as usize] = g } }
+        if matches!(x.kind, Kind::Join | Kind::Table) { x.other = std::mem::replace(&mut self.join_of[x.lanes[0].0 as usize], g) }
+        if x.owns() { for (_, v) in x.mine() { self.group_of[v.0 as usize] = g } }
     }
     /// Who needs single values because of this group (`by` = -1), or without it (1).
     fn count(&mut self, g: u32, by: i32) {
         let g = self.groups[g as usize];
-        for &v in g.lanes() {
+        for (_, v) in g.mine() {
             match g.kind {
                 Kind::Do => self.f.node(v).op.operands(&self.f.pool, |u| self.need[u.0 as usize] += by),
                 Kind::Store => if let Op::Store { a, .. } = self.f.node(v).op { self.need[a.0 as usize] += by },
                 // Of four, the two halves count for themselves.
                 Kind::Join if g.n == 2 => self.need[v.0 as usize] -= by,
+                Kind::Given => self.need[v.0 as usize] += by,
                 _ => {}
             }
         }
@@ -371,8 +474,9 @@ impl<'a> Plan<'a> {
         for g in (from..to).rev() {
             self.count(g as u32, 1);
             let x = self.groups[g];
-            if x.kind == Kind::Join { self.join_of[x.lanes[0].0 as usize] = if (x.other as usize) < from { x.other } else { NONE } }
-            if x.owns() { for &v in x.lanes() { self.group_of[v.0 as usize] = NONE } }
+            if matches!(x.kind, Kind::Join | Kind::Table) { self.join_of[x.lanes[0].0 as usize] = if (x.other as usize) < from { x.other } else { NONE } }
+            if x.owns() { for (_, v) in x.mine() { self.group_of[v.0 as usize] = NONE } }
+            if x.kind == Kind::Given { for v in self.instead(&x) { self.group_of[v.0 as usize] = NONE } }
         }
     }
 
@@ -404,31 +508,16 @@ impl<'a> Plan<'a> {
         if let Some(g) = self.known(l) { return g }
         let f = self.f;
         let node = |v: Value| f.node(v);
+        let constant = |v: Value| matches!(node(v).op, Op::Const(_));
+        // ARM64 multiplies with one number without making a vector of it.
+        if l.iter().all(|&v| constant(v)) && (self.x64 || l.iter().any(|&v| v != l[0])) { return self.push(Kind::Table, l) }
         let free = depth < DEPTH && (0..l.len()).all(|i| self.here(l[i]) && self.group(l[i]) == NONE && !l[..i].contains(&l[i]));
         if free && l.iter().all(|&v| matches!(node(v).op, Op::Load { .. })) {
             if l.windows(2).all(|w| self.next(w[0], w[1])) && !self.apart.contains(&l[0]) && !self.doubtful(l) && !self.halting(l) { return self.push(Kind::Load, l) }
         } else if free && arithmetic(node(l[0])) && l[1..].iter().all(|&v| self.alike(l[0], v)) && self.independent(l) {
-            let g = self.push(Kind::Do, l);
-            let (mut a, mut b, mut two) = ([l[0]; 4], [l[0]; 4], false);
-            for (i, &v) in l.iter().enumerate() {
-                match node(v).op {
-                    Op::Bin { op, a: x, b: y, .. } => {
-                        // The operands in the order that fits those of the lane before
-                        let turn = matches!(op, BinOp::Add | BinOp::Mul) && i > 0 && {
-                            let (p, q) = (a[i - 1], b[i - 1]);
-                            self.fit(p, y, 2) + self.fit(q, x, 2) > self.fit(p, x, 2) + self.fit(q, y, 2)
-                        };
-                        let (x, y) = if turn { (y, x) } else { (x, y) };
-                        (a[i], b[i], two) = (x, y, true);
-                    }
-                    Op::Neg { a: x, .. } | Op::Float { a: x, .. } => a[i] = x,
-                    _ => unreachable!(),
-                }
-            }
-            let first = self.build(&a[..l.len()], depth + 1);
-            let second = if two { self.build(&b[..l.len()], depth + 1) } else { NONE };
-            self.groups[g as usize].kids = [first, second];
-            return g
+            return self.operation(l, !0, depth)
+        } else if l.len() == 4 && depth < DEPTH && let Some(own) = self.nearly(l) {
+            return self.operation(l, own, depth)
         }
         if l.len() == 4 {
             let (low, high) = (self.build(&l[..2], depth + 1), self.build(&l[2..], depth + 1));
@@ -446,6 +535,52 @@ impl<'a> Plan<'a> {
             (Op::Float { op: p, .. }, Op::Float { op: q, .. }) => p == q,
             _ => false,
         }
+    }
+    /// The operation of all these, of which those in `own` have been single operations so far.
+    fn operation(&mut self, l: &[Value], own: u8, depth: u32) -> u32 {
+        let f = self.f;
+        let g = self.push_some(Kind::Do, l, own);
+        let (mut a, mut b, mut two) = ([l[0]; 4], [l[0]; 4], false);
+        for (i, &v) in l.iter().enumerate() {
+            let other = !l.iter().enumerate().any(|(k, &u)| u == v && own >> k & 1 != 0);
+            // One that is not made by it stands for itself times 1.
+            match f.node(v).op {
+                _ if other => {
+                    let turn = i > 0 && self.fit(a[i - 1], self.unit, 2) + self.fit(b[i - 1], v, 2) > self.fit(a[i - 1], v, 2) + self.fit(b[i - 1], self.unit, 2);
+                    (a[i], b[i], two) = if turn { (self.unit, v, true) } else { (v, self.unit, true) };
+                }
+                Op::Bin { op, a: x, b: y, .. } => {
+                    // The operands in the order that fits those of the lane before
+                    let turn = matches!(op, BinOp::Add | BinOp::Mul) && i > 0 && {
+                        let (p, q) = (a[i - 1], b[i - 1]);
+                        self.fit(p, y, 2) + self.fit(q, x, 2) > self.fit(p, x, 2) + self.fit(q, y, 2)
+                    };
+                    let (x, y) = if turn { (y, x) } else { (x, y) };
+                    (a[i], b[i], two) = (x, y, true);
+                }
+                Op::Neg { a: x, .. } | Op::Float { a: x, .. } => a[i] = x,
+                _ => unreachable!(),
+            }
+        }
+        let first = self.build(&a[..l.len()], depth + 1);
+        let second = if two { self.build(&b[..l.len()], depth + 1) } else { NONE };
+        self.groups[g as usize].kids = [first, second];
+        g
+    }
+    /// Can one operation make these four, though they are not all made by it? The same one may be there twice, and what
+    /// is not multiplied may be multiplied by 1. Those that go away then.
+    fn nearly(&mut self, l: &[Value]) -> Option<u8> {
+        let f = self.f;
+        let open = |p: &Self, v: Value| p.here(v) && p.group(v) == NONE && arithmetic(f.node(v)) && matches!(f.node(v).op, Op::Bin { .. });
+        let times = |v: Value| matches!(f.node(v).op, Op::Bin { op: BinOp::Mul, .. });
+        let one = *l.iter().find(|&&v| open(self, v) && times(v)).or_else(|| l.iter().find(|&&v| open(self, v)))?;
+        let (mut own, mut done, mut others) = (0, vec![], vec![]);
+        for (i, &v) in l.iter().enumerate() {
+            if l[..i].contains(&v) { continue }
+            if open(self, v) && self.alike(one, v) { own |= 1 << i; done.push(v) } else if times(one) && self.unit.0 != NONE { others.push(v) } else { return None }
+        }
+        let first = done.iter().map(|v| self.level[v.0 as usize]).min()?;
+        (done.len() > 1 && others.iter().all(|&v| !self.here(v) || self.level[v.0 as usize] < first) && self.independent(&done)).then_some(own)
     }
     /// How well these go together as neighbours.
     fn fit(&self, a: Value, b: Value, depth: u32) -> i32 {
@@ -550,13 +685,13 @@ impl<'a> Plan<'a> {
     fn saved(&self) -> i32 {
         let slow = if self.x64 { 8 } else { 2 };
         self.groups[self.first..].iter().map(|g| {
-            let less = g.n as i32 - 1;
-            let alone = |f: &dyn Fn(usize) -> i32| g.lanes().iter().enumerate().filter(|(_, v)| self.need[v.0 as usize] > 0).map(|(i, _)| f(i)).sum::<i32>();
+            let less = g.mine().count() as i32 - 1;
+            let alone = |f: &dyn Fn(usize) -> i32| g.mine().filter(|(_, v)| self.need[v.0 as usize] > 0).map(|(i, _)| f(i)).sum::<i32>();
             let shared = || self.generous && g.lanes().iter().all(|v| self.need[v.0 as usize] == self.need[g.lanes[0].0 as usize]);
             // ARM64 multiplies with one number for all lanes, and adds the two lanes of a vector.
             let equal = |k: u32| !self.x64 && k != NONE && self.equal(k);
             let copied = match g.kind {
-                Kind::Do => { let k = g.kids.iter().filter(|&&k| equal(k)).count() as i32; if matches!(self.f.node(g.lanes[0]).op, Op::Bin { op: BinOp::Mul, .. }) { k / 2 } else { k } }
+                Kind::Do => { let k = g.kids.iter().filter(|&&k| equal(k)).count() as i32; if matches!(self.f.node(g.one()).op, Op::Bin { op: BinOp::Mul, .. }) { k / 2 } else { k } }
                 Kind::Store => equal(g.kids[0]) as i32,
                 Kind::Join if g.n == 4 && !self.equal_lanes(g) => equal(g.kids[0]) as i32 + equal(g.kids[1]) as i32,
                 _ => 0,
@@ -565,7 +700,7 @@ impl<'a> Plan<'a> {
             let summed = !self.x64 && g.n == 2 && self.need[a] == 1 && self.need[b] == 1 && self.added_to[a] == g.lanes[1];
             -2 * copied + match g.kind {
                 Kind::Load if shared() => self.x64 as i32 * less,
-                Kind::Do => less * match self.f.node(g.lanes[0]).op { Op::Float { .. } | Op::Bin { op: BinOp::Div, .. } => slow, _ => 2 } - if summed { 1 } else { alone(&|i| [1, 2, 2, 3][i]) },
+                Kind::Do => less * match self.f.node(g.one()).op { Op::Float { .. } | Op::Bin { op: BinOp::Div, .. } => slow, _ => 2 } - if summed { 1 } else { alone(&|i| [1, 2, 2, 3][i]) },
                 // ARM64 loads and stores two at once. Those that are needed alone are loaded alone too.
                 Kind::Load => if self.x64 { less - alone(&|_| 1) } else { -((alone(&|_| 1) > 0) as i32) },
                 Kind::Store => if self.x64 { less * 2 } else { less },
@@ -573,7 +708,9 @@ impl<'a> Plan<'a> {
                 // The second one is loaded to its place.
                 Kind::Join if self.x64 && self.near(g) => -1,
                 Kind::Join | Kind::High => -2,
+                Kind::Given => 2 * less,
                 Kind::Low => -1,
+                Kind::Table => self.x64 as i32 - 1,
             }
         }).sum()
     }
@@ -620,11 +757,17 @@ impl<'a> Plan<'a> {
         self.mark.resize(n as usize + self.groups.len(), 0);
         let mut out = Vec::with_capacity(part.to - part.from);
         let (mut stack, mut list) = (vec![], vec![]);
+        if self.early {
+            for i in part.from..part.to {
+                let (v, g) = (self.all[i], self.group(self.all[i]));
+                if slow(self.f.node(v)) { self.visit(if g == NONE { v.0 } else { n + g }, &mut out, &mut stack, &mut list)? }
+            }
+        }
         for i in part.from..part.to {
             let v = self.all[i];
             let g = self.group(v);
             if self.stays(v) { self.visit(v.0, &mut out, &mut stack, &mut list)? }
-            if g != NONE && self.groups[g as usize].lanes().iter().all(|u| self.pos[u.0 as usize] <= i as u32) { self.visit(n + g, &mut out, &mut stack, &mut list)? }
+            if g != NONE && self.groups[g as usize].mine().all(|(_, u)| self.pos[u.0 as usize] <= i as u32) { self.visit(n + g, &mut out, &mut stack, &mut list)? }
         }
         Some(out)
     }
@@ -706,7 +849,7 @@ impl<'a> Plan<'a> {
         self.reads(item, false, list);
         let n = self.f.nodes.len() as u32;
         let own = [Value(item)];
-        let lanes: &[Value] = if item < n { &own } else { let g = &self.groups[(item - n) as usize]; if g.owns() { g.lanes() } else { &[] } };
+        let lanes: &[Value] = if item < n { &own } else { let g = &self.groups[(item - n) as usize]; if matches!(g.kind, Kind::Load | Kind::Store) { g.lanes() } else { &[] } };
         for &v in lanes {
             let t = self.touch_of[v.0 as usize];
             if t == NONE { continue }
@@ -724,20 +867,23 @@ impl<'a> Plan<'a> {
     }
 }
 
-struct Writer<'a> { f: &'a mut Func, groups: &'a [Group], group_of: &'a [u32], made: Vec<Value>, halves: Vec<[Value; 2]>, rep: Vec<Value>, out: Vec<Value> }
+struct Writer<'a> { f: &'a mut Func, groups: &'a [Group], group_of: &'a [u32], made: Vec<Value>, halves: Vec<[Value; 2]>, rep: Vec<Value>, out: Vec<Value>,
+    /// The constants of all vectors, and the address of them in this part
+    table: Vec<u8>, table_at: Value }
 
 /// Puts the new nodes into the blocks.
 fn write(f: &mut Func, orders: Vec<(Part, Vec<u32>)>, groups: &[Group], group_of: &[u32], need: &[i32]) {
     let n = f.nodes.len();
     let none = Value(NONE);
     let rep = identity(n);
-    let mut w = Writer { f, groups, group_of, made: vec![none; groups.len()], halves: vec![[none; 2]; groups.len()], rep, out: vec![] };
+    let mut w = Writer { f, groups, group_of, made: vec![none; groups.len()], halves: vec![[none; 2]; groups.len()], rep, out: vec![], table: vec![], table_at: none };
     let mut start = vec![0; w.f.blocks.len()];
     let mut at = 0;
     for (b, bl) in w.f.blocks.iter().enumerate() { start[b] = at; at += bl.nodes.len() }
     // From the last one on, so that the places of the others stay.
     for (part, order) in orders.into_iter().rev() {
         w.out.clear();
+        w.table_at = none;
         for &x in &order {
             if (x as usize) < n {
                 w.singles(Value(x));
@@ -746,12 +892,13 @@ fn write(f: &mut Func, orders: Vec<(Part, Vec<u32>)>, groups: &[Group], group_of
         }
         // What is needed behind this part
         for &x in &order {
-            if x as usize >= n && groups[x as usize - n].kind == Kind::Do { for &v in groups[x as usize - n].lanes() { if need[v.0 as usize] > 0 { w.single(v) } } }
+            if x as usize >= n && groups[x as usize - n].kind == Kind::Do { for (_, v) in groups[x as usize - n].mine() { if need[v.0 as usize] > 0 { w.single(v) } } }
         }
         let (from, to) = (part.from - start[part.block], part.to - start[part.block]);
         w.f.blocks[part.block].nodes.splice(from..to, w.out.drain(..));
     }
-    let Writer { f, mut rep, .. } = w;
+    let Writer { f, mut rep, table, .. } = w;
+    if !table.is_empty() { f.tables.push(std::sync::Arc::new(pon_ir::Table { bytes: table, ..Default::default() })) }
     rep.extend((rep.len() as u32..f.nodes.len() as u32).map(Value));
     rewrite(f, &rep);
     recycle(rep);
@@ -792,10 +939,18 @@ impl Writer<'_> {
         let x = self.groups[g];
         let kid = |w: &Self, i: usize| if x.kids[i] == NONE { Value(NONE) } else { w.made[x.kids[i] as usize] };
         let (a, b) = (kid(self, 0), kid(self, 1));
-        let first = self.f.node(x.lanes[0]).op;
+        let first = self.f.node(x.one()).op;
         let one = self.f.ty(x.lanes[0]);
         let ty = if x.kind == Kind::Store { Ty::Unit } else { let two = one.twice().unwrap(); if x.n == 4 { two.twice().unwrap() } else { two } };
         let op = match (x.kind, first) {
+            (Kind::Table, _) => {
+                let mut bytes = vec![];
+                for &v in x.lanes() { if let Op::Const(c) = self.f.node(v).op { bytes.extend_from_slice(&c.to_le_bytes()[..one.size() as usize]) } }
+                let off = (0..self.table.len()).step_by(8).find(|&at| self.table[at..].starts_with(&bytes)).unwrap_or(self.table.len());
+                if off == self.table.len() { self.table.extend(bytes) }
+                if self.table_at.0 == NONE { self.table_at = self.node(Op::TableAddr(self.f.tables.len() as u32), Ty::Usize) }
+                Op::Load { addr: self.table_at, off: off as i32 }
+            }
             (Kind::Do, Op::Bin { op, trap, loc, .. }) => Op::Bin { op, a, b, trap, loc },
             (Kind::Do, Op::Neg { trap, loc, .. }) => Op::Neg { a, trap, loc },
             (Kind::Do, Op::Float { op, .. }) => Op::Float { op, a },
@@ -804,6 +959,7 @@ impl Writer<'_> {
             (Kind::Join, _) if x.n == 4 => Op::Join { a, b },
             (Kind::Join, _) => { self.single(x.lanes[0]); self.single(x.lanes[1]); Op::Join { a: x.lanes[0], b: x.lanes[1] } }
             (Kind::Low | Kind::High, _) => Op::Half { a, high: x.kind == Kind::High },
+            (Kind::Given, _) => { self.rep[x.other as usize] = a; self.made[g] = a; return }
             _ => unreachable!("{x:?}"),
         };
         self.made[g] = self.node(op, ty);
