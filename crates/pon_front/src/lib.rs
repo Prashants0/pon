@@ -1053,17 +1053,14 @@ fn of_text(sym: SymId, text: &str, sigs: &Sigs) -> Option<Lowered> {
         function(p, types::Types::new(sigs), what, sym, line - 1, Mode::Plain).ok().map(|l| l.0)
     })
 }
-/// Why a program that asks for places which its values may not get here cannot look at them.
-const ELSEWHERE: &str = "a type of this program has a `#[repr(align(..))]`, and its values may have another place and size here, so making a number of a pointer or another type of what it leads to is not supported in this program";
-/// Does this function of the library say where something is, or lead to its bytes?
+/// Why there can be no pointers in a program that asks for places which its values may not get here.
+const ELSEWHERE: &str = "a type of this program has a `#[repr(align(..))]`, and its values may have another place and size here, so raw pointers and showing where something is are not supported in this program";
+/// A pointer in a function of such a program.
 #[cold]
-fn tells_place(name: &str) -> bool {
-    let (of, what) = name.rsplit_once("::").unwrap_or(("", name));
-    match what {
-        "fmt_pointer" => true,
-        "addr" | "expose_provenance" | "is_aligned" | "cast" | "byte_add" | "byte_sub" | "byte_offset" => matches!(of, "RawConst" | "RawMut" | "NonNull"),
-        "hash" => ["<RawConst<", "<RawMut<", "<NonNull<"].iter().any(|p| of.starts_with(p)),
-        _ => false,
+#[inline(never)]
+fn no_pointers(p: &mut parse::Parser, c: &check::Checked, tt: &types::Types) {
+    if let Some(n) = (0..p.nodes.len().min(c.tys.len())).find(|i| tt.has_pointer(&c.vars, c.tys[*i], &mut vec![])).map(|i| p.nodes[i]) {
+        p.diags.push(diag("unsupported", n.start, n.end, ELSEWHERE.into()));
     }
 }
 /// Is there such a type? What was made with another answer is worth nothing.
@@ -1077,7 +1074,7 @@ fn copied(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Result<Lo
 fn copied_once(sym: SymId, of: SymId, args: &[Type], sigs: &Sigs) -> Option<Result<Lowered, Vec<Diag>>> {
     let sig = sigs.signature(of)?;
     let Sig::Fn(f @ FnSig { body: Some(body), .. }) = sig else { return None };
-    if sigs.asks_for_place() && is_std(of) && tells_place(sigs.name(of)) { return Some(Err(vec![diag("unsupported", 0, 0, ELSEWHERE.into())])) }
+    if is_std(of) && sigs.asks_for_place() && sigs.name(of) == "fmt_pointer" { return Some(Err(vec![diag("unsupported", 0, 0, ELSEWHERE.into())])) }
     let plan = sigs.plan(of)?;
     let name = if is_std(of) { format!("::{}", sigs.name(of)) } else { sigs.name(of).to_string() };
     let built = body.text.strip_suffix(';').filter(|_| is_std(of) && !f.is_constant()).map(|head| format!("{head}{}", instance::built(sigs.name(of))));
@@ -1268,6 +1265,7 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
     if let Mode::Copy(plan) = mode { checked.lasting.clone_from(&plan.lasting) }
     tt.vars = checked.vars.clone();
     tt.wants.clear();
+    if tt.sigs.asks_for_place() && !is_std(sym) && !matches!(mode, Mode::Copy(_)) && p.diags.is_empty() && !tt.blocked { no_pointers(&mut p, &checked, tt) }
     tt.weigh();
     if tt.is_over() { return Err(finish(p.diags)) }
     if tt.unmet {
@@ -1342,6 +1340,7 @@ fn of_value_in<'s>(text: &str, ty: types::Tv, (owner, of): (&str, SymId), outer:
     let mut checked = c.done();
     tt.vars = checked.vars.clone();
     tt.wants.clear();
+    if tt.sigs.asks_for_place() && p.diags.is_empty() && !tt.blocked { no_pointers(&mut p, &checked, tt) }
     if p.diags.is_empty() && !tt.blocked { p.diags.extend(fixed::wrong(&p, &checked, tt, true)) }
     let sym = instance::NOBODY;
     if checked.needs_flow && !tt.blocked && p.diags.is_empty() { flow::check(&mut p, &mut checked, tt, (sym, &FnSig::default(), ty), e, 0, None) }

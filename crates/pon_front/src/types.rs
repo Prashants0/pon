@@ -903,6 +903,16 @@ impl<'s> Types<'s> {
         let mutable = match s.role { Role::RawConst => false, Role::RawMut => true, _ => return None };
         Some((self.vars.find(s.args[0]), mutable))
     }
+    /// Is it a raw pointer, or does its name have one in it, as a list of them?
+    pub fn has_pointer(&self, vars: &Vars, t: Tv, seen: &mut Vec<Tv>) -> bool {
+        let t = vars.settle(t);
+        if is_var(t) || t < STRUCT || seen.contains(&t) { return false }
+        seen.push(t);
+        if let Some(s) = self.as_struct(t) {
+            return matches!(s.role, Role::RawConst | Role::RawMut | Role::NonNull) || s.args.iter().any(|a| self.has_pointer(vars, *a, seen));
+        }
+        self.get(t).is_some_and(|d| if d.kind.is_compound() { self.parts_of(d).iter().any(|p| self.has_pointer(vars, *p, seen)) } else { d.kind != Kind::String && self.has_pointer(vars, d.elem, seen) })
+    }
     /// `*const elem`
     pub fn raw_const(&mut self, elem: Tv) -> Tv { crate::instance::std_item("RawConst").and_then(|(sym, _)| self.with(sym, vec![elem]).ok()).unwrap_or(ERR) }
     /// What a `Box` holds. That is the field `BOXED` of it, which is not in the `Box` itself, but at the

@@ -57,7 +57,9 @@ def native(pon, folder):
             if p[0]: return name, 'WRONG', f'{mode}: {p[2][:300]}'
             if open(there, 'rb').read() != open(here, 'rb').read(): return name, 'WRONG', f'{mode}: another program than the one from Linux'
             want, got = go(os.path.abspath(there), *args, stdin=stdin), go(pon, 'run', *ours, f'{folder}/{name}.rs', '--', *args, stdin=stdin)
-            if want != got: return name, 'WRONG', f'{mode}: alone {want[0]} {want[1][-100:]} {want[2][-200:]!r}, `pon run` {got[0]} {got[1][-100:]} {got[2][-200:]!r}'
+            # The number of the main thread is another one each time.
+            same = lambda r: (*r[:2], re.sub(r"(?m)^(thread '.*?') \(\d+\)", r'\1', r[2]))
+            if same(want) != same(got): return name, 'WRONG', f'{mode}: alone {want[0]} {want[1][-100:]} {want[2][-200:]!r}, `pon run` {got[0]} {got[1][-100:]} {got[2][-200:]!r}'
         return name, 'same', ''
     return one, sorted(os.path.basename(f)[:-5] for f in glob.glob(folder + '/*.json'))
 

@@ -137,16 +137,16 @@ impl Lower<'_, '_, '_> {
                 }
                 (method::UNWRAP | method::EXPECT | method::UNWRAP_ERR | method::EXPECT_ERR, _) => {
                     // A temporary one goes away after the message.
-                    if fresh && !option { let (from, ty) = self.field(p, t, part); self.own_part(from, self.c.vars.settle(ty)) }
-                    self.disappoint(n, (p, t, part), arg, text)
+                    let (from, _) = self.failed((p, t, part), moved && !option, fresh && !option);
+                    self.disappoint(n, (p, t, from, part), arg, text)
                 }
                 (method::UNWRAP_OR_DEFAULT, _) => {
                     let q = self.new_place(result, false);
                     let kept = self.drops.len();
-                    if fresh && !option { let (from, ty) = self.field(p, t, part); self.own_part(from, self.c.vars.settle(ty)) }
+                    let (from, aside) = self.failed((p, t, part), moved && !option, fresh && !option);
                     self.default_value(q, result);
                     self.drops.truncate(kept);
-                    if !option { self.lose(p, t, part, moved) }
+                    if aside { let ty = self.field(p, t, part).1; self.drop_value(from, ty) } else if !option { self.lose(p, t, part, moved) }
                     self.hand(q, result, used, false);
                 }
                 (method::OK_OR, true) => { let (from, ty) = self.field(p, t, 0); let (from, moved) = self.let_go_first(p, t, (from, ty), moved); self.wrap(result, 0, from, ty, moved, used) }
@@ -190,6 +190,20 @@ impl Lower<'_, '_, '_> {
         self.place_label(join);
         self.gather(to, used)
     }
+    /// The part of the value of type `t` at `p` that is not what was wanted. What follows may panic, and frees it then
+    /// before all variables, as it was given away. Gives where it is, and whether that is a place of its own.
+    fn failed(&mut self, (p, t, part): (Place, Tv, u32), moved: bool, fresh: bool) -> (Place, bool) {
+        let (from, ty) = self.field(p, t, part);
+        let ty = self.c.vars.settle(ty);
+        let aside = moved && self.cleanup && self.tt.observable_drop(&self.c.vars, ty);
+        let at = if aside { self.new_place(ty, false) } else { from };
+        if aside {
+            self.copy(from, at, ty);
+            if self.let_go(p, t, ty, true) { self.forget(from, ty) }
+        }
+        if aside || fresh { self.own_part(at, ty) }
+        (at, aside)
+    }
     /// Free a part of the value of type `t` at `p`.
     fn lose(&mut self, p: Place, t: Tv, part: u32, moved: bool) {
         let (from, ty) = self.field(p, t, part);
@@ -217,7 +231,7 @@ impl Lower<'_, '_, '_> {
         self.landed(out, result, to);
     }
     /// Panic because there is no such value. `part`: the number of what is there instead.
-    fn disappoint(&mut self, n: Node, (p, t, part): (Place, Tv, u32), arg: u32, text: Option<View>) {
+    fn disappoint(&mut self, n: Node, (p, t, from, part): (Place, Tv, Place, u32), arg: u32, text: Option<View>) {
         let pos = self.pos(self.name_site(n));
         let what = match n.op {
             method::UNWRAP if self.tt.kind(t) == Some(Kind::Option) => Some("called `Option::unwrap()` on a `None` value"),
@@ -241,7 +255,7 @@ impl Lower<'_, '_, '_> {
             _ => self.say(out, self.p.nodes[arg as usize].a),
         }
         if what.is_none() { self.say_text(out, ": ") }
-        let (from, ty) = self.field(p, t, part);
+        let ty = self.field(p, t, part).1;
         self.show_at(out, from, self.c.vars.settle(ty), text::DEBUG);
         self.panic_with(out, pos);
     }
