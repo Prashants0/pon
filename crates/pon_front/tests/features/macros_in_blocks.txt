@@ -1,0 +1,59 @@
+// What macros make in blocks: items, names that are there twice, and modules with macros in them.
+ok | macro_rules! m { ($n:ident) => { struct $n(i32); impl $n { fn g(&self) -> i32 { self.0 } } } } fn a() -> i32 { m!(S); S(1).g() } fn b() -> i32 { m!(S); S(2).g() + 1 } fn main() { println!("{} {}", a(), b()); }
+ok | macro_rules! m { ($v:expr) => {{ const N: i32 = $v; N * 2 }} } fn main() { println!("{} {}", m!(3), m!(4)); }
+recursive-constant | macro_rules! m { ($v:expr) => {{ const N: i32 = $v; N * 2 }} } const N: i32 = 7; fn main() { println!("{} {} {}", m!(N), m!(4), N); }
+rust unsupported | macro_rules! m { ($v:expr) => {{ const N: i32 = $v; N * 2 }} } fn main() { println!("{}", m!(m!(5))); }
+ok | macro_rules! m { ($v:expr) => {{ fn f(x: i32) -> i32 { x + 1 } f($v) }} } fn f(x: i32) -> i32 { x * 100 } fn main() { println!("{} {}", m!(1), f(2)); }
+ok | macro_rules! m { ($v:expr) => {{ fn f(x: i32) -> i32 { x + 1 } f($v) }} } fn f(x: i32) -> i32 { x * 100 } fn main() { println!("{}", m!(f(2))); }
+ok | macro_rules! m { ($v:expr) => {{ fn f(x: i32) -> i32 { x + 1 } f($v) }} } fn main() { println!("{}", m!(m!(m!(1)))); }
+ok | macro_rules! m { ($n:ident, $v:expr) => { const $n: [i32; $v] = [1; $v]; } } fn a() -> usize { m!(A, 3); A.len() } fn b() -> usize { m!(A, 5); A.len() } fn main() { println!("{} {}", a(), b()); }
+rust unsupported | macro_rules! m { ($n:ident) => { #[derive(Debug, Clone, PartialEq)] enum $n { A, B(i32) } } } fn a() { m!(E); println!("{:?} {}", E::B(2), E::A == E::A); } fn b() { m!(E); println!("{:?}", E::A.clone()); } fn main() { a(); b(); }
+ok | macro_rules! m { ($n:ident) => { static $n: i32 = 5; } } fn a() -> i32 { m!(X); X } static X: i32 = 6; fn main() { println!("{} {}", a(), X); }
+ok | macro_rules! m { () => { struct S; impl S { const K: u8 = 3; } } } struct S; impl S { const K: u8 = 9; } fn a() -> u8 { m!(); S::K } fn main() { println!("{} {}", a(), S::K); }
+ok | macro_rules! m { () => { S } } struct S; fn a() { struct S; let _x: S = m!(); println!("a"); } fn main() { a(); let _y: S = m!(); }
+ok | macro_rules! k { () => { N } } const N: i32 = 1; fn a() -> i32 { const N: i32 = 2; k!() } fn main() { println!("{} {}", a(), k!()); }
+syntax | macro_rules! k { () => { N } } const N: i32 = 1; fn a() -> i32 { const N: i32 = 2; { const N: i32 = 3; k!() + N } + N } fn main() { println!("{} {}", a(), k!()); }
+ok | fn a() -> i32 { macro_rules! k { ($e:expr) => {{ const Q: i32 = $e; Q }} } k!(1) + k!(2) } fn b() -> i32 { macro_rules! k { ($e:expr) => {{ const Q: i32 = $e; Q + 10 }} } k!(1) } fn main() { println!("{} {}", a(), b()); }
+ok | macro_rules! t { ($n:ident) => { trait T { fn z(&self) -> i32; } impl T for $n { fn z(&self) -> i32 { 4 } } } } struct A; fn a() -> i32 { t!(A); A.z() } trait T { fn z(&self) -> i32 { 5 } } impl T for u8 {} fn main() { println!("{} {}", a(), 1u8.z()); }
+ok | mod q { macro_rules! m { ($n:ident) => { pub fn $n() -> i32 { struct S(i32); S(3).0 } } } m!(f); m!(g); } struct S; fn main() { let _s = S; println!("{} {}", q::f(), q::g()); }
+ok | mod q { pub struct S(pub i32); macro_rules! m { ($n:ident) => { pub fn $n() -> i32 { struct S(i32); S(3).0 } } } m!(f); } fn main() { println!("{} {}", q::f(), q::S(1).0); }
+ok | macro_rules! m { ($n:ident) => { fn $n() -> i32 { const C: i32 = 1 + D; const D: i32 = 5; C } } } m!(a); m!(b); const C: i32 = 0; fn main() { println!("{} {} {}", a(), b(), C); }
+missing-lifetime | macro_rules! m { ($t:ty, $e:expr) => {{ struct W($t); let w = W($e); w.0 }} } struct W; fn main() { let _ = W; println!("{} {}", m!(i32, 3), m!(&str, "x")); }
+ok | macro_rules! m { ($e:expr) => {{ struct W(i32); let w = W($e); w.0 }} } struct W(i32); fn main() { println!("{}", m!(W(4).0)); }
+duplicate-name | macro_rules! m { ($n:ident) => { struct $n; } } fn main() { m!(S); m!(S); }
+ok | macro_rules! m { ($n:ident) => { struct $n; } } fn main() { m!(S); { m!(S); } let _ = S; println!("k"); }
+unsupported | macro_rules! m { () => {{ fn f() -> i32 { 1 } f() }} } fn main() { println!("{}", m!() + f()); }
+ok | macro_rules! m { () => { fn f() -> i32 { 1 } } } fn main() { m!(); println!("{}", f()); }
+ok | macro_rules! m { ($x:ident) => {{ const N: i32 = 3; let $x = N; $x + N }} } const N: i32 = 8; fn main() { println!("{}", m!(y) + N); }
+ok | macro_rules! m { ($x:expr) => { match $x { N => 1, _ => 2 } } } const N: i32 = 8; fn a() -> i32 { const N: i32 = 9; m!(9) } fn main() { println!("{} {}", a(), m!(9)); }
+ok | macro_rules! m { ($($n:ident = $v:expr),*) => { $(const $n: i32 = $v;)* } } fn a() -> i32 { m!(A = 1, B = A + 1); A + B } fn b() -> i32 { m!(A = 5, B = A + 1); A * B } fn main() { println!("{} {}", a(), b()); }
+ok | macro_rules! m { ($n:ident) => { mod $n { pub fn f() -> i32 { struct S(i32); S(1).0 } } } } m!(x); m!(y); fn main() { struct S; let _ = S; println!("{} {}", x::f(), y::f()); }
+ok | macro_rules! m { ($n:ident) => {{ use std::collections::$n as M; let mut v: M<i32, i32> = M::new(); v.insert(1, 2); v.len() }} } struct M; fn main() { let _ = M; println!("{} {}", m!(BTreeMap), m!(HashMap)); }
+ok | macro_rules! m { ($e:expr) => {{ const N: usize = $e; [0u8; N].len() }} } fn a() -> usize { m!(3) } fn b() -> usize { m!(4) } fn main() { println!("{} {}", a(), b()); }
+always-fails | macro_rules! m { ($e:expr) => {{ const N: i32 = $e; N / 0 }} } const N: i32 = 2; fn main() { println!("{} {}", m!(1), N); }
+ok | fn main() { macro_rules! s { ($n:ident) => { impl S { fn $n(&self) -> &'static str { stringify!($n) } } } } struct S; s!(a); s!(b); println!("{} {}", S.a(), S.b()); }
+ok | fn a() { struct S; macro_rules! s { ($n:ident) => { impl S { fn $n(&self) -> &'static str { stringify!($n) } } } } s!(a); println!("{}", S.a()); } fn b() { struct S; macro_rules! s { ($n:ident) => { impl S { fn $n(&self) -> i32 { 7 } } } } s!(a); println!("{}", S.a()); } fn main() { a(); b(); }
+ok | macro_rules! g { ($n:ident) => { fn $n<T: std::fmt::Debug>(t: T) -> String { struct P<U>(U); let p = P(t); format!("{:?}", p.0) } } } struct P; g!(a); g!(b); fn main() { let _ = P; println!("{} {}", a(1), b("x")); }
+ok | fn f() -> i32 { mod q { macro_rules! m { () => { 7 } } pub(crate) use m; } q::m!() } fn main() { println!("{}", f()); }
+unsupported | fn f() -> i32 { mod q { macro_rules! m { () => { 7 } } pub(crate) use m; } q::m!() } fn main() { println!("{}", f()); println!("{}", q::m!()); }
+unsupported | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; } fn main() { mod a { pub fn x() {} } println!("{}", a::m!()); }
+ok | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; } fn main() { { mod a { pub fn x() {} } a::x(); } println!("{}", a::m!()); }
+ok | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; } fn main() { mod a { pub fn x() {} } a::x(); println!("{}", self::a::m!()); }
+ok | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; } fn main() { mod a { pub fn x() {} } a::x(); println!("{}", crate::a::m!()); }
+ok | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; } fn g() -> i32 { mod a { macro_rules! m { () => { 8 } } pub(crate) use m; } a::m!() } fn main() { println!("{} {}", a::m!(), g()); }
+syntax | fn g() -> i32 { mod a { macro_rules! m { () => { 8 } } pub(crate) use m; } { mod a { macro_rules! m { () => { 9 } } pub(crate) use m; } a::m!() } + a::m!() } fn main() { println!("{}", g()); }
+ok | fn g() -> i32 { mod a { pub mod b { macro_rules! m { () => { 8 } } pub(crate) use m; } pub fn h() -> i32 { b::m!() + self::b::m!() } } a::b::m!() + a::h() } fn main() { println!("{}", g()); }
+ok | fn g() -> i32 { mod a { macro_rules! m { () => { 8 } } pub(crate) use m; pub mod b { pub fn h() -> i32 { super::m!() } } } a::b::h() } fn main() { println!("{}", g()); }
+ok | mod a { macro_rules! m { () => { 7 } } pub(crate) use m; } fn g() -> i32 { mod b { pub fn h() -> i32 { super::a::m!() } } b::h() } fn main() { println!("{}", g()); }
+ok | fn g() -> i32 { mod a { macro_rules! m { () => { 8 } } pub(crate) use m; } use a::m; m!() } fn main() { println!("{}", g()); }
+ok | fn g() -> i32 { mod a { macro_rules! m { () => { 8 } } pub(crate) use m; } use a::m as n; n!() } fn main() { println!("{}", g()); }
+rust unsupported | fn g() -> i32 { mod m { macro_rules! m { () => { 8 } } pub(crate) use m; } m::m!() } macro_rules! m { () => { 1 } } fn main() { println!("{} {}", g(), m!()); }
+rust unsupported | macro_rules! make { () => { mod q { macro_rules! m { () => { 5 } } pub(crate) use m; } } } fn main() { make!(); println!("{}", q::m!()); }
+ok | macro_rules! make { () => { mod q { pub fn x() -> i32 { 5 } } } } fn a() -> i32 { make!(); q::x() } fn main() { println!("{}", a()); make!(); println!("{}", q::x()); }
+rust unsupported | fn main() { let x = q::m!(); mod q { macro_rules! m { () => { 5 } } pub(crate) use m; } println!("{x}"); }
+ok | fn main() { let f = || { mod q { macro_rules! m { () => { 5 } } pub(crate) use m; } q::m!() }; println!("{}", f()); }
+unsupported | fn main() { if true { mod q { macro_rules! m { () => { 5 } } pub(crate) use m; } println!("{}", q::m!()); } else { println!("{}", q::m!()); } }
+ok | mod w { pub fn g() -> i32 { mod a { macro_rules! m { () => { 8 } } pub(crate) use m; } a::m!() } mod a { macro_rules! m { () => { 1 } } pub(crate) use m; } pub fn h() -> i32 { a::m!() } } fn main() { println!("{} {}", w::g(), w::h()); }
+ok | fn g() -> i32 { #[macro_use] mod a { macro_rules! zz { () => { 8 } } } zz!() } fn main() { println!("{}", g()); }
+unsupported | fn g() -> i32 { mod a { macro_rules! m { () => { 8 } } use m; } a::m!() } fn main() { println!("{}", g()); }
+rust unsupported | fn g() { use q::m; mod q { macro_rules! m { () => { 5 } } pub(crate) use m; } println!("{}", m!()); } fn main() { g(); }

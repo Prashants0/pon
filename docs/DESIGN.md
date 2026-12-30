@@ -164,7 +164,8 @@ instantly after an edit.
   Every program that ends normally must have freed everything.
 - **Constants.** What a constant expression shows by itself (numbers, tables, other constants) is found by looking at its syntax tree
   (`consts.rs`). All else is run: the expression is checked and lowered like the body of a function, and `run.rs` interprets the IR, with the
-  same limits as rustc (128 calls deep, 2,000,000 turns), so there is one meaning of the code and not two. `fixed.rs` says what a `const fn`
+  same limits as rustc (128 calls deep, 2,000,000 turns), so there is one meaning of the code and not two. Any number of
+  constants may lead to each other, in whatever order they stand; rustc stops at 128 of them where each stands before the one it needs. `fixed.rs` says what a `const fn`
   may do, which rustc has a list of too. A constant in a trait, or in an `impl` with type parameters, is a function without parameters to
   everything that looks for implementations, defaults and bounds; its value is found for each choice of types when a copy of a generic
   function needs it, and an `assert!` that fails there is an error of compilation. A `static` is read through a `&` that points to its table,

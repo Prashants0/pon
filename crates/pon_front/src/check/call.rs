@@ -25,6 +25,8 @@ pub struct Plan {
     pub closures: Vec<Kept>,
     /// The types of all variables, if there are closures.
     pub decls: Vec<Type>,
+    /// See `Checked`.
+    pub lasting: Vec<(u32, u32, bool)>,
     /// It is not for copies: the function has no type parameters, but uses something that others hide.
     pub again: bool,
 }
@@ -46,7 +48,13 @@ impl Checked {
             Some(Kept { params, ret: tt.write(l.ret), keeps: i.keeps.clone(), kind: l.kind?, fixed: l.fixed })
         };
         let decls = if self.inner.is_empty() { vec![] } else { self.decls.iter().map(|d| tt.write(d.ty)).collect() };
-        Plan { calls: self.calls.iter().map(planned).collect(), closures: self.inner.iter().filter_map(closure).collect(), decls, again: false }
+        Plan { calls: self.calls.iter().map(planned).collect(), closures: self.inner.iter().filter_map(closure).collect(), decls, lasting: self.lasting.clone(), again: false }
+    }
+    /// These nodes must last for ever.
+    pub fn keep(&mut self, p: &Parser, nodes: &[u32]) {
+        self.lasting.extend(nodes.iter().map(|id| { let n = p.nodes[*id as usize]; (n.start, n.end, n.kind == K::Ref) }));
+        self.lasting.sort_unstable();
+        self.lasting.dedup();
     }
     /// All types are known now, so each call gets the function that is made for them.
     pub fn settle(&mut self, p: &mut Parser, tt: &mut Types, within: SymId) {
@@ -390,7 +398,7 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// neither.
     pub(super) fn arity(&mut self, name: [u32; NAME]) -> Option<(usize, bool)> {
         let (q, short) = self.real(name);
-        if self.other_name(name).is_some_and(|t| !self.tt.holds(&self.tt.vars, t)) { return Some(((&*short != b"new") as usize, false)) }
+        if self.other_name(name).is_some_and(|t| &*short != b"from" || !self.tt.holds(&self.tt.vars, t)) { return Some(((&*short != b"new") as usize, false)) }
         match (&*q, &*short) {
             (b"Vec" | b"String", b"new") => return Some((0, false)),
             (b"Vec" | b"String", b"with_capacity" | b"from") | (b"char", b"from_u32") => return Some((1, false)),
@@ -564,8 +572,11 @@ impl<'p, 's> Checker<'_, 'p, 's> {
         let name = self.p.src(s, e);
         let of_trait = std::str::from_utf8(name).is_ok_and(of_a_trait);
         if !of_trait || is_float_ty(t) && matches!(name, b"max" | b"min" | b"clamp") || !self.sigs.has_impls() || !self.sigs.own_traits_with(std::str::from_utf8(name).unwrap_or(""), self.tt.tests) { return false }
-        let Some((of, _)) = self.of_traits(t, name, s).into_iter().find(|a| !is_std(a.0)) else { return false };
-        self.both(name, of, (s, e));
+        self.program_has(t, name, (s, e))
+    }
+    pub(super) fn program_has(&mut self, t: Tv, name: &[u8], at: (u32, u32)) -> bool {
+        let Some((of, _)) = self.of_traits(t, name, at.0).into_iter().find(|a| !is_std(a.0)) else { return false };
+        self.both(name, of, at);
         true
     }
     fn both(&mut self, name: &[u8], of: SymId, at: (u32, u32)) {

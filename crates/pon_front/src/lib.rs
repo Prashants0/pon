@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 mod block;
 mod builtin;
+mod certain;
 mod check;
 mod columns;
 mod consts;
@@ -181,6 +182,9 @@ pub struct Item {
     /// The byte ranges of the functions that it was declared in: nothing outside of them may use
     /// it. None if it is known everywhere.
     pub within: Option<Box<Vec<(u32, u32)>>>,
+    /// Which operations may stay though they always fail, because of `#[allow(..)]` before it or something around it:
+    /// `certain::TOO_LARGE` and `PANICS`.
+    pub allows: u8,
 }
 /// What `#[ignore]` and `#[should_panic]` say about a test.
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
@@ -310,6 +314,8 @@ pub struct Sigs {
     pub marked: bool,
     /// Those of the library come first, without a name here.
     syms: Vec<Sym>,
+    /// A bit for each of them, see `Sig::is_quiet`. Apart, because a long list of them may be asked for this.
+    quiet: Vec<u64>,
     /// Every name, one after another.
     text: String,
     /// Open-addressing table of index + 1, or 0 for an empty slot.
@@ -335,7 +341,7 @@ pub struct Sigs {
     /// See `see_tests`.
     all_tests: bool,
 }
-struct Sym { start: u32, end: u32, hash: u32, order: u32, sig: Option<Sig>, is_test: bool, /** Is it known only to tests, or only in a function? */ testing: bool, inner: bool, helpers: Helpers, /** See `Sig::is_quiet`. */ quiet: bool }
+struct Sym { start: u32, end: u32, hash: u32, order: u32, sig: Option<Sig>, is_test: bool, /** Is it known only to tests, or only in a function? */ testing: bool, inner: bool, allows: u8, helpers: Helpers }
 
 /// Functions that a struct or enum brings along, in this order. Those that few need are made like
 /// copies.
@@ -367,12 +373,12 @@ impl Sigs {
     pub fn new() -> Self {
         let mut s = Sigs::for_library();
         s.library = false;
-        let none = || Sym { start: 0, end: 0, hash: 0, order: 0, sig: None, is_test: false, testing: false, inner: false, helpers: Helpers::None, quiet: false };
+        let none = || Sym { start: 0, end: 0, hash: 0, order: 0, sig: None, is_test: false, testing: false, inner: false, allows: 0, helpers: Helpers::None };
         s.syms.resize_with(LIBRARY as usize, none);
         s
     }
     /// An empty table in which the numbers start at 0.
-    fn for_library() -> Self { Sigs { marked: false, syms: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, check_only: false, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0, all_tests: false } }
+    fn for_library() -> Self { Sigs { marked: false, syms: vec![], quiet: vec![], text: String::new(), slots: vec![], consts: 0, values: 0, impls: 0, imports: vec![], library: true, check_only: false, modules: None, made: Default::default(), known_impls: Default::default(), known_impls_without: Default::default(), for_tests: 0, all_tests: false } }
 
     /// Id for `name`, allocated on first use.
     pub fn intern(&mut self, name: &str) -> SymId {
@@ -393,7 +399,7 @@ impl Sigs {
         let start = self.text.len() as u32;
         self.text.push_str(name);
         let order = self.syms.len() as u32;
-        self.syms.push(Sym { start, end: self.text.len() as u32, hash, order, sig: None, is_test: false, testing: false, inner: false, helpers, quiet: false });
+        self.syms.push(Sym { start, end: self.text.len() as u32, hash, order, sig: None, is_test: false, testing: false, inner: false, allows: 0, helpers });
         order
     }
 
@@ -434,11 +440,13 @@ impl Sigs {
         self.for_tests -= (s.testing && matches!(s.sig, Some(Sig::Impl(_) | Sig::Trait(_)))) as u32;
         self.for_tests += (s.testing && matches!(sig, Some(Sig::Impl(_) | Sig::Trait(_)))) as u32;
         if sig.is_none() { (s.is_test, s.testing, s.inner) = (false, false, false) }
-        s.quiet = sig.as_ref().is_some_and(Sig::is_quiet);
+        let (at, bit) = (sym.0 as usize / 64, 1 << (sym.0 % 64));
+        if at >= self.quiet.len() { self.quiet.resize(at + 1, 0) }
+        if sig.as_ref().is_some_and(Sig::is_quiet) { self.quiet[at] |= bit } else { self.quiet[at] &= !bit }
         s.sig = sig;
     }
     /// May a function that names this be looked at without its loans? See `Sig::is_quiet`.
-    pub(crate) fn is_quiet(&self, sym: SymId) -> bool { if is_std(sym) { self.signature(sym).is_none_or(Sig::is_quiet) } else { sym.0 < LIBRARY || self.syms.get(sym.0 as usize).is_some_and(|s| s.quiet) } }
+    pub(crate) fn is_quiet(&self, sym: SymId) -> bool { if is_std(sym) { self.signature(sym).is_none_or(Sig::is_quiet) } else { sym.0 < LIBRARY || self.quiet.get(sym.0 as usize / 64).is_some_and(|q| q >> (sym.0 % 64) & 1 != 0) } }
 
     fn forget_impls(&mut self) { self.known_impls.take(); self.known_impls_without.take(); }
 
@@ -459,6 +467,7 @@ impl Sigs {
         let s = &mut self.syms[sym.0 as usize];
         let moved = s.testing != item.testing && matches!(s.sig, Some(Sig::Impl(_) | Sig::Trait(_)));
         (s.is_test, s.testing, s.inner) = (item.is_test, item.testing, item.within.is_some());
+        s.allows = item.allows;
         if !moved { return }
         if item.testing { self.for_tests += 1 } else { self.for_tests -= 1 }
         self.known_impls_without.take();
@@ -1112,6 +1121,8 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
     let mut in_header = |t: &Type, at| if bare && matches!(t, Type::Param(_) | Type::Assoc(_)) && let Ok(t) = tt.resolve_unsized(t) { t } else { tt.in_header(t, owner, at, p.lx.src, &mut p.diags) };
     for q in &h.params { params.push(in_header(&q.ty, q.ty_at)) }
     let mut ret = in_header(&h.ret, h.ret_at);
+    // Its type cannot need its value.
+    if h.constant && p.diags.is_empty() && (tt.cycle.take().is_some() || tt.starts_too_deep()) { p.diags.push(types::needs_itself(h.ret_at)) }
     if !tt.vars.0.is_empty() {
         for t in params.iter_mut().chain([&mut ret]) { *t = tt.closed(*t) }
         tt.close_bounds();
@@ -1185,6 +1196,7 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
     (c.is_template, c.plan) = (matches!(mode, Mode::Template), if let Mode::Copy(plan) = mode { Some(&**plan) } else { None });
     c.function(&h, &params, body);
     let mut checked = c.done();
+    if let Mode::Copy(plan) = mode { checked.lasting.clone_from(&plan.lasting) }
     tt.vars = checked.vars.clone();
     tt.wants.clear();
     tt.weigh();
@@ -1198,10 +1210,13 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
         // An unscanned item can start on line one even with leading attributes.
         flow::check(&mut p, &mut checked, tt, (sym, &sig, ret), body, item.line.saturating_sub(line), plan)
     }
+    if p.risky && !matches!(mode, Mode::Copy(_)) && !is_std(sym) && p.diags.is_empty() && !tt.blocked {
+        p.diags.extend(certain::wrong(&p, &checked, &tt, body, params.len(), tt.sigs.syms.get(sym.0 as usize).map_or(0, |s| s.allows)));
+    }
     if !p.diags.is_empty() || tt.blocked { return Err(finish(p.diags)) }
     if let Mode::Template = mode {
         let plan = checked.plan(tt);
-        tt.uses.extend(checked.callees.all);
+        for s in checked.callees.all { tt.uses.add(s); }
         for c in &checked.calls { tt.used(c.sym) }
         return declared(p, tt, sym).map(|l| (l, plan));
     }
@@ -1213,7 +1228,9 @@ fn function_in(mut p: parse::Parser, tt: &mut types::Types, item: Source, sym: S
     if !checked.calls.is_empty() || !checked.inner.is_empty() { checked.settle(&mut p, tt, sym) }
     if !p.diags.is_empty() || tt.blocked || tt.is_over() { return Err(finish(p.diags)) }
     let sigs = tt.sigs;
-    let low = lower::lower(&mut p, &mut checked, tt, &params, ret, body, sym, (line, item.col)).ok_or_else(|| finish(p.diags))?;
+    // It may also find something that is not supported.
+    let low = lower::lower(&mut p, &mut checked, tt, &params, ret, body, sym, (line, item.col)).filter(|_| p.diags.is_empty());
+    let Some(low) = low else { return Err(finish(p.diags)) };
     if tt.blocked { return Err(vec![]) }
     if hidden > 0 { sigs.keep_hidden(sym, hides) }
     Ok((low, check::Plan::default()))
@@ -1229,6 +1246,7 @@ fn of_value_in<'s>(text: &str, ty: types::Tv, owner: &str, outer: &types::Types<
     let mut p = parse::Parser::new(text, Some(owner).filter(|o| !o.is_empty()));
     p.lx.marked = tt.sigs.marked;
     p.scope.mods = outer.modules();
+    p.lx.made = outer.home == modules::NOWHERE;
     let e = p.only_expr();
     if p.fatal { return Err(finish(p.diags)) }
     tt.home = outer.home;
