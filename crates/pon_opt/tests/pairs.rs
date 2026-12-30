@@ -189,6 +189,57 @@ fn work(a: &[{ty}; 4], b: &[{ty}; 4], c: &mut [{ty}; 4], d: &mut [{ty}; 4], t: {
     assert!(fours > 10, "{fours}");
 }
 
+/// Random rows of four that share halves with each other. A lane of each row is a signalling NaN, or came out of arithmetic with it.
+#[test]
+fn random_rows_with_a_nan() {
+    let number = |name, or| std::env::var(name).map_or(or, |v| v.parse().unwrap());
+    let (first, cases): (u64, u64) = (number("PON_SEED", 1), number("PON_CASES", if cfg!(debug_assertions) { 150 } else { 1500 }));
+    for seed in first..first + cases {
+        let r = &mut Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let (bad, count) = (r.below(4), 4 + r.below(8));
+        // The lanes of each row that hold it unchanged, and those from which nothing is known
+        let (mut moved, mut lost) = (vec![1u8 << bad, 1 << bad], vec![0u8, 0]);
+        let mut body = String::from("let v0 = [a[0], a[1], a[2], a[3]]; let v1 = [b[0], b[1], b[2], b[3]]; ");
+        for n in 2..count + 2 {
+            let (x, y, how) = (r.below(n), n - 1 - r.below(n.min(3)), r.below(10));
+            let (mut m, mut l, mut row) = (0, 0, vec![]);
+            for k in 0..4 {
+                let (at, by) = (1u8 << k, ["t", "1.5", &format!("v{x}[{k}]")][r.below(3)].to_string());
+                let odd = |v: usize| (moved[v] | lost[v]) & at != 0;
+                let (text, of, made) = match how {
+                    0..4 if k == bad => (format!("v{y}[{k}]"), y, false),
+                    0..5 => (format!("v{y}[{k}] * {by}"), y, true),
+                    5 | 6 => (format!("v{y}[{k}] + v{x}[{k}]"), y, true),
+                    7 => (format!("-v{y}[{k}]"), y, false),
+                    _ => { let of = if k < 2 { x } else { y }; (format!("v{of}[{k}]"), of, false) }
+                };
+                row.push(text);
+                if made { if odd(of) || odd(x) { l |= at } } else { (m, l) = (m | moved[of] & at, l | lost[of] & at) }
+            }
+            body += &format!("let v{n} = [{}]; ", row.join(", "));
+            moved.push(m);
+            lost.push(l);
+        }
+        let (mut out, mut sum) = (String::new(), String::new());
+        for q in 0..3 {
+            let n = if q == 0 { count + 1 } else { r.below(count + 2) };
+            for k in 0..4 {
+                out += &format!("c[{}] = v{n}[{k}]; ", q * 4 + k);
+                if lost[n] >> k & 1 == 0 { sum += &format!("h = h * 31 + c[{}].to_bits() as u64; ", q * 4 + k) }
+            }
+        }
+        let src = format!("
+fn main_(s: u64) -> u64 {{
+    let mut a = [1.0f32, 2.0, 3.0, 4.0]; let mut b = [0.5f32, 1.5, 2.5, 3.5]; let mut c = [0.0f32; 12]; let mut h = 7u64;
+    a[{bad}] = f32::from_bits(0x7f80_0001 + s as u32); b[{bad}] = f32::from_bits(0xff80_0100 + s as u32);
+    work(&a, &b, &mut c, 2.0 + s as f32);
+    {sum} h
+}}
+fn work(a: &[f32; 4], b: &[f32; 4], c: &mut [f32; 12], t: f32) {{ {body} {out} }}");
+        best(&src, &[vec![0], vec![5]]);
+    }
+}
+
 /// Random straight pieces of code with groups of similar statements, not all of which can be done at once.
 #[test]
 fn random_pieces() {
