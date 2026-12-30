@@ -1069,7 +1069,7 @@ fn drop_locals() {
     while node != 0 { let next = load_usize(node); free(node); node = next; }
 }
 impl<T: 'static> LocalKey<T> {
-    pub fn __pon_local_key(id: usize, init: fn() -> T) -> Self { LocalKey { id, init } }
+    fn __pon_local_key(id: usize, init: fn() -> T) -> Self { LocalKey { id, init } }
     fn find_local(&self) -> usize {
         let mut at = load_usize(c_block() + 40);
         while at != 0 {
@@ -1122,12 +1122,12 @@ impl<T: 'static> LocalKey<Cell<T>> {
 impl<T: 'static + Copy> LocalKey<Cell<T>> { pub fn get(&self) -> T { self.with(|c| c.get()) } }
 impl<T: 'static + Default> LocalKey<Cell<T>> { pub fn take(&self) -> T { self.with(|c| c.take()) } }
 impl<T: 'static> LocalKey<RefCell<T>> {
-    pub fn __ref_set(&self, value: T) {
+    fn __ref_set(&self, value: T) {
         if self.find_local() == 0 { self.put_local(RefCell::new(value)); }
         else { self.with(|c| { c.replace(value); }); }
     }
-    pub fn __ref_replace(&self, value: T) -> T { self.with(|c| c.replace(value)) }
+    fn __ref_replace(&self, value: T) -> T { self.with(|c| c.replace(value)) }
     pub fn with_borrow<F: FnOnce(&T) -> R, R>(&self, f: F) -> R { self.with(|c| f(&*c.borrow())) }
     pub fn with_borrow_mut<F: FnOnce(&mut T) -> R, R>(&self, f: F) -> R { self.with(|c| f(&mut *c.borrow_mut())) }
 }
-impl<T: 'static + Default> LocalKey<RefCell<T>> { pub fn __ref_take(&self) -> T { self.with(|c| c.take()) } }
+impl<T: 'static + Default> LocalKey<RefCell<T>> { fn __ref_take(&self) -> T { self.with(|c| c.take()) } }

@@ -110,6 +110,9 @@ pub fn execute(
             return Step::Done(errors(req, &[d], good, times));
         }
     };
+    if req.target == pon_ir::Platform::WinX64 && pon_front::uses_thread_api(&src) {
+        return Step::Done(failed(req, "unsupported", "threads and panic catching are not supported on Windows yet"));
+    }
     let compile_debug = !req.release && req.cmd != Cmd::Check && !(req.cmd == Cmd::Test && engine.for_tests.is_some());
     engine.cleanup_request = if req.cmd == Cmd::Check { pon_ir::Cleanup::Off } else {
         let release = req.release;

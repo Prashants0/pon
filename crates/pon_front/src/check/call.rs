@@ -561,6 +561,11 @@ impl<'p, 's> Checker<'_, 'p, 's> {
     /// Who sees a function of the library: `pub fn`, `pub(crate) fn` for one that Rust has in a trait, or `fn`.
     fn seen(&self, sym: SymId) -> Seen {
         let Some(text) = self.sigs.function(sym).and_then(|f| f.body.as_ref()).filter(|_| is_std(sym)).map(|b| &*b.text) else { return Seen::All };
+        // Only the generated thread_local! proxy can construct a key or
+        // select its specialized RefCell methods.
+        if self.sigs.name(sym).starts_with("LocalKey::__")
+            && self.tt.frame.of.is_some_and(|of| self.sigs.name(of).starts_with("PonThreadKey"))
+        { return Seen::All }
         let Some(i) = text.find("fn ") else { return Seen::All };
         if text[..i].contains("pub(") { Seen::ByTrait } else if text[..i].contains("pub ") { Seen::All } else { Seen::No }
     }
