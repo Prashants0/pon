@@ -22,6 +22,7 @@ mod hoist;
 mod group;
 mod inline;
 mod lend;
+mod lookup;
 mod lower;
 mod mem;
 mod pairs;
@@ -84,11 +85,14 @@ pub mod pass {
     pub const LATE: u32 = 2097152;
     /// The same operation on several floating-point numbers at once.
     pub const PAIRS: u32 = 4194304;
-    pub const ALL: [(u32, &str); 23] = [
+    /// Constants that a number decides between, from a table.
+    pub const LOOKUP: u32 = 8388608;
+    pub const ALL: [(u32, &str); 24] = [
         (INLINE, "inline"), (ROTATE, "rotate"), (SIMPLIFY, "simplify"), (RANGES, "ranges"), (CLEAN, "clean"),
         (SELECT, "select"), (HOIST, "hoist"), (DIVISION, "division"), (STRENGTH, "strength"), (TAIL, "tail"),
         (PROMOTE, "promote"), (MEMORY, "memory"), (CARRY, "carry"), (PEEL, "peel"),
         (THREAD, "thread"), (GROUP, "group"), (SETTLE, "settle"), (UNROLL, "unroll"), (BYTES, "bytes"), (SOON, "soon"), (AMONG, "among"), (LATE, "late"), (PAIRS, "pairs"),
+        (LOOKUP, "lookup"),
     ];
 }
 
@@ -103,7 +107,7 @@ impl Default for Options { fn default() -> Self { Options { overflow_checks: tru
 
 fn hoist_budget(platform: Platform) -> ([u32; 2], [u32; 2]) {
     match platform {
-        Platform::MacArm64 | Platform::LinuxArm64 => ([20, 20], [8, 8]),
+        Platform::MacArm64 | Platform::LinuxArm64 | Platform::WinArm64 => ([20, 20], [8, 8]),
         // Pon's own convention on Windows is that of the others.
         Platform::MacX64 | Platform::LinuxX64 | Platform::WinX64 => ([10, 14], [4, 0]),
     }
@@ -220,6 +224,7 @@ fn run<'a>(
     }
     clean::unmark(&mut func);
     if on(pass::LATE) && clean::late(&mut func) { trace("late", &func) }
+    if on(pass::LOOKUP) && lookup::lookup(&mut func, &ranges) { trace("lookup", &func) }
     if on(pass::SELECT) && select::select(&mut func, &lent, &ranges) { trace("select", &func) }
     // On ARM64 one instruction adds a test to the one before it.
     let x64 = !matches!(platform, Platform::MacArm64 | Platform::LinuxArm64);

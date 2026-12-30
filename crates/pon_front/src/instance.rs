@@ -413,6 +413,7 @@ pub(crate) fn target_platform() -> Platform {
         2 => Platform::LinuxArm64,
         3 => Platform::LinuxX64,
         4 => Platform::WinX64,
+        5 => Platform::WinArm64,
         _ => Platform::host(),
     }
 }
@@ -440,7 +441,8 @@ fn std() -> &'static Std {
             static ALL: OnceLock<Std> = OnceLock::new();
             ALL.get_or_init(|| build_std_from(STD_FILES_LINUX_X64).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
         }
-        Platform::WinX64 => {
+        // The structures of the system are the same on both processors.
+        Platform::WinX64 | Platform::WinArm64 => {
             static ALL: OnceLock<Std> = OnceLock::new();
             ALL.get_or_init(|| build_std_from(STD_FILES_WIN_X64).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
         }
@@ -450,13 +452,13 @@ struct NetStd { sigs: Sigs, impls: Impls }
 // Plans refer to target-specific standard library symbols. The daemon can
 // switch targets between requests, so each target must own its plans.
 fn net_cache() -> &'static OnceLock<NetStd> {
-    static NET: [OnceLock<NetStd>; 5] = [const { OnceLock::new() }; 5];
+    static NET: [OnceLock<NetStd>; 6] = [const { OnceLock::new() }; 6];
     &NET[target_platform() as usize]
 }
 fn net_files() -> Vec<(&'static str, &'static str)> {
     let platform = match target_platform() {
         // This is all that Windows needs.
-        Platform::WinX64 => ("crates/pon_front/src/sys_windows_net.pon", include_str!("sys_windows_net.pon")),
+        Platform::WinX64 | Platform::WinArm64 => ("crates/pon_front/src/sys_windows_net.pon", include_str!("sys_windows_net.pon")),
         Platform::LinuxArm64 | Platform::LinuxX64 => ("crates/pon_front/src/sys_linux_net.pon", include_str!("sys_linux_net.pon")),
         Platform::MacArm64 | Platform::MacX64 => ("crates/pon_front/src/sys_darwin_net.pon", include_str!("sys_darwin_net.pon")),
     };
@@ -465,7 +467,7 @@ fn net_files() -> Vec<(&'static str, &'static str)> {
         ("crates/pon_front/src/sys_net.pon", include_str!("sys_net.pon")),
         ("crates/pon_front/src/net.pon", include_str!("net.pon")),
     ];
-    if target_platform() == Platform::WinX64 { files.remove(1); }
+    if target_platform().os() == pon_ir::Os::Windows { files.remove(1); }
     files
 }
 fn build_net_live() -> NetStd {
@@ -603,7 +605,7 @@ pub(crate) const fn std_files(target: Platform) -> &'static [(&'static str, &'st
         Platform::MacX64 => STD_FILES_MAC_X64,
         Platform::LinuxArm64 => STD_FILES_LINUX_ARM64,
         Platform::LinuxX64 => STD_FILES_LINUX_X64,
-        Platform::WinX64 => STD_FILES_WIN_X64,
+        Platform::WinX64 | Platform::WinArm64 => STD_FILES_WIN_X64,
     }
 }
 #[cfg(test)]
@@ -616,7 +618,7 @@ pub(crate) const fn std_text(target: Platform) -> &'static str {
         Platform::MacArm64 | Platform::MacX64 => STD_TEXT_MAC,
         Platform::LinuxArm64 => STD_TEXT_LINUX_ARM64,
         Platform::LinuxX64 => STD_TEXT_LINUX_X64,
-        Platform::WinX64 => STD_TEXT_WIN,
+        Platform::WinX64 | Platform::WinArm64 => STD_TEXT_WIN,
     }
 }
 pub(crate) const STD_TEXT: &str = std_text(Platform::host());
@@ -890,6 +892,20 @@ pub fn operator(sym: SymId) -> Option<usize> {
     let list = if let Some(p) = crate::pre::get() { &p.operators[..] } else { &std().operators[..] };
     list.iter().position(|k| *k == sym)
 }
+/// Each comparison on references forwards to that same method on the
+/// referents. The default `lt`, for example, would call `partial_cmp`
+/// instead, even when the program supplies its own `lt`.
+pub fn forwarded(name: &str, args: &[Type], text: &str) -> Option<String> {
+    if !matches!(args, [Type::Ref(..), Type::Ref(..)] | [Type::RefMut(..), Type::RefMut(..)]) { return None }
+    let head = match name {
+        "PartialEq::ne" | "PartialOrd::lt" | "PartialOrd::le" | "PartialOrd::gt" | "PartialOrd::ge" => text.split_once('{')?.0,
+        // The raw order operation expects the same layout on both sides.
+        "PartialOrd::partial_cmp" if args[0] != args[1] => text.strip_suffix(';')?,
+        _ => return None,
+    };
+    Some(format!("{head}{{ {name}(&**self, &**other) }}"))
+}
+
 /// What the compiler itself writes for a function of a trait of the library that has no body there.
 pub fn built(name: &str) -> &'static str {
     match name {
@@ -1243,11 +1259,15 @@ fn std_impls() -> &'static Impls {
 }
 impl Sigs {
     fn own_impls(&self, tests: bool) -> &Impls { if tests { self.known_impls.get_or_init(|| list_impls(self, false, None, true)) } else { self.known_impls_without.get_or_init(|| list_impls(self, false, None, false)) } }
-    pub(crate) fn permits_closed_copy(&self, queries: &[(SymId, Heads)], methods: &[Box<str>]) -> bool {
+    pub(crate) fn can_use_closed_copies(&self) -> bool {
         if net_cache().get().is_some() { return false }
         if !self.has_impls() { return true }
         let own = self.own_impls(true);
-        if own.foreign_receiver || own.for_some || own.ref_written != 0 { return false }
+        !own.foreign_receiver && !own.for_some && own.ref_written == 0
+    }
+    pub(crate) fn permits_closed_copy(&self, queries: &[(SymId, Heads)], methods: &[Box<str>]) -> bool {
+        if !self.has_impls() { return true }
+        let own = self.own_impls(true);
         if methods.iter().any(|name| own.methods.contains_key(name)) { return false }
         !queries.iter().any(|(of, heads)| {
             own.heads.get(of).is_some_and(|list| list.iter().any(|(_, h)| compatible(*h, *heads)))
@@ -1548,7 +1568,7 @@ mod tests {
     /// The parts for other systems than this one: each in a process of its own, since all tests of one share the target.
     #[test]
     fn library_is_right_on_other_systems() {
-        let all = [Platform::MacArm64, Platform::LinuxArm64, Platform::LinuxX64, Platform::WinX64].into_iter().filter(|p| *p != Platform::host());
+        let all = [Platform::MacArm64, Platform::LinuxArm64, Platform::LinuxX64, Platform::WinX64, Platform::WinArm64].into_iter().filter(|p| *p != Platform::host());
         let running: Vec<_> = all.map(|p| {
             let mut c = std::process::Command::new(std::env::current_exe().unwrap());
             c.env("PON_TEST_TARGET", (p as u8).to_string()).args(["--exact", "instance::tests::library_is_right", "instance::tests::net_library_is_right"]);

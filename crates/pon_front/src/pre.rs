@@ -20,7 +20,7 @@ use pon_ir::{
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-const MAGIC: u32 = 0x504F_4E39;
+const MAGIC: u32 = 0x504F_4E3A;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PreErr { Eof, BadUtf8, BadTag, BadIndex, BadMagic, StaleSource }
@@ -311,7 +311,10 @@ codec_enum!(Type {
 codec_enum!(Sig { Fn(a), Struct(a), Const(a), Trait(a), Impl(a), Alias(a), Use(a), Modules(a) });
 codec_enum!(Is { Item(a), Module(a) });
 codec_unit!(Space: Type, Value);
-codec_struct!(Name { name, space, is, seen, star, vague });
+impl<'a> Codec<'a> for Name {
+    fn enc(&self, e: &mut Enc) { let Name { name, space, is, seen, star, vague, late: _, by: _ } = self; name.enc(e); space.enc(e); is.enc(e); seen.enc(e); star.enc(e); vague.enc(e); }
+    fn dec(d: &mut Dec<'a>) -> Result<Self, PreErr> { Ok(Name { name: Codec::dec(d)?, space: Codec::dec(d)?, is: Codec::dec(d)?, seen: Codec::dec(d)?, star: Codec::dec(d)?, vague: Codec::dec(d)?, late: false, by: crate::modules::NOBODY }) }
+}
 codec_struct!(Module { path, up, at, names });
 codec_struct!(Modules { list, blocks, homes, inside, hidden, order, unclear, index, whole });
 // Without it, names are found more slowly.
@@ -336,7 +339,7 @@ codec_struct!(TraitRef { name, lives, args, assoc });
 codec_struct!(Bound { ty, of });
 codec_struct!(Generics { lives, types, numbers, bounds, loose, outlives, lasting, opaque, around });
 codec_struct!(Around { gen_, this, of });
-codec_struct!(FieldSig { name, ty, public, plain_prim });
+codec_struct!(FieldSig { name, ty, open, plain_prim });
 codec_struct!(VariantSig { name, form, fields, number, usual });
 codec_struct!(StructSig { fields, variants, form, derives, numbers, repr, generics, clone_at });
 codec_struct!(ConstSig { ty, value, place });
@@ -436,14 +439,14 @@ struct PreFile<'a> {
     impls_of_idx: Blob<'a>, impl_syms: Blob<'a>, methods: Blob<'a>, method_traits: Blob<'a>,
     written: Blob<'a>, written_needs: Blob<'a>, lib_named_count: u32, lib_syms: Blob<'a>,
     sig_blob: Blob<'a>, plan_blob: Blob<'a>, lib_sig_blob: Blob<'a>, lib_ir_blob: Blob<'a>,
-    copies: Blob<'a>, copy_data: Blob<'a>,
+    copies: Blob<'a>, generic: Blob<'a>, copy_data: Blob<'a>,
 }
 codec_struct!(PreFile<'a> {
     magic, source_hash, source_lens, str_bytes, str_ends, sym_text, slots, syms,
     known, calls, operators, sized, box_sym, pointer_sym,
     impls_of_idx, impl_syms, methods, method_traits,
     written, written_needs, lib_named_count, lib_syms,
-    sig_blob, plan_blob, lib_sig_blob, lib_ir_blob, copies, copy_data,
+    sig_blob, plan_blob, lib_sig_blob, lib_ir_blob, copies, generic, copy_data,
 });
 
 fn source_lens(text: &str) -> [u32; 4] { [text.len() as u32, crate::library::LIB_SRC.len() as u32, crate::library::SORT_SRC.len() as u32, crate::library::TABLES.len() as u32] }
@@ -451,7 +454,7 @@ fn source_lens(text: &str) -> [u32; 4] { [text.len() as u32, crate::library::LIB
 pub fn source_hash() -> u64 { version(std_text(target_platform()).as_bytes()) }
 fn version(text: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for part in [text, crate::library::LIB_SRC.as_bytes(), crate::library::SORT_SRC.as_bytes(), crate::library::TABLES.as_bytes(), include_bytes!("../../pon_ir/src/lib.rs").as_slice()] {
+    for part in [text, include_bytes!("pre/copies.txt").as_slice(), crate::library::LIB_SRC.as_bytes(), crate::library::SORT_SRC.as_bytes(), crate::library::TABLES.as_bytes(), include_bytes!("../../pon_ir/src/lib.rs").as_slice()] {
         for &b in part { h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3); }
         h = (h ^ 0xff).wrapping_mul(0x0000_0100_0000_01b3);
     }
@@ -516,7 +519,7 @@ pub(crate) struct PreLib {
     written: LeTable<'static, PreWritten>, written_needs: LeTable<'static, [u32; Known::NAMES.len()]>,
     pub(crate) lib_named_count: usize, lib_syms: LeTable<'static, PreLibFn>, lib_sigs: Cells<Box<Sig>>,
     sig_blob: &'static [u8], plan_blob: &'static [u8], lib_sig_blob: &'static [u8], lib_ir_blob: &'static [u8],
-    copies: LeTable<'static, [u32; 2]>, copy_data: &'static [u8],
+    copies: LeTable<'static, [u32; 2]>, generic: LeTable<'static, [u32; 4]>, copy_data: &'static [u8],
 }
 
 impl PreLib {
@@ -550,7 +553,7 @@ impl PreLib {
             written: LeTable::from_blob(f.written.0)?, written_needs: LeTable::from_blob(f.written_needs.0)?,
             lib_named_count: f.lib_named_count as usize, lib_syms, lib_sigs: Cells::new(lib_syms.len()),
             sig_blob: f.sig_blob.0, plan_blob: f.plan_blob.0, lib_sig_blob: f.lib_sig_blob.0, lib_ir_blob: f.lib_ir_blob.0,
-            copies: LeTable::from_blob(f.copies.0)?, copy_data: f.copy_data.0,
+            copies: LeTable::from_blob(f.copies.0)?, generic: LeTable::from_blob(f.generic.0)?, copy_data: f.copy_data.0,
         })
     }
     #[inline] pub(crate) fn sym_count(&self) -> usize { self.syms.len() }
@@ -732,7 +735,7 @@ pub fn generate_checked() -> Result<Vec<u8>, String> {
 pub fn library_hashes(host: &[u8]) -> Result<String, String> {
     use pon_ir::Platform::{self, *};
     let mut out = String::new();
-    for target in [MacArm64, MacX64, LinuxArm64, LinuxX64, WinX64] {
+    for target in [MacArm64, MacX64, LinuxArm64, LinuxX64, WinX64, WinArm64] {
         let other;
         let bytes = if target == Platform::host() { host } else {
             crate::set_target(target);
@@ -869,7 +872,7 @@ fn generate_from(std_files: &[(&'static str, &str)], lib_src: &'static str, sort
     }
     if !errors.is_empty() { return Err(errors.join("\n")); }
 
-    let (copies, copy_data) = copies::prepare(&st.sigs, &mut enc);
+    let (copies, generic, copy_data) = copies::prepare(&st.sigs, &mut enc);
     let (box_sym, pointer_sym) = (
         st.sigs.lookup("Box").map_or(SymId(0), |f| SymId(f.0.0 | STD)),
         st.sigs.lookup("FnPointer").map_or(SymId(0), |f| SymId(f.0.0 | STD)),
@@ -888,7 +891,7 @@ fn generate_from(std_files: &[(&'static str, &str)], lib_src: &'static str, sort
         methods: Blob(&methods_raw), method_traits: Blob(&method_traits_raw), written: Blob(&written_raw),
         written_needs: Blob(&written_needs_raw), lib_named_count: lib.items.len() as u32, lib_syms: Blob(&lib_syms_raw),
         sig_blob: Blob(&sig_blob), plan_blob: Blob(&plan_blob), lib_sig_blob: Blob(&lib_sig_blob), lib_ir_blob: Blob(&lib_ir_blob),
-        copies: Blob(&copies), copy_data: Blob(&copy_data),
+        copies: Blob(&copies), generic: Blob(&generic), copy_data: Blob(&copy_data),
     };
     let mut final_enc = Enc::new();
     file.enc(&mut final_enc);
@@ -944,7 +947,7 @@ mod tests {
         let fnsig = FnSig { params: vec![Type::Param(0)], ret: Type::Prim(Prim::Bool), has_self: true, generics: Some(gen_.clone()), body: Some(Arc::new(Body { text: "fn f() {}".into(), col: 2 })), fixed: Some(Arc::new(Fixed { text: "const fn f() {}".into(), constant: true })), tracked: true };
         for sig in [
             Sig::Fn(fnsig.clone()),
-            Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), public: true, plain_prim: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, numbers: Prim::U8, repr: true, generics: Some(gen_.clone()), clone_at: (1, 10) }),
+            Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), open: crate::OPEN, plain_prim: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, numbers: Prim::U8, repr: 3, generics: Some(gen_.clone()), clone_at: (1, 10) }),
             Sig::Const(ConstSig { ty: Type::Prim(Prim::Usize), value: ConstValue::Bits(7), place: true }),
             Sig::Trait(TraitSig { around: around.clone(), supers: vec![tr.clone()], assoc: vec![AssocSig { name: "Item".into(), bounds: vec![tr.clone()], loose: true, lives: vec![1] }], methods: vec![MethodSig { name: "next".into(), sig: fnsig, default: true }] }),
             Sig::Impl(ImplSig { around, of: tr, assoc: vec![("Item".into(), Type::Prim(Prim::I32))], methods: vec!["next".into()] }),
@@ -991,6 +994,9 @@ mod tests {
         assert!(generate_checked().unwrap() == blob, "library generation must be deterministic");
 
         let leaked: &'static [u8] = Box::leak(blob.into_boxed_slice());
+        let mut changed = STD_TEXT.as_bytes().to_vec();
+        changed[0] ^= 1;
+        assert!(matches!(PreLib::load(leaked, version(&changed)), Err(PreErr::StaleSource)));
         let pre = PreLib::load(leaked, source_hash()).expect("load prepared library");
         assert_eq!(pre.source_hash_val, source_hash());
 
@@ -1039,6 +1045,7 @@ mod tests {
         let mut ordinary = PreLib::load(leaked, source_hash()).unwrap();
         // Disable just the closed copies, keeping the same signatures and plans.
         ordinary.copies = LeTable::from_blob(&[]).unwrap();
+        ordinary.generic = LeTable::from_blob(&[]).unwrap();
         let ordinary = Box::leak(Box::new(ordinary));
         copies::compare(pre_s, ordinary);
 
