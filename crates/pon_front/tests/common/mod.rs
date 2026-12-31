@@ -102,6 +102,8 @@ fn compile_expanded(src: &str, map: Option<&pon_front::macros::Maps>, tests: boo
             return Err(vec![Diag { start: at.0 + d.start, end: if d.end == 0 { at.1 } else { at.0 + d.end }, ..d }])
         }
         for f in &fns[items.len()..] { verify(f, &fns, sigs.name(f.sym)) }
+        // As the engine does it, of the program as a whole.
+        if let Some((_, d)) = pon_front::together(|sym| fns.iter().any(|f| f.sym == sym)) { return Err(vec![d]) }
         Ok(Program { src: src.into(), items, fns, sigs })
     } else { Err(diags) }
 }

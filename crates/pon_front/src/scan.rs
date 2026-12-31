@@ -13,9 +13,11 @@ use std::sync::Arc;
 
 pub mod kept;
 
-/// Update the scan for a change in one function, or leave it alone and return None. Both texts
-/// must be single files without expansion marks, and `items` the scan of `old`.
-pub fn changed_body(old: &str, new: &str, items: &mut [Item]) -> Option<usize> {
+/// Reuse a scan after an edit inside one function. Both texts must be single
+/// files without expansion marks. Take the old items only when no declaration
+/// changed and just the returned function needs checking. Otherwise keep the
+/// old scan for normal dependency tracking. On failure leave it untouched.
+pub fn changed_body(old: &str, new: &str, items: &mut Vec<Item>) -> Option<(Vec<Item>, Option<usize>)> {
     if old.len().max(new.len()) > i32::MAX as usize { return None }
     let (a, b) = (old.as_bytes(), new.as_bytes());
     // Compare long runs of unchanged bytes a slice at a time.
@@ -26,19 +28,17 @@ pub fn changed_body(old: &str, new: &str, items: &mut [Item]) -> Option<usize> {
         if a[lo..mid] == b[lo..mid] { lo = mid } else { hi = mid }
     }
     let at = (lo..hi).find(|&i| a[i] != b[i])?;
-    let index = items.iter().position(|i| i.start as usize <= at && at < i.end as usize)?;
+    let index = items.iter().position(|i| matches!(i.sig, Sig::Fn(_)) && i.start as usize <= at && at < i.end as usize)?;
     let item = &items[index];
     let end = item.end as usize;
     let new_end = b.len().checked_sub(a.len().checked_sub(end)?)?;
     if at >= new_end || a[end..] != b[new_end..] { return None }
-    // No stored copy of this body, no enclosing item or table. A test-only
-    // import and a static can make the scanner search the whole text.
-    if !matches!(&item.sig, Sig::Fn(f) if f.body.is_none() && f.fixed.is_none() && f.generics.is_none())
-        || item.within.is_some() || crate::table(items).is_some()
-        || items.iter().any(|i| matches!(&i.sig, Sig::Const(c) if c.place))
-        || old.contains("cfg") { return None }
+    // A test-only import and a static can make the scanner search the whole text.
+    let Sig::Fn(f) = &item.sig else { return None };
+    if f.fixed.is_some() || item.within.is_some() || old.contains("cfg")
+        || items.iter().any(|i| matches!(&i.sig, Sig::Const(c) if c.place)) { return None }
     let owner = item.name.rsplit_once("::").map(|(name, _)| name);
-    if let Some(name) = owner && !items.iter().any(|i| i.name == name && matches!(i.sig, Sig::Struct(_))) { return None }
+    let around = f.generics.as_ref().and_then(|g| g.around.as_ref());
     // Use the ordinary header reader. The first '{' could be in an
     // attribute, a comment or an array length.
     let mut lx = Lexer::new(old, false);
@@ -51,7 +51,8 @@ pub fn changed_body(old: &str, new: &str, items: &mut [Item]) -> Option<usize> {
         else if !item::attribute(&mut lx, &mut diags, &mut attrs) { return None }
     }
     if item::item_start(&mut lx, &mut diags, &mut attrs.open, &mut 0, owner.is_some(), Some(""))? != Start::Fn { return None }
-    let mut header = Header { scope: Scope::inside(owner, None), ..Header::default() };
+    let mut header = Header { scope: Scope::inside(owner, around.map(|a| &**a)), ..Header::default() };
+    header.scope.gen_.around = around.cloned();
     item::header(&mut lx, &mut diags, &mut header);
     if !diags.is_empty() || lx.tok != T::LBrace || lx.end as usize > at { return None }
     for (src, end) in [(old, end), (new, new_end)] {
@@ -74,21 +75,37 @@ pub fn changed_body(old: &str, new: &str, items: &mut [Item]) -> Option<usize> {
         let column = |s: &[u8]| crate::columns::count(s.rsplit(|&c| c == b'\n').next().unwrap());
         if column(&a[..end]) != column(&b[..new_end]) { return None }
     }
+    // Trait and impl blocks include their methods. A stored generic body is
+    // part of its signature. In either case keep both scans for the engine.
+    let mut single = f.body.is_none();
+    for (j, other) in items.iter().enumerate() {
+        if j == index || other.end <= item.start || later(other) { continue }
+        if other.start >= item.start || other.end <= item.end || !matches!(other.sig, Sig::Trait(_) | Sig::Impl(_)) { return None }
+        single = false;
+    }
+    let mut updated = if single { std::mem::take(items) } else { items.clone() };
     if end != new_end || was.1 != now.1 {
-        // Move only independent functions. Other declarations may carry
-        // additional source ranges. Finish all checks before writing.
-        if items.iter().enumerate().any(|(j, i)| j != index && i.end > item.start
-            && (!later(i) || i.within.is_some() || !matches!(&i.sig, Sig::Fn(f) if f.is_plain()))) { return None }
+        // Columns and positions inside declarations (including the blocks
+        // in the module table) are relative to the item. Only item ranges,
+        // keyword lines and the ranges of enclosing functions are absolute.
         let bytes = new_end as i32 - end as i32;
         let lines = now.1 as i32 - was.1 as i32;
-        for i in items.iter_mut().filter(|i| later(i)) {
-            i.start = i.start.strict_add_signed(bytes);
-            i.end = i.end.strict_add_signed(bytes);
-            i.line = i.line.strict_add_signed(lines);
+        let shift = |p: &mut u32| if *p as usize >= end { *p = p.strict_add_signed(bytes) };
+        for i in &mut updated {
+            if later(i) { i.line = i.line.strict_add_signed(lines) }
+            shift(&mut i.start);
+            shift(&mut i.end);
+            for (start, end) in i.within.iter_mut().flat_map(|w| w.iter_mut()) {
+                shift(start);
+                shift(end);
+            }
         }
-        items[index].end = new_end as u32;
     }
-    Some(index)
+    let changed = &mut updated[index];
+    if let Sig::Fn(f) = &mut changed.sig && let Some(body) = &mut f.body {
+        *body = Arc::new(Body { text: new[changed.start as usize..new_end].into(), col: changed.col });
+    }
+    Some((updated, single.then_some(index)))
 }
 
 /// Where a skipped body ended, and how many newlines it held.
@@ -1609,8 +1626,10 @@ pub fn insert(at: u32, text: &str, description: &str) -> Fix {
 fn edit_in_one_body() {
     let check = |old: &str, new: &str, want: Option<usize>| {
         let mut before = scan(old, false).unwrap();
-        assert_eq!(changed_body(old, new, &mut before), want, "{old} -> {new}");
-        assert_eq!(before, scan(if want.is_some() { new } else { old }, false).unwrap());
+        let result = changed_body(old, new, &mut before);
+        assert_eq!(result.as_ref().map(|(_, index)| *index), want.map(Some), "{old} -> {new}");
+        if let Some((after, _)) = result { assert_eq!(after, scan(new, false).unwrap()) }
+        else { assert_eq!(before, scan(old, false).unwrap()) }
     };
     let old = "/// λ\r\n#[inline(never)] fn f()->i32 { /* } */ 12 } fn main() {}";
     check(old, &old.replace("12", "13"), Some(0));
@@ -1635,7 +1654,18 @@ fn edit_in_one_body() {
     for text in ["fn main(){let x=\"1\";}", "fn main(){let x=r#\"1\"#;}"] {
         check(text, &text.replace("\"1\"", "\"1 "), None);
     }
-    for text in ["fn f<T>(){let x=1;}", "const fn f()->i32{1}", "mod m {fn f(){let x=1;}}", "trait T{fn f(){let x=1;}}"] {
-        check(text, &text.replace('1', "2"), None);
+    check("const fn f()->i32{1}", "const fn f()->i32{2}", None);
+    for text in [
+        "fn f<T>(){let x=1;}",
+        "mod m {fn f(){let x=1;}}",
+        "trait T{fn f(){let x=1;}}",
+        "struct S; trait T{fn f(&self);} impl T for S{fn f(&self){let x=1;}}",
+        "fn f(){let x=1;}\n#[derive(Clone)] struct S; enum E{V} const N:i32=4; type A=u8; fn g<T>(x:T){} use std::fmt;",
+    ] {
+        let new = text.replace('1', "3;\nlet y=4");
+        let mut old = scan(text, false).unwrap();
+        let (updated, index) = changed_body(text, &new, &mut old).unwrap();
+        assert_eq!(updated, scan(&new, false).unwrap());
+        if index.is_none() { assert_eq!(old, scan(text, false).unwrap()) }
     }
 }

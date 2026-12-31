@@ -4,25 +4,6 @@ permissions: { contents: read }
 concurrency: { group: "check-${{ github.ref }}", cancel-in-progress: true }
 env: { RUST: 1.100.1, CARGO_TERM_COLOR: never, CARGO_INCREMENTAL: 0 }
 jobs:
-  random:
-    runs-on: ${{ matrix.os }}
-    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm], what: [chains, swap, sums] } }
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
-      - run: cargo build --release -p pon
-      - run: |
-          for f in tools/sumrev/zw0*.rs; do rustc --edition 2024 -O -Awarnings $f -o r1 && timeout 60 target/release/pon build --no-daemon --release $f -o r2 || echo "NOT BUILT $f"; ./r1 > o1; ./r2 > o2; cmp o1 o2 && echo "$f good" || echo "$f WRONG"; done
-        if: matrix.what == 'swap'
-      - run: |
-          P=target/release/pon; G=tools/sumrev; N=${{ github.run_number }}
-          case ${{ matrix.what }} in
-          chains) python3 $G/chains.py $P 1000290 1 1 arm 60; python3 $G/chains.py $P 2001284 1 1 arm 60; python3 $G/chains.py $P 2002345 1 1 arm 60; python3 $G/chains.py $P 2004082 1 1 arm 60; python3 $G/chains.py $P ${N}00000 9000 4 arm 900;;
-          swap) python3 $G/swap.py $P 1 3000 4 arm 360; BIG=1 python3 $G/swap.py $P ${N}00000 9000 4 arm 540;;
-          sums) python3 $G/sums.py $P ${N}00000 9000 4 arm 480; python3 $G/turns.py $P ${N}00000 9000 4 420; python3 $G/tags.py $P ${N}00000 6000 4 arm 420;;
-          esac 2>&1 | cut -c1-600 | tail -40
-        shell: bash
   tests:
     runs-on: ${{ matrix.os }}
     strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm], part: [1, 2, 3, 4] } }

@@ -12,6 +12,10 @@ fn grown(cap: usize, need: usize) -> usize {
     let most = if need > twice { need } else { twice };
     if most < 4 { 4 } else { most }
 }
+// These do nothing. A program that needs both is refused (see `together`): one asks how much room a list has, the other
+// makes a list in the memory of another one, of which Pon does not know for certain how much room it has in Rust.
+fn room_told() {}
+fn room_unsure() {}
 // Of bytes there are at least 8.
 fn grown_bytes(cap: usize, need: usize) -> usize { grown(cap, if need < 8 { 8 } else { need }) }
 // Of large elements one is enough.
