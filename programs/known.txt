@@ -41,6 +41,14 @@ found/yh01 refused: a constant made by a function whose parameter is of a type t
 found/zj06 refused: a trait brought in with `as _`, while two `*` bring traits of the same name
 ordinary/app_tree refused: `self: &Rc<Self>` and thread_local!
 ordinary/app_workers refused: threads
+ordinary/o3_job_pool refused: threads, `catch_unwind` and `set_hook`
+ordinary/o3_kv_server refused: threads
+ordinary/o3_par_search refused: threads
+ordinary/o3_pipeline refused: threads
+ordinary/o4_bloom refused: `+ use<..>` that leaves out a lifetime, in a method of a type with parameters
+ordinary/o4_graph_topo refused: as o4_bloom
+ordinary/o4_life refused: as o4_bloom
+ordinary/o4_org_chart refused: raw pointers
 found/zs17_use_over_late_star accepted: a `use` that begins with a module which only a `*` brings, and that finds something private there when rustc first comes to it
 found/zs18_variant_beside_private_value accepted: a variant that a `*` brings beside a private value of its name counts as a value too
 found/zs18_star_ring_private_path accepted: a path through a ring of `*` that is private when rustc first comes to it
