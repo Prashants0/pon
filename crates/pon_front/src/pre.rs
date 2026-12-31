@@ -735,7 +735,7 @@ pub fn generate_checked() -> Result<Vec<u8>, String> {
 pub fn library_hashes(host: &[u8]) -> Result<String, String> {
     use pon_ir::Platform::{self, *};
     let mut out = String::new();
-    for target in [MacArm64, MacX64, LinuxArm64, LinuxX64, WinX64] {
+    for target in [MacArm64, MacX64, LinuxArm64, LinuxX64, WinX64, WinArm64] {
         let other;
         let bytes = if target == Platform::host() { host } else {
             crate::set_target(target);

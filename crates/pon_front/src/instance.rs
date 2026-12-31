@@ -413,6 +413,7 @@ pub(crate) fn target_platform() -> Platform {
         2 => Platform::LinuxArm64,
         3 => Platform::LinuxX64,
         4 => Platform::WinX64,
+        5 => Platform::WinArm64,
         _ => Platform::host(),
     }
 }
@@ -444,19 +445,23 @@ fn std() -> &'static Std {
             static ALL: OnceLock<Std> = OnceLock::new();
             ALL.get_or_init(|| build_std_from(STD_FILES_WIN_X64).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
         }
+        Platform::WinArm64 => {
+            static ALL: OnceLock<Std> = OnceLock::new();
+            ALL.get_or_init(|| build_std_from(STD_FILES_WIN_ARM64).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
+        }
     }
 }
 struct NetStd { sigs: Sigs, impls: Impls }
 // Plans refer to target-specific standard library symbols. The daemon can
 // switch targets between requests, so each target must own its plans.
 fn net_cache() -> &'static OnceLock<NetStd> {
-    static NET: [OnceLock<NetStd>; 5] = [const { OnceLock::new() }; 5];
+    static NET: [OnceLock<NetStd>; 6] = [const { OnceLock::new() }; 6];
     &NET[target_platform() as usize]
 }
 fn net_files() -> Vec<(&'static str, &'static str)> {
     let platform = match target_platform() {
         // This is all that Windows needs.
-        Platform::WinX64 => ("crates/pon_front/src/sys_windows_net.pon", include_str!("sys_windows_net.pon")),
+        Platform::WinX64 | Platform::WinArm64 => ("crates/pon_front/src/sys_windows_net.pon", include_str!("sys_windows_net.pon")),
         Platform::LinuxArm64 | Platform::LinuxX64 => ("crates/pon_front/src/sys_linux_net.pon", include_str!("sys_linux_net.pon")),
         Platform::MacArm64 | Platform::MacX64 => ("crates/pon_front/src/sys_darwin_net.pon", include_str!("sys_darwin_net.pon")),
     };
@@ -465,7 +470,7 @@ fn net_files() -> Vec<(&'static str, &'static str)> {
         ("crates/pon_front/src/sys_net.pon", include_str!("sys_net.pon")),
         ("crates/pon_front/src/net.pon", include_str!("net.pon")),
     ];
-    if target_platform() == Platform::WinX64 { files.remove(1); }
+    if target_platform().os() == pon_ir::Os::Windows { files.remove(1); }
     files
 }
 fn build_net_live() -> NetStd {
@@ -597,6 +602,33 @@ const STD_FILES_WIN_X64: &[(&str, &str)] = &[
     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
 ];
+/// The structures of the system are the same on both processors, so the library of Windows on ARM64 is that of x86-64
+/// but for two lines, which are as long in both: the name of the processor and how many bytes a map looks at at once.
+const WIN_X64_LINES: &str = "pub const ENV_ARCH: &str = \"x86_64\";\nfn hash_group() -> usize { 16 }\n";
+const WIN_ARM64_LINES: &str = "pub const ENV_ARCH: &str = \"aarch64\";\nfn hash_group() -> usize { 8 }\n";
+const WIN_SYS_AT: usize = include_str!("std.pon").len() + include_str!("collections.pon").len() + include_str!("process.pon").len();
+static WIN_ARM64_BYTES: [u8; STD_TEXT_WIN.len()] = {
+    let (mut text, from, to) = (*STD_TEXT_WIN.as_bytes().first_chunk().unwrap(), WIN_X64_LINES.as_bytes(), WIN_ARM64_LINES.as_bytes());
+    assert!(from.len() == to.len());
+    let (mut at, mut found) = (WIN_SYS_AT, 0);
+    while at < WIN_SYS_AT + include_str!("sys_windows.pon").len() {
+        let mut k = 0;
+        while k < from.len() && text[at + k] == from[k] { k += 1 }
+        if k == from.len() {
+            found += 1;
+            while k > 0 { k -= 1; text[at + k] = to[k] }
+        }
+        at += 1;
+    }
+    assert!(found == 1);
+    text
+};
+const STD_TEXT_WIN_ARM64: &str = match std::str::from_utf8(&WIN_ARM64_BYTES) { Ok(text) => text, Err(_) => panic!() };
+const STD_FILES_WIN_ARM64: &[(&str, &str)] = &{
+    let mut files = *STD_FILES_WIN_X64.first_chunk::<11>().unwrap();
+    files[3].1 = STD_TEXT_WIN_ARM64.split_at(WIN_SYS_AT).1.split_at(include_str!("sys_windows.pon").len()).0;
+    files
+};
 pub(crate) const fn std_files(target: Platform) -> &'static [(&'static str, &'static str)] {
     match target {
         Platform::MacArm64 => STD_FILES_MAC_ARM64,
@@ -604,6 +636,7 @@ pub(crate) const fn std_files(target: Platform) -> &'static [(&'static str, &'st
         Platform::LinuxArm64 => STD_FILES_LINUX_ARM64,
         Platform::LinuxX64 => STD_FILES_LINUX_X64,
         Platform::WinX64 => STD_FILES_WIN_X64,
+        Platform::WinArm64 => STD_FILES_WIN_ARM64,
     }
 }
 #[cfg(test)]
@@ -617,6 +650,7 @@ pub(crate) const fn std_text(target: Platform) -> &'static str {
         Platform::LinuxArm64 => STD_TEXT_LINUX_ARM64,
         Platform::LinuxX64 => STD_TEXT_LINUX_X64,
         Platform::WinX64 => STD_TEXT_WIN,
+        Platform::WinArm64 => STD_TEXT_WIN_ARM64,
     }
 }
 pub(crate) const STD_TEXT: &str = std_text(Platform::host());
@@ -804,7 +838,7 @@ fn with_ints_mapped(text: &str, base_line: u32) -> (String, Vec<u32>) {
 /// arguments and the networking library even if it has not been loaded.
 pub(crate) fn library_calls(name: &str) -> bool {
     use crate::lex::{Lexer, T};
-    static CALLS: [OnceLock<HashSet<Box<str>>>; 5] = [const { OnceLock::new() }; 5];
+    static CALLS: [OnceLock<HashSet<Box<str>>>; 6] = [const { OnceLock::new() }; 6];
     CALLS[target_platform() as usize].get_or_init(|| {
         let files = std_files(target_platform());
         // The parser also turns write! and writeln! into write_fmt.
@@ -1576,7 +1610,7 @@ mod tests {
     /// The parts for other systems than this one: each in a process of its own, since all tests of one share the target.
     #[test]
     fn library_is_right_on_other_systems() {
-        let all = [Platform::MacArm64, Platform::LinuxArm64, Platform::LinuxX64, Platform::WinX64].into_iter().filter(|p| *p != Platform::host());
+        let all = [Platform::MacArm64, Platform::LinuxArm64, Platform::LinuxX64, Platform::WinX64, Platform::WinArm64].into_iter().filter(|p| *p != Platform::host());
         let running: Vec<_> = all.map(|p| {
             let mut c = std::process::Command::new(std::env::current_exe().unwrap());
             c.env("PON_TEST_TARGET", (p as u8).to_string()).args(["--exact", "instance::tests::library_is_right", "instance::tests::net_library_is_right"]);

@@ -1,0 +1,1651 @@
+diff --git a/crates/pon/tests/windows.rs b/crates/pon/tests/windows.rs
+index 5b5db6a18..d87181d00 100644
+--- a/crates/pon/tests/windows.rs
++++ b/crates/pon/tests/windows.rs
+@@ -85,6 +85,66 @@ fn form_of_an_executable() {
+     let _ = std::fs::remove_dir_all(&dir);
+ }
+ 
++/// The same for Windows on ARM64: the machine, the libraries, and a record for every part of the code that moves the stack.
++#[test]
++fn form_of_an_executable_for_arm() {
++    let dir = std::env::temp_dir().join(format!("pon-windows-arm-{}", std::process::id()));
++    std::fs::create_dir_all(&dir).unwrap();
++    std::fs::write(dir.join("main.rs"), SOURCE).unwrap();
++    for mode in ["debug", "release"] {
++        let mut c = Command::new(env!("CARGO_BIN_EXE_pon"));
++        c.current_dir(&dir).args(["build", "--no-daemon", "--target", "aarch64-pc-windows-msvc", "main.rs", "-o", mode]);
++        if mode == "release" { c.arg("--release"); }
++        let out = c.output().unwrap();
++        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
++        let b = std::fs::read(dir.join(mode)).unwrap();
++        let pe = u32_at(&b, 0x3C);
++        assert_eq!((&b[..2], &b[pe..pe + 4], u16_at(&b, pe + 4), u16_at(&b, pe + 24)), (&b"MZ"[..], &b"PE\0\0"[..], 0xAA64, 0x20B));
++        let sections: Vec<[usize; 5]> = (0..u16_at(&b, pe + 6)).map(|k| {
++            let s = pe + 24 + u16_at(&b, pe + 20) + 40 * k;
++            [u32_at(&b, s + 12), u32_at(&b, s + 8), u32_at(&b, s + 20), u32_at(&b, s + 16), u32_at(&b, s + 36)]
++        }).collect();
++        let mut end = 0x1000;
++        for s in &sections {
++            assert_eq!(s[0], end, "sections follow each other");
++            assert_ne!(s[4] >> 28 & 0xA, 0xA, "nothing can be written and run");
++            end = (s[0] + s[1]).next_multiple_of(0x1000);
++        }
++        assert_eq!(u32_at(&b, pe + 24 + 56), end, "size of the image");
++        let entry = u32_at(&b, pe + 24 + 16);
++        let code = sections[0][0]..sections[0][0] + sections[0][1];
++        assert!(sections[0][4] & 0x2000_0000 != 0 && code.contains(&entry) && entry % 4 == 0);
++        let place = |at: usize| { let s = sections.iter().find(|s| (s[0]..s[0] + s[3]).contains(&at)).unwrap(); at - s[0] + s[2] };
++        let text = |at: usize| { let t = &b[place(at)..]; String::from_utf8(t[..t.iter().position(|&c| c == 0).unwrap()].to_vec()).unwrap() };
++        let mut libraries = vec![];
++        let mut at = place(u32_at(&b, pe + 24 + 112 + 8));
++        while u32_at(&b, at + 12) != 0 { libraries.push(text(u32_at(&b, at + 12))); at += 20; }
++        assert_eq!(libraries, ["kernel32.dll", "ucrtbase.dll"]);
++        // Records: in order, none inside another, each begins where the stack pointer moves and says how to undo it.
++        let (table, size) = (place(u32_at(&b, pe + 24 + 112 + 24)), u32_at(&b, pe + 24 + 112 + 28));
++        assert!(size > 0 && size % 8 == 0);
++        let (mut before, mut found) = (0, false);
++        for at in (table..table + size).step_by(8) {
++            let (from, how) = (u32_at(&b, at), u32_at(&b, at + 4));
++            assert!(before <= from && from % 4 == 0 && how % 4 == 0 && code.contains(&from));
++            let head = u32_at(&b, place(how));
++            let (length, words) = ((head & 0x3FFFF) * 4, head >> 27);
++            // One part, no handler, the end of the function as it is in the code; the steps end with `end`.
++            assert!(length > 0 && head >> 18 & 0x1FF == 0 && words > 0, "{head:x}");
++            let steps = &b[place(how) + 4..][..4 * words];
++            assert!(steps.contains(&0xE4), "{steps:x?}");
++            let first = u32_at(&b, place(from));
++            // `stp ..., [sp, -n]!`, `str ..., [sp, -n]!`, `sub sp, sp, n` or, in a later part of a long function, anything
++            let moves = first & 0x7FC0_03E0 == 0x2980_03E0 || first & 0x3F60_0FE0 == 0x3C00_0FE0 & 0x3F60_0FE0 || first & 0xFF80_03FF == 0xD100_03FF;
++            assert!(moves || steps[0] == 0xE5, "{first:08x} at {from:x}");
++            found |= (from..from + length).contains(&entry);
++            before = from + length;
++        }
++        assert!(found, "the first function has a record");
++    }
++    let _ = std::fs::remove_dir_all(&dir);
++}
++
+ /// What programs may name of the library for Windows, and which of its own parts they may not.
+ #[test]
+ fn helpers_are_private() {
+diff --git a/crates/pon_codegen/src/gen.rs b/crates/pon_codegen/src/gen.rs
+index 8d14c01d7..e591b601c 100644
+--- a/crates/pon_codegen/src/gen.rs
++++ b/crates/pon_codegen/src/gen.rs
+@@ -80,7 +80,8 @@ pub fn compile(f: &IrFn, platform: Platform) -> CompiledFn {
+     let mut g = GEN.take().unwrap_or_default();
+     g.lse = platform.has_lse();
+     g.far = false;
+-    g.linux = platform.os() == Os::Linux;
++    // Windows keeps to the rules of ARM as Linux does.
++    g.linux = platform.os() != Os::MacOs;
+     let out = g.run(f).unwrap_or_else(|| {
+         // Some conditional branch could not reach its target. Use the long
+         // form of every branch instead.
+diff --git a/crates/pon_codegen/src/heap.rs b/crates/pon_codegen/src/heap.rs
+index 0cb3bf45d..767e569fa 100644
+--- a/crates/pon_codegen/src/heap.rs
++++ b/crates/pon_codegen/src/heap.rs
+@@ -21,7 +21,7 @@ use pon_ir::*;
+ /// Calls of these three keep all of x0-x28 but their result and arguments, and lose all of
+ /// v0-v7 and v16-v31, x16, x17 and the flags. `Refill` too, which is only for them.
+ pub fn all_for(platform: Platform) -> [(Runtime, CompiledFn); 4] {
+-    let linux = platform.os() == Os::Linux;
++    let linux = platform.os() != Os::MacOs;
+     [(Runtime::Malloc, malloc()), (Runtime::Realloc, realloc()), (Runtime::Free, free()), (Runtime::Refill, refill(linux))]
+ }
+ 
+diff --git a/crates/pon_codegen/src/lib.rs b/crates/pon_codegen/src/lib.rs
+index e1c038f70..ec0d35734 100644
+--- a/crates/pon_codegen/src/lib.rs
++++ b/crates/pon_codegen/src/lib.rs
+@@ -90,6 +90,7 @@ mod table;
+ mod r#gen;
+ mod heap;
+ mod runtime;
++mod win;
+ 
+ use enc::B;
+ use pon_ir::*;
+@@ -218,7 +219,7 @@ pub fn compile_fn(f: &IrFn) -> CompiledFn {
+ /// Compile `f` for `platform`.
+ pub fn compile_fn_for(f: &IrFn, platform: Platform) -> CompiledFn {
+     match platform {
+-        Platform::MacArm64 | Platform::LinuxArm64 => r#gen::compile(f, platform),
++        Platform::MacArm64 | Platform::LinuxArm64 | Platform::WinArm64 => r#gen::compile(f, platform),
+         Platform::LinuxX64 | Platform::MacX64 | Platform::WinX64 => x64::r#gen::compile(f, platform),
+     }
+ }
+@@ -241,7 +242,7 @@ pub fn runtime_for(platform: Platform) -> Vec<(Runtime, CompiledFn)> {
+ 
+ fn runtime_with(platform: Platform, report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
+     match platform {
+-        Platform::MacArm64 | Platform::LinuxArm64 => {
++        Platform::MacArm64 | Platform::LinuxArm64 | Platform::WinArm64 => {
+             let mut all = runtime::all_for(platform, report);
+             all.extend(heap::all_for(platform));
+             all
+@@ -257,5 +258,9 @@ fn runtime_with(platform: Platform, report: Option<u32>) -> Vec<(Runtime, Compil
+ /// The functions that stand between a program and those of the system, for systems that lack some or call them
+ /// in another way than Pon does. The linker calls the others directly.
+ pub fn shims_for(platform: Platform) -> Vec<(Import, CompiledFn)> {
+-    if platform == Platform::WinX64 { x64::win::shims() } else { vec![] }
++    match platform {
++        Platform::WinX64 => x64::win::shims(),
++        Platform::WinArm64 => win::shims(),
++        _ => vec![],
++    }
+ }
+diff --git a/crates/pon_codegen/src/runtime.rs b/crates/pon_codegen/src/runtime.rs
+index 991544b7f..70aa5a4fc 100644
+--- a/crates/pon_codegen/src/runtime.rs
++++ b/crates/pon_codegen/src/runtime.rs
+@@ -7,21 +7,24 @@ use std::sync::Arc;
+ 
+ /// With `report`, a panic also writes its message, and a line feed, to that descriptor.
+ pub fn all_for(platform: Platform, report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
+-    let linux = platform.os() == Os::Linux;
++    // On Windows, all but the start and the end of a program are as on Linux: see `win`.
++    let windows = platform.os() == Os::Windows;
++    let linux = platform.os() != Os::MacOs;
+     let mut all = vec![
+-        (Runtime::Start, start(linux)),
++        (Runtime::Start, if windows { crate::win::start() } else { start(linux) }),
+         (Runtime::StartIo, start_io(linux)),
+         (Runtime::Panic, panic(linux, report)),
+         (Runtime::PanicBounds, panic_bounds(linux, report)),
+         (Runtime::PrintBytes, print_bytes()),
+         (Runtime::PrintError, print_error(linux)),
+-        (Runtime::Abort, abort()),
++        (Runtime::Abort, if windows { crate::win::abort() } else { abort() }),
+         (Runtime::PrintF64, print_float(FORMAT_F64)),
+         (Runtime::PrintF32, print_float(FORMAT_F32)),
+         (Runtime::PanicBytes, panic_bytes(linux, report)),
+         (Runtime::FormatF64, format(linux)),
+         (Runtime::FormatInt, format_int()),
+     ];
++    if windows { all.remove(1); }
+     all.push((Runtime::FindSite, find_site()));
+     all.push((Runtime::FindCaller, find_caller()));
+     if cleanup() { all.push((Runtime::Unwind, unwind())) }
+diff --git a/crates/pon_codegen/src/win.rs b/crates/pon_codegen/src/win.rs
+new file mode 100644
+index 000000000..088f1fbf9
+--- /dev/null
++++ b/crates/pon_codegen/src/win.rs
+@@ -0,0 +1,813 @@
++//! What Windows has instead of the C library of Unix, for ARM64: `x64/win.rs` once more, with the same state.
++//!
++//! Pon's own code is that of Linux ARM64 there. For functions with a fixed number of parameters Windows keeps to
++//! the rules of ARM as Linux does, so most of an `Import` is a jump through the table of addresses (`thunk`). The
++//! others are written here. They differ from Linux in three things:
++//! * A function of Windows with `...` takes decimals in x registers. None is called: `print` puts the arguments
++//!   in a row and gives `__stdio_common_vsprintf` their address.
++//! * x18 belongs to the system. Nothing here names it.
++//! * A function of Windows that needs less than a page of stack touches it anywhere, so the word at sp must have been
++//!   touched when it is called, or the page that lets the stack grow could be skipped. Pon's frames may leave up
++//!   to 1 KiB below their last touched word. So every function here touches the word at sp before it calls Windows.
++//!
++//! Every function with a frame begins with `stp x29, x30, [sp, -n]!` and `mov x29, sp`, from which the linker makes
++//! what the system needs to walk the stack (`pe::frames_arm64`).
++use crate::enc::*;
++use crate::runtime::Asm;
++use crate::x64::win::{
++    same, ARGV, AT, BEGIN, BROKEN_PIPE, BUFFER, CODE, END, FAILED, FIRST, HALF, IN, INPUT, INPUT_ROOM, INVALID_HANDLE, MESSAGE,
++    MESSAGE_ROOM, NEXT, NO_UNICODE, OPERATION_ABORTED, OUT, PARTS, READ_ROOM, ROOM, STANDARD, STDIN, STDOUT, STOP, UTF8, WIDE, WIDE_ROOM,
++};
++use pon_ir::*;
++
++fn ucrt(name: &'static str) -> WinFn { WinFn { dll: Dll::Ucrt, name } }
++fn kernel(name: &'static str) -> WinFn { WinFn { dll: Dll::Kernel32, name } }
++
++const X: Mem = Mem::int(3, false, true);
++const W: Mem = Mem::int(2, false, true);
++const H: Mem = Mem::int(1, false, true);
++const B8: Mem = Mem::int(0, false, true);
++/// xt or wt = what is at xn + off, of 8, 4, 2 or 1 bytes.
++fn load(m: Mem, t: u32, n: u32, off: i32) -> u32 { mem_imm(m, t, n, off as i64).expect("an offset with a form") }
++fn store(m: Mem, t: u32, n: u32, off: i32) -> u32 { mem_imm(Mem::int(m.log2, false, false), t, n, off as i64).expect("an offset with a form") }
++fn cmp(x: bool, n: u32, imm: i32) -> u32 { subs_imm(x, ZR, n, arith_imm(imm as u64).expect("a number with a form")) }
++fn cmp_reg(x: bool, n: u32, m: u32) -> u32 { shifted(SUBS, x, ZR, n, m, LSL, 0) }
++fn sub_reg(x: bool, d: u32, n: u32, m: u32) -> u32 { shifted(SUB, x, d, n, m, LSL, 0) }
++fn number(a: &mut Asm, d: u32, v: u64) { mov_imm(a.0.code.arm64_mut(), d, v) }
++/// xd = -1
++fn minus_one(d: u32) -> u32 { movn(true, d, 0, 0) }
++
++/// xd = xn + v, where n may be sp.
++fn add(a: &mut Asm, d: u32, n: u32, v: i32) {
++    let v = v as u32;
++    assert!(v < 1 << 24);
++    if v >> 12 != 0 { a.put(&[add_imm(true, d, n, v >> 12 | 1 << 12)]) }
++    if v & 0xFFF != 0 || v >> 12 == 0 { a.put(&[add_imm(true, d, if v >> 12 != 0 { d } else { n }, v & 0xFFF)]) }
++}
++
++/// Calls `f` of Windows. Overwrites x16 and what a call may.
++fn call(a: &mut Asm, f: WinFn) {
++    a.address(16, Target::Win(f));
++    a.put(&[ldr_x(16, 16, 0), BLR | 16 << 5]);
++}
++
++/// A frame: x29 and x30, then `saved` registers from x19 on, and below them `locals` bytes, which begin at sp.
++#[derive(Clone, Copy)]
++struct Frame { saved: u32, locals: u32 }
++impl Frame {
++    fn size(self) -> i32 { 16 + 8 * self.saved.next_multiple_of(2) as i32 }
++    fn enter(saved: u32, locals: u32) -> (Asm, Frame) {
++        let (mut a, f) = (Asm::default(), Frame { saved, locals: locals.next_multiple_of(16) });
++        // This touches the word at the new sp.
++        a.put(&[stp_pre(FP, LR, SP, -f.size()), add_imm(true, FP, SP, 0)]);
++        for k in 0..saved.div_ceil(2) { a.put(&[stp(19 + 2 * k, 20 + 2 * k, SP, 16 + 16 * k as i32)]) }
++        if f.locals != 0 {
++            assert!(f.locals + f.size() as u32 <= 3072, "the caller may have left 1 KiB untouched");
++            a.put(&[sub_imm(true, SP, SP, arith_imm(f.locals as u64).expect("a number with a form")), str_x(ZR, SP, 0)]);
++        }
++        (a, f)
++    }
++    fn leave(self, a: &mut Asm) {
++        if self.locals != 0 { a.put(&[add_imm(true, SP, FP, 0)]) }
++        for k in 0..self.saved.div_ceil(2) { a.put(&[ldp(19 + 2 * k, 20 + 2 * k, SP, 16 + 16 * k as i32)]) }
++        a.put(&[ldp_post(FP, LR, SP, self.size()), RET]);
++    }
++}
++
++/// Everything that programs can call, in the order of `Import::ALL`.
++pub fn shims() -> Vec<(Import, CompiledFn)> {
++    Import::ALL.into_iter().filter_map(|i| Some((i, shim(i)?))).collect()
++}
++
++fn shim(i: Import) -> Option<CompiledFn> {
++    if let Some((name, _)) = same(i) { return Some(thunk(ucrt(name))) }
++    if let Import::C(c) = i && let Some((dll, name, n)) = c.windows() { return Some(if n > 6 { spread(WinFn { dll, name }, n) } else { thunk(WinFn { dll, name }) }) }
++    Some(match i {
++        Import::Printf => print(false),
++        Import::Dprintf => print(true),
++        Import::Snprintf => snprintf(),
++        Import::Exit | Import::C(CFn::Exit) => exit(),
++        // Who asks for a buffer has one already.
++        Import::Setvbuf => zero(),
++        Import::C(c) => match c {
++            CFn::Argv => state(ARGV),
++            CFn::Stdin => state(STDIN),
++            CFn::Stdout => state(STDOUT),
++            CFn::Fwrite => fwrite(),
++            CFn::Flush => flush(),
++            CFn::Ferror => ferror(),
++            CFn::Errno => errno(),
++            CFn::Strerror => strerror(),
++            CFn::Write => write(),
++            CFn::Fgetc => fgetc(),
++            CFn::Ungetc => ungetc(),
++            CFn::PosixGetline => getline(),
++            CFn::ClockGetTime => clock_gettime(),
++            CFn::Mmap => mmap(),
++            CFn::Abort => abort(),
++            _ => return None,
++        },
++        _ => return None,
++    })
++}
++
++/// Goes on in `f`, which finds its arguments where ours are, and comes back to our caller. Without a frame.
++fn thunk(f: WinFn) -> CompiledFn {
++    let mut a = Asm::default();
++    // The lowest word of the caller.
++    a.put(&[ldr_x(ZR, SP, 0)]);
++    a.address(16, Target::Win(f));
++    a.put(&[ldr_x(16, 16, 0), br(16)]);
++    a.0
++}
++
++/// Calls `f` with the `n` arguments that stand in the array at x0.
++fn spread(f: WinFn, n: usize) -> CompiledFn {
++    let (mut a, frame) = Frame::enter(0, 8 * n.saturating_sub(8) as u32);
++    a.put(&[mov(9, 0)]);
++    for k in 8..n { a.put(&[ldr_x(10, 9, k as u32), str_x(10, SP, k as u32 - 8)]) }
++    for k in 0..n.min(8) { a.put(&[ldr_x(k as u32, 9, k as u32)]) }
++    call(&mut a, f);
++    frame.leave(&mut a);
++    a.0
++}
++
++fn zero() -> CompiledFn {
++    let mut a = Asm::default();
++    a.put(&[movz(false, 0, 0, 0), RET]);
++    a.0
++}
++
++/// The address of a variable. Changes only x0.
++fn state(offset: i32) -> CompiledFn {
++    let mut a = Asm::default();
++    a.address(0, Target::Argv);
++    if offset != 0 { add(&mut a, 0, 0, offset) }
++    a.put(&[RET]);
++    a.0
++}
++
++/// The handle of a standard stream: x0 = GetStdHandle(w0). The jump is taken where the program has none.
++fn standard(a: &mut Asm) -> u32 {
++    call(a, kernel("GetStdHandle"));
++    a.put(&[add_imm(true, 9, 0, 1), cmp(true, 9, 1)]); // 0 or -1
++    a.skip(b_cond(LS))
++}
++
++/// Does w9, the first byte of a character, ask for more than w10 bytes? Then the second jump is taken, and the first
++/// one if no character of several bytes begins like this. Changes w11.
++fn more(a: &mut Asm) -> (u32, u32) {
++    a.put(&[sub_imm(false, 11, 9, 0xC2), cmp(false, 11, 0xF4 - 0xC2)]);
++    let one = a.skip(b_cond(HI));
++    a.put(&[movz(false, 11, 2, 0), cmp(false, 9, 0xE0)]);
++    let two = a.skip(b_cond(LO));
++    a.put(&[movz(false, 11, 3, 0), cmp(false, 9, 0xF0)]);
++    let three = a.skip(b_cond(LO));
++    a.put(&[movz(false, 11, 4, 0)]);
++    a.land(two);
++    a.land(three);
++    a.put(&[cmp_reg(false, 10, 11)]);
++    (one, a.skip(b_cond(LO)))
++}
++
++/// write(w0: 1, 2 or a handle, x1, x2) that goes on until all is written: `x2`, or -1 with `errno`. A console gets UTF-16.
++/// No handle is 1 or 2. `pon test` gives one to the program for the messages of panics.
++/// As in Rust, everything goes well where there is no such stream, and a console takes nothing but UTF-8, whose
++/// characters may come in parts.
++fn write() -> CompiledFn {
++    const DONE: i32 = 0;
++    const PART: i32 = 8;
++    const TEXT: i32 = 16;
++    const UNITS: i32 = 1024;
++    const FROM: u32 = 19;
++    const LEFT: u32 = 20;
++    const HANDLE: u32 = 21;
++    const RESULT: u32 = 22;
++    const CONSOLE: u32 = 23;
++    const PENDING: u32 = 24;
++    // w0 = MultiByteToWideChar(UTF8, MB_ERR_INVALID_CHARS, x2, w3, sp + TEXT, UNITS)
++    let to_wide = |a: &mut Asm| {
++        a.put(&[movz(false, 0, UTF8 as u32, 0), movz(false, 1, 8, 0)]);
++        add(a, 4, SP, TEXT);
++        a.put(&[movz(false, 5, UNITS as u32, 0)]);
++        call(a, kernel("MultiByteToWideChar"));
++    };
++    let (mut a, frame) = Frame::enter(6, (TEXT + 2 * UNITS) as u32);
++    a.put(&[mov(FROM, 1), mov(LEFT, 2), mov(RESULT, 2)]);
++    // The upper half of w0 may hold anything.
++    a.put(&[mov_w(8, 0)]);
++    a.address(9, Target::Argv);
++    a.put(&[add_ext(PENDING, 9, 8, 3)]);
++    add(&mut a, PENDING, PENDING, PARTS - 8);
++    a.put(&[cmp(false, 8, 2)]);
++    let handle = a.skip(b_cond(HI));
++    a.put(&[movn(false, 9, 9, 0), sub_reg(false, 0, 9, 0)]); // -10 - w0
++    let absent = standard(&mut a);
++    a.put(&[mov(8, 0)]);
++    a.land(handle);
++    a.put(&[mov(HANDLE, 8), mov(0, 8)]);
++    add(&mut a, 1, SP, DONE);
++    call(&mut a, kernel("GetConsoleMode"));
++    a.put(&[mov_w(CONSOLE, 0)]);
++    let again = a.here();
++    let done = a.skip(cbz(true, LEFT));
++    let console = a.skip(cbnz(false, CONSOLE));
++    a.put(&[movz(false, 2, 0x4000, 1), cmp_reg(true, LEFT, 2), csel(true, 2, LEFT, 2, LO), mov(0, HANDLE), mov(1, FROM)]);
++    add(&mut a, 3, SP, DONE);
++    a.put(&[movz(true, 4, 0, 0)]);
++    call(&mut a, kernel("WriteFile"));
++    let failed = a.skip(cbz(false, 0));
++    a.put(&[load(W, 9, SP, DONE)]);
++    // w9 bytes went out.
++    let next = a.here();
++    let nothing = a.skip(cbz(false, 9));
++    a.put(&[add_reg(true, FROM, FROM, 9), sub_reg(true, LEFT, LEFT, 9)]);
++    a.back(B, again);
++
++    a.land(console);
++    a.put(&[load(W, 10, PENDING, 4)]);
++    let none = a.skip(cbz(false, 10));
++    // One more byte for the character that is not whole.
++    a.put(&[load(B8, 9, FROM, 0), mem_reg(Mem::int(0, false, false), 9, PENDING, 10, false), add_imm(false, 10, 10, 1), store(W, 10, PENDING, 4),
++        logic_imm(AND, false, 11, 9, bitmask(0xC0, false).unwrap()), cmp(false, 11, 0x80)]);
++    let other = a.skip(b_cond(NE));
++    a.put(&[add_imm(true, FROM, FROM, 1), sub_imm(true, LEFT, LEFT, 1), load(B8, 9, PENDING, 0)]);
++    let (never, less) = more(&mut a);
++    a.land(never);
++    a.land(other);
++    a.put(&[store(W, ZR, PENDING, 4), store(X, ZR, SP, PART), mov(2, PENDING), mov_w(3, 10)]);
++    to_wide(&mut a);
++    let failed3 = a.skip(cbz(false, 0));
++    let put = a.skip(B);
++    a.land(less);
++    a.back(B, again);
++
++    a.land(none);
++    a.put(&[mov(10, LEFT), cmp(true, 10, UNITS)]);
++    let all = a.skip(b_cond(LS));
++    // No character is cut: the next part does not begin with 0b10xxxxxx.
++    a.put(&[movz(false, 10, UNITS as u32 + 1, 0)]);
++    let back = a.here();
++    a.put(&[sub_imm(true, 10, 10, 1), cmp(true, 10, UNITS - 4)]);
++    let odd = a.skip(b_cond(EQ));
++    a.put(&[mem_reg(B8, 9, FROM, 10, false), logic_imm(AND, false, 9, 9, bitmask(0xC0, false).unwrap()), cmp(false, 9, 0x80)]);
++    a.back(b_cond(EQ), back);
++    a.land(odd);
++    a.land(all);
++    let shorter = a.here();
++    a.put(&[store(X, 10, SP, PART), mov(2, FROM), mov_w(3, 10)]);
++    to_wide(&mut a);
++    let good = a.skip(cbnz(false, 0));
++    // What is right before the fault goes out.
++    a.put(&[load(X, 10, SP, PART), subs_imm(true, 10, 10, 1)]);
++    a.back(b_cond(NE), shorter);
++    // Up to three bytes of a character that goes on with the next output are kept.
++    a.put(&[mov(10, LEFT), cmp(true, 10, 3)]);
++    let failed2 = a.skip(b_cond(HI));
++    a.put(&[load(B8, 9, FROM, 0)]);
++    let (failed4, begun) = more(&mut a);
++    let failed5 = a.skip(B);
++    a.land(begun);
++    a.put(&[store(W, 10, PENDING, 4)]);
++    let keep = a.here();
++    a.put(&[subs_imm(true, 10, 10, 1)]);
++    let kept = a.skip(b_cond(MI));
++    a.put(&[mem_reg(B8, 9, FROM, 10, false), mem_reg(Mem::int(0, false, false), 9, PENDING, 10, false)]);
++    a.back(cbz(true, 10), keep);
++    // The others begin with the bits 10.
++    a.put(&[logic_imm(AND, false, 9, 9, bitmask(0xC0, false).unwrap()), cmp(false, 9, 0x80)]);
++    a.back(b_cond(EQ), keep);
++    a.put(&[store(W, ZR, PENDING, 4)]);
++    let failed7 = a.skip(B);
++
++    a.land(good);
++    a.land(put);
++    a.put(&[mov_w(2, 0), mov(0, HANDLE)]);
++    add(&mut a, 1, SP, TEXT);
++    add(&mut a, 3, SP, DONE);
++    a.put(&[movz(true, 4, 0, 0)]);
++    call(&mut a, kernel("WriteConsoleW"));
++    let failed6 = a.skip(cbz(false, 0));
++    a.put(&[load(W, 9, SP, PART)]);
++    a.back(cbz(false, 9), again);
++    a.back(B, next);
++
++    for at in [failed2, failed3, failed4, failed5, failed7] { a.land(at); }
++    a.put(&[movz(false, 0, NO_UNICODE as u32, 0)]);
++    call(&mut a, kernel("SetLastError"));
++    a.land(failed);
++    a.land(failed6);
++    call(&mut a, kernel("GetLastError"));
++    a.put(&[cmp(false, 0, INVALID_HANDLE)]);
++    let absent2 = a.skip(b_cond(EQ));
++    a.land(nothing);
++    a.put(&[minus_one(RESULT)]);
++    for at in [absent, absent2, done, kept] { a.land(at); }
++    a.put(&[mov(0, RESULT)]);
++    frame.leave(&mut a);
++    a.0
++}
++
++/// The address of the last error of the system, as Rust counts errors on Windows.
++fn errno() -> CompiledFn {
++    let (mut a, frame) = Frame::enter(0, 0);
++    call(&mut a, kernel("GetLastError"));
++    a.address(9, Target::Argv);
++    add(&mut a, 9, 9, CODE);
++    a.put(&[store(W, 0, 9, 0), mov(0, 9)]);
++    frame.leave(&mut a);
++    a.0
++}
++
++/// strerror(w0) of an error of the system, without the end of the line. The text is kept until the next call.
++fn strerror() -> CompiledFn {
++    const STATE: u32 = 19;
++    const TEXT: u32 = 20;
++    let (mut a, frame) = Frame::enter(2, 0);
++    a.address(STATE, Target::Argv);
++    add(&mut a, TEXT, STATE, MESSAGE);
++    // FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, in the language of the system
++    a.put(&[mov_w(2, 0), movz(false, 0, 0x1200, 0), movz(true, 1, 0, 0), movz(false, 3, 0x800, 0)]);
++    add(&mut a, 4, STATE, WIDE);
++    a.put(&[movz(false, 5, WIDE_ROOM as u32, 0), movz(true, 6, 0, 0)]);
++    call(&mut a, kernel("FormatMessageW"));
++    a.put(&[mov_w(3, 0), movz(true, 0, 0, 0)]);
++    let none = a.skip(cbz(false, 3));
++    a.put(&[movz(false, 0, UTF8 as u32, 0), movz(false, 1, 0, 0)]);
++    add(&mut a, 2, STATE, WIDE);
++    a.put(&[mov(4, TEXT), movz(false, 5, MESSAGE_ROOM as u32 - 1, 0), movz(true, 6, 0, 0), movz(true, 7, 0, 0)]);
++    call(&mut a, kernel("WideCharToMultiByte"));
++    a.put(&[mov_w(0, 0)]);
++    a.land(none);
++    // White space at the end goes.
++    let trim = a.here();
++    let empty = a.skip(cbz(true, 0));
++    a.put(&[add_reg(true, 9, TEXT, 0), load(B8, 10, 9, -1), cmp(false, 10, 32)]);
++    let end = a.skip(b_cond(HI));
++    a.put(&[sub_imm(true, 0, 0, 1)]);
++    a.back(B, trim);
++    a.land(empty);
++    a.land(end);
++    a.put(&[mem_reg(Mem::int(0, false, false), ZR, TEXT, 0, false), mov(0, TEXT)]);
++    frame.leave(&mut a);
++    a.0
++}
++
++/// fflush(x0): writes out what waits in the stream for output. 0, or -1 with `errno`; the bytes are gone then.
++fn flush() -> CompiledFn {
++    const STREAM: u32 = 19;
++    let (mut a, frame) = Frame::enter(2, 0);
++    a.address(STREAM, Target::Argv);
++    add(&mut a, STREAM, STREAM, OUT);
++    a.put(&[load(X, 1, STREAM, BEGIN), load(X, 2, STREAM, NEXT), sub_reg(true, 2, 2, 1), movz(false, 0, 0, 0)]);
++    let empty = a.skip(cbz(true, 2));
++    a.put(&[store(X, 1, STREAM, NEXT), movz(false, 0, 1, 0)]);
++    a.import(Import::C(CFn::Write));
++    a.put(&[cmp(true, 0, 0), movz(false, 0, 0, 0)]);
++    let good = a.skip(b_cond(GE));
++    a.put(&[movz(false, 9, 1, 0), store(W, 9, STREAM, FAILED), movn(false, 0, 0, 0)]);
++    a.land(good);
++    a.land(empty);
++    frame.leave(&mut a);
++    a.0
++}
++
++fn ferror() -> CompiledFn {
++    let mut a = Asm::default();
++    a.put(&[load(W, 0, 0, FAILED), RET]);
++    a.0
++}
++
++/// fwrite(x0, 1, x2, stdout): everything up to the last line feed goes out at once, the rest waits.
++/// The result is `x2`, or 0 with `errno`.
++fn fwrite() -> CompiledFn {
++    const FROM: u32 = 19;
++    const LEFT: u32 = 20;
++    const STREAM: u32 = 21;
++    const PART: u32 = 22;
++    const ALL: u32 = 23;
++    // Adds the PART bytes at FROM to the stream. The jumps are taken if that fails.
++    let put = |a: &mut Asm| -> [u32; 2] {
++        a.put(&[load(X, 9, STREAM, END), load(X, 10, STREAM, NEXT), sub_reg(true, 9, 9, 10), cmp_reg(true, PART, 9)]);
++        let fits = a.skip(b_cond(LS));
++        a.import(Import::C(CFn::Flush));
++        a.put(&[cmp(false, 0, 0)]);
++        let failed = a.skip(b_cond(LT));
++        a.put(&[cmp(true, PART, ROOM)]);
++        let fits_now = a.skip(b_cond(LS));
++        a.put(&[movz(false, 0, 1, 0), mov(1, FROM), mov(2, PART)]);
++        a.import(Import::C(CFn::Write));
++        a.put(&[cmp(true, 0, 0)]);
++        let failed2 = a.skip(b_cond(LT));
++        let written = a.skip(B);
++        a.land(fits);
++        a.land(fits_now);
++        a.put(&[load(X, 0, STREAM, NEXT), mov(1, FROM), mov(2, PART)]);
++        a.import(Import::C(CFn::Memcpy));
++        a.put(&[load(X, 9, STREAM, NEXT), add_reg(true, 9, 9, PART), store(X, 9, STREAM, NEXT)]);
++        a.land(written);
++        [failed, failed2]
++    };
++    let (mut a, frame) = Frame::enter(6, 0);
++    a.put(&[mov(FROM, 0), mov(LEFT, 2), mov(ALL, 2)]);
++    a.address(STREAM, Target::Argv);
++    add(&mut a, STREAM, STREAM, OUT);
++    // PART = the bytes up to the last line feed
++    a.put(&[mov(PART, 2)]);
++    let scan = a.here();
++    let no_line = a.skip(cbz(true, PART));
++    a.put(&[add_reg(true, 9, FROM, PART), load(B8, 10, 9, -1), cmp(false, 10, 10)]);
++    let line = a.skip(b_cond(EQ));
++    a.put(&[sub_imm(true, PART, PART, 1)]);
++    a.back(B, scan);
++    a.land(line);
++    let failed = put(&mut a);
++    a.import(Import::C(CFn::Flush));
++    a.put(&[cmp(false, 0, 0)]);
++    let failed2 = a.skip(b_cond(LT));
++    a.put(&[add_reg(true, FROM, FROM, PART), sub_reg(true, LEFT, LEFT, PART)]);
++    a.land(no_line);
++    a.put(&[mov(PART, LEFT)]);
++    let nothing = a.skip(cbz(true, PART));
++    let failed3 = put(&mut a);
++    a.land(nothing);
++    a.put(&[mov(0, ALL)]);
++    let out = a.here();
++    frame.leave(&mut a);
++    for at in failed.into_iter().chain(failed3).chain([failed2]) { a.land(at); }
++    a.put(&[movz(true, 0, 0, 0)]);
++    a.back(B, out);
++    a.0
++}
++
++/// fgetc(stdin): a byte, or -1 at the end of the input and on errors. A console gives UTF-16.
++fn fgetc() -> CompiledFn {
++    const COUNT: i32 = 0;
++    const CONTROL: i32 = 8;
++    const STATE: u32 = 19;
++    const HANDLE: u32 = 20;
++    /// 1 if the last time left half a character, which goes before what comes now.
++    const KEPT: u32 = 21;
++    /// Where the text in UTF-16 stands.
++    const UNITS: u32 = 22;
++    let (mut a, frame) = Frame::enter(4, 32);
++    a.address(STATE, Target::Argv);
++    a.put(&[load(X, 0, STATE, IN + AT), load(X, 9, STATE, IN + STOP), cmp_reg(true, 0, 9)]);
++    let there = a.skip(b_cond(NE));
++    a.put(&[store(X, ZR, SP, COUNT), movn(false, 0, 9, 0)]);
++    let absent = standard(&mut a);
++    a.put(&[mov(HANDLE, 0)]);
++    add(&mut a, 1, SP, CONTROL);
++    call(&mut a, kernel("GetConsoleMode"));
++    let console = a.skip(cbnz(false, 0));
++    a.put(&[mov(0, HANDLE)]);
++    add(&mut a, 1, STATE, INPUT);
++    a.put(&[movz(false, 2, INPUT_ROOM as u32, 0)]);
++    add(&mut a, 3, SP, COUNT);
++    a.put(&[movz(true, 4, 0, 0)]);
++    call(&mut a, kernel("ReadFile"));
++    let read = a.skip(cbnz(false, 0));
++    call(&mut a, kernel("GetLastError"));
++    a.put(&[cmp(false, 0, BROKEN_PIPE)]);
++    let end = a.skip(b_cond(EQ));
++    a.put(&[cmp(false, 0, INVALID_HANDLE)]);
++    let end2 = a.skip(b_cond(EQ));
++    let failed = a.here();
++    a.put(&[movz(false, 9, 1, 0), store(W, 9, STATE, IN + FAILED)]);
++    let give = a.skip(B);
++
++    // Ctrl-Z ends the input at once, as in Rust.
++    a.land(console);
++    a.put(&[movz(false, 9, 16, 0), store(W, 9, SP, CONTROL), store(W, ZR, SP, CONTROL + 4), movz(false, 9, 1 << 10, 1),
++        store(W, 9, SP, CONTROL + 8), store(W, ZR, SP, CONTROL + 12)]);
++    add(&mut a, UNITS, STATE, WIDE);
++    a.put(&[load(H, KEPT, UNITS, HALF - WIDE), store(H, KEPT, UNITS, 0), store(W, ZR, UNITS, HALF - WIDE), cmp(false, KEPT, 0), cset(KEPT, NE)]);
++    let again = a.here();
++    a.put(&[movz(false, 0, 0, 0)]);
++    call(&mut a, kernel("SetLastError"));
++    a.put(&[mov(0, HANDLE), add_ext(1, UNITS, KEPT, 1), movz(false, 2, READ_ROOM as u32, 0), sub_reg(false, 2, 2, KEPT)]);
++    add(&mut a, 3, SP, COUNT);
++    add(&mut a, 4, SP, CONTROL);
++    call(&mut a, kernel("ReadConsoleW"));
++    a.back(cbz(false, 0), failed);
++    a.put(&[load(W, 10, SP, COUNT)]);
++    let some = a.skip(cbnz(false, 10));
++    // Somebody pressed Ctrl-C, and we are still here.
++    call(&mut a, kernel("GetLastError"));
++    a.put(&[cmp(false, 0, OPERATION_ABORTED)]);
++    a.back(b_cond(EQ), again);
++    a.put(&[movz(false, 10, 0, 0)]);
++    let counted = a.skip(B);
++    a.land(some);
++    a.put(&[add_ext(9, UNITS, KEPT, 1), add_ext(9, 9, 10, 1), load(H, 11, 9, -2), cmp(false, 11, 26)]);
++    let whole = a.skip(b_cond(NE));
++    a.put(&[sub_imm(false, 10, 10, 1)]);
++    a.land(whole);
++    a.land(counted);
++    a.put(&[shifted(ADDS, false, 10, 10, KEPT, LSL, 0)]);
++    let end3 = a.skip(b_cond(EQ));
++    a.put(&[add_ext(9, UNITS, 10, 1), load(H, 0, 9, -2), logic_imm(AND, false, 11, 0, bitmask(0xFC00, false).unwrap()),
++        movz(false, 12, 0xD800, 0), cmp_reg(false, 11, 12)]);
++    let whole = a.skip(b_cond(NE));
++    a.put(&[store(W, 0, UNITS, HALF - WIDE), subs_imm(false, 10, 10, 1)]);
++    let end4 = a.skip(b_cond(EQ));
++    a.land(whole);
++    // WideCharToMultiByte(UTF8, WC_ERR_INVALID_CHARS, the text, w10, the bytes, their room, 0, 0)
++    a.put(&[movz(false, 0, UTF8 as u32, 0), movz(false, 1, 0x80, 0), mov(2, UNITS), mov_w(3, 10)]);
++    add(&mut a, 4, STATE, INPUT);
++    a.put(&[movz(false, 5, INPUT_ROOM as u32, 0), movz(true, 6, 0, 0), movz(true, 7, 0, 0)]);
++    call(&mut a, kernel("WideCharToMultiByte"));
++    a.put(&[store(W, 0, SP, COUNT)]);
++    a.back(cbz(false, 0), failed);
++
++    a.land(read);
++    a.put(&[load(W, 10, SP, COUNT)]);
++    let end5 = a.skip(cbz(false, 10));
++    add(&mut a, 0, STATE, INPUT);
++    a.put(&[add_reg(true, 10, 10, 0), store(X, 10, STATE, IN + STOP)]);
++    a.land(there);
++    a.put(&[add_imm(true, 9, 0, 1), store(X, 9, STATE, IN + AT), load(B8, 0, 0, 0)]);
++    let out = a.here();
++    frame.leave(&mut a);
++    for at in [absent, end, end2, end3, end4, end5] { a.land(at); }
++    a.put(&[store(W, ZR, STATE, IN + FAILED)]);
++    a.land(give);
++    a.put(&[movn(false, 0, 0, 0)]);
++    a.back(B, out);
++    a.0
++}
++
++/// ungetc(w0, stdin) of the byte that `fgetc` has just given.
++fn ungetc() -> CompiledFn {
++    let mut a = Asm::default();
++    a.address(9, Target::Argv);
++    a.put(&[load(X, 10, 9, IN + AT), sub_imm(true, 10, 10, 1), store(X, 10, 9, IN + AT), RET]);
++    a.0
++}
++
++/// getline(x0: &mut block, x1: &mut its size, stdin): the length, or -1.
++fn getline() -> CompiledFn {
++    const BLOCK: u32 = 19;
++    const SIZE: u32 = 20;
++    const STREAM: u32 = 21;
++    const LEN: u32 = 22;
++    const PART: u32 = 23;
++    /// 1 if the part ends with a line feed.
++    const LINE: u32 = 24;
++    let (mut a, frame) = Frame::enter(6, 16);
++    a.put(&[mov(BLOCK, 0), mov(SIZE, 1)]);
++    a.address(STREAM, Target::Argv);
++    add(&mut a, STREAM, STREAM, IN);
++    a.put(&[movz(true, LEN, 0, 0)]);
++    let again = a.here();
++    a.put(&[load(X, 9, STREAM, AT), load(X, 10, STREAM, STOP), cmp_reg(true, 9, 10)]);
++    let there = a.skip(b_cond(NE));
++    a.import(Import::C(CFn::Fgetc));
++    a.put(&[cmp(false, 0, 0)]);
++    let end = a.skip(b_cond(LT));
++    a.put(&[load(X, 9, STREAM, AT), sub_imm(true, 9, 9, 1), store(X, 9, STREAM, AT)]);
++    a.land(there);
++    // PART = bytes up to the line feed, or all
++    a.put(&[load(X, 10, STREAM, STOP), movz(true, LINE, 0, 0), mov(PART, 9)]);
++    let scan = a.here();
++    a.put(&[add_imm(true, PART, PART, 1), load(B8, 11, PART, -1), cmp(false, 11, 10)]);
++    let line = a.skip(b_cond(EQ));
++    a.put(&[cmp_reg(true, PART, 10)]);
++    a.back(b_cond(NE), scan);
++    let whole = a.skip(B);
++    a.land(line);
++    a.put(&[movz(true, LINE, 1, 0)]);
++    a.land(whole);
++    a.put(&[sub_reg(true, PART, PART, 9), add_reg(true, 0, LEN, PART), add_imm(true, 0, 0, 1), load(X, 11, SIZE, 0), cmp_reg(true, 0, 11)]);
++    let room = a.skip(b_cond(LS));
++    a.put(&[add_reg(true, 1, 0, 0), add_imm(true, 1, 1, 128), store(X, 1, SP, 0), load(X, 0, BLOCK, 0)]);
++    a.import(Import::C(CFn::Realloc));
++    let none = a.skip(cbz(true, 0));
++    a.put(&[store(X, 0, BLOCK, 0), load(X, 1, SP, 0), store(X, 1, SIZE, 0)]);
++    a.land(room);
++    a.put(&[load(X, 0, BLOCK, 0), add_reg(true, 0, 0, LEN), load(X, 1, STREAM, AT), mov(2, PART)]);
++    a.import(Import::C(CFn::Memcpy));
++    a.put(&[load(X, 9, STREAM, AT), add_reg(true, 9, 9, PART), store(X, 9, STREAM, AT), add_reg(true, LEN, LEN, PART)]);
++    a.back(cbz(true, LINE), again);
++    let finish = a.here();
++    a.put(&[load(X, 9, BLOCK, 0), mem_reg(Mem::int(0, false, false), ZR, 9, LEN, false)]);
++    let out = a.here();
++    a.put(&[mov(0, LEN)]);
++    frame.leave(&mut a);
++    // The last line may lack its line feed.
++    a.land(end);
++    a.put(&[load(W, 9, STREAM, FAILED)]);
++    let failed = a.skip(cbnz(false, 9));
++    a.back(cbnz(true, LEN), finish);
++    a.land(failed);
++    a.land(none);
++    a.put(&[minus_one(LEN)]);
++    a.back(B, out);
++    a.0
++}
++
++/// clock_gettime(w0, x1): 0 is the time of the day, everything else a clock that never goes back.
++fn clock_gettime() -> CompiledFn {
++    const TO: u32 = 19;
++    let (mut a, frame) = Frame::enter(2, 16);
++    a.put(&[mov(TO, 1), mov_w(9, 0), add_imm(true, 0, SP, 0)]);
++    let steady = a.skip(cbnz(false, 9));
++    call(&mut a, kernel("GetSystemTimePreciseAsFileTime"));
++    a.put(&[load(X, 0, SP, 0)]);
++    // From 1601 to 1970 in steps of 100 ns
++    number(&mut a, 9, 116_444_736_000_000_000);
++    a.put(&[sub_reg(true, 0, 0, 9)]);
++    number(&mut a, 10, 10_000_000);
++    let split = a.skip(B);
++    a.land(steady);
++    call(&mut a, kernel("QueryPerformanceCounter"));
++    a.put(&[add_imm(true, 0, SP, 8)]);
++    call(&mut a, kernel("QueryPerformanceFrequency"));
++    a.put(&[load(X, 0, SP, 0), load(X, 10, SP, 8)]);
++    a.land(split);
++    // x0 counts from 0 on, x10 is the number of steps in a second
++    a.put(&[udiv(true, 11, 0, 10), msub(true, 12, 11, 10, 0), store(X, 11, TO, 0)]);
++    number(&mut a, 13, 1_000_000_000);
++    a.put(&[madd(true, 12, 12, 13, ZR), udiv(true, 12, 12, 10), store(X, 12, TO, 8), movz(false, 0, 0, 0)]);
++    frame.leave(&mut a);
++    a.0
++}
++
++fn exit() -> CompiledFn {
++    let (mut a, _) = Frame::enter(2, 0);
++    a.put(&[mov_w(19, 0)]);
++    a.import(Import::C(CFn::Flush));
++    a.put(&[mov_w(0, 19)]);
++    call(&mut a, kernel("ExitProcess"));
++    a.put(&[brk(1)]);
++    a.0
++}
++
++/// As `std::process::abort` of Rust: nothing is written out, the code is 0xC0000409.
++pub(crate) fn abort() -> CompiledFn {
++    let mut a = Asm::default();
++    // FAST_FAIL_FATAL_APP_EXIT, and what `__fastfail` is on ARM64
++    a.put(&[movz(false, 0, 7, 0), brk(0xF003), brk(1)]);
++    a.0
++}
++
++/// mmap(x0, x1, ..) of memory without a file: at `x0` if that is free, else elsewhere. -1 if there is none.
++fn mmap() -> CompiledFn {
++    let (mut a, frame) = Frame::enter(2, 0);
++    a.put(&[mov(19, 0), mov(20, 1)]);
++    let again = a.here();
++    // MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE
++    a.put(&[mov(0, 19), mov(1, 20), movz(false, 2, 0x3000, 0), movz(false, 3, 4, 0)]);
++    call(&mut a, kernel("VirtualAlloc"));
++    let got = a.skip(cbnz(true, 0));
++    a.put(&[mov(9, 19), movz(true, 19, 0, 0)]);
++    a.back(cbnz(true, 9), again);
++    a.put(&[minus_one(0)]);
++    a.land(got);
++    frame.leave(&mut a);
++    a.0
++}
++
++/// `__stdio_common_vsprintf(STANDARD, x1, x2, x3, 0, x5)`: length in `x0`, negative on errors.
++fn vsprintf(a: &mut Asm) {
++    a.put(&[movz(false, 0, STANDARD as u32, 0), movz(true, 4, 0, 0)]);
++    call(a, ucrt("__stdio_common_vsprintf"));
++    a.put(&[sxtw(0, 0)]);
++}
++
++/// snprintf(x0, x1, x2, w3, d0), which is all that the runtime asks for.
++fn snprintf() -> CompiledFn {
++    let (mut a, frame) = Frame::enter(0, 16);
++    a.put(&[str_x(3, SP, 0), mem_imm(Mem::float(3, false), 0, SP, 8).unwrap(), add_imm(true, 5, SP, 0), mov(3, 2), mov(2, 1), mov(1, 0)]);
++    vsprintf(&mut a);
++    frame.leave(&mut a);
++    a.0
++}
++
++/// printf(x0, ..), or dprintf(w0, x1, ..): the length, or -1 with `errno`. The arguments come as Linux passes them:
++/// whole numbers and addresses in the x registers that follow and then on the stack, decimals in d0 to d7. Which
++/// is which stands in the format, so that is read here.
++fn print(to_file: bool) -> CompiledFn {
++    /// The arguments in a row, as `__stdio_common_vsprintf` wants them.
++    const ROW: i32 = 0;
++    const MOST: i32 = 16;
++    const WHOLE: i32 = ROW + 8 * MOST;
++    const DECIMALS: i32 = WHOLE + 8 * 10;
++    const TEXT: i32 = DECIMALS + 8 * 8;
++    const SIZE: i32 = 1024;
++    const FORMAT: u32 = 19;
++    const LEN: u32 = 20;
++    const BLOCK: u32 = 21;
++    const FILE: u32 = 22;
++    const FROM: u32 = 23;
++    let (mut a, frame) = Frame::enter(6, (TEXT + SIZE) as u32);
++    a.put(&[mov_w(FILE, 0), mov(FORMAT, if to_file { 1 } else { 0 }), movz(true, BLOCK, 0, 0)]);
++    for r in 1..8 { a.put(&[store(X, r, SP, WHOLE + 8 * (r as i32 - 1))]) }
++    // What did not fit into registers: at most two, at the sp of the caller.
++    a.put(&[load(X, 9, FP, frame.size()), load(X, 10, FP, frame.size() + 8), store(X, 9, SP, WHOLE + 56), store(X, 10, SP, WHOLE + 64)]);
++    for r in 0..8 { a.put(&[mem_imm(Mem::float(3, false), r, SP, (DECIMALS + 8 * r as i32) as i64).unwrap()]) }
++    // x9 = where the format is read, x10 = the next place in the row and x12 its end, x11 and x13 = the next whole
++    // number and the next decimal.
++    a.put(&[mov(9, FORMAT), add_imm(true, 10, SP, ROW as u32), add_imm(true, 12, SP, WHOLE as u32),
++        add_imm(true, 11, SP, (WHOLE + if to_file { 8 } else { 0 }) as u32), add_imm(true, 13, SP, DECIMALS as u32)]);
++    let next = mem_post(B8, 14, 9, 1);
++    let take = |a: &mut Asm, from: u32| -> u32 {
++        a.put(&[cmp_reg(true, 10, 12)]);
++        let full = a.skip(b_cond(HS));
++        a.put(&[mem_post(X, 15, from, 8), mem_post(Mem::int(3, false, false), 15, 10, 8)]);
++        full
++    };
++    let text = a.here();
++    a.put(&[next]);
++    let end = a.skip(cbz(false, 14));
++    a.put(&[cmp(false, 14, b'%' as i32)]);
++    a.back(b_cond(NE), text);
++    a.put(&[next, cmp(false, 14, b'%' as i32)]);
++    a.back(b_cond(EQ), text);
++    // Inside of `%..`: w14 is a flag, a digit, a size or the letter that ends it.
++    let inside = a.here();
++    let end2 = a.skip(cbz(false, 14));
++    a.put(&[cmp(false, 14, b'*' as i32)]);
++    let no_star = a.skip(b_cond(NE));
++    let full = take(&mut a, 11);
++    let on = a.skip(B);
++    a.land(no_star);
++    a.put(&[logic_imm(ORR, false, 15, 14, bitmask(0x20, false).unwrap()), sub_imm(false, 16, 15, b'a' as u32), cmp(false, 16, 25)]);
++    let no_letter = a.skip(b_cond(HI));
++    // Sizes: h, j, l, t, z
++    let mut sizes = vec![];
++    for c in *b"hjltz" {
++        a.put(&[cmp(false, 15, c as i32)]);
++        sizes.push(a.skip(b_cond(EQ)));
++    }
++    // Decimals: a, e, f, g
++    // Without flags after an `a`, which also means "lower or the same".
++    a.put(&[cmp(false, 15, b'a' as i32), sub_imm(false, 16, 15, b'e' as u32), ccmp_imm(false, 16, 2, NE)]);
++    let decimal = a.skip(b_cond(LS));
++    let full2 = take(&mut a, 11);
++    a.back(B, text);
++    a.land(decimal);
++    let full3 = take(&mut a, 13);
++    a.back(B, text);
++    a.land(on);
++    a.land(no_letter);
++    for at in sizes { a.land(at) }
++    a.put(&[next]);
++    a.back(B, inside);
++    for at in [end, end2, full, full2, full3] { a.land(at) }
++
++    add(&mut a, FROM, SP, TEXT);
++    a.put(&[mov(1, FROM), movz(false, 2, SIZE as u32, 0), mov(3, FORMAT), add_imm(true, 5, SP, ROW as u32)]);
++    vsprintf(&mut a);
++    a.put(&[mov(LEN, 0), cmp(true, LEN, 0)]);
++    let failed = a.skip(b_cond(LT));
++    a.put(&[cmp(true, LEN, SIZE)]);
++    let short = a.skip(b_cond(LO));
++    // Once more, into a block that is large enough.
++    a.put(&[add_imm(true, 0, LEN, 1)]);
++    call(&mut a, ucrt("malloc"));
++    let failed2 = a.skip(cbz(true, 0));
++    a.put(&[mov(BLOCK, 0), mov(FROM, 0), mov(1, 0), add_imm(true, 2, LEN, 1), mov(3, FORMAT), add_imm(true, 5, SP, ROW as u32)]);
++    vsprintf(&mut a);
++    a.land(short);
++    if to_file {
++        a.put(&[mov_w(0, FILE), mov(1, FROM), mov(2, LEN)]);
++        a.import(Import::C(CFn::Write));
++    } else {
++        a.put(&[mov(0, FROM), movz(false, 1, 1, 0), mov(2, LEN)]);
++        a.import(Import::C(CFn::Fwrite));
++    }
++    a.put(&[cmp_reg(true, 0, LEN)]);
++    let failed3 = a.skip(b_cond(NE));
++    let done = a.skip(B);
++    for at in [failed, failed2, failed3] { a.land(at); }
++    a.put(&[minus_one(LEN)]);
++    a.land(done);
++    a.put(&[mov(0, BLOCK)]);
++    call(&mut a, ucrt("free"));
++    a.put(&[mov(0, LEN)]);
++    frame.leave(&mut a);
++    a.0
++}
++
++/// Where Windows starts the program.
++pub(crate) fn start() -> CompiledFn {
++    let (mut a, _) = Frame::enter(0, 16);
++    // As in Rust: room to tell that the stack is full, which takes more than Windows keeps when a processor has many registers.
++    a.put(&[movz(false, 9, 0x5000, 0), store(W, 9, SP, 0), add_imm(true, 0, SP, 0)]);
++    call(&mut a, kernel("SetThreadStackGuarantee"));
++    a.address(9, Target::Argv);
++    add(&mut a, 10, 9, IN);
++    a.put(&[store(X, 10, 9, STDIN)]);
++    add(&mut a, 10, 9, OUT);
++    a.put(&[store(X, 10, 9, STDOUT)]);
++    add(&mut a, 10, 9, BUFFER);
++    for field in [BEGIN, NEXT, FIRST] { a.put(&[store(X, 10, 9, OUT + field)]) }
++    add(&mut a, 10, 9, BUFFER + ROOM);
++    a.put(&[store(X, 10, 9, OUT + END)]);
++    a.call(Target::Main);
++    a.put(&[movz(false, 0, 0, 0)]);
++    a.import(Import::Exit);
++    a.put(&[brk(1)]);
++    a.0
++}
+diff --git a/crates/pon_codegen/src/x64/win.rs b/crates/pon_codegen/src/x64/win.rs
+index 51006ba7b..5a92f1376 100644
+--- a/crates/pon_codegen/src/x64/win.rs
++++ b/crates/pon_codegen/src/x64/win.rs
+@@ -15,45 +15,45 @@ use crate::x64::runtime::XAsm;
+ use pon_ir::*;
+ 
+ /// Room for 8 bytes, in which the library keeps where the arguments of the program stand.
+-const ARGV: i32 = 0;
++pub(crate) const ARGV: i32 = 0;
+ /// The variables `stdin` and `stdout`: addresses of the streams.
+-const STDIN: i32 = 8;
+-const STDOUT: i32 = 16;
++pub(crate) const STDIN: i32 = 8;
++pub(crate) const STDOUT: i32 = 16;
+ /// For output and errors: up to three bytes of a character for the console that is not whole yet, and how many.
+-const PARTS: i32 = 24;
+-const IN: i32 = PARTS + 16;
+-const OUT: i32 = IN + STREAM;
+-const STREAM: i32 = 88;
+-const BUFFER: i32 = OUT + STREAM;
+-const ROOM: i32 = 4096;
+-const INPUT: i32 = BUFFER + ROOM;
+-const INPUT_ROOM: i32 = 8192;
++pub(crate) const PARTS: i32 = 24;
++pub(crate) const IN: i32 = PARTS + 16;
++pub(crate) const OUT: i32 = IN + STREAM;
++pub(crate) const STREAM: i32 = 88;
++pub(crate) const BUFFER: i32 = OUT + STREAM;
++pub(crate) const ROOM: i32 = 4096;
++pub(crate) const INPUT: i32 = BUFFER + ROOM;
++pub(crate) const INPUT_ROOM: i32 = 8192;
+ /// What `errno` points to: the last error of the system.
+-const CODE: i32 = INPUT + INPUT_ROOM;
++pub(crate) const CODE: i32 = INPUT + INPUT_ROOM;
+ /// A text in UTF-16, on its way from the system.
+-const WIDE: i32 = CODE + 8;
+-const WIDE_ROOM: i32 = 1024;
++pub(crate) const WIDE: i32 = CODE + 8;
++pub(crate) const WIDE_ROOM: i32 = 1024;
+ /// As many as Rust asks a console for at once.
+-const READ_ROOM: i32 = 2730;
++pub(crate) const READ_ROOM: i32 = 2730;
+ /// The first half of a character that came at the end of what a console gave.
+-const HALF: i32 = WIDE + 2 * READ_ROOM;
++pub(crate) const HALF: i32 = WIDE + 2 * READ_ROOM;
+ /// The last text that `strerror` gave.
+-const MESSAGE: i32 = HALF + 4;
+-const MESSAGE_ROOM: i32 = 3 * WIDE_ROOM + 8;
++pub(crate) const MESSAGE: i32 = HALF + 4;
++pub(crate) const MESSAGE_ROOM: i32 = 3 * WIDE_ROOM + 8;
+ const _: () = assert!(MESSAGE + MESSAGE_ROOM == WIN_STATE as i32);
+-const UTF8: i32 = 65001;
+-const INVALID_HANDLE: i32 = 6;
+-const NO_UNICODE: i32 = 1113;
+-const BROKEN_PIPE: i32 = 109;
+-const OPERATION_ABORTED: i32 = 995;
++pub(crate) const UTF8: i32 = 65001;
++pub(crate) const INVALID_HANDLE: i32 = 6;
++pub(crate) const NO_UNICODE: i32 = 1113;
++pub(crate) const BROKEN_PIPE: i32 = 109;
++pub(crate) const OPERATION_ABORTED: i32 = 995;
+ // Fields of a stream.
+-const AT: i32 = 8;
+-const STOP: i32 = 16;
+-const BEGIN: i32 = 32;
+-const NEXT: i32 = 40;
+-const FIRST: i32 = 56;
+-const END: i32 = 64;
+-const FAILED: i32 = 72;
++pub(crate) const AT: i32 = 8;
++pub(crate) const STOP: i32 = 16;
++pub(crate) const BEGIN: i32 = 32;
++pub(crate) const NEXT: i32 = 40;
++pub(crate) const FIRST: i32 = 56;
++pub(crate) const END: i32 = 64;
++pub(crate) const FAILED: i32 = 72;
+ 
+ const INTS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
+ const WIN_INTS: [u8; 4] = [RCX, RDX, R8, R9];
+@@ -69,7 +69,7 @@ fn call(a: &mut XAsm, f: WinFn) {
+ }
+ 
+ /// Functions that are the same but for the convention, with the types of their parameters.
+-fn same(i: Import) -> Option<(&'static str, &'static [Ty])> {
++pub(crate) fn same(i: Import) -> Option<(&'static str, &'static [Ty])> {
+     use Ty::*;
+     Some(match i {
+         Import::Strtod => ("strtod", &[Usize, Usize]),
+@@ -879,7 +879,7 @@ fn mmap() -> CompiledFn {
+ }
+ 
+ /// How ucrtbase.dll is to format: C99 results of `snprintf`, and rounding of what is exactly in the middle to even.
+-const STANDARD: i32 = 0x22;
++pub(crate) const STANDARD: i32 = 0x22;
+ 
+ /// `__stdio_common_vsprintf(STANDARD, rdx, r8, r9, 0, rsp + 48)`: length in `rax`, negative on errors.
+ fn vsprintf(a: &mut XAsm) {
+diff --git a/crates/pon_emit/src/lib.rs b/crates/pon_emit/src/lib.rs
+index 936c301b3..0c39a8f35 100644
+--- a/crates/pon_emit/src/lib.rs
++++ b/crates/pon_emit/src/lib.rs
+@@ -75,7 +75,8 @@ pub fn emit(f: &Func) -> CompiledFn {
+ fn arm64(f: &Func, platform: Platform) -> CompiledFn {
+     let mut e = EMITTER.take().unwrap_or_default();
+     e.out.lse = platform.has_lse();
+-    let c = e.run(f, platform.os() == pon_ir::Os::Linux);
++    // Windows keeps to the rules of ARM as Linux does.
++    let c = e.run(f, platform.os() != pon_ir::Os::MacOs);
+     EMITTER.set(Some(e));
+     c
+ }
+@@ -90,7 +91,7 @@ fn x64_emit(f: &Func, platform: Platform) -> CompiledFn {
+ /// Emit optimized SSA `f` for `platform`.
+ pub fn emit_for(f: &Func, platform: Platform) -> CompiledFn {
+     match platform {
+-        Platform::MacArm64 | Platform::LinuxArm64 => arm64(f, platform),
++        Platform::MacArm64 | Platform::LinuxArm64 | Platform::WinArm64 => arm64(f, platform),
+         Platform::LinuxX64 | Platform::MacX64 | Platform::WinX64 => x64_emit(f, platform),
+     }
+ }
+@@ -121,7 +122,7 @@ pub fn emit_limited_for(f: &Func, platform: Platform, force: u32) -> Result<Comp
+     }
+     e.out.lse = platform.has_lse();
+     e.out.trace = Some(check::Trace::default());
+-    let c = e.run(f, linux);
++    let c = e.run(f, platform.os() != pon_ir::Os::MacOs);
+     let t = e.out.trace.as_ref().unwrap();
+     check::check(t, &e.cfg, &e.isel).map_err(|m| format!("{m}\n{}", check::dump(t, &e.cfg, &e.isel)))?;
+     Ok(c)
+@@ -152,8 +153,8 @@ pub fn timings(f: &Func) -> [f64; 4] {
+     let t0 = now();
+     let frame = e.graph(f);
+     let t1 = now();
+-    e.isel.linux = linux;
+-    e.out.linux = linux;
++    e.isel.linux = host.os() != pon_ir::Os::MacOs;
++    e.out.linux = host.os() != pon_ir::Os::MacOs;
+     e.isel.run(f, &e.cfg, frame);
+     let t2 = now();
+     e.ra.run(f, &e.cfg, &e.isel, frame);
+diff --git a/crates/pon_front/src/cfg.rs b/crates/pon_front/src/cfg.rs
+index a56bb1721..f66316dec 100644
+--- a/crates/pon_front/src/cfg.rs
++++ b/crates/pon_front/src/cfg.rs
+@@ -55,7 +55,7 @@ fn is_gated(of: &[u8]) -> bool {
+     }
+ }
+ fn word(of: &[u8]) -> Result<u8, &'static str> {
+-    let is_windows = target_platform() == Platform::WinX64;
++    let is_windows = target_platform().os() == pon_ir::Os::Windows;
+     Ok(match of {
+         b"test" => TESTS,
+         b"debug_assertions" => DEBUG,
+@@ -74,6 +74,7 @@ fn given(of: &[u8], value: &[u8]) -> Result<bool, &'static str> {
+         Platform::LinuxArm64 => ("linux", "gnu", "unknown", true),
+         Platform::LinuxX64 => ("linux", "gnu", "unknown", false),
+         Platform::WinX64 => ("windows", "msvc", "pc", false),
++        Platform::WinArm64 => ("windows", "msvc", "pc", true),
+     };
+     let is = |s: &str| Ok(s.as_bytes() == value);
+     match of {
+diff --git a/crates/pon_front/src/instance.rs b/crates/pon_front/src/instance.rs
+index a1f1b41aa..ee1a226c7 100644
+--- a/crates/pon_front/src/instance.rs
++++ b/crates/pon_front/src/instance.rs
+@@ -413,6 +413,7 @@ pub(crate) fn target_platform() -> Platform {
+         2 => Platform::LinuxArm64,
+         3 => Platform::LinuxX64,
+         4 => Platform::WinX64,
++        5 => Platform::WinArm64,
+         _ => Platform::host(),
+     }
+ }
+@@ -444,19 +445,23 @@ fn std() -> &'static Std {
+             static ALL: OnceLock<Std> = OnceLock::new();
+             ALL.get_or_init(|| build_std_from(STD_FILES_WIN_X64).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
+         }
++        Platform::WinArm64 => {
++            static ALL: OnceLock<Std> = OnceLock::new();
++            ALL.get_or_init(|| build_std_from(STD_FILES_WIN_ARM64).unwrap_or_else(|e| panic!("library scan failed:\n{}", e.join("\n"))).0)
++        }
+     }
+ }
+ struct NetStd { sigs: Sigs, impls: Impls }
+ // Plans refer to target-specific standard library symbols. The daemon can
+ // switch targets between requests, so each target must own its plans.
+ fn net_cache() -> &'static OnceLock<NetStd> {
+-    static NET: [OnceLock<NetStd>; 5] = [const { OnceLock::new() }; 5];
++    static NET: [OnceLock<NetStd>; 6] = [const { OnceLock::new() }; 6];
+     &NET[target_platform() as usize]
+ }
+ fn net_files() -> Vec<(&'static str, &'static str)> {
+     let platform = match target_platform() {
+         // This is all that Windows needs.
+-        Platform::WinX64 => ("crates/pon_front/src/sys_windows_net.pon", include_str!("sys_windows_net.pon")),
++        Platform::WinX64 | Platform::WinArm64 => ("crates/pon_front/src/sys_windows_net.pon", include_str!("sys_windows_net.pon")),
+         Platform::LinuxArm64 | Platform::LinuxX64 => ("crates/pon_front/src/sys_linux_net.pon", include_str!("sys_linux_net.pon")),
+         Platform::MacArm64 | Platform::MacX64 => ("crates/pon_front/src/sys_darwin_net.pon", include_str!("sys_darwin_net.pon")),
+     };
+@@ -465,7 +470,7 @@ fn net_files() -> Vec<(&'static str, &'static str)> {
+         ("crates/pon_front/src/sys_net.pon", include_str!("sys_net.pon")),
+         ("crates/pon_front/src/net.pon", include_str!("net.pon")),
+     ];
+-    if target_platform() == Platform::WinX64 { files.remove(1); }
++    if target_platform().os() == pon_ir::Os::Windows { files.remove(1); }
+     files
+ }
+ fn build_net_live() -> NetStd {
+@@ -597,6 +602,33 @@ const STD_FILES_WIN_X64: &[(&str, &str)] = &[
+     ("crates/pon_front/src/shared.pon", include_str!("shared.pon")),
+     ("crates/pon_front/src/atomic.pon", include_str!("atomic.pon")),
+ ];
++/// The structures of the system are the same on both processors, so the library of Windows on ARM64 is that of x86-64
++/// but for two lines, which are as long in both: the name of the processor and how many bytes a map looks at at once.
++const WIN_X64_LINES: &str = "pub const ENV_ARCH: &str = \"x86_64\";\nfn hash_group() -> usize { 16 }\n";
++const WIN_ARM64_LINES: &str = "pub const ENV_ARCH: &str = \"aarch64\";\nfn hash_group() -> usize { 8 }\n";
++const WIN_SYS_AT: usize = include_str!("std.pon").len() + include_str!("collections.pon").len() + include_str!("process.pon").len();
++static WIN_ARM64_BYTES: [u8; STD_TEXT_WIN.len()] = {
++    let (mut text, from, to) = (*STD_TEXT_WIN.as_bytes().first_chunk().unwrap(), WIN_X64_LINES.as_bytes(), WIN_ARM64_LINES.as_bytes());
++    assert!(from.len() == to.len());
++    let (mut at, mut found) = (WIN_SYS_AT, 0);
++    while at < WIN_SYS_AT + include_str!("sys_windows.pon").len() {
++        let mut k = 0;
++        while k < from.len() && text[at + k] == from[k] { k += 1 }
++        if k == from.len() {
++            found += 1;
++            while k > 0 { k -= 1; text[at + k] = to[k] }
++        }
++        at += 1;
++    }
++    assert!(found == 1);
++    text
++};
++const STD_TEXT_WIN_ARM64: &str = match std::str::from_utf8(&WIN_ARM64_BYTES) { Ok(text) => text, Err(_) => panic!() };
++const STD_FILES_WIN_ARM64: &[(&str, &str)] = &{
++    let mut files = *STD_FILES_WIN_X64.first_chunk::<11>().unwrap();
++    files[3].1 = STD_TEXT_WIN_ARM64.split_at(WIN_SYS_AT).1.split_at(include_str!("sys_windows.pon").len()).0;
++    files
++};
+ pub(crate) const fn std_files(target: Platform) -> &'static [(&'static str, &'static str)] {
+     match target {
+         Platform::MacArm64 => STD_FILES_MAC_ARM64,
+@@ -604,6 +636,7 @@ pub(crate) const fn std_files(target: Platform) -> &'static [(&'static str, &'st
+         Platform::LinuxArm64 => STD_FILES_LINUX_ARM64,
+         Platform::LinuxX64 => STD_FILES_LINUX_X64,
+         Platform::WinX64 => STD_FILES_WIN_X64,
++        Platform::WinArm64 => STD_FILES_WIN_ARM64,
+     }
+ }
+ #[cfg(test)]
+@@ -617,6 +650,7 @@ pub(crate) const fn std_text(target: Platform) -> &'static str {
+         Platform::LinuxArm64 => STD_TEXT_LINUX_ARM64,
+         Platform::LinuxX64 => STD_TEXT_LINUX_X64,
+         Platform::WinX64 => STD_TEXT_WIN,
++        Platform::WinArm64 => STD_TEXT_WIN_ARM64,
+     }
+ }
+ pub(crate) const STD_TEXT: &str = std_text(Platform::host());
+@@ -804,7 +838,7 @@ fn with_ints_mapped(text: &str, base_line: u32) -> (String, Vec<u32>) {
+ /// arguments and the networking library even if it has not been loaded.
+ pub(crate) fn library_calls(name: &str) -> bool {
+     use crate::lex::{Lexer, T};
+-    static CALLS: [OnceLock<HashSet<Box<str>>>; 5] = [const { OnceLock::new() }; 5];
++    static CALLS: [OnceLock<HashSet<Box<str>>>; 6] = [const { OnceLock::new() }; 6];
+     CALLS[target_platform() as usize].get_or_init(|| {
+         let files = std_files(target_platform());
+         // The parser also turns write! and writeln! into write_fmt.
+@@ -1576,7 +1610,7 @@ mod tests {
+     /// The parts for other systems than this one: each in a process of its own, since all tests of one share the target.
+     #[test]
+     fn library_is_right_on_other_systems() {
+-        let all = [Platform::MacArm64, Platform::LinuxArm64, Platform::LinuxX64, Platform::WinX64].into_iter().filter(|p| *p != Platform::host());
++        let all = [Platform::MacArm64, Platform::LinuxArm64, Platform::LinuxX64, Platform::WinX64, Platform::WinArm64].into_iter().filter(|p| *p != Platform::host());
+         let running: Vec<_> = all.map(|p| {
+             let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+             c.env("PON_TEST_TARGET", (p as u8).to_string()).args(["--exact", "instance::tests::library_is_right", "instance::tests::net_library_is_right"]);
+diff --git a/crates/pon_front/src/pre.rs b/crates/pon_front/src/pre.rs
+index 41c8c5dba..d2193ccfe 100644
+--- a/crates/pon_front/src/pre.rs
++++ b/crates/pon_front/src/pre.rs
+@@ -735,7 +735,7 @@ pub fn generate_checked() -> Result<Vec<u8>, String> {
+ pub fn library_hashes(host: &[u8]) -> Result<String, String> {
+     use pon_ir::Platform::{self, *};
+     let mut out = String::new();
+-    for target in [MacArm64, MacX64, LinuxArm64, LinuxX64, WinX64] {
++    for target in [MacArm64, MacX64, LinuxArm64, LinuxX64, WinX64, WinArm64] {
+         let other;
+         let bytes = if target == Platform::host() { host } else {
+             crate::set_target(target);
+diff --git a/crates/pon_ir/src/lib.rs b/crates/pon_ir/src/lib.rs
+index 7dfe5b261..6a73c3f11 100644
+--- a/crates/pon_ir/src/lib.rs
++++ b/crates/pon_ir/src/lib.rs
+@@ -300,6 +300,7 @@ pub enum Platform {
+     LinuxArm64,
+     LinuxX64,
+     WinX64,
++    WinArm64,
+ }
+ 
+ impl Platform {
+@@ -314,11 +315,13 @@ impl Platform {
+         { Platform::LinuxX64 }
+         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+         { Platform::WinX64 }
++        #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
++        { Platform::WinArm64 }
+     }
+ 
+     pub const fn arch(self) -> Arch {
+         match self {
+-            Platform::MacArm64 | Platform::LinuxArm64 => Arch::Arm64,
++            Platform::MacArm64 | Platform::LinuxArm64 | Platform::WinArm64 => Arch::Arm64,
+             Platform::MacX64 | Platform::LinuxX64 | Platform::WinX64 => Arch::X64,
+         }
+     }
+@@ -327,7 +330,7 @@ impl Platform {
+         match self {
+             Platform::MacArm64 | Platform::MacX64 => Os::MacOs,
+             Platform::LinuxArm64 | Platform::LinuxX64 => Os::Linux,
+-            Platform::WinX64 => Os::Windows,
++            Platform::WinX64 | Platform::WinArm64 => Os::Windows,
+         }
+     }
+ 
+@@ -338,6 +341,7 @@ impl Platform {
+             Platform::LinuxArm64 => "aarch64-unknown-linux-gnu",
+             Platform::LinuxX64 => "x86_64-unknown-linux-gnu",
+             Platform::WinX64 => "x86_64-pc-windows-msvc",
++            Platform::WinArm64 => "aarch64-pc-windows-msvc",
+         }
+     }
+ 
+@@ -346,7 +350,7 @@ impl Platform {
+         match self {
+             Platform::MacArm64 => 16384,
+             Platform::LinuxArm64 => 65536,
+-            Platform::MacX64 | Platform::LinuxX64 | Platform::WinX64 => 4096,
++            Platform::MacX64 | Platform::LinuxX64 | Platform::WinX64 | Platform::WinArm64 => 4096,
+         }
+     }
+ 
+@@ -368,7 +372,7 @@ impl Platform {
+     /// Whether code generation and linking for this target are implemented.
+     pub fn unwind_sites(self, words: &[u32], pop: u32) -> Vec<(u32, u32)> {
+         match self {
+-            Platform::MacArm64 | Platform::LinuxArm64 => words.iter().enumerate().filter_map(|(i, w)| {
++            Platform::MacArm64 | Platform::LinuxArm64 | Platform::WinArm64 => words.iter().enumerate().filter_map(|(i, w)| {
+                 // BL or BLR. Only direct and indirect calls have return PCs.
+                 (w >> 26 == 0b100101 || w & 0xffff_fc1f == 0xd63f_0000).then_some(((i as u32 + 1) * 4, pop * 4))
+             }).collect(),
+@@ -376,7 +380,7 @@ impl Platform {
+         }
+     }
+     pub const fn is_supported(self) -> bool {
+-        matches!(self, Platform::MacArm64 | Platform::MacX64 | Platform::LinuxArm64 | Platform::LinuxX64 | Platform::WinX64)
++        matches!(self, Platform::MacArm64 | Platform::MacX64 | Platform::LinuxArm64 | Platform::LinuxX64 | Platform::WinX64 | Platform::WinArm64)
+     }
+ 
+     pub fn parse(s: &str) -> Result<Platform, String> {
+@@ -386,10 +390,11 @@ impl Platform {
+             "aarch64-unknown-linux-gnu" => Ok(Platform::LinuxArm64),
+             "x86_64-unknown-linux-gnu" => Ok(Platform::LinuxX64),
+             "x86_64-pc-windows-msvc" | "x86_64-pc-windows-gnu" => Ok(Platform::WinX64),
++            "aarch64-pc-windows-msvc" => Ok(Platform::WinArm64),
+             s if s.starts_with("wasm32") => Err(format!("32-bit target `{s}` is not supported yet (usize is 64 bits)")),
+             _ => Err(format!(
+                 "unknown target `{s}`; known targets: aarch64-apple-darwin, x86_64-apple-darwin, \
+-                 aarch64-unknown-linux-gnu, x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc"
++                 aarch64-unknown-linux-gnu, x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc, aarch64-pc-windows-msvc"
+             )),
+         }
+     }
+@@ -1255,7 +1260,7 @@ fn import_tables() {
+         assert_eq!(direct.symbol(), Import::C(c).symbol());
+         assert_ne!(direct.index(), Import::C(c).index());
+     }
+-    for p in [Platform::MacArm64, Platform::MacX64, Platform::LinuxArm64, Platform::LinuxX64, Platform::WinX64] {
++    for p in [Platform::MacArm64, Platform::MacX64, Platform::LinuxArm64, Platform::LinuxX64, Platform::WinX64, Platform::WinArm64] {
+         assert_eq!(Platform::parse(p.triple()).unwrap(), p);
+     }
+     assert!(Platform::parse("wasm32-wasip1").unwrap_err().contains("32-bit"));
+diff --git a/crates/pon_link/src/image_windows.rs b/crates/pon_link/src/image_windows.rs
+index c2bfd2a58..6ae4b96f6 100644
+--- a/crates/pon_link/src/image_windows.rs
++++ b/crates/pon_link/src/image_windows.rs
+@@ -246,7 +246,7 @@ impl Image {
+     pub fn load(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Image, String> {
+         Ok(Image { file: Image::pack(p, shims)?, line: vec![], home: None })
+     }
+-    pub fn pack(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, String> { crate::pe::pe_x64(p, shims) }
++    pub fn pack(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, String> { crate::pe::pe(p, shims, pon_ir::Platform::host()) }
+     pub fn unpack(data: &[u8]) -> Result<Image, String> { Ok(Image { file: data.to_vec(), line: vec![], home: None }) }
+     /// Its command line: UTF-16 in bytes.
+     pub fn set_process(&mut self, data: &[u8]) { self.line = data.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect() }
+diff --git a/crates/pon_link/src/lib.rs b/crates/pon_link/src/lib.rs
+index dae414963..8fbab3fed 100644
+--- a/crates/pon_link/src/lib.rs
++++ b/crates/pon_link/src/lib.rs
+@@ -19,7 +19,7 @@ pub use image::{append_limits, prepare_limits, standby_main, REPORT_FD};
+ #[cfg(windows)]
+ pub use image::{clean, home, kill, may_stay, process, start_alone, sweep, took, Home};
+ pub use macho::{macho, macho_with_names};
+-pub use pe::pe_x64;
++pub use pe::{pe_arm64, pe_x64};
+ 
+ /// Link `p` into an executable for `platform`. `shims`: `pon_codegen::shims_for(platform)`.
+ pub fn link(
+@@ -30,5 +30,6 @@ pub fn link(
+         pon_ir::Platform::LinuxArm64 => elf_arm64(p),
+         pon_ir::Platform::LinuxX64 => elf_x64(p),
+         pon_ir::Platform::WinX64 => pe_x64(p, shims),
++        pon_ir::Platform::WinArm64 => pe_arm64(p, shims),
+     }
+ }
+diff --git a/crates/pon_link/src/pe.rs b/crates/pon_link/src/pe.rs
+index fd54495ad..ed02a54fb 100644
+--- a/crates/pon_link/src/pe.rs
++++ b/crates/pon_link/src/pe.rs
+@@ -1,4 +1,4 @@
+-//! Direct PE32+ executable writer for Windows x86-64 (`x86_64-pc-windows-msvc`).
++//! Direct PE32+ executable writer for Windows on x86-64 and ARM64 (`x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`).
+ //!
+ //! Produces a self-contained console PE32+ binary importing only from `kernel32.dll`
+ //! and `ucrtbase.dll` (present on all Windows 10/11 and Windows Server 2019+), with
+@@ -11,10 +11,10 @@
+ //! - `.data`  (`RVA l.writable .. l.total + heap`): RW tables/statics, `WIN_STATE`, zeros of the heap
+ //! - `.idata` (next page): RO names of what is imported
+ //! - `.rsrc`  (next page): RO manifest
+-//! - `.pdata` (next page): RO frames of functions, see `frames`
++//! - `.pdata` (next page): RO frames of functions, see `frames` and `frames_arm64`; on ARM64 `.xdata` comes before it
+ //! - `.reloc` (next page, omitted if `l.links()` is empty): `IMAGE_REL_BASED_DIR64` base relocations
+ use crate::layout::{Layout, MAX_SIZE};
+-use pon_ir::{CompiledFn, Import, Platform, Program, WinFn};
++use pon_ir::{Arch, CompiledFn, Import, Platform, Program, WinFn};
+ 
+ const IMAGE_BASE: u64 = 0x0000_0001_4000_0000;
+ const SECT_ALIGN: usize = 0x1000;
+@@ -124,9 +124,149 @@ fn frames(rva: usize, codes: &[(usize, &CompiledFn)]) -> (Vec<u8>, usize) {
+     (o.0, size)
+ }
+ 
++/// How one instruction of a prologue changes what the system must undo, as unwind codes of ARM64 (Microsoft: "ARM64
++/// exception handling"). None for what is no part of a prologue. A register that the codes have no word for is not
++/// told (`nop`): then only sp, x29 and the address to return to are found again, which is all that a walk needs.
++fn step(w: u32, x16: Option<u32>) -> Option<Vec<u8>> {
++    const NOP: u8 = 0xE3;
++    let (a, b) = (w & 31, w >> 10 & 31);
++    // Bytes of a pair, from sp.
++    let pair = ((w >> 15 & 0x7F) as i32) << 25 >> 22;
++    let alloc = |n: u32| -> Vec<u8> {
++        let n = n / 16;
++        if n < 32 { vec![n as u8] } else if n < 1 << 11 { vec![0xC0 | (n >> 8) as u8, n as u8] } else { vec![0xE0, (n >> 16) as u8, (n >> 8) as u8, n as u8] }
++    };
++    // Two bytes: the code, a register counted from the first that is kept, and 6 bits.
++    let two = |code: u8, r: u32, z: i32| vec![code | (r >> 2) as u8, ((r & 3) << 6) as u8 | z as u8];
++    Some(match w & 0xFFC0_03E0 {
++        // stp a, b, [sp, -n]!
++        0xA980_03E0 if pair < 0 => match (a, b) {
++            (29, 30) => vec![0x80 | (-pair / 8 - 1) as u8],
++            (19..=27, _) if b == a + 1 => two(0xCC, a - 19, -pair / 8 - 1),
++            (19..=28, 31) if pair >= -256 => vec![0xD4 | ((a - 19) >> 3) as u8, (((a - 19) & 7) << 5) as u8 | (-pair / 8 - 1) as u8],
++            _ => alloc(-pair as u32),
++        },
++        // stp da, db, [sp, -n]!
++        0x6D80_03E0 if pair < 0 => if (8..=14).contains(&a) && b == a + 1 { two(0xDA, a - 8, -pair / 8 - 1) } else { alloc(-pair as u32) },
++        // stp a, b, [sp, n]
++        0xA900_03E0 if pair >= 0 => match (a, b) {
++            (29, 30) => vec![0x40 | (pair / 8) as u8],
++            (19..=27, _) if b == a + 1 => two(0xC8, a - 19, pair / 8),
++            (19..=28, 31) => two(0xD0, a - 19, pair / 8),
++            _ => vec![NOP],
++        },
++        // stp da, db, [sp, n]
++        0x6D00_03E0 if pair >= 0 => if (8..=14).contains(&a) && b == a + 1 { two(0xD8, a - 8, pair / 8) } else { vec![NOP] },
++        // str a, [sp, n], also of the zero register, which only touches the page
++        0xF900_03E0 => if (19..=28).contains(&a) && w >> 10 & 0xFFF < 64 { two(0xD0, a - 19, (w >> 10 & 63) as i32) } else { vec![NOP] },
++        // str da, [sp, n]
++        0xFD00_03E0 => if (8..=15).contains(&a) && w >> 10 & 0xFFF < 64 { two(0xDC, a - 8, (w >> 10 & 63) as i32) } else { vec![NOP] },
++        // ldr xzr, [sp]
++        0xF940_03E0 if w == 0xF940_03FF => vec![NOP],
++        // sub sp, sp, n, also in steps of 4096
++        0xD100_03E0 | 0xD140_03E0 if a == 31 => {
++            let n = (w >> 10 & 0xFFF) << if w & 0x40_0000 != 0 { 12 } else { 0 };
++            // One that stands in the loop over pages: all turns at once.
++            let n = n * x16.unwrap_or(1);
++            if n % 16 != 0 || n >= 1 << 28 { return None }
++            alloc(n)
++        }
++        _ => match w {
++            // mov x29, sp
++            0x9100_03FD => vec![0xE1],
++            // str da, [sp, -n]!
++            _ if w & 0xFFE0_0FE0 == 0xFC00_0FE0 && w & 0x10_0000 != 0 => {
++                let n = 512 - (w >> 12 & 0x1FF) as i32;
++                if (8..=15).contains(&a) && n <= 256 { vec![0xDE, ((a - 8) << 5) as u8 | (n / 8 - 1) as u8] } else { alloc(n as u32) }
++            }
++            _ => return None,
++        },
++    })
++}
++
++/// Does this instruction begin a prologue? It moves sp downwards.
++fn begins(w: u32) -> bool {
++    let pre = (w >> 15 & 0x40) != 0;
++    matches!(w & 0xFFC0_03E0, 0xA980_03E0 | 0x6D80_03E0) && pre || matches!(w & 0xFFC0_03FF, 0xD100_03FF | 0xD140_03FF)
++        || w & 0xFFF0_0FE0 == 0xFC10_0FE0
++}
++
++/// The unwind codes of the prologue that `code` begins with, each instruction's own, in the order of the instructions.
++fn prologue(code: &[u32]) -> Vec<Vec<u8>> {
++    let mut steps: Vec<Vec<u8>> = vec![];
++    let mut k = 0;
++    while k < code.len() && steps.iter().map(|s| s.len()).sum::<usize>() < 100 {
++        // The loop that touches many pages: movz w16, pages; sub sp, sp, 4096; str xzr, [sp]; subs x16, x16, 1; b.ne
++        // to the `sub`. While it runs, nobody can tell where sp is: the codes say where it is afterwards.
++        if let [m, sub, 0xF900_03FF, 0xF100_0610, 0x54FF_FFA1, ..] = code[k..] && m & 0xFFE0_001F == 0x5280_0010 && sub == 0xD140_07FF {
++            let Some(all) = step(sub, Some(m >> 5 & 0xFFFF)) else { break };
++            steps.extend([vec![0xE3], all, vec![0xE3], vec![0xE3], vec![0xE3]]);
++            k += 5;
++            continue
++        }
++        let Some(s) = step(code[k], None) else { break };
++        steps.push(s);
++        k += 1;
++    }
++    steps
++}
++
++/// For ARM64: the records, which stand in a section `.xdata` of their own at `rva`, and the table of functions for
++/// `.pdata`. Tools that read programs take everything in `.pdata` for the table.
++///
++/// A function gets a record from the first instruction that moves sp: before that it has no frame, and the address
++/// to return to is in x30, which is what the system assumes without a record. A record has the codes of the
++/// prologue, last instruction first. After `mov x29, sp` they find the frame from x29, whatever sp is.
++fn frames_arm64(rva: usize, codes: &[(usize, &CompiledFn)]) -> Result<(Vec<u8>, Vec<u8>), String> {
++    // The most that a record can describe, in instructions.
++    const MOST: usize = (1 << 18) - 1;
++    // Where a function with a frame begins, and its record.
++    let mut table: Vec<(usize, Vec<u8>)> = vec![];
++    for &(at, of) in codes {
++        let code = of.code.arm64();
++        let mut from = 0;
++        while let Some(start) = (from..code.len()).find(|&k| begins(code[k])) {
++            let steps = prologue(&code[start..]);
++            if steps.is_empty() { return Err(format!("a frame at {:#x} that cannot be described", at + 4 * start)) }
++            // A routine may have another frame further on.
++            let end = (start + steps.len()..code.len()).find(|&k| code[k] & 0xFFC0_7FFF == 0xA980_7BFD).unwrap_or(code.len());
++            let mut undo: Vec<u8> = steps.iter().rev().flatten().copied().collect();
++            undo.push(0xE4);
++            for (n, part) in (start..end).step_by(MOST).enumerate() {
++                // What comes after the first million bytes has the same frame and no prologue of its own.
++                let mut bytes = if n == 0 { vec![] } else { vec![0xE5] };
++                bytes.extend_from_slice(&undo);
++                bytes.resize(bytes.len().next_multiple_of(4), 0xE3);
++                let len = (end - part).min(MOST);
++                let mut record = ((len | bytes.len() / 4 << 27) as u32).to_le_bytes().to_vec();
++                record.extend_from_slice(&bytes);
++                table.push((at + 4 * part, record));
++            }
++            from = end;
++        }
++    }
++    table.sort_by_key(|t| t.0);
++    let mut o = Out(Vec::with_capacity(8 * table.len()));
++    let mut records = Out(vec![]);
++    let mut places: std::collections::HashMap<&[u8], usize> = Default::default();
++    for (at, record) in &table {
++        let place = *places.entry(record.as_slice()).or_insert_with(|| { records.0.extend_from_slice(record); rva + records.0.len() - record.len() });
++        o.u32(*at as u32);
++        o.u32(place as u32);
++    }
++    Ok((records.0, o.0))
++}
++
+ /// Link `p` as a Windows x86-64 console PE32+ executable. `shims`: `pon_codegen::shims_for`.
+-pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, String> {
+-    let l = Layout::with_shims(p, SECT_ALIGN, Platform::WinX64, shims)?;
++pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, String> { pe(p, shims, Platform::WinX64) }
++
++/// The same for Windows on ARM64.
++pub fn pe_arm64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, String> { pe(p, shims, Platform::WinArm64) }
++
++/// Link `p` as a console PE32+ executable for `platform`, one of Windows.
++pub fn pe(p: &Program, shims: &[(Import, CompiledFn)], platform: Platform) -> Result<Vec<u8>, String> {
++    let arm = platform.arch() == Arch::Arm64;
++    let l = Layout::with_shims(p, SECT_ALIGN, platform, shims)?;
+     let heap_aligned = l.heap.next_multiple_of(65536);
+     let too_big = || format!("program is too large: more than {MAX_SIZE} bytes");
+     if l.total + heap_aligned >= MAX_SIZE { return Err(too_big()) }
+@@ -202,7 +342,7 @@ pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, St
+     }
+ 
+     // Assemble sections.
+-    let mut sections: Vec<Section> = Vec::with_capacity(7);
++    let mut sections: Vec<Section> = Vec::with_capacity(8);
+     let text_len = l.got - SECT_ALIGN;
+     sections.push(Section {
+         name: *b".text\0\0\0",
+@@ -247,8 +387,23 @@ pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, St
+         raw: rsrc,
+         chars: 0x4000_0040, // CNT_INITIALIZED_DATA | MEM_READ
+     });
+-    let pdata_rva = (rsrc_rva + rsrc_vsize).next_multiple_of(SECT_ALIGN);
+-    let (pdata, frames_size) = frames(pdata_rva, &l.codes());
++    let mut pdata_rva = (rsrc_rva + rsrc_vsize).next_multiple_of(SECT_ALIGN);
++    let (pdata, frames_size) = if arm {
++        let (records, table) = frames_arm64(pdata_rva, &l.codes())?;
++        let size = records.len();
++        sections.push(Section {
++            name: *b".xdata\0\0",
++            rva: pdata_rva as u32,
++            vsize: size as u32,
++            raw: records,
++            chars: 0x4000_0040, // CNT_INITIALIZED_DATA | MEM_READ
++        });
++        pdata_rva = (pdata_rva + size).next_multiple_of(SECT_ALIGN);
++        let size = table.len();
++        (table, size)
++    } else {
++        frames(pdata_rva, &l.codes())
++    };
+     let pdata_vsize = pdata.len();
+     sections.push(Section {
+         name: *b".pdata\0\0",
+@@ -300,7 +455,7 @@ pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, St
+     pe.0.extend_from_slice(b"PE\0\0");
+ 
+     // COFF File Header (20 bytes)
+-    pe.u16(0x8664);                // Machine = AMD64
++    pe.u16(if arm { 0xAA64 } else { 0x8664 }); // Machine = ARM64 or AMD64
+     pe.u16(sections.len() as u16); // NumberOfSections
+     pe.u32(0);                     // TimeDateStamp (deterministic)
+     pe.u32(0);                     // PointerToSymbolTable
+@@ -319,9 +474,10 @@ pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, St
+     pe.u64(IMAGE_BASE);            // ImageBase
+     pe.u32(SECT_ALIGN as u32);     // SectionAlignment
+     pe.u32(FILE_ALIGN as u32);     // FileAlignment
+-    pe.u16(6); pe.u16(0);          // Major/MinorOperatingSystemVersion
++    // Microsoft's linker writes 6.2 for ARM64, the first Windows that has it.
++    pe.u16(6); pe.u16(if arm { 2 } else { 0 }); // Major/MinorOperatingSystemVersion
+     pe.u16(0); pe.u16(0);          // Major/MinorImageVersion
+-    pe.u16(6); pe.u16(0);          // Major/MinorSubsystemVersion
++    pe.u16(6); pe.u16(if arm { 2 } else { 0 }); // Major/MinorSubsystemVersion
+     pe.u32(0);                     // Win32VersionValue
+     pe.u32(size_of_image as u32);  // SizeOfImage
+     pe.u32(HEADERS_SIZE as u32);   // SizeOfHeaders
+diff --git a/crates/pon_opt/src/lib.rs b/crates/pon_opt/src/lib.rs
+index b98332b20..919548710 100644
+--- a/crates/pon_opt/src/lib.rs
++++ b/crates/pon_opt/src/lib.rs
+@@ -114,7 +114,7 @@ impl Default for Options { fn default() -> Self { Options { overflow_checks: tru
+ 
+ fn hoist_budget(platform: Platform) -> ([u32; 2], [u32; 2]) {
+     match platform {
+-        Platform::MacArm64 | Platform::LinuxArm64 => ([20, 20], [8, 8]),
++        Platform::MacArm64 | Platform::LinuxArm64 | Platform::WinArm64 => ([20, 20], [8, 8]),
+         // Pon's own convention on Windows is that of the others.
+         Platform::MacX64 | Platform::LinuxX64 | Platform::WinX64 => ([10, 14], [4, 0]),
+     }

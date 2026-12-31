@@ -300,6 +300,7 @@ pub enum Platform {
     LinuxArm64,
     LinuxX64,
     WinX64,
+    WinArm64,
 }
 
 impl Platform {
@@ -314,11 +315,13 @@ impl Platform {
         { Platform::LinuxX64 }
         #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
         { Platform::WinX64 }
+        #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+        { Platform::WinArm64 }
     }
 
     pub const fn arch(self) -> Arch {
         match self {
-            Platform::MacArm64 | Platform::LinuxArm64 => Arch::Arm64,
+            Platform::MacArm64 | Platform::LinuxArm64 | Platform::WinArm64 => Arch::Arm64,
             Platform::MacX64 | Platform::LinuxX64 | Platform::WinX64 => Arch::X64,
         }
     }
@@ -327,7 +330,7 @@ impl Platform {
         match self {
             Platform::MacArm64 | Platform::MacX64 => Os::MacOs,
             Platform::LinuxArm64 | Platform::LinuxX64 => Os::Linux,
-            Platform::WinX64 => Os::Windows,
+            Platform::WinX64 | Platform::WinArm64 => Os::Windows,
         }
     }
 
@@ -338,6 +341,7 @@ impl Platform {
             Platform::LinuxArm64 => "aarch64-unknown-linux-gnu",
             Platform::LinuxX64 => "x86_64-unknown-linux-gnu",
             Platform::WinX64 => "x86_64-pc-windows-msvc",
+            Platform::WinArm64 => "aarch64-pc-windows-msvc",
         }
     }
 
@@ -346,7 +350,7 @@ impl Platform {
         match self {
             Platform::MacArm64 => 16384,
             Platform::LinuxArm64 => 65536,
-            Platform::MacX64 | Platform::LinuxX64 | Platform::WinX64 => 4096,
+            Platform::MacX64 | Platform::LinuxX64 | Platform::WinX64 | Platform::WinArm64 => 4096,
         }
     }
 
@@ -368,7 +372,7 @@ impl Platform {
     /// Whether code generation and linking for this target are implemented.
     pub fn unwind_sites(self, words: &[u32], pop: u32) -> Vec<(u32, u32)> {
         match self {
-            Platform::MacArm64 | Platform::LinuxArm64 => words.iter().enumerate().filter_map(|(i, w)| {
+            Platform::MacArm64 | Platform::LinuxArm64 | Platform::WinArm64 => words.iter().enumerate().filter_map(|(i, w)| {
                 // BL or BLR. Only direct and indirect calls have return PCs.
                 (w >> 26 == 0b100101 || w & 0xffff_fc1f == 0xd63f_0000).then_some(((i as u32 + 1) * 4, pop * 4))
             }).collect(),
@@ -376,7 +380,7 @@ impl Platform {
         }
     }
     pub const fn is_supported(self) -> bool {
-        matches!(self, Platform::MacArm64 | Platform::MacX64 | Platform::LinuxArm64 | Platform::LinuxX64 | Platform::WinX64)
+        matches!(self, Platform::MacArm64 | Platform::MacX64 | Platform::LinuxArm64 | Platform::LinuxX64 | Platform::WinX64 | Platform::WinArm64)
     }
 
     pub fn parse(s: &str) -> Result<Platform, String> {
@@ -386,10 +390,11 @@ impl Platform {
             "aarch64-unknown-linux-gnu" => Ok(Platform::LinuxArm64),
             "x86_64-unknown-linux-gnu" => Ok(Platform::LinuxX64),
             "x86_64-pc-windows-msvc" | "x86_64-pc-windows-gnu" => Ok(Platform::WinX64),
+            "aarch64-pc-windows-msvc" => Ok(Platform::WinArm64),
             s if s.starts_with("wasm32") => Err(format!("32-bit target `{s}` is not supported yet (usize is 64 bits)")),
             _ => Err(format!(
                 "unknown target `{s}`; known targets: aarch64-apple-darwin, x86_64-apple-darwin, \
-                 aarch64-unknown-linux-gnu, x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc"
+                 aarch64-unknown-linux-gnu, x86_64-unknown-linux-gnu, x86_64-pc-windows-msvc, aarch64-pc-windows-msvc"
             )),
         }
     }
@@ -1255,7 +1260,7 @@ fn import_tables() {
         assert_eq!(direct.symbol(), Import::C(c).symbol());
         assert_ne!(direct.index(), Import::C(c).index());
     }
-    for p in [Platform::MacArm64, Platform::MacX64, Platform::LinuxArm64, Platform::LinuxX64, Platform::WinX64] {
+    for p in [Platform::MacArm64, Platform::MacX64, Platform::LinuxArm64, Platform::LinuxX64, Platform::WinX64, Platform::WinArm64] {
         assert_eq!(Platform::parse(p.triple()).unwrap(), p);
     }
     assert!(Platform::parse("wasm32-wasip1").unwrap_err().contains("32-bit"));

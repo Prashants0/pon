@@ -1,4 +1,4 @@
-//! Direct PE32+ executable writer for Windows x86-64 (`x86_64-pc-windows-msvc`).
+//! Direct PE32+ executable writer for Windows on x86-64 and ARM64 (`x86_64-pc-windows-msvc`, `aarch64-pc-windows-msvc`).
 //!
 //! Produces a self-contained console PE32+ binary importing only from `kernel32.dll`
 //! and `ucrtbase.dll` (present on all Windows 10/11 and Windows Server 2019+), with
@@ -11,10 +11,10 @@
 //! - `.data`  (`RVA l.writable .. l.total + heap`): RW tables/statics, `WIN_STATE`, zeros of the heap
 //! - `.idata` (next page): RO names of what is imported
 //! - `.rsrc`  (next page): RO manifest
-//! - `.pdata` (next page): RO frames of functions, see `frames`
+//! - `.pdata` (next page): RO frames of functions, see `frames` and `frames_arm64`; on ARM64 `.xdata` comes before it
 //! - `.reloc` (next page, omitted if `l.links()` is empty): `IMAGE_REL_BASED_DIR64` base relocations
 use crate::layout::{Layout, MAX_SIZE};
-use pon_ir::{CompiledFn, Import, Platform, Program, WinFn};
+use pon_ir::{Arch, CompiledFn, Import, Platform, Program, WinFn};
 
 const IMAGE_BASE: u64 = 0x0000_0001_4000_0000;
 const SECT_ALIGN: usize = 0x1000;
@@ -124,9 +124,149 @@ fn frames(rva: usize, codes: &[(usize, &CompiledFn)]) -> (Vec<u8>, usize) {
     (o.0, size)
 }
 
+/// How one instruction of a prologue changes what the system must undo, as unwind codes of ARM64 (Microsoft: "ARM64
+/// exception handling"). None for what is no part of a prologue. A register that the codes have no word for is not
+/// told (`nop`): then only sp, x29 and the address to return to are found again, which is all that a walk needs.
+fn step(w: u32, x16: Option<u32>) -> Option<Vec<u8>> {
+    const NOP: u8 = 0xE3;
+    let (a, b) = (w & 31, w >> 10 & 31);
+    // Bytes of a pair, from sp.
+    let pair = ((w >> 15 & 0x7F) as i32) << 25 >> 22;
+    let alloc = |n: u32| -> Vec<u8> {
+        let n = n / 16;
+        if n < 32 { vec![n as u8] } else if n < 1 << 11 { vec![0xC0 | (n >> 8) as u8, n as u8] } else { vec![0xE0, (n >> 16) as u8, (n >> 8) as u8, n as u8] }
+    };
+    // Two bytes: the code, a register counted from the first that is kept, and 6 bits.
+    let two = |code: u8, r: u32, z: i32| vec![code | (r >> 2) as u8, ((r & 3) << 6) as u8 | z as u8];
+    Some(match w & 0xFFC0_03E0 {
+        // stp a, b, [sp, -n]!
+        0xA980_03E0 if pair < 0 => match (a, b) {
+            (29, 30) => vec![0x80 | (-pair / 8 - 1) as u8],
+            (19..=27, _) if b == a + 1 => two(0xCC, a - 19, -pair / 8 - 1),
+            (19..=28, 31) if pair >= -256 => vec![0xD4 | ((a - 19) >> 3) as u8, (((a - 19) & 7) << 5) as u8 | (-pair / 8 - 1) as u8],
+            _ => alloc(-pair as u32),
+        },
+        // stp da, db, [sp, -n]!
+        0x6D80_03E0 if pair < 0 => if (8..=14).contains(&a) && b == a + 1 { two(0xDA, a - 8, -pair / 8 - 1) } else { alloc(-pair as u32) },
+        // stp a, b, [sp, n]
+        0xA900_03E0 if pair >= 0 => match (a, b) {
+            (29, 30) => vec![0x40 | (pair / 8) as u8],
+            (19..=27, _) if b == a + 1 => two(0xC8, a - 19, pair / 8),
+            (19..=28, 31) => two(0xD0, a - 19, pair / 8),
+            _ => vec![NOP],
+        },
+        // stp da, db, [sp, n]
+        0x6D00_03E0 if pair >= 0 => if (8..=14).contains(&a) && b == a + 1 { two(0xD8, a - 8, pair / 8) } else { vec![NOP] },
+        // str a, [sp, n], also of the zero register, which only touches the page
+        0xF900_03E0 => if (19..=28).contains(&a) && w >> 10 & 0xFFF < 64 { two(0xD0, a - 19, (w >> 10 & 63) as i32) } else { vec![NOP] },
+        // str da, [sp, n]
+        0xFD00_03E0 => if (8..=15).contains(&a) && w >> 10 & 0xFFF < 64 { two(0xDC, a - 8, (w >> 10 & 63) as i32) } else { vec![NOP] },
+        // ldr xzr, [sp]
+        0xF940_03E0 if w == 0xF940_03FF => vec![NOP],
+        // sub sp, sp, n, also in steps of 4096
+        0xD100_03E0 | 0xD140_03E0 if a == 31 => {
+            let n = (w >> 10 & 0xFFF) << if w & 0x40_0000 != 0 { 12 } else { 0 };
+            // One that stands in the loop over pages: all turns at once.
+            let n = n * x16.unwrap_or(1);
+            if n % 16 != 0 || n >= 1 << 28 { return None }
+            alloc(n)
+        }
+        _ => match w {
+            // mov x29, sp
+            0x9100_03FD => vec![0xE1],
+            // str da, [sp, -n]!
+            _ if w & 0xFFE0_0FE0 == 0xFC00_0FE0 && w & 0x10_0000 != 0 => {
+                let n = 512 - (w >> 12 & 0x1FF) as i32;
+                if (8..=15).contains(&a) && n <= 256 { vec![0xDE, ((a - 8) << 5) as u8 | (n / 8 - 1) as u8] } else { alloc(n as u32) }
+            }
+            _ => return None,
+        },
+    })
+}
+
+/// Does this instruction begin a prologue? It moves sp downwards.
+fn begins(w: u32) -> bool {
+    let pre = (w >> 15 & 0x40) != 0;
+    matches!(w & 0xFFC0_03E0, 0xA980_03E0 | 0x6D80_03E0) && pre || matches!(w & 0xFFC0_03FF, 0xD100_03FF | 0xD140_03FF)
+        || w & 0xFFF0_0FE0 == 0xFC10_0FE0
+}
+
+/// The unwind codes of the prologue that `code` begins with, each instruction's own, in the order of the instructions.
+fn prologue(code: &[u32]) -> Vec<Vec<u8>> {
+    let mut steps: Vec<Vec<u8>> = vec![];
+    let mut k = 0;
+    while k < code.len() && steps.iter().map(|s| s.len()).sum::<usize>() < 100 {
+        // The loop that touches many pages: movz w16, pages; sub sp, sp, 4096; str xzr, [sp]; subs x16, x16, 1; b.ne
+        // to the `sub`. While it runs, nobody can tell where sp is: the codes say where it is afterwards.
+        if let [m, sub, 0xF900_03FF, 0xF100_0610, 0x54FF_FFA1, ..] = code[k..] && m & 0xFFE0_001F == 0x5280_0010 && sub == 0xD140_07FF {
+            let Some(all) = step(sub, Some(m >> 5 & 0xFFFF)) else { break };
+            steps.extend([vec![0xE3], all, vec![0xE3], vec![0xE3], vec![0xE3]]);
+            k += 5;
+            continue
+        }
+        let Some(s) = step(code[k], None) else { break };
+        steps.push(s);
+        k += 1;
+    }
+    steps
+}
+
+/// For ARM64: the records, which stand in a section `.xdata` of their own at `rva`, and the table of functions for
+/// `.pdata`. Tools that read programs take everything in `.pdata` for the table.
+///
+/// A function gets a record from the first instruction that moves sp: before that it has no frame, and the address
+/// to return to is in x30, which is what the system assumes without a record. A record has the codes of the
+/// prologue, last instruction first. After `mov x29, sp` they find the frame from x29, whatever sp is.
+fn frames_arm64(rva: usize, codes: &[(usize, &CompiledFn)]) -> Result<(Vec<u8>, Vec<u8>), String> {
+    // The most that a record can describe, in instructions.
+    const MOST: usize = (1 << 18) - 1;
+    // Where a function with a frame begins, and its record.
+    let mut table: Vec<(usize, Vec<u8>)> = vec![];
+    for &(at, of) in codes {
+        let code = of.code.arm64();
+        let mut from = 0;
+        while let Some(start) = (from..code.len()).find(|&k| begins(code[k])) {
+            let steps = prologue(&code[start..]);
+            if steps.is_empty() { return Err(format!("a frame at {:#x} that cannot be described", at + 4 * start)) }
+            // A routine may have another frame further on.
+            let end = (start + steps.len()..code.len()).find(|&k| code[k] & 0xFFC0_7FFF == 0xA980_7BFD).unwrap_or(code.len());
+            let mut undo: Vec<u8> = steps.iter().rev().flatten().copied().collect();
+            undo.push(0xE4);
+            for (n, part) in (start..end).step_by(MOST).enumerate() {
+                // What comes after the first million bytes has the same frame and no prologue of its own.
+                let mut bytes = if n == 0 { vec![] } else { vec![0xE5] };
+                bytes.extend_from_slice(&undo);
+                bytes.resize(bytes.len().next_multiple_of(4), 0xE3);
+                let len = (end - part).min(MOST);
+                let mut record = ((len | bytes.len() / 4 << 27) as u32).to_le_bytes().to_vec();
+                record.extend_from_slice(&bytes);
+                table.push((at + 4 * part, record));
+            }
+            from = end;
+        }
+    }
+    table.sort_by_key(|t| t.0);
+    let mut o = Out(Vec::with_capacity(8 * table.len()));
+    let mut records = Out(vec![]);
+    let mut places: std::collections::HashMap<&[u8], usize> = Default::default();
+    for (at, record) in &table {
+        let place = *places.entry(record.as_slice()).or_insert_with(|| { records.0.extend_from_slice(record); rva + records.0.len() - record.len() });
+        o.u32(*at as u32);
+        o.u32(place as u32);
+    }
+    Ok((records.0, o.0))
+}
+
 /// Link `p` as a Windows x86-64 console PE32+ executable. `shims`: `pon_codegen::shims_for`.
-pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, String> {
-    let l = Layout::with_shims(p, SECT_ALIGN, Platform::WinX64, shims)?;
+pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, String> { pe(p, shims, Platform::WinX64) }
+
+/// The same for Windows on ARM64.
+pub fn pe_arm64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, String> { pe(p, shims, Platform::WinArm64) }
+
+/// Link `p` as a console PE32+ executable for `platform`, one of Windows.
+pub fn pe(p: &Program, shims: &[(Import, CompiledFn)], platform: Platform) -> Result<Vec<u8>, String> {
+    let arm = platform.arch() == Arch::Arm64;
+    let l = Layout::with_shims(p, SECT_ALIGN, platform, shims)?;
     let heap_aligned = l.heap.next_multiple_of(65536);
     let too_big = || format!("program is too large: more than {MAX_SIZE} bytes");
     if l.total + heap_aligned >= MAX_SIZE { return Err(too_big()) }
@@ -202,7 +342,7 @@ pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, St
     }
 
     // Assemble sections.
-    let mut sections: Vec<Section> = Vec::with_capacity(7);
+    let mut sections: Vec<Section> = Vec::with_capacity(8);
     let text_len = l.got - SECT_ALIGN;
     sections.push(Section {
         name: *b".text\0\0\0",
@@ -247,8 +387,23 @@ pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, St
         raw: rsrc,
         chars: 0x4000_0040, // CNT_INITIALIZED_DATA | MEM_READ
     });
-    let pdata_rva = (rsrc_rva + rsrc_vsize).next_multiple_of(SECT_ALIGN);
-    let (pdata, frames_size) = frames(pdata_rva, &l.codes());
+    let mut pdata_rva = (rsrc_rva + rsrc_vsize).next_multiple_of(SECT_ALIGN);
+    let (pdata, frames_size) = if arm {
+        let (records, table) = frames_arm64(pdata_rva, &l.codes())?;
+        let size = records.len();
+        sections.push(Section {
+            name: *b".xdata\0\0",
+            rva: pdata_rva as u32,
+            vsize: size as u32,
+            raw: records,
+            chars: 0x4000_0040, // CNT_INITIALIZED_DATA | MEM_READ
+        });
+        pdata_rva = (pdata_rva + size).next_multiple_of(SECT_ALIGN);
+        let size = table.len();
+        (table, size)
+    } else {
+        frames(pdata_rva, &l.codes())
+    };
     let pdata_vsize = pdata.len();
     sections.push(Section {
         name: *b".pdata\0\0",
@@ -300,7 +455,7 @@ pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, St
     pe.0.extend_from_slice(b"PE\0\0");
 
     // COFF File Header (20 bytes)
-    pe.u16(0x8664);                // Machine = AMD64
+    pe.u16(if arm { 0xAA64 } else { 0x8664 }); // Machine = ARM64 or AMD64
     pe.u16(sections.len() as u16); // NumberOfSections
     pe.u32(0);                     // TimeDateStamp (deterministic)
     pe.u32(0);                     // PointerToSymbolTable
@@ -319,9 +474,10 @@ pub fn pe_x64(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, St
     pe.u64(IMAGE_BASE);            // ImageBase
     pe.u32(SECT_ALIGN as u32);     // SectionAlignment
     pe.u32(FILE_ALIGN as u32);     // FileAlignment
-    pe.u16(6); pe.u16(0);          // Major/MinorOperatingSystemVersion
+    // Microsoft's linker writes 6.2 for ARM64, the first Windows that has it.
+    pe.u16(6); pe.u16(if arm { 2 } else { 0 }); // Major/MinorOperatingSystemVersion
     pe.u16(0); pe.u16(0);          // Major/MinorImageVersion
-    pe.u16(6); pe.u16(0);          // Major/MinorSubsystemVersion
+    pe.u16(6); pe.u16(if arm { 2 } else { 0 }); // Major/MinorSubsystemVersion
     pe.u32(0);                     // Win32VersionValue
     pe.u32(size_of_image as u32);  // SizeOfImage
     pe.u32(HEADERS_SIZE as u32);   // SizeOfHeaders

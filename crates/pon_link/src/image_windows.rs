@@ -246,7 +246,7 @@ impl Image {
     pub fn load(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Image, String> {
         Ok(Image { file: Image::pack(p, shims)?, line: vec![], home: None })
     }
-    pub fn pack(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, String> { crate::pe::pe_x64(p, shims) }
+    pub fn pack(p: &Program, shims: &[(Import, CompiledFn)]) -> Result<Vec<u8>, String> { crate::pe::pe(p, shims, pon_ir::Platform::host()) }
     pub fn unpack(data: &[u8]) -> Result<Image, String> { Ok(Image { file: data.to_vec(), line: vec![], home: None }) }
     /// Its command line: UTF-16 in bytes.
     pub fn set_process(&mut self, data: &[u8]) { self.line = data.chunks_exact(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect() }
