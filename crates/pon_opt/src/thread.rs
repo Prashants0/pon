@@ -183,7 +183,7 @@ pub fn thread(f: &mut Func) -> bool {
         if f.blocks.len() == n && signs(f, t, preds.of(t), cond) { changed = true; continue }
         for &e in preds.of(t) {
             let bl = &f.blocks[t];
-            let Some(c) = known(f, bl, &edge(f, e).args, cond).or_else(|| if std::env::var_os("PON_NO_BACK").is_some() { None } else { behind(f, preds, bl, e, cond) }) else { continue };
+            let Some(c) = known(f, bl, &edge(f, e).args, cond).or_else(|| if crate::off(1) { behind(f, preds, bl, e, cond) } else { None }) else { continue };
             if left < size { break }
             left -= size;
             detour(f, e, &mut twins, |old| match old {

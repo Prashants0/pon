@@ -18,13 +18,13 @@ jobs:
       - run: |
           mkdir out; lscpu > out/cpu; P=$(ls /usr/lib/linux-tools*/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | head -1); P=${P:-perf}
           F=crates/pon_fuzz/bench/scanner.pon; cp $F s.rs
-          PON_NO_BACK=1 ./now build --no-daemon --release $F -o ./base; ./now build --no-daemon --release $F -o ./back; rustc --edition 2024 -O -Awarnings s.rs -o ./rustc
-          for g in base back rustc; do
+          for g in base:3 still:1 both:0; do PON_OFF=${g#*:} ./now build --no-daemon --release $F -o ./${g%:*}; done; rustc --edition 2024 -O -Awarnings s.rs -o ./rustc
+          for g in base still both rustc; do
             for k in 1 2 3; do $P stat -e task-clock,cycles,instructions,branches,branch-misses ./$g > /dev/null 2>> out/$g.stat || true; done
             $P record -q -e cpu-clock -F 15000 -o data ./$g > /dev/null 2>&1 || true
             $P annotate -i data --stdio --percent-limit 3 > out/$g.annotate 2>/dev/null || true
             $P record -q -e branch-misses:u -c 20011 -o miss ./$g > /dev/null 2>&1 && $P annotate -i miss --stdio --percent-limit 3 > out/$g.misses 2>/dev/null || true
-          done; for g in base back rustc; do echo "== $g"; grep -h "cycles\|instr\|branch\|clock" out/$g.stat; done
+          done; for g in base still both rustc; do echo "== $g"; grep -h "cycles\|instr\|branch\|clock" out/$g.stat; done
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'prof-${{ matrix.part }}', path: out }

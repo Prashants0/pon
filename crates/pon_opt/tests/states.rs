@@ -904,3 +904,28 @@ fn failed_guards_know_the_state() {
     let tests: Vec<u32> = f.blocks.iter().flat_map(|b| &b.nodes).filter(|v| matches!(f.node(**v).op, Op::Cmp { op: CmpOp::Eq, .. })).map(|v| uses[v.0 as usize]).collect();
     assert_eq!(tests, [1; 3], "{}", pon_opt::print(&f));
 }
+
+/// The turns that stay in one state are a loop of their own, which carries only what changes in it: not the numbers of the loops around.
+#[test]
+fn a_state_carries_only_what_changes() {
+    let (fns, f) = best("fn f(n: u64, k: u64) -> u64 {
+        let (mut a, mut b, mut c, mut d) = (k, k ^ 9, k + 7, k * 3);
+        for t in 0..n % 5 {
+            let (mut s, mut h, mut i) = (0, k + t, 0);
+            while i < n {
+                h = h * 25 + i;
+                i += 1;
+                let x = h >> 60;
+                match s {
+                    0 => if x < 3 { s = 1; a += h; },
+                    1 => if x > 9 { s = 2; b ^= i; } else if x == 4 { s = 0; c += i; },
+                    _ => if x == 7 { s = 0; d = d * 3 + h; },
+                }
+            }
+        }
+        a ^ b * 3 ^ c * 5 ^ d * 7
+    }");
+    check(&fns, &[vec![0, 3], vec![1, 0], vec![44, 1], vec![98, 2], vec![304, 4]]);
+    let inner: Vec<_> = f.blocks.iter().filter(|b| b.loop_depth > 2).map(|b| b.params.len()).collect();
+    assert_eq!(inner.iter().max(), Some(&5), "{inner:?}\n{}", pon_opt::print(&f));
+}

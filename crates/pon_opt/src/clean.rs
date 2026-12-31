@@ -37,6 +37,30 @@ thread_local! {
     static DEAD: Cell<Option<Box<DeadScratch>>> = const { Cell::new(None) };
 }
 
+/// Replace parameters for which all ways bring the same value, or the parameter itself. `thread::states` makes such ones for
+/// all that goes unchanged around a new inner loop. Returns whether there were any: they are still there, but nobody needs them.
+pub fn still(f: &mut Func) -> bool {
+    let preds = Preds::new(f);
+    let mut rep = identity(f.nodes.len());
+    let mut any = false;
+    loop {
+        let mut again = false;
+        for (b, bl) in f.blocks.iter().enumerate().skip(1) {
+            for (i, &p) in bl.params.iter().enumerate() {
+                if rep[p.0 as usize] != p { continue }
+                let mut others = preds.of(b).iter().map(|&e| resolve(&rep, edge(f, e).args[i])).filter(|&v| v != p);
+                let Some(v) = others.next() else { continue };
+                if others.all(|x| x == v) { rep[p.0 as usize] = v; again = true }
+            }
+        }
+        if !again { break }
+        any = true;
+    }
+    if any { rewrite(f, &rep) }
+    recycle(rep);
+    any
+}
+
 /// Remove everything that has no effect and is not used by anything that has,
 /// including values that only feed themselves around a loop, and writes to
 /// slots that nothing reads.
