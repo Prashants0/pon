@@ -1083,10 +1083,10 @@ impl<'s> Types<'s> {
     fn is_sure(&self, vars: &Vars, t: Tv) -> bool {
         let t = vars.settle(t);
         self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| match self.sigs.name(s.sym) {
-            "Iter" | "IterMut" | "Windows" | "Chunks" | "ChunksMut" | "RChunks" | "Bytes" | "DequeIter" | "DequeIterMut" | "IntoIter" | "ArrayIter" | "RepeatN" => true,
+            "Iter" | "IterMut" | "Windows" | "Chunks" | "ChunksMut" | "RChunks" | "Bytes" | "DequeIter" | "DequeIterMut" | "ArrayIter" | "RepeatN" => true,
             "Range" | "RangeInclusive" => !matches!(vars.settle(s.args[0]), CHAR | I128 | U128) && vars.settle(s.args[0]) < PRIMS,
-            // Not `Take`: its loop has two ways out, and is faster with a look at the room.
-            "Map" | "Copied" | "Cloned" | "Enumerate" | "Rev" | "Skip" => self.is_sure(vars, s.args[0]),
+            // Not `Take`, `Enumerate` and `IntoIter`: theirs are no faster without a look at the room, and slower on some processors.
+            "Map" | "Copied" | "Cloned" | "Rev" | "Skip" => self.is_sure(vars, s.args[0]),
             "Zip" | "Chain" => s.args.iter().all(|a| self.is_sure(vars, *a)),
             _ => false,
         })
@@ -1095,7 +1095,6 @@ impl<'s> Types<'s> {
         let t = vars.settle(t);
         self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| match self.sigs.name(s.sym) {
             "Iter" | "IterMut" | "Bytes" | "Range" | "RangeInclusive" => true,
-            // Not `Enumerate`: in large programs its number stays in memory, where the closures of a `fold` have it.
             "Map" | "Copied" | "Cloned" | "Skip" => self.folds(vars, s.args[0]),
             "Chain" => s.args.iter().all(|a| self.folds(vars, *a)),
             _ => false,

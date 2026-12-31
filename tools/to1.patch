@@ -617,7 +617,7 @@ index 6ebec1ffb..33d251ec5 100644
      }
      fn is_full(&self) -> bool { weight::<T>() > 0 && self.len() == load_usize(address(self) + 8) }
 diff --git a/crates/pon_front/src/types.rs b/crates/pon_front/src/types.rs
-index f7c14d6c0..4dce2731e 100644
+index f7c14d6c0..9b8f687c5 100644
 --- a/crates/pon_front/src/types.rs
 +++ b/crates/pon_front/src/types.rs
 @@ -950,6 +950,8 @@ impl<'s> Types<'s> {
@@ -644,7 +644,7 @@ index f7c14d6c0..4dce2731e 100644
      }
      /// Is it the hasher of a map for which the program chose none?
      pub fn is_usual_hasher(&self, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| is_std(s.sym) && self.sigs.name(s.sym) == "RandomState") }
-@@ -1075,6 +1078,29 @@ impl<'s> Types<'s> {
+@@ -1075,6 +1078,28 @@ impl<'s> Types<'s> {
          }
      }
      fn is_counted(&self, vars: &Vars, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.sigs.name(s.sym) == "Zip") && (self.iterator_kind(t) & 1 != 0 || self.by_number(vars, t)) }
@@ -653,10 +653,10 @@ index f7c14d6c0..4dce2731e 100644
 +    fn is_sure(&self, vars: &Vars, t: Tv) -> bool {
 +        let t = vars.settle(t);
 +        self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| match self.sigs.name(s.sym) {
-+            "Iter" | "IterMut" | "Windows" | "Chunks" | "ChunksMut" | "RChunks" | "Bytes" | "DequeIter" | "DequeIterMut" | "IntoIter" | "ArrayIter" | "RepeatN" => true,
++            "Iter" | "IterMut" | "Windows" | "Chunks" | "ChunksMut" | "RChunks" | "Bytes" | "DequeIter" | "DequeIterMut" | "ArrayIter" | "RepeatN" => true,
 +            "Range" | "RangeInclusive" => !matches!(vars.settle(s.args[0]), CHAR | I128 | U128) && vars.settle(s.args[0]) < PRIMS,
-+            // Not `Take`: its loop has two ways out, and is faster with a look at the room.
-+            "Map" | "Copied" | "Cloned" | "Enumerate" | "Rev" | "Skip" => self.is_sure(vars, s.args[0]),
++            // Not `Take`, `Enumerate` and `IntoIter`: theirs are no faster without a look at the room, and slower on some processors.
++            "Map" | "Copied" | "Cloned" | "Rev" | "Skip" => self.is_sure(vars, s.args[0]),
 +            "Zip" | "Chain" => s.args.iter().all(|a| self.is_sure(vars, *a)),
 +            _ => false,
 +        })
@@ -665,7 +665,6 @@ index f7c14d6c0..4dce2731e 100644
 +        let t = vars.settle(t);
 +        self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| match self.sigs.name(s.sym) {
 +            "Iter" | "IterMut" | "Bytes" | "Range" | "RangeInclusive" => true,
-+            // Not `Enumerate`: in large programs its number stays in memory, where the closures of a `fold` have it.
 +            "Map" | "Copied" | "Cloned" | "Skip" => self.folds(vars, s.args[0]),
 +            "Chain" => s.args.iter().all(|a| self.folds(vars, *a)),
 +            _ => false,

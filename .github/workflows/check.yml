@@ -15,4 +15,4 @@ jobs:
           cargo build --release -p pon && cp target/release/pon v2.exe
           for i in 1 ; do git checkout -q -- crates; git apply -R tools/to$i.patch; cargo build --release -p pon && cp target/release/pon v$i.exe; git checkout -q -- crates; done
           git status --short | head
-      - run: python3 tools/cost.py  2
+      - run: python3 tools/cost.py large01,large07,large13,large18,lang,sheet,netsim 2
