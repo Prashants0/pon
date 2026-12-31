@@ -1,0 +1,27 @@
+// Functions that never return as values.
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn ap<T, U, F: Fn(T) -> U>(f: F, x: T) -> U { f(x) } fn main() { let r: i32 = ap(die, 1); println!("{r}"); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn ap<T, U, F: Fn(T) -> U>(f: F, x: T) -> U { f(x) } fn main() { ap(die, 1); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn ap<T, U, F: Fn(T) -> U>(f: F, x: T) -> U { f(x) } fn main() { let r = ap(die, 1); }
+type-mismatch | fn die(x: i32) -> ! { panic!("{x}") } fn ap<T, F: Fn(T) -> i32>(f: F, x: T) -> i32 { f(x) } fn main() { let r = ap(die, 1); }
+type-mismatch | fn die(x: i32) -> ! { panic!("{x}") } fn ap<T, F: Fn(T)>(f: F, x: T) { f(x) } fn main() { ap(die, 1); }
+type-mismatch | fn die(x: i32) -> ! { panic!("{x}") } fn main() { [1, 2].into_iter().for_each(die); }
+missing-trait | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let v: Vec<i32> = [1, 2].into_iter().map(die).collect(); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let v: Vec<_> = [1, 2].into_iter().map(die).collect(); }
+type-mismatch | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let f: Box<dyn Fn(i32)> = Box::new(die); f(1) }
+type-mismatch | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let f: Box<dyn Fn(i32) -> i32> = Box::new(die); f(1); }
+type-mismatch | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let f: &dyn Fn(i32) -> i32 = &die; f(1); }
+type-mismatch | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let f: fn(i32) = die; f(1); }
+type-mismatch | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let f: fn(i32) -> i32 = die; f(1); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let f: fn(i32) -> i32 = |x| die(x); f(1); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn ap<T, U, F: Fn(T) -> U>(f: F, x: T) -> U { f(x) } fn main() { let r: i32 = ap(|x| die(x), 1); println!("{r}"); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn ap<T, U, F: Fn(T) -> U>(f: F, x: T) -> U { f(x) } fn main() { let c = |x| die(x); let r: i32 = ap(c, 1); println!("{r}"); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let c = |x| die(x); let r: i32 = if false { c(1) } else { 2 }; println!("{r}"); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let c = |x| die(x); let r: i32 = c(1); println!("{r}"); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let c = die; let r: i32 = c(1); println!("{r}"); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn pick(b: bool) -> i32 { let f = if b { die } else { die }; f(1) } fn main() { pick(true); }
+type-mismatch | fn die(x: i32) -> ! { panic!("{x}") } fn ok(x: i32) -> i32 { x } fn main() { let f = if true { ok } else { die }; f(1); }
+type-mismatch | fn die(x: i32) -> ! { panic!("{x}") } fn mk() -> impl Fn(i32) { die } fn main() { mk()(1); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let v = [die]; v[0](3); }
+ok | fn die(x: i32) -> ! { panic!("{x}") } fn main() { let v = (die, 1); let s: String = (v.0)(3); }
+ok | struct S; impl S { fn die(&self) -> ! { panic!("s") } } fn main() { let f = S::die; f(&S) }
+type-mismatch | struct S; impl S { fn die(&self) -> ! { panic!("s") } } fn main() { [S].iter().for_each(S::die); }

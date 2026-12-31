@@ -1,0 +1,13 @@
+// A type with a fault whose bounds name it
+unknown-type | trait D {} struct M<F: Fn(&mut M<F>)> { f: D<F> } fn main() {}
+unknown-type | trait D {} struct M<F: Fn(M<F>)> { f: D } fn main() {}
+unknown-type | trait D {} struct M<F: Fn(M<F>)> { f: F, g: Nope<F> } fn main() {}
+unknown-type | trait D {} trait C<T> {} struct M<F: C<M<F>>> { f: D<F> } fn main() {}
+unknown-type | use std::fmt::Display; struct M<F: Fn(&mut M<F>)> { f: Display<F> } impl<F: Fn(&mut M<F>)> M<F> { fn g(&mut self) { } } fn main() {}
+syntax | fn a() { fn b() {} }\Nfn {\N fn }\Ntrait G { fn g();
+syntax | fn a() {} fn { fn b() {} } fn main() {}
+missing-item | trait Tr { type A; fn f(&self) where Self::A: 'static; } impl<Q> Tr for Vec<Q> { fn f(&self) where Self::A: 'static {} } fn main() {}
+missing-item | trait Tr { type A; fn f(&self) where Self::A: Copy; } impl<Q> Tr for Vec<Q> { fn f(&self) where Self::A: Copy {} } fn main() {}
+missing-item | trait Tr { type A; fn f(&self) where Self::A: 'static; } impl Tr for i32 { fn f(&self) where Self::A: 'static {} } fn main() {}
+missing-item | trait Tr { type A; fn f(&self); } impl<Q> Tr for Vec<Q> { fn f(&self) where Self::A: 'static {} } fn main() {}
+missing-item | trait Tr { type A; fn f(&self) where Self::A: 'static; } impl<Q> Tr for Vec<Q> { type B = Q; fn f(&self) where Self::A: 'static {} } fn main() {}

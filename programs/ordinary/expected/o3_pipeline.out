@@ -1,0 +1,33 @@
+try_pop Some('a'), then Some('b'), then None
+pop with timeout on an empty queue: None
+push after close: Err(Closed('d')); pop: Some('c'), None
+blocked pusher: Err(Closed(2))
+4 sensors x 500, 1 transformers, capacity 8:
+  produced 2000, transformed 2000, consumed 2000
+  every transformer got work: true; collatz steps in total: 111180
+  sensor 0: n=500 mean=54.275 min=32 max=76.55
+  sensor 1: n=500 mean=54.275 min=32 max=76.55
+  sensor 2: n=500 mean=54.275 min=32 max=76.55
+  with one transformer nothing overtakes: true
+  queue never held more than its capacity: true
+6 sensors x 400, 4 transformers, capacity 3:
+  produced 2400, transformed 2400, consumed 2400
+  every transformer got work: true; collatz steps in total: 126888
+  sensor 0: n=400 mean=54.275 min=32 max=76.55
+  sensor 1: n=400 mean=54.275 min=32 max=76.55
+  sensor 2: n=400 mean=54.275 min=32 max=76.55
+  queue never held more than its capacity: true
+1 sensors x 2000, 3 transformers, capacity 64:
+  produced 2000, transformed 2000, consumed 2000
+  every transformer got work: true; collatz steps in total: 136123
+  sensor 0: n=2000 mean=54.275 min=32 max=76.55
+  queue never held more than its capacity: true
+3 sensors x 0, 2 transformers, capacity 1:
+  produced 0, transformed 0, consumed 0
+  every transformer got work: true; collatz steps in total: 0
+  sensor 0: n=0 mean=NaN min=inf max=-inf
+  sensor 1: n=0 mean=NaN min=inf max=-inf
+  sensor 2: n=0 mean=NaN min=inf max=-inf
+  queue never held more than its capacity: true
+partial sums [1250025000, 3750025000, 6250025000, 8750025000] give 20000100000
+a queue without room: the thread panicked

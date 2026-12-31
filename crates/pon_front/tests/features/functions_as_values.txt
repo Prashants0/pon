@@ -1,0 +1,8 @@
+// Functions named with their type, such as `str::parse::<u8>`, given to others.
+ok | fn main() { let r = ["1","2"].into_iter().map(str::parse::<u32>).try_fold(0u32, |a, b| b.map(|b| a + b)).map_err(|e| e.to_string()); println!("{r:?}"); }
+ok | fn main() { let r = ["1","x"].into_iter().map(str::parse::<u32>).try_fold(0u32, |a, b| b.map(|b| a + b)); println!("{r:?}"); }
+ok | fn main() { let r: Vec<_> = ["1","2"].into_iter().map(str::parse::<u32>).collect(); println!("{r:?}"); }
+ok | fn main() { let r = ["1","2"].into_iter().map(|s| s.parse::<u32>()).try_fold(0u32, |a, b| b.map(|b| a + b)).map_err(|e| e.to_string()); println!("{r:?}"); }
+ok | fn main() { let r = "1".parse::<u32>().map_err(|e| e.to_string()); let q = str::parse::<u32>("5").map_err(|e| e.to_string()); println!("{r:?} {q:?}"); }
+ok | fn main() { let r = Some("5").map(str::parse::<u32>).map(|r| r.map_err(|e| e.to_string())); println!("{r:?}"); }
+ok | fn p(s: &str) -> Result<u32, std::num::ParseIntError> { s.parse() } fn main() { let r = ["1","2"].into_iter().map(p).try_fold(0u32, |a, b| b.map(|b| a + b)).map_err(|e| e.to_string()); println!("{r:?}"); }

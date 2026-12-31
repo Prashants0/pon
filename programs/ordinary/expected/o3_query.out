@@ -1,0 +1,76 @@
+> SELECT * FROM staff
+  | id | name | dept  | salary | boss |
+  | -- | ---- | ----- | ------ | ---- |
+  |  1 | Ada  | eng   | 120.50 | NULL |
+  |  2 | Bo   | eng   |  95.00 |    1 |
+  |  3 | Cy   | ops   |  70.25 |    1 |
+  |  4 | Di   | ops   |  82.00 |    3 |
+  |  5 | Eve  | sales |  64.00 |    1 |
+  |  6 | Flo  | eng   | 101.00 |    2 |
+  |  7 | Gus  | sales |   NULL |    5 |
+  7 rows
+> select name, salary from staff where dept = 'eng' order by salary desc
+  | name | salary |
+  | ---- | ------ |
+  | Ada  | 120.50 |
+  | Flo  | 101.00 |
+  | Bo   |  95.00 |
+  3 rows
+> SELECT name FROM staff WHERE salary >= 80 AND (dept = 'ops' OR boss = 1) ORDER BY name
+  | name |
+  | ---- |
+  | Bo   |
+  | Di   |
+  2 rows
+> SELECT dept, count(*), avg(salary), max(salary) FROM staff GROUP BY dept ORDER BY dept DESC
+  | dept  | count(*) | avg(salary) | max(salary) |
+  | ----- | -------- | ----------- | ----------- |
+  | sales |        2 |       64.00 |       64.00 |
+  | ops   |        2 |       76.12 |       82.00 |
+  | eng   |        3 |      105.50 |      120.50 |
+  3 rows
+> SELECT count(*), count(salary), sum(id), min(name), sum(salary) FROM staff
+  | count(*) | count(salary) | sum(id) | min(name) | sum(salary) |
+  | -------- | ------------- | ------- | --------- | ----------- |
+  |        7 |             6 |      28 | Ada       |      532.75 |
+  1 row
+> SELECT name, boss FROM staff WHERE boss IS NULL OR salary IS NULL
+  | name | boss |
+  | ---- | ---- |
+  | Ada  | NULL |
+  | Gus  |    5 |
+  2 rows
+> SELECT id, name FROM staff WHERE id <> 3 ORDER BY id DESC LIMIT 3
+  | id | name |
+  | -- | ---- |
+  |  7 | Gus  |
+  |  6 | Flo  |
+  |  5 | Eve  |
+  3 rows
+> SELECT name FROM staff WHERE salary < -1.5
+  | name |
+  | ---- |
+  0 rows
+> SELECT avg(salary) FROM staff WHERE dept = 'none'
+  | avg(salary) |
+  | ----------- |
+  |        NULL |
+  1 row
+> SELECT name FROM staff WHERE name > 3
+  query error: cannot compare Ada with 3
+> SELECT nope FROM staff
+  query error: table staff has no column nope
+> SELECT name, count(*) FROM staff
+  query error: Plain("name") must be in GROUP BY or in an aggregate
+> SELECT name FROM staff ORDER BY salary
+  query error: cannot order by salary: not in the result
+> SELECT median(salary) FROM staff
+  query error: unknown function median
+> SELECT name FROM staff WHERE
+  query error: expected a name but found the end
+> SELECT name FROM staff LIMIT 'x'
+  query error: bad limit x
+> SELECT name FROM staff; DROP
+  query error: unexpected character ';' at 22
+> SELECT name FROM staff WHERE name = 'open
+  query error: string starting at 36 is not closed

@@ -105,7 +105,7 @@ borrowed-too-short | fn main() { let w = String::new(); let mut r: Box<&String> 
 borrowed-too-short | fn f(mut k: &str, b: bool) { let mut c = move || { let s = String::from("a"); if b { k = &s; panic!("p"); } println!("{k}"); }; c(); c(); } fn main() { f("k", false); }
 borrowed-too-short | fn f(mut k: &str, b: bool) { let mut c = move || { let s = String::from("a"); if b { k = &s; loop {} } println!("{k}"); }; c(); c(); } fn main() { f("k", false); }
 borrowed-too-short | fn f(mut k: &str, b: bool) { let mut c = move || { let s = String::from("a"); if b { k = &s; std::process::exit(1); } println!("{k}"); }; c(); c(); } fn main() { f("k", false); }
-unsupported | fn die() -> ! { panic!() } fn f(mut k: &str, b: bool) { let mut c = move || { let s = String::from("a"); if b { k = &s; die(); } println!("{k}"); }; c(); c(); } fn main() { f("k", false); }
+borrowed-too-short | fn die() -> ! { panic!() } fn f(mut k: &str, b: bool) { let mut c = move || { let s = String::from("a"); if b { k = &s; die(); } println!("{k}"); }; c(); c(); } fn main() { f("k", false); }
 borrowed-too-short | fn f(mut k: Option<&str>, b: bool) { let mut c = move || { let s = String::from("a"); if b { k = Some(&s); panic!("p"); } println!("{k:?}"); }; c(); c(); } fn main() { f(None, false); }
 borrowed-too-short | fn f(mut k: (&str, u8), b: bool) { let mut c = move || { let s = String::from("a"); if b { k = (&s, 1); panic!("p"); } println!("{k:?}"); }; c(); c(); } fn main() { f(("k", 2), false); }
 borrowed-too-short | fn f(mut k: (&str, u8), b: bool) { let mut c = move || { let s = String::from("a"); if b { k.0 = &s; panic!("p"); } println!("{k:?}"); }; c(); c(); } fn main() { f(("k", 2), false); }

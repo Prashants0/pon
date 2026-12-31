@@ -1,0 +1,23 @@
+squares: [1, 4, 9, 16, 25, 36, 49, 64, 81, 100]
+fib(30) = Ok(832040)
+fib(5) = Ok(5)
+fib(25) = Ok(75025)
+fib(1) = Ok(1)
+fib(20) = Ok(6765)
+100 / 10 = 10
+100 / 0 panicked: attempt to divide by zero
+100 / -4 panicked: negative divisor -4
+100 / 7 = 14
+the pool still works after panics: Ok("yes")
+after 5 ms: None
+after waiting: Some(Ok("finished"))
+59970 bytes, 16 different words, 10190 words in total
+  the       4076
+  agent      550
+  compiler   549
+  error      524
+  message    514
+sum behind a mutex: 5050
+4 workers ran 521 jobs
+jobs sent before shutdown still ran: [3] [Ok(0), Ok(10), Ok(20)]
+a ticket whose job is gone: Err(PoolGone)

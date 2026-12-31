@@ -32,6 +32,7 @@ mod print;
 mod promote;
 mod select;
 mod settle;
+mod sums;
 mod thread;
 mod walk;
 pub use known::{Facts, Known, Size, facts, lent, size};
@@ -86,7 +87,7 @@ pub mod pass {
     pub const AMONG: u32 = 1048576;
     /// Read memory only behind the branch that asks for what is there.
     pub const LATE: u32 = 2097152;
-    /// The same operation on several floating-point numbers at once.
+    /// The same operation on several floating-point numbers at once, also for as long as a loop runs.
     pub const PAIRS: u32 = 4194304;
     /// Constants that a number decides between, from a table.
     pub const LOOKUP: u32 = 8388608;
@@ -114,7 +115,7 @@ impl Default for Options { fn default() -> Self { Options { overflow_checks: tru
 
 fn hoist_budget(platform: Platform) -> ([u32; 2], [u32; 2]) {
     match platform {
-        Platform::MacArm64 | Platform::LinuxArm64 => ([20, 20], [8, 8]),
+        Platform::MacArm64 | Platform::LinuxArm64 | Platform::WinArm64 => ([20, 20], [8, 8]),
         // Pon's own convention on Windows is that of the others.
         Platform::MacX64 | Platform::LinuxX64 | Platform::WinX64 => ([10, 14], [4, 0]),
     }
@@ -274,6 +275,7 @@ fn run<'a>(
     if on(pass::THREAD) && thread::tails(&mut func) { layout = None; trace("tails", &func) }
     if on(pass::THREAD) && !o.overflow_checks && thread::states(&mut func) { layout = None; clean::dead(&mut func); trace("states", &func) }
     if on(pass::GROUP) && !o.overflow_checks && group::group(&mut func, x64) { layout = None; trace("group", &func) }
+    if on(pass::PAIRS) && !o.overflow_checks && sums::sums(&mut func, &lent, x64, layout.is_some()) { layout = None; trace("sums", &func) }
     if on(pass::PAIRS) && !o.overflow_checks && pairs::pairs(&mut func, &lent, x64) { trace("pairs", &func) }
     if on(pass::SOON) && clean::soon(&mut func) { trace("soon", &func) }
     cfg::finish(&mut func, layout);

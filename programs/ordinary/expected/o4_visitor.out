@@ -1,0 +1,32 @@
+area of the car: 2391.394
+area of the scene: 2843.783
+bounds of the car: Some(Bounds { min: (100.0, 50.0), max: (180.0, 88.0) })
+bounds of the scene: Some(Bounds { min: (0.0, 8.0), max: (300.0, 88.0) })
+bounds of nothing: None
+<g id="scene">
+  <line x1="0" y1="88" x2="300" y2="88"/>
+  <g id="car">
+    <rect x="100" y="60" width="80" height="20"/>
+    <g id="cabin">
+      <rect x="120" y="50" width="35" height="10"/>
+      <line x1="137.5" y1="50" x2="137.5" y2="60"/>
+    </g>
+    <g id="wheel">
+      <circle cx="115" cy="80" r="8"/>
+      <circle cx="115" cy="80" r="2.5"/>
+    </g>
+    <g id="wheel">
+      <circle cx="165" cy="80" r="8"/>
+      <circle cx="165" cy="80" r="2.5"/>
+    </g>
+  </g>
+  <g id="empty">
+  </g>
+  <circle cx="250" cy="20" r="12"/>
+</g>
+circles, rects, lines, groups: [5, 2, 2, 6]
+larger than 10: ["scene/line", "scene/car/rect", "scene/car/cabin/rect", "scene/car/wheel/circle", "scene/car/wheel/circle", "scene/circle"]
+larger than 30: ["scene/line", "scene/car/rect", "scene/car/cabin/rect"]
+larger than 100: ["scene/line"]
+larger than 1000: []
+at most 10: ["root/scene/car/cabin/line", "root/scene/car/wheel/circle", "root/scene/car/wheel/circle"]

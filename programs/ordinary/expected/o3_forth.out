@@ -1,0 +1,51 @@
+1 2 + 3 * .
+  => "9 " stack []
+: square dup * ; 7 square .
+  => "49 " stack []
+: cube dup square * ; 3 cube . -2 cube .
+  => "27 -8 " stack []
+10 3 / . 10 3 mod . -7 2 / . -7 2 mod .
+  => "3 1 -4 1 " stack []
+: sign dup 0 < if drop -1 else 0 > if 1 else 0 then then ; -5 sign . 0 sign . 9 sign .
+  => "-1 0 1 " stack []
+: stars 0 do 42 emit loop ; 5 stars cr 3 stars
+  => "*****\n***" stack []
+5 0 do i square . loop
+  => "0 1 4 9 16 " stack []
+: fact 1 swap 1 + 1 do i * loop ; 10 fact . 20 fact .
+  => "3628800 2432902008176640000 " stack []
+variable total 0 total ! 11 1 do i total @ + total ! loop total @ .
+  => "55 " stack []
+: countdown begin dup . 1 - dup 0 = until drop ; 5 countdown
+  => "5 4 3 2 1 " stack []
+: gcd begin dup 0 = if drop -1 else swap over mod 0 then until ; 48 18 gcd . 17 5 gcd .
+  => "6 1 " stack []
+." hello, forth" cr ." two  words"
+  => "hello, forth\ntwo words" stack []
+1 2 3 rot . . . 4 5 over . . .
+  => "1 3 2 4 5 4 " stack []
+: fib dup 2 < if else dup 1 - fib swap 2 - fib + then ;
+  !! unknown word `fib`
+1 2 swap SWAP Dup . . .
+  => "2 2 1 " stack []
+3 4 max 9 min negate .
+  => "-4 " stack []
+1 +
+  !! stack underflow in `+`
+7 0 /
+  !! division by zero
+1 2 frobnicate
+  !! unknown word `frobnicate`
+: 5 6 ;
+  !! bad definition
+2 if 1 .
+  !! `if` without its partner
+then
+  !! `then` without its partner
+999 @
+  !! bad address 999
+: forever begin 0 until ; forever
+  !! too many steps
+4 5 + .
+  => "9 " stack []
+words: countdown/9 cube/3 fact/9 forever/2 gcd/12 sign/13 square/2 stars/5

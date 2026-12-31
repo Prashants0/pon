@@ -17,6 +17,8 @@ pub struct Inner {
     pub body: u32,
     /// It is the name of a function as a value, so its body only calls that.
     pub named: bool,
+    /// The function that this is, if its code does nothing but call that with what it gets.
+    pub direct: Option<SymId>,
     /// Where `extra` has what is written of its parameters.
     pub params: u32,
     pub keeps: Vec<Keep>,
@@ -79,8 +81,8 @@ impl Checker<'_, '_, '_> {
     pub(super) fn closure(&mut self, id: u32, n: Node, exp: Exp) -> Tv {
         let words = |c: &Self, i: usize| c.p.extra[n.a as usize + i];
         let count = words(self, 0) as usize;
-        let wanted = match exp { Exp::Has(t) => self.wanted_call(t), _ => None };
-        let points = match exp { Exp::Has(t) => Some(self.res(t)).filter(|t| self.tt.is_pointer(*t) || self.tt.object_calls(*t).is_some()), _ => None };
+        let wanted = match exp { Exp::Has(t) | Exp::Like(t) => self.wanted_call(t), _ => None };
+        let points = match exp { Exp::Has(t) | Exp::Like(t) => Some(self.res(t)).filter(|t| self.tt.is_pointer(*t) || self.tt.object_calls(*t).is_some()), _ => None };
         let ret = self.written(words(self, 1) as u8, words(self, 2));
         let ret = ret.or(wanted.as_ref().and_then(|w| w.1)).unwrap_or_else(|| self.new_var(ANY));
         let mut params = Vec::with_capacity(count);
@@ -110,13 +112,13 @@ impl Checker<'_, '_, '_> {
             self.tt.closures.push(Lambda { params: tuple, ret, kind: None, needed: Calls::Once, wanted: wanted.and_then(|w| w.2), fixed: true, binds: vec![], points, names: None });
             self.tt.closure(own_closure(number), &[])
         };
-        self.c.inner.push(Inner { node: id, ty: t, decls: (first, 0), count: count as u32, moves: n.op != 0, body: n.b, named: false, params: n.a + 3, keeps: vec![], flows: vec![] });
+        self.c.inner.push(Inner { node: id, ty: t, decls: (first, 0), count: count as u32, moves: n.op != 0, body: n.b, named: false, direct: None, params: n.a + 3, keeps: vec![], flows: vec![] });
         // Its body is a function of its own.
-        let outer = (std::mem::replace(&mut self.ret, ret), std::mem::take(&mut self.loops), std::mem::replace(&mut self.owning, false), self.heavy, self.diverges);
+        let outer = (std::mem::replace(&mut self.ret, ret), std::mem::take(&mut self.loops), std::mem::replace(&mut self.owning, false), self.heavy, self.diverges, std::mem::take(&mut self.is_const));
         let r = self.expr(n.b, Exp::Has(ret));
         self.coerce(n.b, r, ret);
         self.p.nodes[n.b as usize].flags |= CF;
-        (self.ret, self.loops, self.owning, self.heavy, self.diverges) = outer;
+        (self.ret, self.loops, self.owning, self.heavy, self.diverges, self.is_const) = outer;
         self.scope.truncate(base);
         self.c.inner[number as usize].decls.1 = self.c.decls.len() as u32;
         self.p.nodes[id as usize].c = number;
@@ -178,7 +180,7 @@ impl Checker<'_, '_, '_> {
     /// A closure or function where a pointer to one is wanted.
     pub(super) fn point(&mut self, node: u32, found: Tv, want: Tv) -> bool {
         let (Some((p, r)), Some((params, ret))) = (self.tt.called_as(found), self.tt.called_as(want)) else { return false };
-        if !self.unify(p, params) || self.res(r) != NEVER && !self.unify(r, ret) { self.mismatch(node, found, want, false); return false }
+        if !self.unify(p, params) || !self.unify(r, ret) { self.mismatch(node, found, want, false); return false }
         self.tt.pointed.push((found, self.span(node)));
         self.wrap(node, K::Point, want);
         (self.c.needs_flow, self.c.keeps, self.heavy) = (true, true, true);
@@ -214,12 +216,25 @@ impl Checker<'_, '_, '_> {
             for i in 0..n.c { self.any(self.p.extra[(n.b + i) as usize], Exp::None); }
             return ERR;
         };
+        // What leads to it must then lead there to change it. That of a closure is only known at the end, and it is seldom
+        // behind something.
+        if self.tt.as_struct(t).and_then(|s| s.closure).is_none_or(|i| self.tt.closures[i as usize].kind.is_some()) && self.tt.calls_as(t) == Calls::Changing { self.will_change(n.a) }
+        // A `RefMut` leads to it either way.
+        else if self.through_guard(self.node(n.a)) { self.will_change(n.a) }
         self.fix_address(n.a);
         if self.tt.is_pointer(self.behind(t)) { self.tt.pointed.push((self.behind(t), at)) }
         self.heavy = true;
         self.c.keeps = true;
         self.pass_types(id, n, (&params, ret), at, Exp::None);
         ret
+    }
+    /// Is this what a `RefMut` leads to that may be changed?
+    #[cold]
+    fn through_guard(&self, n: Node) -> bool {
+        let Some(c) = self.c.calls.iter().find(|c| n.kind == K::Deref && c.node == n.a) else { return false };
+        let guard = c.env.first().and_then(|t| self.tt.as_struct(self.res(*t))).is_some_and(|s| instance::is_std(s.sym) && self.sigs.name(s.sym) == "RefMut");
+        let of = self.node(self.node(self.p.extra[self.node(n.a).b as usize]).a);
+        guard && (of.kind != K::Path || self.c.decls.get(of.c as usize).is_some_and(|d| d.mutable))
     }
     /// How a value whose type is a parameter can be called, by its bounds.
     fn given_call(&mut self, t: Tv) -> Option<(Vec<Tv>, Tv)> {

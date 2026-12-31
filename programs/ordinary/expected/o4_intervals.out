@@ -1,0 +1,16 @@
+merged: [-3, -1) [1, 4) [5, 9) [10, 12) [20, 25)
+debug: [-3..-1, 1..4, 5..9, 10..12, 20..25]
+gaps in [-5, 30): [-5, -3) [-1, 1) [4, 5) [9, 10) [12, 20) [25, 30)
+contains: [(-3, true), (-1, false), (0, false), (4, false), (9, false), (11, true), (25, false)]
+after removing [2,6) and [21,22): [-3, -1) [1, 2) [6, 9) [10, 12) [20, 21) [22, 25)
+both: [-3, -1) [1, 2) [6, 9) [10, 12) [20, 21) [22, 25)
+empty: None Some(true) (nothing)
+[1, 5) and [5, 9): overlap false touch true common None hull [1, 9)
+refused `red 10:00-11:00`: no room `red`
+refused `blue 12:00-11:00`: `12:00-11:00` ends before it begins
+refused `green 25:00-26:00`: `25:00` is no time of day
+refused `blue noon`: `noon` is no span; write 09:00-10:30
+blue  taken [09:00, 11:00) [13:00, 15:45) (285 min); free [08:00, 09:00) [11:00, 13:00) [15:45, 18:00)
+green taken [08:30, 12:00) [16:00, 18:00) (330 min); free [08:00, 08:30) [12:00, 16:00)
+both taken: [09:00, 11:00) (120 min)
+both free: [08:00, 08:30) [12:00, 13:00) [15:45, 16:00); longest [12:00, 13:00)

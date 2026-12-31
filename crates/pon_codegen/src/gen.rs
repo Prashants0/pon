@@ -80,7 +80,8 @@ pub fn compile(f: &IrFn, platform: Platform) -> CompiledFn {
     let mut g = GEN.take().unwrap_or_default();
     g.lse = platform.has_lse();
     g.far = false;
-    g.linux = platform.os() == Os::Linux;
+    // Windows keeps to the rules of ARM as Linux does.
+    g.linux = platform.os() != Os::MacOs;
     let out = g.run(f).unwrap_or_else(|| {
         // Some conditional branch could not reach its target. Use the long
         // form of every branch instead.

@@ -1,0 +1,9 @@
+// PhantomData of anything, in order.
+ok | use std::marker::PhantomData; #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)] struct Id<T>(u32, PhantomData<T>); #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)] struct User; fn main() { let a: Id<User> = Id(1, PhantomData); let b = Id(2, PhantomData); println!("{} {:?} {}", a < b, a.cmp(&b), a.max(b).0); let mut v = vec![b, a]; v.sort(); println!("{:?} {:?}", v.iter().map(|x| x.0).collect::<Vec<_>>(), std::collections::BTreeMap::from([(b, 1), (a, 2)]).into_values().collect::<Vec<_>>()); }
+ok | use std::marker::PhantomData; struct S<T: ?Sized>(PhantomData<T>); fn main() { let a: S<str> = S(PhantomData); let b: S<[u8]> = S(PhantomData); let c: PhantomData<dyn Fn()> = PhantomData; println!("{} {}", a.0 == PhantomData, b.0 == PhantomData); let _ = c; }
+bad-operator | use std::marker::PhantomData; #[derive(PartialEq, PartialOrd)] struct Id<T>(u32, PhantomData<T>); struct U; fn main() { println!("{}", Id(1, PhantomData::<U>) < Id(2, PhantomData)); }
+missing-trait | use std::marker::PhantomData; fn f<T: Send>(t: T) {} fn main() { f(PhantomData::<std::rc::Rc<u8>>); }
+unsized-value | use std::marker::PhantomData; fn f<T: Send>(t: T) {} fn main() { f(PhantomData::<dyn Fn()>); }
+rust unsupported | use std::marker::PhantomData; fn f<T: Send + Sync + Copy>(t: T) -> usize { { let _u = t; 1 } } fn main() { println!("{} {}", f(PhantomData::<str>), f(PhantomData::<dyn Fn() + Send + Sync>)); }
+unsized-value | use std::marker::PhantomData; struct S<T: ?Sized>(T, PhantomData<T>); fn main() { let x: Option<PhantomData<S<str>>> = None; let y: S<str>; }
+rust unsupported | use std::marker::PhantomData; trait Tag { const N: &'static str; } struct A; impl Tag for A { const N: &'static str = "a"; } struct Key<K: ?Sized, V>(String, PhantomData<(fn(V) -> V, *const K)>); fn main() {}

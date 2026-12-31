@@ -1,0 +1,78 @@
+// What a trait asks for where `Self` may have no size. Checked with rustc 1.100.1 --edition 2024.
+unsized-value | use std::ops::*; trait Num: Add<Output = Self> {} fn main() { }
+ok | use std::ops::*; trait Num: Add<Output = Self> + Sized {} impl Num for i32 {} fn f<T: Num>(a: T, b: T) -> T { a + b } fn main() { println!("{}", f(1, 2)); }
+unsized-value | use std::ops::*; trait Num: Add {} fn main() { }
+ok | use std::ops::*; trait Num: Add<i32> {} fn main() { }
+unsized-value | use std::ops::*; trait Num: AddAssign {} fn main() { }
+unsized-value | trait A<R = Self> {} trait B: A {} fn main() { }
+ok | trait A<R: ?Sized = Self> {} trait B: A {} fn main() { }
+unsized-value | trait A<R> {} trait B: A<Self> {} fn main() { }
+unsized-value | trait A<R> {} trait B where Self: A<Self> {} fn main() { }
+ok | trait A<R> {} trait B: Copy + A<Self> {} fn main() { }
+ok | trait A<R> {} trait C: Sized {} trait B: C + A<Self> {} fn main() { }
+ok | trait A<R> { fn a(&self, r: R) -> u8; } trait B: A<Self> + Copy { fn b(&self) -> u8 { self.a(*self) } } impl A<i32> for i32 { fn a(&self, r: i32) -> u8 { r as u8 } } impl B for i32 {} fn f<T: B>(t: T) -> u8 { t.a(t) + t.b() } fn main() { println!("{}", f(4)); }
+ok | trait A { type O; } trait B: A<O = Self> {} fn main() { }
+ok | trait A { type O: ?Sized; } trait B: A<O = Self> {} fn main() { }
+ok | trait B: Into<Self> {} fn main() { }
+ok | trait B: From<Self> {} fn main() { }
+ok | trait B: Default + std::ops::Add {} fn main() { }
+ok | trait B: PartialEq {} fn main() { }
+ok | trait B: PartialOrd {} fn main() { }
+ok | trait B: Ord + std::hash::Hash + std::fmt::Debug {} fn main() { }
+ok | trait B: Iterator<Item = Self> {} fn main() { }
+unsized-value | trait B: Extend<Self> {} fn main() { }
+ok | trait B: AsRef<Self> {} fn main() { }
+ok | trait B: std::borrow::Borrow<Self> {} fn main() { }
+ok | trait B: std::ops::Index<Self> {} fn main() { }
+ok | trait B: std::ops::Index<usize, Output = Self> {} fn main() { }
+unsized-value | trait B: Fn(Self) {} fn main() { }
+ok | trait B: Fn() -> Self {} fn main() { }
+unsized-value | trait A<R> {} trait B: A<Option<Self>> {} fn main() { }
+ok | trait A<R> {} trait B: A<Box<Self>> {} fn main() { }
+unsized-value | trait A<R> {} trait B: A<Vec<Self>> {} fn main() { }
+unsized-value | trait A<R> {} trait B: A<(Self, u8)> {} fn main() { }
+unsupported | trait A<R> {} trait B: A<(u8, Self)> {} fn main() { }
+unsized-value | trait A<R> {} trait B: A<[Self; 2]> {} fn main() { }
+ok | trait A<R> {} trait B: A<fn(Self) -> Self> {} fn main() { }
+ok | trait A<R> {} trait B<'a>: A<&'a Self> where Self: 'a {} fn main() { }
+unsized-value | trait A<R> {} trait B { fn f<T: A<Self>>(t: T); } fn main() { }
+ok | trait A<R> {} trait B { fn f<T: A<Self>>(t: T) where Self: Sized; } fn main() { }
+unsized-value | trait A<R> {} trait B { type X: A<Self>; } fn main() { }
+ok | trait A<R> {} trait B: Sized { type X: A<Self>; } fn main() { }
+ok | trait B { type X: std::ops::Add; } fn main() { }
+unsized-value | trait B { type X: std::ops::Add + ?Sized; } fn main() { }
+ok | trait B { type X: std::ops::Add<Output = Self::X> + Copy; fn x(&self) -> Self::X; fn y(&self) -> Self::X { self.x() + self.x() } } impl B for u8 { type X = i32; fn x(&self) -> i32 { *self as i32 } } fn main() { println!("{}", 4u8.y()); }
+ok | trait B { type X: PartialEq + ?Sized; } fn main() { }
+ok | trait B { type X: PartialEq<Self>; } fn main() { }
+unsized-value | trait B { type X: From<Self>; } fn main() { }
+ok | trait B { type X: Iterator<Item = Self>; } fn main() { }
+unsized-value | struct S<T>(T); trait B { type X: Into<S<Self>>; } fn main() { }
+unsized-value | trait A<R> {} trait B<T: A<Self>> {} fn main() { }
+unsized-value | trait A<R> {} trait B<T> where T: A<Self> {} fn main() { }
+ok | trait A<R> {} trait B<T> where T: A<Self>, Self: Sized {} fn main() { }
+unsized-value | trait A<R> {} trait B<T: ?Sized>: A<T> {} fn main() { }
+ok | trait A<R: ?Sized> {} trait B<T: ?Sized>: A<T> {} fn main() { }
+unsized-value | trait B<T: ?Sized + std::ops::Add> {} fn main() { }
+ok | trait B<T: std::ops::Add> {} fn main() { }
+unsized-value | fn f<T: ?Sized + std::ops::Add>() {} fn main() { }
+ok | fn f<T: ?Sized + std::ops::AddAssign<u8>>(a: &mut T) { } fn main() { }
+ok | fn f<T: ?Sized + PartialEq>(a: &T, b: &T) -> bool { a == b } fn main() { println!("{}", f("a", "a")); }
+ok | fn f<T: ?Sized + Ord>(a: &T, b: &T) -> bool { a < b } fn main() { println!("{}", f("a", "b")); }
+unsized-value | struct S<T: ?Sized + std::ops::Add>(Box<T>); fn main() { }
+ok | trait A { fn a(&self) -> u8; } trait B: A + std::ops::Neg<Output = Self> + Copy { fn b(self) -> u8 { (-self).a() } } impl A for i32 { fn a(&self) -> u8 { *self as u8 } } impl B for i32 {} fn main() { println!("{}", (-3).b()); }
+ok | trait P: Sized + std::ops::Mul<Self, Output = Self> { const ONE: Self; fn pow(self, n: u32) -> Self where Self: Copy { let mut r = Self::ONE; for _ in 0..n { r = r * self } r } } impl P for i64 { const ONE: i64 = 1; } fn main() { println!("{}", 3i64.pow(4)); println!("{}", P::pow(2i64, 5)); }
+ok | trait B where Self: Sized + std::ops::Sub<Output = Self> { fn d(self, o: Self) -> Self { self - o } } impl B for u8 {} fn main() { println!("{}", 4u8.d(1)); }
+ok | trait V: std::ops::Add<Output = Self> + std::ops::Mul<f64, Output = Self> + Copy {} impl V for f64 {} fn l<T: V>(a: T, b: T, t: f64) -> T { a * (1.0 - t) + b * t } fn main() { println!("{}", l(1.0, 3.0, 0.5)); }
+ok | trait Q { type T: std::ops::Add<Self::T, Output = Self::T> + Default; fn s(v: Vec<Self::T>) -> Self::T { v.into_iter().fold(Default::default(), |a, b| a + b) } } struct Z; impl Q for Z { type T = u16; } fn main() { println!("{}", Z::s(vec![1, 2, 3])); }
+unsized-value | use std::ops::*; trait Num: PartialEq + Add<Output = Self> + Mul<Output = Self> {} impl Num for i32 {} fn f<U: Num + From<u8>>(a: U, x: U, c: u8) -> U { a * x + c.into() } fn main() { }
+ok | trait C { fn c(&self) -> Self; } trait D: C + PartialEq<Self> { fn d(&self, o: &Self) -> bool { self == o } } impl C for u8 { fn c(&self) -> u8 { *self } } impl D for u8 {} fn main() { println!("{}", 3u8.d(&3)); }
+ok | trait S1<T = Self> { fn m(&self) -> u8 { 1 } } trait S2: S1<Self> + Clone { fn n(&self) -> u8 { self.m() } } impl S1 for u8 {} impl S2 for u8 {} fn main() { println!("{}", 3u8.n()); }
+ok | trait A<R> { fn a(&self, r: R) -> u8; } trait B where Self: Sized + A<Self> { fn b(self, o: Self) -> u8 { self.a(o) } } impl A<i32> for i32 { fn a(&self, r: i32) -> u8 { r as u8 } } impl B for i32 {} fn main() { println!("{}", 4.b(5)); }
+ok | trait A<R> { fn a(&self, r: R) -> u8; } trait B: A<Self> where Self: Sized { fn b(self, o: Self) -> u8 { self.a(o) } } impl A<i32> for i32 { fn a(&self, r: i32) -> u8 { r as u8 } } impl B for i32 {} fn main() { println!("{}", 4.b(5)); }
+ok | trait A<R> { fn a(&self, r: R) -> u8; } trait C: Clone {} trait B: A<Self> + C { fn b(self, o: Self) -> u8 { self.clone().a(o) } } impl A<i32> for i32 { fn a(&self, r: i32) -> u8 { r as u8 } } impl C for i32 {} impl B for i32 {} fn g<T: B>(x: T, y: T) -> u8 { x.a(y) } fn main() { println!("{} {}", 4.b(5), g(1, 2)); }
+ok | trait A<R = Option<Self>> {} fn main() { }
+ok | trait A<R = Self> {} trait B<T: A> {} fn main() { }
+ok | trait A<R = Self> {} trait B { type X: A; } fn main() { }
+ok | trait A<R = Self> { fn a(&self, r: R) -> u8; } impl A for u8 { fn a(&self, r: u8) -> u8 { *self + r } } fn f<T: A + Copy>(t: T) -> u8 { t.a(t) } fn main() { println!("{}", f(3u8)); }
+ok | trait B: std::ops::IndexMut<Self> {} fn main() { }
+ok | fn f<C: std::ops::Index<I, Output = u8>, I: ?Sized>(c: &C) {} fn main() { }

@@ -1,0 +1,68 @@
++---------------- Left 40 -----------------+
+| Typography is the art and technique of   |
+| arranging type to make written language  |
+| legible, readable and appealing when     |
+| displayed. The arrangement of type       |
+| involves selecting typefaces, point      |
+| sizes, line lengths, line-spacing        |
+| (leading), and letter-spacing.           |
++------------------------------------------+
++---------------- Right 40 ----------------+
+|   Typography is the art and technique of |
+|  arranging type to make written language |
+|     legible, readable and appealing when |
+|       displayed. The arrangement of type |
+|      involves selecting typefaces, point |
+|        sizes, line lengths, line-spacing |
+|           (leading), and letter-spacing. |
++------------------------------------------+
++------------- Center 36 --------------+
+| Typography is the art and technique  |
+|  of arranging type to make written   |
+|    language legible, readable and    |
+|    appealing when displayed. The     |
+|     arrangement of type involves     |
+|  selecting typefaces, point sizes,   |
+|      line lengths, line-spacing      |
+|    (leading), and letter-spacing.    |
++--------------------------------------+
++----------------- Justify 44 -----------------+
+| Typography  is  the  art  and  technique  of |
+| arranging  type  to  make  written  language |
+| legible,   readable   and   appealing   when |
+| displayed.  The arrangement of type involves |
+| selecting   typefaces,   point  sizes,  line |
+| lengths,    line-spacing    (leading),   and |
+| letter-spacing.                              |
++----------------------------------------------+
+hanging indent:
+  1. selecting typefaces and point
+     sizes for the body
+  2. line lengths
+  3. the spacing between letters,
+     between words and between lines
+     of the text
+two columns:
+    Die                        | Typography is the art
+Donaudampfschifffahrtsgese     | and technique of
+llschaftskapitänsmütze     lag | arranging type to make
+über  dem  Stuhl; daneben eine | written language
+Tüte Äpfel, größer als üblich. | legible, readable and
+                               | appealing when
+                               | displayed. The
+                               | arrangement of type
+                               | involves selecting
+                               | typefaces, point sizes,
+                               | line lengths,
+                               | line-spacing (leading),
+                               | and letter-spacing.
++-- tiny ---+
+| supercali |
+| fragilist |
+|  ic ok é  |
+| ünïcödé-w |
+|   örter   |
++-----------+
+lines by width: [(20, 15), (30, 9), (50, 6), (80, 4)]
+[]
+"a    b   c"

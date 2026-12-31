@@ -1,0 +1,244 @@
+// What nothing says the type of, because its value never comes: rustc 1.100.1 --edition 2024 takes `!`, which runs as `()` here, so all that could tell them apart is refused.
+unknown-type | fn p(s: &str) -> Result<(), std::num::ParseIntError> { let x = match s.parse() { Ok(x) => x, Err(e) => return Err(e) }; Ok(()) }\Nfn main() {}
+rust unknown-type | fn mk<T>() -> Result<T, u8> { Err(std::any::type_name::<T>().len() as u8) }\Nfn p() -> Result<u8, u8> { let x = match mk() { Ok(x) => x, Err(e) => return Err(e) }; Ok(1) }\Nfn main() { println!("{:?}", p()); }
+rust unsupported | fn mk<T>() -> Result<T, u8> { Err(std::any::type_name::<T>().len() as u8) } fn p() -> Result<u8, u8> { let x = mk()?; Ok(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | fn mk<T>() -> Result<T, u8> { Err(std::any::type_name::<T>().len() as u8) } fn p() -> Result<u8, u8> { mk()?; Ok(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | fn mk<T>() -> Result<T, u8> { Err(std::mem::size_of::<Option<T>>() as u8) } fn p() -> Result<u8, u8> { mk()?; Ok(1) } fn main() { println!("{:?}", p()); }
+ok | fn mk<T>() -> Result<T, u8> { Err(4) } fn p() -> Result<u8, u8> { mk()?; Ok(1) } fn main() { println!("{:?}", p()); }
+rust unknown-type | fn mk<T>() -> Result<T, u8> { Err(4) } fn p() -> Result<u8, u8> { let x = match mk() { Ok(x) => x, Err(e) => return Err(e) }; Ok(1) } fn main() { println!("{:?}", p()); }
+unknown-type | fn mk<T: Default>() -> Result<T, u8> { Ok(T::default()) } fn p() -> Result<u8, u8> { let x = match mk() { Ok(x) => x, Err(e) => return Err(e) }; Ok(1) } fn main() { println!("{:?}", p()); }
+unknown-type | fn mk<T: Default>() -> Result<T, u8> { Ok(T::default()) } fn p() -> Result<u8, u8> { mk()?; Ok(1) } fn main() { println!("{:?}", p()); }
+rust unknown-type | fn mk<T: Copy>() -> Result<T, u8> { Err(1) } fn p() -> Result<u8, u8> { mk()?; Ok(1) } fn main() { println!("{:?}", p()); }
+rust unknown-type | fn mk<T: Copy>() -> Result<T, u8> { Err(1) } fn p() -> Result<u8, u8> { let x = match mk() { Ok(x) => x, Err(e) => return Err(e) }; Ok(1) } fn main() { println!("{:?}", p()); }
+unknown-type | fn p(s: &str) -> Result<(), std::num::ParseIntError> { s.parse()?; Ok(()) } fn main() {}
+unknown-type | fn p(s: &str) -> Result<(), std::num::ParseIntError> { let c = s.parse(); c?; Ok(()) } fn main() {}
+unknown-type | fn p(s: &str) -> Result<(), std::num::ParseIntError> { let c = s.parse(); let x = match c { Ok(x) => x, Err(e) => return Err(e) }; Ok(()) } fn main() {}
+ok | fn p(s: &str) -> Result<(), std::num::ParseIntError> { let c = s.parse(); let x = match c { Ok(x) => x, Err(e) => return Err(e) }; let y: i32 = x; Ok(()) } fn main() { println!("{:?}", p("4")); }
+ok | fn p(s: &str) -> Option<u8> { let x = match s.chars().map(|c| c.to_string().parse()).next() { Some(Ok(x)) => x, _ => return None }; Some(x) } fn main() { println!("{:?}", p("4")); }
+unknown-type | fn p(s: &str) -> Option<u8> { let x = match s.chars().map(|c| c.to_string().parse()).next() { Some(Ok(x)) => x, _ => return None }; Some(1) } fn main() { println!("{:?}", p("4")); }
+unknown-type | fn p() -> i32 { let c = (0..3).map(|x| x).collect(); let x = match 1 { 1 => c, _ => return 1 }; 3 } fn main() { println!("{:?}", p()); }
+unknown-type | fn p() -> i32 { let c = "a".parse().ok(); let x = match c { Some(x) => x, _ => return 1 }; 3 } fn main() { println!("{:?}", p()); }
+unknown-type | fn p() -> i32 { let c = [1].iter().sum(); let x = match true { true => c, _ => return 1 }; 3 } fn main() { println!("{:?}", p()); }
+unknown-type | fn p() -> i32 { let x = match true { true => Default::default(), _ => return 1 }; 3 } fn main() { println!("{:?}", p()); }
+unknown-type | fn p() -> i32 { let x = match true { true => "a".into(), _ => return 1 }; 3 } fn main() { println!("{:?}", p()); }
+unknown-type | fn p() -> i32 { let c = Vec::new(); let x = match c.first() { Some(x) => x, _ => return 1 }; 3 } fn main() { println!("{:?}", p()); }
+rust unknown-type | fn p() -> i32 { let mut c = Vec::new(); let x = match c.pop() { Some(x) => x, _ => return 1 }; 3 } fn main() { println!("{:?}", p()); }
+ok | fn p() -> Option<i32> { let mut c = Vec::new(); c.pop()?; Some(3) } fn main() { println!("{:?}", p()); }
+rust unsupported | fn p() -> Option<i32> { let mut c = Vec::new(); c.pop()?; let k = c.len(); println!("{}", std::mem::size_of_val(&c.first())); Some(3) } fn main() { println!("{:?}", p()); }
+rust unknown-type | fn id<T>(t: Option<T>) -> Option<T> { println!("{}", std::any::type_name::<T>()); t } fn p() -> i32 { let c = id(None); let x = match c { Some(x) => x, _ => return 1 }; 3 } fn main() { println!("{:?}", p()); }
+rust unknown-type | fn id<T>(t: Option<T>) -> Option<T> { println!("{}", std::any::type_name::<T>()); t } fn p() -> i32 { let c = None; let x = match c { Some(x) => x, _ => return 1 }; let k = id(c); 3 } fn main() { println!("{:?}", p()); }
+rust unknown-type | fn p() -> i32 { let c = None; let x = match c { Some(x) => x, _ => return 1 }; println!("{}", std::any::type_name_of_val(&x)); 3 } fn main() { println!("{:?}", p()); }
+rust unknown-type | fn p() -> i32 { let c = None; println!("{} {}", std::any::type_name_of_val(&c), std::mem::size_of_val(&c)); let x = match c { Some(x) => x, _ => return 1 }; 3 } fn main() { println!("{:?}", p()); }
+rust unsupported | fn p() -> Option<i32> { let c = None; println!("{} {}", std::any::type_name_of_val(&c), std::mem::size_of_val(&c)); c?; Some(3) } fn main() { println!("{:?}", p()); }
+ok | fn fail<T>(m: &str) -> Result<T, String> { Err(m.to_string()) } fn p(b: i32) -> Result<i32, String> { if b > 1 { fail("big")?; } Ok(b) } fn main() { println!("{:?} {:?}", p(1), p(2)); }
+ok | fn main() { let x = if std::env::args().count() > 9 { panic!() } else { None }; if let Some(y) = x { let z: u8 = y; } println!("{}", std::mem::size_of_val(&x)); }
+ok | fn f<T>(_: T) {} fn p(b: bool) -> i32 { if b { f(return 3); } 4 } fn main() { println!("{} {}", p(true), p(false)); }
+ok | struct O<T>(T); fn p(b: bool) -> i32 { if b { let o = O(return 3); } 4 } fn main() { println!("{} {}", p(true), p(false)); }
+ok | struct O<T>(T); fn p(b: bool) -> i32 { if b { let o = O(todo!()); } 4 } fn main() { println!("{}", p(false)); }
+unknown-type | struct O<T>(Option<T>); impl<T> Drop for O<T> { fn drop(&mut self) { println!("{}", std::any::type_name::<T>()); } } fn p() -> Option<i32> { let o = O(None); o.0.as_ref()?; Some(1) } fn main() { println!("{:?}", p()); }
+ok | struct O<T>(Option<T>); impl<T> O<T> { fn new() -> Self { O(None) } fn take(&mut self) -> Option<T> { self.0.take() } } fn p() -> Option<i32> { let mut o = O::new(); o.take()?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | struct O<T>(Option<T>); impl<T> std::fmt::Display for O<T> { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "{}", std::any::type_name::<T>()) } } fn p() -> Option<i32> { let o = O(None); println!("{o}"); o.0?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | trait N { fn n(&self) -> String; } impl<T> N for T { fn n(&self) -> String { std::any::type_name::<T>().to_string() } } fn p() -> Option<i32> { let c = None; println!("{}", c.n()); c?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | trait N { fn n(&self) -> String; } impl<T> N for T { fn n(&self) -> String { std::any::type_name::<T>().to_string() } } fn p() -> Option<i32> { let c = None; let d: &dyn N = &c; println!("{}", d.n()); c?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | trait N { fn n(&self) -> String; } impl<T> N for T { fn n(&self) -> String { std::any::type_name::<T>().to_string() } } fn p() -> Option<i32> { let c = None; let d: Box<dyn N> = Box::new(c); println!("{}", d.n()); c?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | trait N { fn n(&self) -> String; } impl<T> N for T { fn n(&self) -> String { std::any::type_name::<T>().to_string() } } fn p() -> Option<i32> { let c = None; let d: std::rc::Rc<dyn N> = std::rc::Rc::new(c); println!("{}", d.n()); c?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | use std::any::Any; fn p() -> Option<i32> { let c = None; { let d: &dyn Any = &c; println!("{}", d.is::<Option<()>>()); } c?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | use std::any::TypeId; fn t<T: 'static>(_: &T) -> bool { TypeId::of::<T>() == TypeId::of::<Option<()>>() } fn p() -> Option<i32> { let c = None; println!("{}", t(&c)); c?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | use std::any::Any; fn p() -> Option<i32> { let c = None; println!("{}", c.type_id() == Some(()).type_id()); c?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | fn p() -> Option<i32> { let c = None; let g = move || { let k = c; k.is_some() }; println!("{} {}", std::mem::size_of_val(&g), g()); c?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | fn sz<F: Fn() -> bool>(f: F) -> usize { std::mem::size_of::<F>() + f() as usize } fn p() -> Option<i32> { let c = None; println!("{}", sz(move || { let k = c; k.is_some() })); c?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | fn p() -> Option<i32> { let c = [None, None]; println!("{}", std::ptr::eq(&c[0], &c[1])); c[0]?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | use std::marker::PhantomData; fn ph<T>(_: &Option<T>) -> PhantomData<T> { PhantomData } fn p() -> Option<i32> { let c = None; println!("{:?}", ph(&c)); c?; Some(1) } fn main() { println!("{:?}", p()); }
+ok | fn p() -> Option<i32> { let c = None; println!("{:?} {}", c, c.is_some()); c?; Some(1) } fn main() { println!("{:?}", p()); }
+ok | fn p() -> Option<i32> { let mut v = Vec::new(); println!("{:?} {}", v, v.len()); v.pop()?; Some(1) } fn main() { println!("{:?}", p()); }
+ok | fn p() -> Option<i32> { let v = vec![None, None]; println!("{:?} {}", v, v.len()); v[0]?; Some(1) } fn main() { println!("{:?}", p()); }
+ok | use std::collections::HashMap; fn p() -> Option<i32> { let mut m = HashMap::new(); m.get(&3u8).copied()?; m.insert(3, return Some(4)); Some(1) } fn main() { println!("{:?}", p()); }
+ok | fn p() -> Result<i32, String> { let r = Err("a".to_string()); let k = r.clone().map_err(|e: String| e + "b")?; r?; Ok(1) } fn main() { println!("{:?}", p()); }
+ok | fn p() -> Result<i32, String> { Err("a").map_err(|e| e.to_string())?; Ok(1) } fn main() { println!("{:?}", p()); }
+ok | fn p() -> Result<i32, Box<dyn std::error::Error>> { Err("a")?; Ok(1) } fn main() { println!("{:?}", p()); }
+ok | fn p() -> Result<i32, Box<dyn std::error::Error>> { Err("a")?; unreachable!() } fn main() { println!("{:?}", p()); }
+ok | #[derive(Debug)] struct E(i32); impl From<i32> for E { fn from(x: i32) -> E { E(x) } } fn p() -> Result<i32, E> { Err(4)?; Ok(1) } fn main() { println!("{:?}", p()); }
+ok | fn p() -> Result<i32, String> { let f = |s: &str| Err(s.to_string()); f("x")?; Ok(1) } fn main() { println!("{:?}", p()); }
+ok | fn p() -> Result<i32, String> { let f = |b: bool| { if b { Err("x".to_string())?; } Ok::<_, String>(2) }; f(true) } fn main() { println!("{:?}", p()); }
+ok | fn main() { let x = std::iter::from_fn(|| None).next().unwrap_or_else(|| std::process::exit(0)); }
+rust unsupported | fn main() { let f = || panic!("a"); println!("{}", std::mem::size_of_val(&f)); }
+ok | fn id<T>(t: T) -> T { t } fn main() { let f = id(|| -> ! { panic!("a") }); if false { f() } println!("k"); }
+ok | fn id<T>(t: T) -> T { t } fn main() { let f = id(|| panic!("a")); if false { f() } println!("k"); }
+rust unsupported | fn run<T, F: FnOnce() -> T>(f: F) -> Option<T> { if false { Some(f()) } else { println!("{}", std::any::type_name::<T>()); None } } fn main() { run(|| panic!("a")); println!("k"); }
+ok | fn run<T, F: FnOnce() -> T>(f: F) -> T { f() } fn main() { if false { run(|| panic!("a")); } println!("k"); }
+ok | fn run<T, F: FnOnce() -> T>(f: F) -> T { f() } fn main() { if false { let x = run(|| return panic!("a")); } println!("k"); }
+ok | fn p(b: bool) -> i32 { let x = loop { if b { return 1 } }; } fn main() { println!("{}", p(true)); }
+rust unsupported | fn f<T>(t: Option<T>) -> usize { std::mem::size_of::<Option<T>>() } fn p(b: bool) -> usize { let x = if b { None } else { Some(return 7) }; f(x) } fn main() { println!("{} {}", p(true), p(false)); }
+ok | fn p(b: bool) -> usize { let x = if b { None } else { Some(return 7) }; println!("{:?}", x); 3 } fn main() { println!("{} {}", p(true), p(false)); }
+rust unsupported | fn main() { let mut n = 0; let x = loop { n += 1; if n > 3 { break None } else if n > 9 { break Some(panic!()) } }; println!("{}", std::mem::size_of_val(&x)); }
+rust unsupported | fn main() { let v: Vec<_> = (0..2).map(|_| -> Option<_> { if false { Some(panic!()) } else { None } }).collect(); println!("{}", v.len()); }
+rust unsupported | fn main() { let v = [None, Some(if true { std::process::exit(0) } else { panic!() })]; println!("{}", std::mem::size_of_val(&v)); }
+rust unsupported | fn p() -> Option<i32> { let c = [None, None]; println!("{}", c[0..].as_ptr() == c[1..].as_ptr()); c[0]?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | fn p() -> Option<i32> { let c = [None, None]; let (a, b) = (&c[0] as *const _, &c[1] as *const _); println!("{}", a == b); c[0]?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | fn p() -> Option<i32> { let c = [None, None]; println!("{}", std::ptr::eq(&c[0..1], &c[1..2])); c[0]?; Some(1) } fn main() { println!("{:?}", p()); }
+ok | use std::rc::Rc; fn p() -> Option<i32> { let c = Rc::new(None); println!("{}", Rc::ptr_eq(&c, &Rc::new(None))); (*c)?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | fn mk<T>() -> Option<T> { println!("{}", std::any::type_name::<T>()); None } fn main() { let x = if let Some(x) = mk() { x } else { return }; }
+unknown-type | fn mk<T>() -> Option<T> { println!("{}", std::any::type_name::<T>()); None } fn main() { let Some(x) = mk() else { return }; }
+rust unsupported | fn mk<T>() -> Option<T> { println!("{}", std::any::type_name::<T>()); None } fn main() { let x = mk().unwrap_or_else(|| std::process::exit(0)); }
+rust unsupported | fn mk<T>() -> Option<T> { println!("{}", std::any::type_name::<T>()); None } fn main() { let x = mk().unwrap_or_else(|| { std::process::exit(0) }); }
+rust unknown-type | fn mk<T>() -> Option<T> { println!("{}", std::any::type_name::<T>()); None } fn main() { let x = match mk() { Some(x) => x, None => panic!() }; }
+rust unsupported | fn mk<T>() -> Option<T> { println!("{}", std::any::type_name::<T>()); None } fn main() { for _ in 0..1 { let x = if true { mk().unwrap_or(break) } else { continue }; } }
+unknown-type | fn mk<T>() -> Option<T> { println!("{}", std::any::type_name::<T>()); None } fn main() { let x = loop { if let Some(x) = mk() { break x } else { return } }; }
+rust unsupported | fn mk<T>() -> Option<T> { println!("{}", std::any::type_name::<T>()); None } fn main() { let mut x = panic!(); x = mk().unwrap(); }
+rust unsupported | fn mk<T>() -> T { println!("{}", std::any::type_name::<T>()); std::process::exit(0) } fn main() { let x = if true { mk() } else { panic!() }; }
+rust unsupported | fn mk<T>() -> T { println!("{}", std::any::type_name::<T>()); std::process::exit(0) } fn main() { let x = if false { panic!() } else { mk() }; }
+unknown-type | fn mk<T>() -> T { println!("{}", std::any::type_name::<T>()); std::process::exit(0) } fn main() { mk(); }
+ok | fn mk<T>() -> T { println!("{}", std::any::type_name::<T>()); std::process::exit(0) } fn main() { mk() }
+rust unknown-type | fn mk<T>() -> T { println!("{}", std::any::type_name::<T>()); std::process::exit(0) } fn f() -> ! { mk() } fn main() { f() }
+rust unknown-type | fn mk<T>() -> T { println!("{}", std::any::type_name::<T>()); std::process::exit(0) } fn main() { let f = || -> ! { mk() }; f() }
+rust unsupported | fn mk<T>() -> T { println!("{}", std::any::type_name::<T>()); std::process::exit(0) } fn main() { let f = || { if true { return mk(); } panic!() }; f(); }
+rust unsupported | fn mk<T>() -> T { println!("{}", std::any::type_name::<T>()); std::process::exit(0) } fn main() { let f = |b: bool| { if b { panic!() } else { mk() } }; f(false); }
+unknown-type | fn mk<T: Default>() -> T { println!("{}", std::any::type_name::<T>()); T::default() } fn main() { let x = if false { panic!() } else { mk() }; }
+unknown-type | fn mk<T: Default>() -> T { println!("{}", std::any::type_name::<T>()); T::default() } fn main() { let x = if false { return } else { mk() }; }
+unknown-type | trait D { fn d() -> Self; } impl D for () { fn d() { println!("unit") } } fn main() { let x = if false { panic!() } else { D::d() }; }
+unknown-type | trait D { fn d() -> Self; } impl D for () { fn d() { println!("unit") } } fn p() -> Result<(), i32> { fn q<T: D>() -> Result<T, i32> { Ok(T::d()) } q()?; Ok(()) } fn main() { p().unwrap(); }
+ok | trait D { fn d(&self) -> String; } impl D for Option<()> { fn d(&self) -> String { "unit".into() } } fn p() -> Option<i32> { let c = None; println!("{}", c.d()); c?; Some(1) } fn main() { p(); }
+ok | trait D { fn d(&self) -> String; } impl D for Option<()> { fn d(&self) -> String { "unit".into() } } fn q<T: D>(t: &T) -> String { t.d() } fn p() -> Option<i32> { let c = None; println!("{}", q(&c)); c?; Some(1) } fn main() { p(); }
+rust unsupported | trait D { const N: usize; } impl<T> D for T { const N: usize = std::mem::size_of::<T>(); } fn n<T: D>(_: &T) -> usize { T::N } fn p() -> Option<i32> { let c = None; println!("{}", n(&c)); c?; Some(1) } fn main() { p(); }
+rust unsupported | fn p() -> Option<i32> { let c = None; let v = [c; 3]; println!("{}", std::mem::size_of_val(&v[..])); c?; Some(1) } fn main() { p(); }
+ok | fn p() -> Option<i32> { let c = None; println!("{:?}", std::mem::align_of_val(&c)); println!("{}", std::mem::needs_drop::<u8>()); c?; Some(1) } fn main() { p(); }
+ok | fn p() -> Option<i32> { let c = None; println!("{:?}", std::mem::discriminant(&c)); c?; Some(1) } fn main() { p(); }
+rust unsupported | fn p() -> Option<i32> { let c = None; let f = |x: &Option<_>| { std::mem::size_of_val(x) }; println!("{}", f(&c)); c?; Some(1) } fn main() { p(); }
+rust unsupported | fn p() -> Option<i32> { let c = None; let f: fn(&Option<_>) -> usize = std::mem::size_of_val; println!("{}", f(&c)); c?; Some(1) } fn main() { p(); }
+rust unsupported | fn p() -> Option<i32> { let c = None; println!("{:?}", [&c].iter().map(|x| std::mem::size_of_val(*x)).collect::<Vec<_>>()); c?; Some(1) } fn main() { p(); }
+rust unsupported | fn s<T>(t: &T) -> usize { std::mem::size_of::<T>() } fn p() -> Option<i32> { let c = None; println!("{:?}", [c].iter().map(s).collect::<Vec<_>>()); c?; Some(1) } fn main() { p(); }
+rust unsupported | fn s<T>(t: &T) -> usize { std::mem::size_of::<T>() } fn p() -> Option<i32> { let c = None; let g = s; println!("{:?}", g(&c)); c?; Some(1) } fn main() { p(); }
+ok | #[derive(Debug, Clone, PartialEq)] enum O<T> { S(T), N } fn p() -> i32 { let c = O::N; println!("{:?} {}", c.clone(), c == O::N); let x = if let O::S(x) = c { x } else { return 2 }; 1 } fn main() { println!("{}", p()); }
+rust unsupported | fn main() { let v: Vec<Result<_, u8>> = vec![Err(1)]; let k: Result<Vec<_>, u8> = v.into_iter().collect(); let x = match k { Ok(v) => v.into_iter().next().unwrap_or_else(|| panic!()), Err(e) => return println!("{e}") }; }
+rust unsupported | fn nm<Q>(f: fn() -> Q) -> &'static str { std::any::type_name::<Q>() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", nm(stop)); }
+rust unsupported | fn sz<Q>(f: impl Fn() -> Q) -> usize { std::mem::size_of::<Option<Q>>() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", sz(stop)); }
+rust unsupported | fn sz<Q>(f: impl Fn() -> Q) -> usize { std::mem::size_of::<Option<Q>>() } fn main() { println!("{}", sz(|| -> ! { panic!() })); }
+rust unsupported | fn sz<Q>(f: impl Fn() -> Q) -> usize { std::mem::size_of::<Option<Q>>() } fn main() { println!("{}", sz(|| panic!())); }
+rust unsupported | fn nm<Q>(f: Q) -> &'static str { std::any::type_name::<Q>() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", nm(stop as fn() -> !)); }
+rust unsupported | struct H<Q>(fn() -> Q); impl<Q> H<Q> { fn n(&self) -> &'static str { std::any::type_name::<Q>() } } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", H(stop).n()); }
+rust unsupported | struct H<Q>(fn() -> Q); impl<Q> Drop for H<Q> { fn drop(&mut self) { println!("{}", std::any::type_name::<Q>()) } } fn stop() -> ! { std::process::exit(0) } fn main() { let h = H(stop); }
+rust unsupported | struct H<Q>(fn() -> Q); impl<Q> std::fmt::Display for H<Q> { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "{}", std::any::type_name::<Q>()) } } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", H(stop)); }
+rust unsupported | trait N { fn n(&self) -> &'static str; } impl<Q> N for fn() -> Q { fn n(&self) -> &'static str { std::any::type_name::<Q>() } } fn stop() -> ! { std::process::exit(0) } fn main() { let f: fn() -> ! = stop; println!("{}", f.n()); }
+ok | fn r<Q>(f: fn() -> Q) -> u8 { 4 } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", r(stop)); }
+ok | fn r<Q>(f: impl FnOnce() -> Q) -> Q { f() } fn stop() -> ! { std::process::exit(0) } fn main() { if std::env::args().count() > 5 { r(stop); } println!("k"); }
+rust unsupported | fn r<Q: std::fmt::Debug>(f: fn() -> Q) -> u8 { 4 } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", r(stop)); }
+rust unsupported | trait U { fn u() -> u8; } impl<T> U for T { fn u() -> u8 { 1 } } fn r<Q: U>(f: fn() -> Q) -> u8 { Q::u() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", r(stop)); }
+rust unsupported | fn r<Q: Copy>(f: fn() -> Q) -> u8 { 4 } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", r(stop)); }
+ok | fn r<Q: Send + 'static>(f: fn() -> Q) -> u8 { 4 } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", r(stop)); }
+ok | fn r<Q>(f: fn() -> Q) -> Option<Q> { None } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{:?}", r(stop)); }
+ok | fn r<Q>(f: fn() -> Q) -> Option<Q> { None } fn stop() -> ! { std::process::exit(0) } fn main() { let o = r(stop); println!("{}", o.is_none()); if let Some(x) = o { x } }
+ok | fn r<Q>(f: fn() -> Q) -> Vec<Q> { vec![] } fn stop() -> ! { std::process::exit(0) } fn main() { let o = r(stop); println!("{:?} {}", o, o.len()); }
+ok | fn stop() -> ! { std::process::exit(0) } fn main() { let v: Vec<fn() -> !> = vec![stop]; println!("{}", v.len()); }
+ok | fn stop() -> ! { std::process::exit(0) } fn main() { let o = Some(3).map(|x| if x > 5 { stop() } else { 1 }); println!("{:?}", o); }
+ok | fn stop() -> ! { std::process::exit(0) } fn main() { let o: Option<i32> = None; let k = o.map(|_| stop()); println!("{:?}", k); }
+rust unsupported | fn stop() -> ! { std::process::exit(0) } fn main() { let o: Option<fn() -> !> = Some(stop); println!("{}", std::mem::size_of_val(&o)); }
+ok | fn p() -> Option<u8> { let x = None?; let y = x == x; Some(1) } fn main() { println!("{:?}", p()); }
+ok | fn p() -> Option<u8> { let x = None?; let y = x < x; Some(1) } fn main() { println!("{:?}", p()); }
+ok | fn p() -> Option<u8> { let x = None?; let y = (x, 1) == (x, 1); Some(1) } fn main() { println!("{:?}", p()); }
+ok | fn p() -> Option<u8> { let x = None?; let y = Some(x) == Some(x); Some(1) } fn main() { println!("{:?}", p()); }
+rust no-value | fn p() -> Option<u8> { let x = None?; let y = x.clone(); Some(1) } fn main() { println!("{:?}", p()); }
+ok | fn p() -> Option<u8> { let x = None?; println!("{:?}", x); println!("{x}"); let k = &x; let h = *k; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsized-value | fn p() -> Option<u8> { let x = None?; let b: Box<dyn std::any::Any> = Box::new(x); Some(1) } fn main() { println!("{:?}", p()); }
+ok | fn main() { let x = (); println!("{}", x == x); println!("{}", x < x); let y = x == (); }
+ok | #[derive(PartialEq, PartialOrd, Clone, Copy)] struct S(i32); fn p() -> Option<u8> { let x = None?; let y = x == x; let z: S = x; Some(1) } fn main() { println!("{:?}", p()); }
+ok | fn p() -> Option<u8> { let x = None?; let y = x == x; let z: i32 = x; Some(1) } fn main() { println!("{:?}", p()); }
+ok | #[derive(PartialEq, Default)] struct S(i32); fn main() { let x = Default::default(); println!("{}", x == x); let z: S = x; }
+rust unsupported | fn fail<T>(m: &str) -> Result<T, String> { Err(m.to_string()) } fn p() -> Result<u8, String> { fail("a")?; Ok(size_of::<u8>() as u8) } fn main() { println!("{:?}", p()); }
+ok | fn fail<T>(m: &str) -> Result<T, String> { Err(m.to_string()) } fn p(v: &[u8]) -> Result<u8, String> { if v.is_empty() { fail("size_of")?; } /* size_of */ Ok(v[0]) } fn main() { println!("{:?}", p(&[])); }
+rust unsupported | trait N { fn n(&self) -> u8; } impl N for fn() -> ! { fn n(&self) -> u8 { 1 } } impl N for fn() { fn n(&self) -> u8 { 2 } } fn stop() -> ! { std::process::exit(0) } fn go() {} fn r<Q: N>(q: Q) -> u8 { q.n() } fn main() { println!("{} {}", r(stop as fn() -> !), r(go as fn())); }
+ok | trait N { fn n(&self) -> u8; } impl N for fn() -> ! { fn n(&self) -> u8 { 1 } } impl N for fn() { fn n(&self) -> u8 { 2 } } fn stop() -> ! { std::process::exit(0) } fn go() {} fn main() { let v: Vec<Box<dyn N>> = vec![Box::new(stop as fn() -> !), Box::new(go as fn())]; for x in &v { println!("{}", x.n()); } }
+rust unsupported | use std::any::TypeId; fn main() { println!("{}", TypeId::of::<fn() -> !>() == TypeId::of::<fn()>()); }
+rust unsupported | use std::any::Any; fn stop() -> ! { std::process::exit(0) } fn main() { let b: Box<dyn Any> = Box::new(stop as fn() -> !); println!("{} {}", b.is::<fn()>(), b.is::<fn() -> !>()); }
+rust unsupported | fn main() { println!("{}", std::any::type_name::<fn() -> !>()); }
+rust unsupported | fn main() { println!("{}", std::any::type_name::<Option<fn(u8) -> !>>()); }
+rust unsupported | trait N { const C: u8; } impl N for fn() -> ! { const C: u8 = 1; } impl N for fn() { const C: u8 = 2; } fn c<Q: N>() -> u8 { Q::C } fn main() { println!("{} {}", c::<fn() -> !>(), c::<fn()>()); }
+rust unsupported | trait N { type T; } impl N for fn() -> ! { type T = u8; } impl N for fn() { type T = u16; } fn c<Q: N>() -> usize { size_of::<Q::T>() } fn main() { println!("{} {}", c::<fn() -> !>(), c::<fn()>()); }
+ok | fn r<Q: Copy>(q: Q) -> u8 { let _a = q; 4 } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", r(stop as fn() -> !)); }
+ok | fn stop() -> ! { std::process::exit(0) } fn main() { let v = vec![stop as fn() -> !]; println!("{}", v.len()); }
+ok | fn stop() -> ! { std::process::exit(0) } fn main() { let v: Option<fn() -> !> = Some(stop); if let Some(f) = v { f() } }
+rust unsupported | trait N { fn n(&self) -> u8; } impl N for ! { fn n(&self) -> u8 { 1 } } fn main() { println!("1"); }
+rust unsupported | trait N { fn n(&self) -> u8; } impl N for Option<!> { fn n(&self) -> u8 { 1 } } fn main() { println!("1"); }
+rust unsupported | trait N { fn n(&self) -> u8; } type F = fn() -> !; impl N for F { fn n(&self) -> u8 { 1 } } fn stop() -> ! { std::process::exit(0) } fn r<Q: N>(q: Q) -> u8 { q.n() } fn main() { println!("{}", r(stop as F)); }
+rust unsupported | trait N { fn n(&self) -> u8; } trait K { type F; } impl K for u8 { type F = fn() -> !; } impl N for <u8 as K>::F { fn n(&self) -> u8 { 1 } } impl N for fn() { fn n(&self) -> u8 { 2 } } fn stop() -> ! { std::process::exit(0) } fn r<Q: N>(q: Q) -> u8 { q.n() } fn main() { println!("{}", r(stop as fn() -> !)); }
+rust unsupported | struct S(u8); impl From<fn() -> !> for S { fn from(_: fn() -> !) -> S { S(1) } } impl From<fn()> for S { fn from(_: fn()) -> S { S(2) } } fn stop() -> ! { std::process::exit(0) } fn main() { let s: S = (stop as fn() -> !).into(); println!("{}", s.0); }
+ok | struct S<T>(T); impl S<fn() -> !> { fn a(&self) -> u8 { 1 } } impl S<fn()> { fn a(&self) -> u8 { 2 } } fn stop() -> ! { std::process::exit(0) } fn go() {} fn main() { println!("{} {}", S(stop as fn() -> !).a(), S(go as fn()).a()); }
+ok | struct S<T>(T); impl S<fn() -> !> { const A: u8 = 1; } impl S<fn()> { const A: u8 = 2; } fn main() { println!("{} {}", S::<fn() -> !>::A, S::<fn()>::A); }
+ok | trait N<T> { fn n(&self) -> u8; } impl N<fn() -> !> for u8 { fn n(&self) -> u8 { 1 } } impl N<fn()> for u8 { fn n(&self) -> u8 { 2 } } fn r<T>(q: impl N<T>) -> u8 { q.n() } fn main() { println!("{} {}", r::<fn()>(1u8), r::<fn()>(2u8)); }
+rust unsupported | trait N { fn n(&self) -> u8; } impl N for fn() -> ! { fn n(&self) -> u8 { 1 } } impl<T: N> N for Vec<T> { fn n(&self) -> u8 { self[0].n() } } fn stop() -> ! { std::process::exit(0) } fn main() { let b: Box<dyn N> = Box::new(vec![stop as fn() -> !]); println!("{}", b.n()); }
+rust unsupported | trait N { const C: u8; } impl N for fn() -> ! { const C: u8 = 1; } impl N for fn() { const C: u8 = 2; } impl<T: N> N for Vec<T> { const C: u8 = T::C; } fn main() { println!("{}", <Vec<fn() -> !> as N>::C); }
+ok | trait N { type T; } impl N for u8 { type T = fn() -> !; } fn stop() -> ! { std::process::exit(0) } fn r<Q: N>(q: Q::T) -> u8 { 5 } fn main() { println!("{}", r::<u8>(stop)); }
+rust unsupported | trait N { type T; } impl N for u8 { type T = fn() -> !; } fn r<Q: N>() -> &'static str { std::any::type_name::<Q::T>() } fn main() { println!("{}", r::<u8>()); }
+rust unsupported | struct S { f: fn() -> ! } fn main() { println!("{} {}", size_of::<S>(), size_of::<fn() -> !>()); }
+ok | struct S<T> { f: fn() -> !, t: T } fn stop() -> ! { std::process::exit(0) } fn main() { let s = S { f: stop, t: 1u8 }; println!("{} {}", size_of_val(&s), s.t); }
+ok | #[derive(Clone, Copy, PartialEq, Debug)] struct S { f: fn() -> ! } fn stop() -> ! { std::process::exit(0) } fn main() { let s = S { f: stop }; let t = s; println!("{}", s == t); }
+ok | use std::collections::HashMap; fn stop() -> ! { std::process::exit(0) } fn main() { let mut m: HashMap<u8, fn() -> !> = HashMap::new(); m.insert(1, stop); println!("{}", m.len()); }
+rust unsupported | trait N { fn n(&self) -> u8; } impl N for fn() -> ! { fn n(&self) -> u8 { 1 } } fn stop() -> ! { std::process::exit(0) } fn r<Q: N>(q: Q) -> u8 { q.n() } fn main() { println!("{}", r(stop as fn() -> !)); }
+ok | trait N { fn n(&self) -> u8; } impl N for fn() -> ! { fn n(&self) -> u8 { 1 } } fn stop() -> ! { std::process::exit(0) } fn main() { let b: Box<dyn N> = Box::new(stop as fn() -> !); println!("{}", b.n()); }
+rust unsupported | trait N { const C: u8; } impl N for fn() -> ! { const C: u8 = 1; } fn r<Q: N>(q: Q) -> u8 { Q::C } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", r(stop as fn() -> !)); }
+rust unsupported | struct S(u8); impl From<fn() -> !> for S { fn from(_: fn() -> !) -> S { S(1) } } fn stop() -> ! { std::process::exit(0) } fn main() { let s: S = (stop as fn() -> !).into(); println!("{}", s.0); }
+ok | fn r<T>(f: fn() -> !, t: Option<T>) -> T { match t { Some(t) => t, None => f() } } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", r(stop, Some(4))); }
+rust unsupported | trait N { fn n(&self) -> u8; } impl N for fn() -> ! { fn n(&self) -> u8 { 1 } } impl<T: N> N for Vec<T> { fn n(&self) -> u8 { self[0].n() } } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", vec![stop as fn() -> !].n()); }
+rust unsupported | trait U { fn u() -> u8; } impl<T> U for T { fn u() -> u8 { 1 } } struct H<Q>(fn() -> Q); impl<Q: U> H<Q> { fn n(&self) -> u8 { Q::u() } } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", H(stop).n()); }
+rust unsupported | trait N { fn n(&self) -> u8; } impl N for fn() -> ! { fn n(&self) -> u8 { 1 } } impl N for fn() { fn n(&self) -> u8 { 2 } } struct H<Q: N>(Q); impl<Q: N> Drop for H<Q> { fn drop(&mut self) { println!("{}", self.0.n()); } } fn stop() -> ! { std::process::exit(0) } fn main() { let _h = H(stop as fn() -> !); }
+rust unsupported | trait N { fn n(&self) -> u8; } impl N for fn() -> ! { fn n(&self) -> u8 { 1 } } impl N for fn() { fn n(&self) -> u8 { 2 } } struct H<Q>(Q); impl<Q: N> std::fmt::Display for H<Q> { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "{}", self.0.n()) } } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", H(stop as fn() -> !)); }
+rust unsupported | trait N { fn n(&self) -> u8; } impl N for fn() -> ! { fn n(&self) -> u8 { 1 } } impl N for fn() { fn n(&self) -> u8 { 2 } } struct H<Q>(Q); impl<Q: N> std::fmt::Debug for H<Q> { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "{}", self.0.n()) } } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{:?} {}", vec![H(stop as fn() -> !)], format!("{:?}", Some(H(stop as fn() -> !)))); }
+rust unsupported | trait N { fn n(&self) -> u8; } impl N for fn() -> ! { fn n(&self) -> u8 { 1 } } impl N for fn() { fn n(&self) -> u8 { 2 } } struct H<Q>(Q); impl<Q: N> PartialEq for H<Q> { fn eq(&self, o: &Self) -> bool { self.0.n() == 1 } } fn stop() -> ! { std::process::exit(0) } fn main() { let a = H(stop as fn() -> !); println!("{} {}", a == a, vec![H(stop as fn() -> !)] == vec![H(stop as fn() -> !)]); }
+rust unsupported | trait N { fn n(&self) -> u8; } impl N for fn() -> ! { fn n(&self) -> u8 { 1 } } impl N for fn() { fn n(&self) -> u8 { 2 } } struct H<Q>(Q); impl<Q: N> Clone for H<Q> { fn clone(&self) -> Self { println!("{}", self.0.n()); H(stop2()) } } fn stop2<Q>() -> Q { panic!() } fn stop() -> ! { std::process::exit(0) } fn main() { let a = vec![H(stop as fn() -> !)]; let b = a.clone(); }
+rust unsupported | trait N { fn n(&self) -> u8; } impl N for fn() -> ! { fn n(&self) -> u8 { 1 } } impl N for fn() { fn n(&self) -> u8 { 2 } } fn sum<I: Iterator>(i: I) -> u8 where I::Item: N { i.map(|x| x.n()).sum() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", sum(vec![stop as fn() -> !].into_iter())); }
+ok | trait N { fn n(&self) -> u8; } impl N for fn() -> ! { fn n(&self) -> u8 { 1 } } impl N for fn() { fn n(&self) -> u8 { 2 } } fn stop() -> ! { std::process::exit(0) } fn main() { let v = vec![stop as fn() -> !]; println!("{}", v.iter().map(N::n).sum::<u8>()); let f = <fn() -> ! as N>::n; println!("{}", f(&v[0])); }
+rust unsupported | trait N { fn n(&self) -> u8 { self.m() } fn m(&self) -> u8; } impl N for fn() -> ! { fn m(&self) -> u8 { 1 } } impl N for fn() { fn m(&self) -> u8 { 2 } } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", (stop as fn() -> !).n()); }
+rust unsupported | use std::collections::HashMap; #[derive(Hash, PartialEq, Eq)] struct K(u8); fn stop() -> ! { std::process::exit(0) } fn main() { let mut m: HashMap<K, fn() -> !> = HashMap::new(); m.insert(K(1), stop); println!("{}", m.len()); let v: Vec<fn() -> !> = m.into_values().collect(); println!("{}", v.len()); }
+ok | fn stop() -> ! { std::process::exit(0) } fn id<T: Copy + std::fmt::Debug>(t: T) -> T { t } fn main() { let f = id(stop as fn() -> !); let mut v = vec![f, f]; v.sort(); v.dedup(); println!("{}", v.len()); }
+ok | struct App<F: Fn(u8) -> u8> { f: F, die: fn(&str) -> ! } fn die(s: &str) -> ! { panic!("{s}") } fn main() { let a = App { f: |x| x + 1, die }; println!("{}", (a.f)(1)); if (a.f)(1) == 0 { (a.die)("x") } }
+rust unsupported | type P = fn() -> !; trait N { fn n(&self) -> u8; } impl N for P { fn n(&self) -> u8 { 1 } } impl N for fn() { fn n(&self) -> u8 { 2 } } fn r<Q: N>(q: Q) -> u8 { q.n() } fn stop() -> ! { std::process::exit(0) } fn main() { let p: P = stop; println!("{}", r(p)); }
+ok | trait N { const C: u8; } impl N for fn() -> ! { const C: u8 = 1; } impl N for fn() { const C: u8 = 2; } fn main() { println!("{} {}", <fn() -> ! as N>::C, <fn() as N>::C); }
+rust unsupported | trait N { const C: u8 = 3; } impl N for fn() -> ! {} fn main() { println!("{}", <fn() -> ! as N>::C); }
+rust unsupported | trait N { const C: u8; const D: u8 = Self::C + 1; } impl N for fn() -> ! { const C: u8 = 1; } impl N for fn() { const C: u8 = 2; } fn main() { println!("{} {}", <fn() -> ! as N>::D, <fn() as N>::D); }
+ok | fn main() { let f: fn() -> ! = || panic!("no"); println!("{} {}", i32::MAX, u8::BITS); if false { f() } }
+rust unsupported | fn mk<T>() -> Option<T> { let mut v: Vec<Option<T>> = Vec::new(); println!("{}", v.try_reserve(usize::MAX).is_ok()); None } fn p() -> Option<u8> { let x = mk()?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | fn nm<Q>(f: fn() -> Q) -> bool { Vec::<Option<Q>>::new().try_reserve(usize::MAX).is_ok() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", nm(stop)); }
+rust unsupported | fn wc<Q>(f: impl Fn() -> Q) -> usize { Vec::<Option<Q>>::with_capacity(usize::MAX).len() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", wc(stop)); }
+rust unsupported | fn wc<Q>(f: impl Fn() -> Q) -> usize { let mut v = Vec::<Option<Q>>::new(); v.reserve_exact(usize::MAX); v.len() } fn main() { println!("{}", wc(|| panic!("x"))); }
+rust unsupported | use std::collections::VecDeque; fn wc<Q>(f: impl Fn() -> Q) -> bool { VecDeque::<Option<Q>>::new().try_reserve(usize::MAX - 9).is_ok() } fn main() { println!("{}", wc(|| loop {})); }
+rust unsupported | use std::collections::VecDeque; fn wc<Q>(f: impl Fn() -> Q) -> usize { VecDeque::<Option<Q>>::with_capacity(usize::MAX >> 1).len() } fn main() { println!("{}", wc(|| loop {})); }
+ok | use std::collections::BinaryHeap; fn wc<Q: Ord>(f: impl Fn() -> Q) -> usize { BinaryHeap::<Option<Q>>::with_capacity(usize::MAX).len() } fn main() { println!("{}", wc(|| ())); }
+rust unsupported | fn p() -> Option<u8> { let c = None; let mut v = vec![c]; println!("{}", v.try_reserve(usize::MAX - 5).is_ok()); c?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | fn p() -> Option<u8> { let mut v = Vec::with_capacity(usize::MAX); let c = None; v.push(c); println!("{}", v.len()); c?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | struct W<Q>(Vec<(Q, Q)>); impl<Q> W<Q> { fn n(_: fn() -> Q) -> Self { W(Vec::with_capacity(usize::MAX)) } } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", W::n(stop).0.len()); }
+rust unsupported | fn wc<Q>(f: impl Fn() -> Q) -> usize { let v: Vec<[Option<Q>; 2]> = (0..3).map(|_| [None, None]).collect(); v.len() } fn main() { println!("{}", wc(|| loop {})); }
+ok | fn fail<T>(m: &str) -> Result<T, String> { Err(m.to_string()) } fn p(v: &[u8]) -> Result<Vec<u8>, String> { let mut o = Vec::with_capacity(v.len()); for b in v { if *b > 9 { fail("big")?; } o.push(*b); } o.reserve(3); Ok(o) } fn main() { println!("{:?} {:?}", p(&[1, 2]), p(&[10])); }
+ok | use std::collections::{HashMap, HashSet}; fn fail<T>(m: &str) -> Result<T, String> { Err(m.to_string()) } fn p(v: &[u8]) -> Result<usize, String> { let mut o = HashSet::with_capacity(v.len()); let mut m: HashMap<u8, ()> = HashMap::new(); for b in v { if *b > 9 { fail("big")?; } o.insert(*b); m.insert(*b, ()); } o.reserve(3); o.extend([1, 2]); let s: HashSet<u8> = v.iter().copied().collect(); Ok(o.len() + s.len() + m.len()) } fn main() { println!("{:?} {:?}", p(&[1, 2]), p(&[10])); }
+rust missing-trait | use std::collections::BTreeSet; fn fail<T>(m: &str) -> Result<T, String> { Err(m.to_string()) } fn p(v: &[u8]) -> Result<(), String> { let mut o = Vec::with_capacity(4); for b in v { if *b > 9 { fail("big")?; } o.push(*b); } let r: Result<(), String> = o.iter().map(|x| if *x > 5 { Err("m".to_string()) } else { Ok(()) }).collect(); let s: BTreeSet<u8> = o.into_iter().collect(); println!("{}", s.len()); r } fn main() { println!("{:?} {:?}", p(&[1, 2]), p(&[10])); }
+ok | fn fail<T>(m: &str) -> Result<T, String> { Err(m.to_string()) } fn p(v: &[u8]) -> Result<usize, String> { let mut o = Vec::with_capacity(4); for b in v { if *b > 9 { fail("big")?; } o.push(*b); } let r: Vec<Result<(), String>> = o.iter().map(|x| if *x > 5 { Err("m".to_string()) } else { Ok(()) }).collect(); Ok(r.len()) } fn main() { println!("{:?} {:?}", p(&[1, 2]), p(&[10])); }
+rust unsupported | trait M { fn m(&self) -> usize; } struct W<Q>(fn() -> Q); impl<Q> M for W<Q> { fn m(&self) -> usize { Vec::<Option<Q>>::with_capacity(usize::MAX).len() } } fn stop() -> ! { std::process::exit(0) } fn main() { let b: Box<dyn M> = Box::new(W(stop)); println!("{}", b.m()); }
+rust unsupported | fn a<Q>(f: fn() -> Q) -> usize { b::<Option<Q>>() } fn b<T>() -> usize { let f = || Vec::<T>::with_capacity(usize::MAX).len(); f() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", a(stop)); }
+rust unsupported | macro_rules! room { ($t:ty) => { Vec::<$t>::with_capacity(usize::MAX).len() } } fn a<Q>(f: fn() -> Q) -> usize { room!(Option<Q>) } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", a(stop)); }
+rust unsupported | fn a<Q>(f: fn() -> Q) -> usize { let g: fn(usize) -> Vec<Option<Q>> = Vec::with_capacity; g(usize::MAX).len() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", a(stop)); }
+rust unsupported | fn go<T>(v: &mut Vec<T>, r: fn(&mut Vec<T>, usize)) { r(v, usize::MAX) } fn a<Q>(f: fn() -> Q) -> usize { let mut v: Vec<Option<Q>> = vec![]; go(&mut v, |v, n| v.reserve(n)); v.len() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", a(stop)); }
+rust unsupported | fn go<T>(v: &mut Vec<T>, r: fn(&mut Vec<T>, usize)) { r(v, usize::MAX) } fn p() -> Option<u8> { let c = None; let mut v = vec![c]; go(&mut v, Vec::reserve_exact); println!("{}", v.len()); c?; Some(1) } fn main() { p(); }
+ok | fn fail<T>(m: &str) -> Result<T, String> { Err(m.to_string()) } fn each<R>(v: &[u8], f: impl Fn(u8) -> R) -> Vec<R> { v.iter().map(|x| f(*x)).collect() } fn p(v: &[u8]) -> Result<usize, String> { if v.is_empty() { fail("none")?; } Ok(each(v, |x| x + 1).len()) } fn main() { println!("{:?} {:?}", p(&[1, 2]), p(&[])); }
+ok | fn fail<T>(m: &str) -> Result<T, String> { Err(m.to_string()) } fn time<R>(n: &str, f: impl FnOnce() -> R) -> R { let r = f(); println!("{n} {}", "-".to_string() + "x"); r } fn p(v: &[u8]) -> Result<Vec<u8>, String> { if v.is_empty() { fail("none")?; } let mut o = Vec::with_capacity(v.len()); time("fill", || o.extend(v.iter().map(|x| x * 2))); o.reserve(4); Ok(o) } fn main() { println!("{:?} {:?}", p(&[1, 2]), p(&[])); }
+ok | fn fail<T>(m: &str) -> Result<T, String> { Err(m.to_string()) } struct Parser<'a> { s: &'a [u8], at: usize } impl<'a> Parser<'a> { fn err<T>(&self, m: &str) -> Result<T, String> { Err(format!("{m} at {}", self.at)) } fn list(&mut self) -> Result<Vec<u32>, String> { let mut o = Vec::with_capacity(8); while self.at < self.s.len() { let c = self.s[self.at]; if !c.is_ascii_digit() { self.err("bad")?; } o.push((c - b'0') as u32); self.at += 1; } Ok(o.into_iter().map(|x| x * 3).collect()) } } fn main() { for s in ["123", "1x3"] { println!("{:?}", Parser { s: s.as_bytes(), at: 0 }.list()); } }
+ok | fn fail<T>(m: &str) -> Result<T, String> { Err(m.to_string()) } use std::collections::HashMap; fn p(v: &[&str]) -> Result<HashMap<String, usize>, String> { let mut m = HashMap::with_capacity(4); for s in v { if s.is_empty() { fail("empty")?; } *m.entry(s.to_string()).or_insert(0) += 1; } Ok(m) } fn main() { let m = p(&["a", "b", "a"]).unwrap(); println!("{} {} {:?}", m.len(), m["a"], p(&["", "b"]).is_err()); let t = [0u8; 16]; println!("{}", t.len()); }
+ok | fn fail<T>(m: &str) -> Result<T, String> { Err(m.to_string()) } fn p(v: &[u8]) -> Result<u32, String> { let s: u32 = match v { [] => { fail("none")? } [a, ..] => *a as u32 }; let w = vec![1u32; 4]; Ok(s + w.iter().sum::<u32>()) } fn main() { println!("{:?} {:?}", p(&[1, 2]), p(&[])); }
+rust unsupported | fn wc<Q>(f: fn() -> Q) -> usize { let a = [const { None::<Q> }; 1 << 28]; a.len() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", wc(stop)); }
+rust unsupported | fn wc<Q>(f: fn() -> Q) -> usize { let a: [Option<Q>; 1 << 20] = std::array::from_fn(|_| None); let v: Vec<_> = std::iter::repeat_with(|| None::<Box<[Option<Q>; 1 << 20]>>).take(3).collect(); a.len() + v.len() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", wc(stop)); }
+rust unsupported | fn wc<Q>(f: fn() -> Q) -> usize { let mut v: Vec<Option<Q>> = vec![]; v.resize_with(3, || None); v.shrink_to(1 << 60); v.len() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", wc(stop)); }
+rust unsupported | fn wc<Q>(f: fn() -> Q) -> usize { let v: Vec<Option<Q>> = (0..usize::MAX).map(|_| None).take(5).collect(); v.len() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", wc(stop)); }
+rust unsupported | fn wc<Q>(f: fn() -> Q) -> usize { let v: Vec<Option<Q>> = (0..usize::MAX).map(|i| if i > 3 { panic!("four") } else { None }).collect(); v.len() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", wc(stop)); }
+rust unsupported | fn wc<Q>(f: fn() -> Q) -> usize { let mut v: Vec<Option<Q>> = vec![]; v.extend((0..usize::MAX).map(|i| if i > 3 { panic!("four") } else { None })); v.len() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", wc(stop)); }
+rust unsupported | fn wc<Q>(f: fn() -> Q) -> usize { let v: std::collections::VecDeque<Option<Q>> = (0..usize::MAX).map(|i| if i > 3 { panic!("four") } else { None }).collect(); v.len() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", wc(stop)); }
+rust unsupported | fn wc<Q>(f: fn() -> Q) -> usize { let mut v: std::collections::VecDeque<Option<Q>> = Default::default(); v.extend((0..usize::MAX).map(|i| if i > 3 { panic!("four") } else { None })); v.len() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", wc(stop)); }
+rust unsupported | fn wc<Q>(f: fn() -> Q) -> usize { let v: Box<[Option<Q>]> = (0..usize::MAX).map(|i| if i > 3 { panic!("four") } else { None }).collect(); v.len() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", wc(stop)); }
+rust unsupported | fn wc<Q>(f: fn() -> Q) -> usize { let v: std::rc::Rc<[Option<Q>]> = (0..usize::MAX).map(|i| if i > 3 { panic!("four") } else { None }).collect(); v.len() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", wc(stop)); }
+rust unsupported | fn wc<Q>(f: fn() -> Q) -> usize { let v: std::collections::HashMap<usize, [Option<Q>; 1 << 20]> = std::collections::HashMap::with_capacity(1 << 24); v.len() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", wc(stop)); }
+ok | fn wc<Q>(f: fn() -> Q) -> usize { let v: Vec<Option<Q>> = vec![]; let w = [&v[..], &v[..]].len(); w } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", wc(stop)); }
+rust unsupported | fn wc<Q>(f: fn() -> Q) -> usize { let mut v: Vec<Option<Q>> = vec![None, None]; v.insert(1, None); v.splice(0..1, (0..usize::MAX - 9).map(|i| if i > 3 { panic!("four") } else { None })); v.len() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", wc(stop)); }
+rust unsupported | fn wc<Q>(f: fn() -> Q) -> usize { let b = Box::new([const { None::<Q> }; 1 << 26]); b.len() } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", wc(stop)); }
+rust unsupported | fn wc<Q>(f: fn() -> Q) -> usize { fn d<T>(n: usize) -> usize { let a = [const { None::<T> }; 4096]; if n == 0 { a.len() } else { d::<T>(n - 1) + a.len() } } d::<Q>(3000) } fn stop() -> ! { std::process::exit(0) } fn main() { println!("{}", wc(stop)); }
+rust unsupported | fn p() -> Option<u8> { let c = None; let a = [c; 1 << 28]; println!("{}", a.len()); c?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | fn p() -> Option<u8> { let c = None; let v = [c, c].repeat(usize::MAX); println!("{}", v.len()); c?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | fn p() -> Option<u8> { let c = None; let v: Vec<_> = std::iter::repeat_n(c, usize::MAX).take(3).collect(); println!("{}", v.len()); c?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | fn p() -> Option<u8> { let c = None; let v = vec![vec![c; 3]; 2].concat(); println!("{}", v.len()); c?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | fn p() -> Option<u8> { let c = None; let v: Vec<_> = (0..usize::MAX).map(|i| if i > 3 { panic!("four") } else { c }).collect(); println!("{}", v.len()); c?; Some(1) } fn main() { println!("{:?}", p()); }
+rust unsupported | fn p() -> Option<u8> { let c = None; let v: Vec<_> = (0..usize::MAX).map(|i| if i > 3 { None } else { Some(c) }).collect::<Option<Vec<_>>>().unwrap_or_default(); println!("{}", v.len()); c?; Some(1) } fn main() { println!("{:?}", p()); }

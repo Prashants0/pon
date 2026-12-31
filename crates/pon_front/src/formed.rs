@@ -12,6 +12,9 @@ struct Said { is: Trait, calls: bool, key: Vec<Lt>, gives: Vec<(Box<str>, Tv, Ve
 /// What the lifetime of a declaration is where those that it declares are `named`.
 fn life_as(l: Lt, named: Option<&[Lt]>) -> Lt { named.filter(|_| (FIRST..LINK).contains(&l)).map_or(l, |n| n.get((l - FIRST) as usize).copied().unwrap_or(ANON)) }
 
+/// The name of the error with this message: Rust itself takes some of what Pon does not.
+pub fn code(m: &str) -> &'static str { if m.contains("is not supported") { "unsupported" } else { "missing-trait" } }
+
 impl Types<'_> {
     /// May this type demand something of the lifetimes and type parameters in it, as `&'a T` does? Most do not, and need no
     /// closer look. `std`: names are those of the library.
@@ -198,7 +201,7 @@ impl Types<'_> {
         all.push(Said { is: is.clone(), calls, key, gives });
         if depth == 32 { return None }
         let lives = runs.pop()?;
-        self.inside(is.of, is.args.clone(), |tt| sig.supers.iter().find_map(|s| tt.said(this, &runs, Some(&lives), s, depth + 1, all)))
+        self.inside(is.of, is.args.clone(), |tt| sig.supers.iter().filter(|s| !crate::families::is_family(&s.name)).find_map(|s| tt.said(this, &runs, Some(&lives), s, depth + 1, all)))
     }
     /// The lifetimes in a type, in their order. See `said`.
     fn lives_as(&self, t: &Type, types: &[Vec<Lt>], named: Option<&[Lt]>, out: &mut Vec<Lt>) {
@@ -219,6 +222,32 @@ impl Types<'_> {
     }
     /// The same for bounds as they are written in the declaration that is checked.
     pub fn ill_formed_bounds(&mut self, bounds: &[Bound]) -> Option<String> { bounds.iter().find_map(|b| self.ill_formed_bound(&b.ty, &b.of)) }
+    /// The defaults for parameters: what they name must be there, and be right as far as they alone say what it is.
+    pub fn check_defaults(&mut self, g: &Generics) -> Result<(), Trouble> {
+        if self.frame.std { return Ok(()) }
+        let wrong = |m: String| Err(Trouble::Report(code(&m), m, None));
+        for (i, t) in g.defaults.iter() {
+            if let Some(t) = self.leaves(t, true) { return Err(t) }
+            let number = g.type_of(*i as usize);
+            let t = self.loose_argument(t, number, "", At::Field)?;
+            if number.is_none() && !g.is_loose(*i as usize) && self.is_unsized(t) { return wrong(format!("the default `{}` has no fixed size", self.show(&self.vars, t))) }
+            if self.is_strict() && let Some(m) = self.ill_formed(t) { return wrong(m) }
+        }
+        self.ill_formed_defaults(g).map_or(Ok(()), wrong)
+    }
+    /// What is asked of the parameters, as far as their defaults alone say what that is about.
+    fn ill_formed_defaults(&mut self, g: &Generics) -> Option<String> {
+        if g.defaults.is_empty() { return None }
+        let mut args: Vec<Type> = vec![];
+        for i in 0..g.types.len() { let t = g.defaults.iter().find(|d| d.0 as usize == i).map_or(Type::Param(i as u8), |d| crate::instance::subst_type(&d.1, &[], &args)); args.push(t) }
+        g.bounds.iter().find_map(|b| {
+            let both = crate::instance::subst_type(&Type::Assoc(Box::new((b.ty.clone(), Some(b.of.clone()), "".into()))), &[], &args);
+            let mut open = false;
+            both.walk(&mut |t| open |= matches!(t, Type::Param(_)));
+            let Type::Assoc(both) = both else { return None };
+            if open { None } else { self.ill_formed_bound(&both.0, both.1.as_ref()?) }
+        })
+    }
     pub fn ill_formed_bound(&mut self, ty: &Type, of: &TraitRef) -> Option<String> {
         if let Err(Trouble::Report(_, m, _)) = self.trait_named(&of.name) { return Some(m) }
         // Rust would then use nothing but this one, even where another lifetime is needed.

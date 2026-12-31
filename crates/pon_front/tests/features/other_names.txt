@@ -18,7 +18,7 @@ ok | struct A; type Y = Vec<A>; impl A { fn new() -> A { A } } type Z = A; fn ma
 ok | type Y = String; fn main() { let v: Vec<String> = ["a", "b"].into_iter().map(Y::from).collect(); let c = Y::from('c'); let n = Y::from(&v[0]); println!("{v:?} {c} {n}"); }
 type-mismatch | type Y = String; fn main() { let c = Y::from(1); }
 ok | trait Q { fn mk(a: i32) -> Self; } impl Q for String { fn mk(a: i32) -> Self { a.to_string() } } fn main() { println!("{}", String::mk(1)); println!("{}", <String>::mk(2)); println!("{}", <String as Q>::mk(3)); let f = String::mk; println!("{}", f(4)); }
-rust unsupported | type Y = Vec<u8>; const A: Y = Y::new(); fn main() { println!("{A:?}"); }
+ok | type Y = Vec<u8>; const A: Y = Y::new(); fn main() { println!("{A:?}"); }
 ambiguous-method | type X=String;trait A{fn from(s:&str)->Self;}impl A for X{fn from(s:&str)->Self{String::new()}}fn main(){println!("{}",X::from("a"));}
 ambiguous-method | type X=Vec<u8>;trait A{fn from(x:[u8;1])->Self;}impl A for X{fn from(x:[u8;1])->Self{vec![2]}}fn main(){println!("{:?}",X::from([1]));}
 ambiguous-method | type X=String;trait A{fn from(s:i32)->Self;}impl A for X{fn from(s:i32)->Self{String::new()}}fn main(){println!("{}",X::from("a"));}
@@ -38,11 +38,11 @@ ambiguous-method | mod m{pub trait A{fn from(s:&str)->Self;}impl A for String{fn
 ok | trait A{fn new()->Self;fn with_capacity(n:usize)->Self;}impl A for String{fn new()->Self{"q".into()}fn with_capacity(n:usize)->Self{"r".into()}}type X=String;fn main(){println!("{}{}{}{}",String::new(),X::new(),X::with_capacity(1),<X as A>::new());}
 ambiguous-method | trait A{fn from(s:&str)->Self;}impl<T:Default> A for T{fn from(s:&str)->Self{T::default()}}fn main(){println!("{}",String::from("a"));}
 ok | trait A{fn from(s:&str)->Self;}impl<T:Copy> A for T{fn from(s:&str)->Self{panic!()}}fn main(){println!("{}",String::from("a"));}
-rust unsupported | type X=String;fn main(){let f=X::from;println!("{}",f("abc"));}
-rust unsupported | fn main(){let f=String::from;println!("{}",f("abc"));}
-rust unsupported | fn main(){let f=String::from;println!("{}",f('a'));}
+ok | type X=String;fn main(){let f=X::from;println!("{}",f("abc"));}
+ok | fn main(){let f=String::from;println!("{}",f("abc"));}
+ok | fn main(){let f=String::from;println!("{}",f('a'));}
 ok | type X=Vec<&'static str>;fn main(){let mut x=X::new();x.push("a");println!("{:?}",x);}
-rust unsupported | fn f()->&'static dyn Fn(i32)->i32{&|x|x+1}fn main(){println!("{}",f()(2));}
+ok | fn f()->&'static dyn Fn(i32)->i32{&|x|x+1}fn main(){println!("{}",f()(2));}
 ok | fn main() { let s = String::from("a"); let mut y = Vec::<&'static str>::new(); y.push(&s); println!("{y:?}"); }
 ok | type Y = Vec<&'static str>; fn main() { let s = String::from("a"); let mut y = <Y>::new(); y.push(&s); println!("{y:?}"); }
 ok | type Y = Vec<&'static str>; fn main() { let s = String::from("a"); let mut y = Y::with_capacity(1); y.push(&s); println!("{y:?}"); }

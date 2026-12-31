@@ -1,0 +1,49 @@
+/a+b/ (6 instructions)
+  "aaab": match "aaab" at 0
+  "b": no match
+  "xxabyy": match "ab" at 2
+  "ba": no match
+/^(cat|dog)s?$/ (13 instructions)
+  "cat": match "cat" at 0
+  "dogs": match "dogs" at 0
+  "cats!": no match
+  "hotdog": no match
+/\d{3}-\d{4}/ (9 instructions)
+  "call 555-1234 now": match "555-1234" at 5
+  "55-12345": no match
+  "1234567": no match
+/[a-c]x{2,3}[^0-9]/ (7 instructions)
+  "axx!": match "axx!" at 0
+  "bxxxxz": match "bxxxx" at 0
+  "cxx9": no match
+  "dxxy": no match
+/colou?r/ (8 instructions)
+  "color": match "color" at 0
+  "colour": match "colour" at 0
+  "colouur": no match
+/(ab)*c/ (6 instructions)
+  "c": match "c" at 0
+  "ababc": match "ababc" at 0
+  "abac": match "c" at 3
+/^$/ (3 instructions)
+  "": match "" at 0
+  "x": no match
+/h.llo\./ (7 instructions)
+  "hello.": match "hello." at 0
+  "hallo!": no match
+  "h\nllo.": no match
+/[-a]+|\w+@\w+/ (16 instructions)
+  "--a-": match "--a-" at 0
+  "me@example": match "me@example" at 0
+  "@": no match
+words: ["Order", "crates", "at", "each", "returned", "total"]
+numbers: ["66", "3", "12.50", "-4", "33.5"]
+sum of numbers: 111.00
+is_match: false,true
+a(b: regex error at 3: missing `)`
+*a: regex error at 1: nothing to repeat
+a{3,1}: regex error at 5: bad repeat range
+[z-a]: regex error at 4: bad range in class
+ab): regex error at 2: unmatched `)`
+x{: regex error at 2: expected a number
+\: regex error at 1: pattern ends with `\`

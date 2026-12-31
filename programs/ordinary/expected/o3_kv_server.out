@@ -1,0 +1,34 @@
+listening on a local port: true
+SET name pon                     -> OK new
+GET name                         -> OK pon
+SET name a language for agents   -> OK replaced
+get name                         -> OK a language for agents
+GET nothing                      -> NONE
+INCR visits                      -> OK 1
+INCR visits 41                   -> OK 42
+INCR visits -2                   -> OK 40
+INCR name                        -> ERR not a number or too large
+INCR visits lots                 -> ERR bad amount: invalid digit found in string
+SET user:1 ann                   -> OK new
+SET user:2 bob                   -> OK new
+SET user:10 cy                   -> OK new
+KEYS user:                       -> OK 3 user:1,user:10,user:2
+KEYS                             -> OK 5 name,user:1,user:10,user:2,visits
+DEL user:2                       -> OK
+DEL user:2                       -> NONE
+COUNT                            -> OK 4
+SET                              -> ERR SET needs a key and a value
+GET a b                          -> ERR GET needs exactly one key
+FLY away                         -> ERR unknown command "FLY"
+                                 -> ERR unknown command ""
+INCR big 9223372036854775807     -> OK 9223372036854775807
+INCR big                         -> ERR not a number or too large
+QUIT                             -> BYE
+after QUIT the connection is closed: true
+workers: ["0=OK round 49", "1=OK round 49", "2=OK round 49", "3=OK round 49", "4=OK round 49", "5=OK round 49", "6=OK round 49", "7=OK round 49"]
+shared counter: OK 400
+keys: OK 8 worker:0,worker:1,worker:2,worker:3,worker:4,worker:5,worker:6,worker:7
+shutdown: BYE
+10 of 10 connections ended cleanly
+839 commands, 14 keys left
+connecting again fails: true

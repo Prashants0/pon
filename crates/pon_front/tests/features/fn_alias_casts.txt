@@ -1,0 +1,19 @@
+// `as` to another name of a pointer to a function: for functions, closures that keep nothing, and constructors
+ok | type Op = fn(i32) -> i32; fn main() { let f = (|x| x + 1) as Op; println!("{}", f(1)); }
+ok | type Op = fn(i32) -> i32; fn main() { let ops = [("inc", (|x| x + 1) as Op), ("dbl", |x| x * 2)]; for (n, f) in ops { println!("{n} {}", f(5)); } }
+ok | type Op = fn(i32) -> i32; fn double(x: i32) -> i32 { x * 2 } fn main() { let f = double as Op; println!("{}", f(4)); }
+ok | type Op = fn(i32) -> i32; type Again = Op; fn double(x: i32) -> i32 { x * 2 } fn main() { let f = double as Again; println!("{}", f(4)); }
+ok | type Bin<T> = fn(T, T) -> T; fn add(a: u8, b: u8) -> u8 { a + b } fn main() { let f = add as Bin<u8>; let g = (|a, b| a * b) as Bin<i64>; println!("{} {}", f(4, 5), g(4, 5)); }
+ok | mod m { pub type Op = fn(&str) -> usize; } fn main() { let v: Vec<m::Op> = vec![str::len as m::Op, |s| s.chars().count()]; for f in &v { println!("{}", f("né")); } }
+wrong-closure | type Op = fn(i32) -> i32; fn main() { let k = 3; let f = (move |x| x + k) as Op; println!("{}", f(1)); }
+type-mismatch | type Op = fn(i32) -> i32; fn double(x: i64) -> i64 { x * 2 } fn main() { let f = double as Op; println!("{}", f(4)); }
+type-mismatch | type Op = fn(i32) -> i32; fn main() { let f = 5usize as Op; println!("{}", f(4)); }
+rust unsupported | type Op = fn(i32) -> i32; fn double(x: i32) -> i32 { x * 2 } fn main() { let f = double as Op as usize; println!("{}", f != 0); }
+ok | type Op = fn(i32) -> i32; fn double(x: i32) -> i32 { x * 2 } fn main() { let f = double as Op; let g = f as Op; println!("{}", g(2) + (f as Op)(1)); }
+ok | type Op = fn(i32) -> i32; struct S; impl S { fn twice(x: i32) -> i32 { x * 2 } } fn main() { let t = [S::twice as Op, i32::abs as Op, |x| -x]; println!("{:?}", t.iter().map(|f| f(-3)).collect::<Vec<_>>()); }
+ok | type Op = fn(i32) -> i32; fn pick(n: u8) -> Op { match n { 0 => (|x| x + 1) as Op, 1 => |x| x - 1, _ => i32::abs } } fn main() { println!("{} {} {}", pick(0)(5), pick(1)(5), pick(2)(-5)); }
+ok | type Act = fn(&mut Vec<u8>); fn main() { let mut v = vec![]; let acts = [(|v| v.push(1)) as Act, |v| v.push(2), |v| v.clear(), |v| v.push(3)]; for a in acts { a(&mut v); } println!("{v:?}"); }
+not-printable | type Op = fn(i32) -> i32; fn main() { println!("{}", (|x| x + 1) as Op) }
+type-mismatch | type Op = fn(i32) -> i32; fn main() { let f = Some(1) as Op; println!("{}", f(4)); }
+ok | type Mk = fn(u8) -> Option<u8>; #[derive(Debug)] struct W(u8); type MkW = fn(u8) -> W; fn main() { let a = Some as Mk; let b = W as MkW; println!("{:?} {:?}", a(1), b(2)); }
+ok | type Op = fn(i32) -> i32; fn main() { let f = (|x: i32| x + 1) as Op; let g = &f; println!("{} {}", g(1), f == f); }

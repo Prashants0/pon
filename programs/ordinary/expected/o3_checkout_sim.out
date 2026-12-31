@@ -1,0 +1,47 @@
+  t= 600: queues [0 0* 0], 7 events waiting
+  t=1200: queues [0 1* 0], 6 events waiting
+  t=1589: customer 40 done at till 2 after 175s in the shop
+  t=1672: customer 55 with 20 items leaves, all queues are full
+  t=1674: customer 56 with 20 items leaves, all queues are full
+  t=1687: customer 59 with 15 items leaves, all queues are full
+  t=1800: queues [0 5* 4*], 6 events waiting
+  t=2400: queues [3* 4* 5*], 6 events waiting
+  t=3000: queues [0* 3* 2*], 5 events waiting
+  t=3168: customer 120 done at till 2 after 468s in the shop
+  t=3600: queues [0 3* 2*], 2 events waiting
+3 tills (1 express), seed 7: 122 served, 23 turned away, wait mean 165.2s median 137s p95 417s max 465s, longest queue 5
+    till 0x served  38 busy  37.4% =======
+    till 1  served  43 busy  95.7% ===================
+    till 2  served  41 busy  83.0% ================
+    closed at t=3966
+1 tills (0 express), seed 2024: 48 served, 91 turned away, wait mean 347.8s median 371s p95 493s max 507s, longest queue 5
+    till 0  served  48 busy 100.0% ====================
+    closed at t=4019
+2 tills (0 express), seed 2024: 95 served, 38 turned away, wait mean 211.2s median 183s p95 436s max 461s, longest queue 5
+    till 0  served  49 busy  99.6% ===================
+    till 1  served  46 busy  95.5% ===================
+    closed at t=3600
+3 tills (1 express), seed 2024: 101 served, 16 turned away, wait mean 185.0s median 227s p95 396s max 479s, longest queue 5
+    till 0x served  18 busy  18.8% ===
+    till 1  served  42 busy  98.5% ===================
+    till 2  served  41 busy  89.6% =================
+    closed at t=3894
+4 tills (1 express), seed 2024: 135 served, 12 turned away, wait mean 141.0s median 68s p95 441s max 480s, longest queue 5
+    till 0x served  27 busy  29.5% =====
+    till 1  served  39 busy  91.9% ==================
+    till 2  served  37 busy  86.8% =================
+    till 3  served  32 busy  73.8% ==============
+    closed at t=3608
+5 tills (1 express), seed 2024: 133 served, 0 turned away, wait mean 60.2s median 0s p95 223s max 317s, longest queue 3
+    till 0x served  26 busy  28.8% =====
+    till 1  served  35 busy  82.2% ================
+    till 2  served  28 busy  67.1% =============
+    till 3  served  23 busy  56.4% ===========
+    till 4  served  21 busy  46.3% =========
+    closed at t=3627
+[
+    "3/9/Departure { till: 1 }",
+    "5/1/Arrival",
+    "5/1/Report",
+    "5/2/Arrival",
+]

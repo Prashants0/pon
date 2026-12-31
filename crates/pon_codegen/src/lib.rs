@@ -90,6 +90,7 @@ mod table;
 mod r#gen;
 mod heap;
 mod runtime;
+mod win;
 
 use enc::B;
 use pon_ir::*;
@@ -218,7 +219,7 @@ pub fn compile_fn(f: &IrFn) -> CompiledFn {
 /// Compile `f` for `platform`.
 pub fn compile_fn_for(f: &IrFn, platform: Platform) -> CompiledFn {
     match platform {
-        Platform::MacArm64 | Platform::LinuxArm64 => r#gen::compile(f, platform),
+        Platform::MacArm64 | Platform::LinuxArm64 | Platform::WinArm64 => r#gen::compile(f, platform),
         Platform::LinuxX64 | Platform::MacX64 | Platform::WinX64 => x64::r#gen::compile(f, platform),
     }
 }
@@ -241,7 +242,7 @@ pub fn runtime_for(platform: Platform) -> Vec<(Runtime, CompiledFn)> {
 
 fn runtime_with(platform: Platform, report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
     match platform {
-        Platform::MacArm64 | Platform::LinuxArm64 => {
+        Platform::MacArm64 | Platform::LinuxArm64 | Platform::WinArm64 => {
             let mut all = runtime::all_for(platform, report);
             all.extend(heap::all_for(platform));
             all
@@ -257,5 +258,9 @@ fn runtime_with(platform: Platform, report: Option<u32>) -> Vec<(Runtime, Compil
 /// The functions that stand between a program and those of the system, for systems that lack some or call them
 /// in another way than Pon does. The linker calls the others directly.
 pub fn shims_for(platform: Platform) -> Vec<(Import, CompiledFn)> {
-    if platform == Platform::WinX64 { x64::win::shims() } else { vec![] }
+    match platform {
+        Platform::WinX64 => x64::win::shims(),
+        Platform::WinArm64 => win::shims(),
+        _ => vec![],
+    }
 }

@@ -34,7 +34,8 @@ appear after a fix. A program is a file and those that it names with `mod name;`
   (`impl Add for ..`), `impl Display`, `impl Iterator for ..`, `impl From<..>`, `dyn Trait` behind `&`, `&mut` and `Box`.
 - Constants anywhere: `const N: usize = 4;`, tables, in traits and `impl` (`T::NAME`, `Self::MAX`), `static` for a table that is used in
   many places, `const _: () = assert!(N > 0);`. Their values can call `const fn`, with `while`, `if`, `match`, recursion and arrays; no `for`,
-  `?`, closures or text that is made there, as in Rust. A constant can have no `String`, `Vec`, function or value with a `drop` in it.
+  `?`, closures or text that is made there, as in Rust. A `String` or
+  `Vec` in a constant or `static` is empty (`Vec::new()`), and a constant with something to drop is a new value at each use, as in Rust.
 - Modules: `mod shapes { .. }` with `pub`, `pub(crate)`, `pub(super)`, `pub(in crate::a)`, `use` of them with `*`, `as`, `crate::`, `self::`, `super::`, also
   in a function, and `#[cfg(test)] mod tests { use super::*; .. }`. What is private stays private, as in Rust.
 - Modules in files of their own: `mod shapes;` is the file `shapes.rs` or `shapes/mod.rs` beside the first one, and in `shapes.rs` `mod round;` is
@@ -103,4 +104,4 @@ or that a `use` is missing.
 | `Cow` | `String`, `Vec<T>` |
 | `ne`, `lt`, `max` or `nth`, `count` in an `impl` of `PartialEq`, `PartialOrd`, `Ord`, `Iterator` | only `eq`, `partial_cmp`, `cmp`, `next` and `size_hint` |
 | a function whose parameters need more than 8 registers (a `&str`, slice, `i128` or `u128` needs 2) | a struct for some of them |
-| `capacity()`, `LowerExp`/`UpperExp` bounds or impls | nothing like it; leave it out |
+| `capacity()` of a `String`, of a map or of a list of single bytes, of maps or of a type with its own `Drop`, `LowerExp`/`UpperExp` bounds or impls | nothing like it; leave it out |

@@ -1,0 +1,32 @@
+primes up to 1000000: 78498
+first: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47]
+last: [999961, 999979, 999983]
+largest gap: 114 after 492113
+twin pairs: 8169; bits kept in 15626 words for 1000001 numbers
+miller-rabin disagrees with the sieve 0 times below 20000
+2 is prime
+561 is not prime
+7919 is prime
+1000000007 is prime
+4294967297 is not prime
+999999999989 is prime
+18446744073709551557 is prime
+18446744073709551615 is not prime
+360 = 2³ × 3² × 5 (phi 96, 24 divisors)
+97 = 97 (phi 96, 2 divisors)
+998244359987710471 = 998244353 × 1000000007 (phi 998244357989466112, 4 divisors)
+600851475143 = 71 × 839 × 1471 × 6857 (phi 591194251200, 16 divisors)
+1099511627775 = 3 × 5² × 11 × 17 × 31 × 41 × 61681 (phi 473702400000, 192 divisors)
+4294967297 = 641 × 6700417 (phi 4288266240, 4 divisors)
+18446744073709551615 = 3 × 5 × 17 × 257 × 641 × 65537 × 6700417 (phi 9208981628670443520, 128 divisors)
+18446744073709551566 = 2 × 9223372036854775783 (phi 9223372036854775782, 4 divisors)
+3^-1 mod 11 = Some(4), 6^-1 mod 9 = None
+2^1000 mod 1e9+7 = 688423210
+fermat: 5^(p-1) mod p = 1 for p = 2^61-1
+crt: Some((23, 105))
+crt: None
+crt: Some((213387708284660, 998247347733059))
+crt: None
+gcd(240, 46) = 2 = 240*-9 + 46*47
+perfect numbers: [6, 28, 496, 8128]
+fewest Goldbach pairs for even numbers up to 2000: Some(1)

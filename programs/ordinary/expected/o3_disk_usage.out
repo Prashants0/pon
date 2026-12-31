@@ -1,0 +1,40 @@
+13 files created, 13 found in 12 folders
+-- folders
+    1.6M  .
+  152.3K    assets
+    5.9K      assets/icons
+      0B    docs
+      0B      docs/drafts
+   20.1K    src
+    7.3K      src/util
+    1.4M    target
+    1.4M      target/debug
+      0B    tmp
+-- largest files
+    1.4M  target/debug/app
+  146.5K  assets/logo.PNG
+    8.8K  src/lib.rs
+    4.0K  src/main.rs
+-- by extension
+(none)   1 files     1.4M
+log      1 files      30B
+md       1 files     1.2K
+png      3 files   152.3K
+rs       5 files    20.1K
+toml     1 files     310B
+txt      1 files       0B
+-- duplicates
+assets/icons/backup/small.png = assets/icons/small.png
+src/util/copy_of_strings.rs = src/util/strings.rs
+deepest file: assets/icons/backup/small.png at depth 3
+empty folders: ["docs/drafts/old", "tmp"]
+empty files: ["docs/notes.txt"]
+build.log says: Some("step 3 ok")
+copied 9000 bytes; now 12 files, 180.3K in total (was 1.6M)
+"notes" in Some("docs/drafts") ext Some("md")
+"archive.tar" in Some(".") ext Some("gz")
+".hidden" in Some(".") ext None
+missing folder: NotFound
+removing a full folder fails: true
+create_new on an existing file: Err(AlreadyExists)
+cleaned up: true

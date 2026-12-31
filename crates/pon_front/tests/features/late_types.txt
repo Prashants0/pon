@@ -1,0 +1,43 @@
+// Types that become known late: String::from as a value, max of references to references, one impl of Default
+ok | fn main() { let s = String::from; println!("{}", s("n") + &s("m")); }
+ok | fn main() { let s = String::from; let c = 'x'; println!("{}", s(c)); }
+type-mismatch | fn main() { let s = String::from; println!("{}{}", s("a"), s('x')); }
+wrong-lifetime | fn main() { let f: fn(&str) -> String = String::from; println!("{}", f("n")); }
+ok | fn main() { let s = String::from; let v = vec!["a", "b"]; let w: Vec<String> = v.into_iter().map(s).collect(); println!("{w:?}"); }
+ok | fn main() { let s = String::from; let b: Box<str> = "q".into(); println!("{}", s(b)); }
+type-mismatch | fn main() { let s = String::from; let t = "own".to_string(); println!("{} {}", s(&t), s("k")); }
+ok | fn main() { let v = Vec::from; let mut a = v([1, 2]); a.push(3); println!("{a:?}"); }
+ok | fn main() { let s = ToString::to_string; println!("{}", s(&5)); }
+ok | fn main() { let s = str::to_string; println!("{}", s("5")); }
+ok | fn main() { let s = Into::<String>::into; println!("{}", s("5")); }
+ok | struct A(i32); impl From<i32> for A { fn from(x: i32) -> A { A(x) } } impl From<bool> for A { fn from(x: bool) -> A { A(x as i32 + 5) } } fn main() { let f = A::from; println!("{}", f(true).0); let g = A::from; println!("{}", g(1).0); }
+ok | fn main() { let n = i64::from; println!("{}", n(5i32) + n(6)); }
+unknown-type | fn main() { let s = String::from; }
+type-mismatch | fn main() { let (a, b) = (&&1, &&2); println!("{:?}", b.max(*a)); }
+type-mismatch | fn main() { let (a, b) = (&1, &2); println!("{:?}", b.max(*a)); }
+type-mismatch | fn main() { let (a, b) = (&1i32, &2i32); println!("{:?}", b.max(*a)); }
+type-mismatch | fn main() { let (a, b) = (&&1i32, &&2i32); println!("{:?}", b.max(*a)); }
+type-mismatch | fn main() { let (a, b) = (&&1i32, &&2i32); println!("{:?}", b.max(**a)); }
+type-mismatch | fn main() { let (a, b) = (1i32, &&2i32); println!("{:?}", b.max(&a)); }
+type-mismatch | fn main() { let (a, b) = (1i32, &&2i32); println!("{:?}", a.max(b)); }
+ok | fn main() { let (a, b) = (&&&1i32, &2i32); println!("{:?}", b.max(a)); }
+type-mismatch | fn main() { let (a, b) = (&"x", "y"); println!("{:?}", a.max(b)); }
+ok | fn main() { let (a, b) = (&"x", "y"); println!("{:?}", b.max(a)); }
+ok | fn main() { let (a, b) = (&"x".to_string(), "y".to_string()); println!("{:?}", a.max(&b)); }
+type-mismatch | fn main() { let (a, b) = (&&"x".to_string(), "y".to_string()); println!("{:?}", a.max(&b)); }
+type-mismatch | fn main() { let (a, b) = (&&1, &&2); println!("{:?}", b.min(*a)); }
+type-mismatch | fn main() { let (a, b) = (&&1, &&2); println!("{:?}", b.clamp(*a, *a)); }
+type-mismatch | fn main() { let (a, b) = (&&1, &&2); println!("{:?}", b.cmp(*a)); }
+type-mismatch | fn main() { let (a, b) = (&(1, 2), &(2, 3)); println!("{:?}", b.max(*a)); }
+type-mismatch | fn main() { let (a, b) = (&&(1, 2), &&(2, 3)); println!("{:?}", b.max(*a)); }
+ok | fn main() { let mut x = 3; let m = &mut x; let k = &5; println!("{:?}", k.max(m)); }
+type-mismatch | fn main() { let v = vec![1, 2]; let m = v.iter().max().unwrap(); println!("{}", m.max(3)); }
+ok | fn main() { let v = vec![1, 2]; let m = v.iter().max().unwrap(); println!("{}", m.max(&3)); }
+type-mismatch | fn main() { let (a, b) = (&&1.5, &&2.5); println!("{:?}", b.max(**a)); }
+type-mismatch | fn main() { let (a, b) = (&&1.5, &&2.5); println!("{:?}", b.max(*a)); }
+ok | fn main() { let (a, b) = (&&"x", &&"y"); println!("{:?} {}", b.max(a), a.min(b)); }
+type-mismatch | fn main() { let (a, b) = (&&"x", &&"y"); println!("{:?}", b.max(*a)); }
+ok | fn main() { let v = [3, 1, 2]; let w: Vec<&i32> = v.iter().collect(); let m = w.iter().fold(&w[0], |a, b| a.max(b)); println!("{m}"); }
+ok | fn main() { let v = ["b", "abc"]; println!("{:?}", v.iter().fold(&"", |a, b| a.max(b))); }
+ok | struct S(i32); impl S { fn max(&self, o: i32) -> i32 { self.0.max(o) } } fn main() { let s = &&S(4); println!("{} {}", s.max(9), (&s).max(1)); }
+ok | fn main() { let mut a = 1; let mut b = 2; let (x, y) = (&mut a, &mut b); let m = x.max(y); *m = 7; println!("{a} {b}"); }

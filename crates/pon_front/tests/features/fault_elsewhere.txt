@@ -1,0 +1,5 @@
+// A constant whose value uses a type with a fault: the first error stays at the declaration
+unknown-type | struct S{a:u8,b:Missing}\Nconst C:u8=S{a:1,b:0}.a;\Nfn main(){println!("{}",C);}
+unknown-type | struct S{a:u8,b:Missing}\Nconst X:S=S{a:1,b:0};\Nconst C:u8=X.a;\Nfn main(){let _=[0u8;C as usize];}
+missing-trait | struct T<K:Copy>(K); struct S{a:u8,b:T<String>}\Nconst C:usize=std::mem::size_of::<S>();\Nfn main(){let _=[0u8;C];}
+recursive-type | struct S{a:u8,b:Option<S>}\Nconst C:Option<S>=None;\Nfn main(){let _=C;}

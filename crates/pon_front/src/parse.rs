@@ -236,6 +236,8 @@ pub mod special {
     pub const SIZE_OF: u8 = 194;
     pub const ALIGN_OF: u8 = 195;
     pub const ROOM_OF: u8 = 196;
+    /// The size of an element, where the room of its list is told. Of single bytes that may come from text, for which there is not the same room as in Rust.
+    pub const SURE_ROOM: u8 = 193;
     pub const TYPE_NAME: u8 = 198;
     pub const TYPE_NAME_LEN: u8 = 199;
     /// Consume a value without running its destructor.
@@ -374,6 +376,10 @@ pub struct Parser<'a> {
     pub big: Vec<u128>,
     /// Written types that are not primitive, and where they stand.
     pub types: Vec<(Type, (u32, u32))>,
+    /// The lifetimes that the last `::<..>` gave, and where the first of them stands.
+    lives: Vec<crate::written::Lt>, lives_at: (u32, u32),
+    /// Where a type stands in `types` that has only lifetimes in its `::<..>`: Rust finds out the types, also those with a default.
+    pub bare: Vec<u32>,
     pub pats: Vec<Pat>,
     /// Formats in Print pieces. The first is that of `{}`.
     pub specs: Vec<Spec>,
@@ -426,7 +432,7 @@ impl Body {
     pub(crate) fn save(p: &Parser, root: u32) -> Option<Box<Self>> {
         if !p.diags.is_empty() || p.fatal || !p.strs.is_empty() || !p.trees.is_empty() || !p.big.is_empty()
             || !p.specs.is_empty() || !p.uses.is_empty() || !p.homes.is_empty() || !p.allowed.is_empty()
-            || !p.blocks.is_empty() || !p.holes.is_empty() { return None }
+            || !p.blocks.is_empty() || !p.holes.is_empty() || !p.bare.is_empty() { return None }
         Some(Box::new(Self {
             root, nodes: p.nodes.to_vec(), extra: p.extra.to_vec(), pats: p.pats.clone(),
             lines: p.lx.lines.to_vec(), types: p.types.clone(), risky: p.risky,
@@ -479,6 +485,7 @@ impl<'a> Parser<'a> {
             strs: Vec::new(), trees: Vec::new(), big: Vec::new(), types: Vec::new(), pats: Vec::new(), specs: Vec::new(), holes: Vec::new(), scope: crate::written::Scope { owner, ..Default::default() },
             diags: Vec::new(), uses: Vec::new(), blocks: Vec::new(), homes: Vec::new(),
             fatal: false,
+            lives: Vec::new(), lives_at: (0, 0), bare: Vec::new(),
             risky: false,
             made_of_parts: (vec![], 0),
             allows: 0,
@@ -1085,7 +1092,7 @@ impl<'a> Parser<'a> {
                 let rhs = self.expr(1);
                 let end = self.nodes[rhs as usize].end;
                 self.joins(start, end, &[left, op_start, self.right(rhs)]);
-                if t == T::Eq && matches!(self.nodes[lhs as usize].kind, K::Tuple | K::Array) { lhs = self.assign_parts(lhs, rhs); continue }
+                if t == T::Eq && self.is_taken_apart(lhs) { lhs = self.assign_parts(lhs, rhs); continue }
                 if !matches!(self.nodes[lhs as usize].kind, K::Path | K::Field | K::Index | K::Part | K::Deref) {
                     if self.nodes[lhs as usize].kind != K::Err {
                         let e = self.nodes[lhs as usize].end;
@@ -1297,7 +1304,7 @@ impl<'a> Parser<'a> {
     fn can_begin_value(&self) -> bool {
         matches!(
             self.lx.tok,
-            T::Ident | T::SelfValue | T::SelfType | T::Up | T::Const | T::Underscore | T::Int | T::Float | T::Str | T::Char | T::Lifetime | T::Bad | T::Break
+            T::Ident | T::SelfValue | T::SelfType | T::Up | T::Const | T::Int | T::Float | T::Str | T::Char | T::Lifetime | T::Bad | T::Break
                 | T::Continue | T::Return | T::False | T::True | T::For | T::If | T::Loop | T::Match | T::While
                 | T::OtherKw | T::LParen | T::LBrace | T::LBracket | T::DotDot | T::PathSep | T::Not | T::AndAnd
                 | T::OrOr | T::Minus | T::Star | T::And | T::Or | T::Lt | T::Shl | T::LArrow | T::Hash | T::Open
@@ -1330,6 +1337,7 @@ impl<'a> Parser<'a> {
                     if self.lx.tok == T::PathSep {
                         self.lx.next();
                         written = self.angles();
+                        if self.no_lives() { return self.err(start, end) }
                         if self.lx.tok != T::LParen { return self.unexpected("`(`") }
                     }
                     if self.lx.tok != T::LParen {
@@ -1423,11 +1431,21 @@ impl<'a> Parser<'a> {
         if self.made.checking { self.arguments(); return [0; 2] }
         if !self.lx.at_angle() { self.unexpected("`<`"); return [0; 2] }
         let start = self.types.len() as u32;
+        let mut lives = vec![];
         loop {
             self.lx.next();
             if self.lx.close_angle() { break }
             let from = self.lx.start;
-            if self.lx.tok == T::Lifetime { self.stop_unsupported("lifetimes in `::<..>` are not supported; leave them out, or name the type of a variable"); return [0; 2] }
+            if self.lx.tok == T::Lifetime {
+                // They stand before the types, as rustc asks.
+                if self.types.len() as u32 != start { self.stop_unsupported("a lifetime after a type in `::<..>` is not supported; rustc wants the lifetimes first"); return [0; 2] }
+                if lives.is_empty() { self.lives_at = (from, self.lx.end) }
+                lives.push(self.scope.life(&self.lx, &mut self.diags));
+                self.lx.next();
+                if self.lx.tok == T::Comma { continue }
+                if !self.lx.close_angle() { self.unexpected("`>`"); }
+                break;
+            }
             // One that is reported elsewhere fits everywhere.
             let t = match crate::written::number(&mut self.lx, &mut self.diags, &self.scope) { Some(n) => n, None => self.whole_ty(true) }.unwrap_or(Type::Open);
             self.types.push((t, (from, self.lx.prev_end)));
@@ -1436,7 +1454,16 @@ impl<'a> Parser<'a> {
             if !self.lx.close_angle() { self.unexpected("`>`"); }
             break;
         }
+        self.lives = lives;
         [start, self.types.len() as u32 - start]
+    }
+    /// Lifetimes in `::<..>` belong to a type that a path goes on from. Elsewhere they are refused.
+    fn no_lives(&mut self) -> bool {
+        if self.lives.is_empty() { return false }
+        self.lives.clear();
+        let d = diag("unsupported", self.lives_at.0, self.lives_at.1, "lifetimes in `::<..>` are supported only for a type that a path goes on from, as in `Name::<'a, T>::new()`; leave them out here".into());
+        self.stop(d);
+        true
     }
 
     /// `|a, b| body`, from its first token.
@@ -1468,7 +1495,7 @@ impl<'a> Parser<'a> {
         let mut op = NO_TY;
         if written {
             self.lx.next();
-            op = self.ty(true);
+            op = if self.lx.tok == T::Not { self.lx.next(); Prim::Never as u8 } else { self.ty(true) };
             if self.lx.tok != T::LBrace { return self.unexpected("`{`") }
         }
         words[1] = op as u32;
@@ -1493,21 +1520,26 @@ impl<'a> Parser<'a> {
     }
 
     /// The type `Name::<..>`, which stands before a `::`.
-    fn holder(&mut self, at: (u32, u32), mut args: Vec<Type>) -> Option<Type> {
+    fn holder(&mut self, at: (u32, u32), lives: Vec<crate::written::Lt>, mut args: Vec<Type>) -> Option<Type> {
         let mut name = crate::written::path(&self.piece(at.0, at.1));
         let (first, rest) = name.split_at(name.find("::").unwrap_or(name.len()));
         if let Some(k) = self.scope.known.iter().rev().find(|k| *k.0 == *first) { name = format!("{}{rest}", k.1).into() }
+        let own = self.scope.has_own_result(&name);
         let name = self.scope.type_name(name);
-        let holds = match &*name { "Vec" | "Option" => 1, "Result" => 2, _ => 0 };
+        let holds = match &*name { _ if own => 0, "Vec" | "Option" => 1, "Result" => 2, _ => 0 };
         if holds != 0 && !args.is_empty() && args.len() != holds {
             self.soft("wrong-count", at.0, self.lx.prev_end, format!("`{name}` takes {holds} type{}", if holds == 1 { "" } else { "s" }), None);
+            return None;
+        }
+        if (holds != 0 || &*name == "String") && !lives.is_empty() {
+            self.soft("wrong-count", at.0, self.lx.prev_end, format!("`{name}` has no lifetime parameters"), None);
             return None;
         }
         // `Vec::<>` leaves them open.
         let last = if holds > 0 { args.pop().unwrap_or(Type::Open) } else { Type::Open };
         Some(match &*name {
-            "Vec" => Type::Vec(Box::new(last)), "Option" => Type::Option(Box::new(last)), "Result" => Type::Result(Box::new((args.pop().unwrap_or(Type::Open), last))),
-            _ => Type::Of(Box::new(crate::Of { name, lives: vec![], args })),
+            "Vec" => Type::Vec(Box::new(last)), "Option" => Type::Option(Box::new(last)), "Result" if !own => Type::Result(Box::new((args.pop().unwrap_or(Type::Open), last))),
+            _ => Type::Of(Box::new(crate::Of { name, lives, args })),
         })
     }
 
@@ -1647,7 +1679,7 @@ impl<'a> Parser<'a> {
                 self.mk(K::While, 0, start, self.lx.prev_end, [c, b, 0], up)
             }
             T::For => self.for_loop(label),
-            T::LBracket => self.array(),
+            T::LBracket => self.array(false),
             T::Float => {
                 let s = self.src(start, end);
                 self.lx.next();
@@ -1709,8 +1741,9 @@ impl<'a> Parser<'a> {
                 let next_eq = self.lx.ahead();
                 let fix = (next_eq.starts_with(b"=") && !next_eq.starts_with(b"=="))
                     .then(|| insert(start, "let ", "use `let`"));
-                let d = diag_fix("unsupported", start, end, d, fix);
-                self.stop(d)
+                if fix.is_some() { return self.stop(diag_fix("unsupported", start, end, d, fix)) }
+                self.lx.next();
+                self.blank("unsupported", start, end, d)
             }
             T::Lt | T::Shl => self.qualified(start, end, leaf),
             T::Open => self.group(),
@@ -1754,7 +1787,7 @@ impl<'a> Parser<'a> {
         while self.lx.tok == T::PathSep && typed[1] == 0 {
             self.lx.next();
             if self.lx.tok == T::Ident { listed = false } else if std::mem::replace(&mut listed, true) { self.unexpected("a name"); return None }
-            if self.lx.tok != T::Ident { typed = self.angles(); if self.fatal { return None } continue }
+            if self.lx.tok != T::Ident { typed = self.angles(); if self.fatal || self.no_lives() { return None } continue }
             let name = String::from_utf8_lossy(self.src(s, e)).into();
             t = if of.is_some() { Type::Assoc(Box::new((t, of.take(), name))) } else if self.made.checking { t } else if let Some(t) = self.type_in(t, (start, s, e)) { t } else { return None };
             at.1 = e;
@@ -1940,7 +1973,8 @@ impl<'a> Parser<'a> {
     }
 
     /// `[a, b, ..]` or `[value; count]`.
-    fn array(&mut self) -> u32 {
+    /// `vec`: it is the list of a `vec!`, whose length is no constant.
+    fn array(&mut self, vec: bool) -> u32 {
         let start = self.lx.start;
         let cond = std::mem::replace(&mut self.in_cond, false);
         self.lx.next();
@@ -1951,7 +1985,10 @@ impl<'a> Parser<'a> {
             self.ends();
             if self.lx.tok == T::Semi && self.tmp.len() == base {
                 self.lx.next();
+                // The length of an array is a constant of its own: no lifetime of the function or `impl` can be named in it.
+                let lives = if vec { None } else { Some(std::mem::take(&mut self.scope.gen_.lives)) };
                 let n = self.expr(0);
+                if let Some(lives) = lives { self.scope.gen_.lives = lives }
                 self.ends();
                 self.expect(T::RBracket, "`]`");
                 self.in_cond = cond;
@@ -2045,7 +2082,7 @@ impl<'a> Parser<'a> {
         let param = self.scope.gen_.types.iter().position(|t| t.as_bytes() == self.src(start, end));
         let mut of = if first == T::SelfType { self.scope.this.clone() } else { param.map(|i| Type::Param(i as u8)) };
         // Is the last part of the path a name that stands after `of`?
-        let (mut inner, mut listed) = (false, false);
+        let (mut inner, mut listed, mut empty) = (false, false, false);
         while self.lx.tok == T::PathSep {
             let before = name[1];
             name[1] = end;
@@ -2054,17 +2091,26 @@ impl<'a> Parser<'a> {
                 let list = self.angles();
                 listed = true;
                 if self.fatal { return None }
-                if self.lx.tok != T::PathSep { (typed, name[1]) = (list, before); break }
+                if self.lx.tok != T::PathSep { if self.no_lives() { return None } (typed, name[1]) = (list, before); break }
                 if self.made.checking { continue }
-                // `Name::<T>::..`
+                // `Name::<'a, T>::..`
                 let args: Vec<Type> = self.types.drain(list[0] as usize..).map(|t| t.0).collect();
+                let lives = std::mem::take(&mut self.lives);
                 // `Self::<>` is `Self`.
-                if first == T::SelfType && name[2] == start { if !args.is_empty() { self.types_of_self(start) } } else { of = Some(self.holder((start, end), args)?) }
+                if first == T::SelfType && name[2] == start { if !args.is_empty() || !lives.is_empty() { self.types_of_self(start) } }
+                // `Name::<>::f` says as little as `Name::f`: the types stay open, also those that have a default.
+                else if args.is_empty() && lives.is_empty() { empty = true; continue }
+                else {
+                    if args.is_empty() { self.bare.push(start) }
+                    of = Some(self.holder((start, end), lives, args)?);
+                }
                 inner = false;
                 continue;
             }
             if inner && let Some(t) = of.take() { of = Some(self.type_in(t, (start, name[2], end))?) }
             inner = true;
+            // The brackets would stand within what is before the last name.
+            if std::mem::take(&mut empty) && let rest = self.lx.ahead() && rest.starts_with(b"::") && !rest[2..].trim_ascii_start().starts_with(b"<") { self.stop_unsupported("`::<>` is only supported before the last name of a path; leave it out"); return None }
             if self.lx.tok != T::Ident && !crate::written::goes_up(&self.lx, &crate::written::path(&self.piece(start, end))) { self.stop_unsupported("this kind of path is not supported"); return None }
             (name[2], end, hash) = (self.lx.start, self.lx.end, self.lx.hash);
             self.lx.next();
@@ -2080,6 +2126,17 @@ impl<'a> Parser<'a> {
         }
         (name[3], name[4]) = (end, hash);
         Some((name, typed))
+    }
+
+    /// Say of the types in `bare` that all their arguments are open.
+    #[cold]
+    pub fn leave_open(&mut self, sigs: &crate::Sigs, std: bool) {
+        for (t, at) in &mut self.types {
+            if self.bare.contains(&at.0) && let Type::Of(of) = t && of.args.is_empty()
+                && let Some((_, crate::Sig::Struct(crate::StructSig { generics: Some(g), .. }) | crate::Sig::Alias(crate::AliasSig { generics: Some(g), .. }))) = sigs.look(&of.name, std) {
+                of.args = vec![Type::Open; g.types.len()];
+            }
+        }
     }
 
     #[cold]
@@ -2118,8 +2175,9 @@ impl<'a> Parser<'a> {
         let mut rest = NONE;
         while self.lx.tok != T::RBrace && !self.fatal {
             if self.lx.tok == T::DotDot {
+                let from = self.lx.start;
                 self.lx.next();
-                rest = self.expr(0);
+                rest = if self.lx.tok == T::RBrace { self.blank("syntax", from, self.lx.prev_end, "expected an expression".into()) } else { self.expr(0) };
                 self.join(&mut up, rest);
                 if self.lx.tok != T::RBrace {
                     // The enclosing list must never see field offsets as node ids.
@@ -2129,13 +2187,18 @@ impl<'a> Parser<'a> {
                 break;
             }
             let given = self.given_here();
-            if self.lx.tok != T::Ident {
+            // The fields of `struct A(i32, i32)` are called `0` and `1`.
+            let number = self.lx.tok == T::Int;
+            if self.lx.tok != T::Ident && !number {
                 self.tmp.truncate(base);
-                if self.lx.tok == T::Int { return self.stop_unsupported("the number of a field is not supported here; write `Name(..)`") }
                 return self.unexpected("a field name");
             }
             let (s, e, hash) = (self.lx.start, self.lx.end, self.lx.hash);
             self.lx.next();
+            if number && self.lx.tok != T::Colon {
+                self.tmp.truncate(base);
+                return self.unexpected("`:`");
+            }
             let value = if self.lx.tok == T::Colon {
                 self.lx.next();
                 self.expr(0)
@@ -2287,7 +2350,7 @@ impl<'a> Parser<'a> {
     fn macro_of(&mut self, mac: Macro, start: u32) -> u32 {
         match mac {
             Macro::Vec => {
-                let id = self.array();
+                let id = self.array(true);
                 let n = &mut self.nodes[id as usize];
                 if n.kind != K::Err { (n.op, n.start) = (VEC, start) }
                 id

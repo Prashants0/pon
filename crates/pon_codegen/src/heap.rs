@@ -21,7 +21,7 @@ use pon_ir::*;
 /// Calls of these three keep all of x0-x28 but their result and arguments, and lose all of
 /// v0-v7 and v16-v31, x16, x17 and the flags. `Refill` too, which is only for them.
 pub fn all_for(platform: Platform) -> [(Runtime, CompiledFn); 4] {
-    let linux = platform.os() == Os::Linux;
+    let linux = platform.os() != Os::MacOs;
     [(Runtime::Malloc, malloc()), (Runtime::Realloc, realloc()), (Runtime::Free, free()), (Runtime::Refill, refill(linux))]
 }
 

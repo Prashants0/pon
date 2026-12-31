@@ -1,0 +1,12 @@
+order: "three" "two" "one"
+get two: Some(2); order: "two" "three" "one"
+put four pushes out Some(("one", 1)); order: "four" "two" "three"
+get one: None, peek three: Some(3), order: "four" "two" "three"
+put two again gives Some(("two", 2)); order: "two" "four" "three"
+put five pushes out Some(("three", 3)); order: "five" "two" "four"
+len 3, hit rate 0.50
+sum 31, exact size 3
+sum of squares 10515; computed 8 of 14 requests; hit rate 0.429
+kept: [(3, 9), (100, 10000), (9, 81), (2, 4)]
+Some(("a", [1])) None Some(2) "b"
+(0, 0)a (1, 0)b (2, 0)c (0, 0)a (1, 0)b | (0, 0) (2, 0)

@@ -1,0 +1,21 @@
+30x10 map, start Point { x: 1, y: 1 }, goal Point { x: 28, y: 8 }
+   *********        #         
+ S**#######*        #    ~~   
+    #     #*   :::: #   ~~~~  
+    # ### #*   :::: #  ~~~~~  
+    # #    *########   ~~~~   
+    # #####********#    ~+*** 
+    #     # ::::  *#     *# * 
+    ##### # ::::  *#### **# * 
+          # ::::  *******## G 
+          #               #   
+cost 48 in 42 steps; A* looked at 182 tiles, Dijkstra at 227
+fewest steps without costs: Some(42)
+11 turns, 7 of the cost on slow ground
+after closing the gap: cost 48 in 42 steps
+after a full wall: None, bfs None
+"": empty map
+"S.\n.": row 1 has 1 columns, expected 2
+"S.X\n..G": unknown map symbol 'X'
+"..\n.G": no start
+"S.": no goal

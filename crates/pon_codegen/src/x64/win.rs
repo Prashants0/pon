@@ -15,45 +15,45 @@ use crate::x64::runtime::XAsm;
 use pon_ir::*;
 
 /// Room for 8 bytes, in which the library keeps where the arguments of the program stand.
-const ARGV: i32 = 0;
+pub(crate) const ARGV: i32 = 0;
 /// The variables `stdin` and `stdout`: addresses of the streams.
-const STDIN: i32 = 8;
-const STDOUT: i32 = 16;
+pub(crate) const STDIN: i32 = 8;
+pub(crate) const STDOUT: i32 = 16;
 /// For output and errors: up to three bytes of a character for the console that is not whole yet, and how many.
-const PARTS: i32 = 24;
-const IN: i32 = PARTS + 16;
-const OUT: i32 = IN + STREAM;
-const STREAM: i32 = 88;
-const BUFFER: i32 = OUT + STREAM;
-const ROOM: i32 = 4096;
-const INPUT: i32 = BUFFER + ROOM;
-const INPUT_ROOM: i32 = 8192;
+pub(crate) const PARTS: i32 = 24;
+pub(crate) const IN: i32 = PARTS + 16;
+pub(crate) const OUT: i32 = IN + STREAM;
+pub(crate) const STREAM: i32 = 88;
+pub(crate) const BUFFER: i32 = OUT + STREAM;
+pub(crate) const ROOM: i32 = 4096;
+pub(crate) const INPUT: i32 = BUFFER + ROOM;
+pub(crate) const INPUT_ROOM: i32 = 8192;
 /// What `errno` points to: the last error of the system.
-const CODE: i32 = INPUT + INPUT_ROOM;
+pub(crate) const CODE: i32 = INPUT + INPUT_ROOM;
 /// A text in UTF-16, on its way from the system.
-const WIDE: i32 = CODE + 8;
-const WIDE_ROOM: i32 = 1024;
+pub(crate) const WIDE: i32 = CODE + 8;
+pub(crate) const WIDE_ROOM: i32 = 1024;
 /// As many as Rust asks a console for at once.
-const READ_ROOM: i32 = 2730;
+pub(crate) const READ_ROOM: i32 = 2730;
 /// The first half of a character that came at the end of what a console gave.
-const HALF: i32 = WIDE + 2 * READ_ROOM;
+pub(crate) const HALF: i32 = WIDE + 2 * READ_ROOM;
 /// The last text that `strerror` gave.
-const MESSAGE: i32 = HALF + 4;
-const MESSAGE_ROOM: i32 = 3 * WIDE_ROOM + 8;
+pub(crate) const MESSAGE: i32 = HALF + 4;
+pub(crate) const MESSAGE_ROOM: i32 = 3 * WIDE_ROOM + 8;
 const _: () = assert!(MESSAGE + MESSAGE_ROOM == WIN_STATE as i32);
-const UTF8: i32 = 65001;
-const INVALID_HANDLE: i32 = 6;
-const NO_UNICODE: i32 = 1113;
-const BROKEN_PIPE: i32 = 109;
-const OPERATION_ABORTED: i32 = 995;
+pub(crate) const UTF8: i32 = 65001;
+pub(crate) const INVALID_HANDLE: i32 = 6;
+pub(crate) const NO_UNICODE: i32 = 1113;
+pub(crate) const BROKEN_PIPE: i32 = 109;
+pub(crate) const OPERATION_ABORTED: i32 = 995;
 // Fields of a stream.
-const AT: i32 = 8;
-const STOP: i32 = 16;
-const BEGIN: i32 = 32;
-const NEXT: i32 = 40;
-const FIRST: i32 = 56;
-const END: i32 = 64;
-const FAILED: i32 = 72;
+pub(crate) const AT: i32 = 8;
+pub(crate) const STOP: i32 = 16;
+pub(crate) const BEGIN: i32 = 32;
+pub(crate) const NEXT: i32 = 40;
+pub(crate) const FIRST: i32 = 56;
+pub(crate) const END: i32 = 64;
+pub(crate) const FAILED: i32 = 72;
 
 const INTS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
 const WIN_INTS: [u8; 4] = [RCX, RDX, R8, R9];
@@ -69,7 +69,7 @@ fn call(a: &mut XAsm, f: WinFn) {
 }
 
 /// Functions that are the same but for the convention, with the types of their parameters.
-fn same(i: Import) -> Option<(&'static str, &'static [Ty])> {
+pub(crate) fn same(i: Import) -> Option<(&'static str, &'static [Ty])> {
     use Ty::*;
     Some(match i {
         Import::Strtod => ("strtod", &[Usize, Usize]),
@@ -210,7 +210,10 @@ fn standard(a: &mut XAsm) -> usize {
 /// characters may come in parts.
 fn write() -> CompiledFn {
     const DONE: i32 = 48;
+    /// How many units of the text the console has not taken yet, and where they are.
+    const WAITING: i32 = 52;
     const PART: i32 = 56;
+    const AT: i32 = 72;
     const TEXT: i32 = 80;
     const PENDING: i32 = 64;
     const ROOM: i32 = 1024;
@@ -364,14 +367,33 @@ fn write() -> CompiledFn {
 
     a.land(good);
     a.land(put);
-    mov_rr(a.buf(), false, R8, RAX);
+    mov_mr(a.buf(), false, Mem::base(RSP, WAITING), RAX);
+    lea(a.buf(), true, RAX, Mem::base(RSP, TEXT));
+    mov_mr(a.buf(), true, Mem::base(RSP, AT), RAX);
+    // A console may take a part of the text and say that all went well. Then the rest is given to it again.
+    let rest = a.here();
+    mov_mi(a.buf(), false, Mem::base(RSP, DONE), 0);
+    mov_rm(a.buf(), false, R8, Mem::base(RSP, WAITING));
     mov_rr(a.buf(), true, RCX, R13);
-    lea(a.buf(), true, RDX, Mem::base(RSP, TEXT));
+    mov_rm(a.buf(), true, RDX, Mem::base(RSP, AT));
     lea(a.buf(), true, R9, Mem::base(RSP, DONE));
     mov_mi(a.buf(), true, Mem::base(RSP, 32), 0);
     call(&mut a, kernel("WriteConsoleW"));
     test_rr(a.buf(), false, RAX, RAX);
     let failed6 = a.skip_jcc(Cc::E);
+    mov_rm(a.buf(), false, RAX, Mem::base(RSP, DONE));
+    mov_rm(a.buf(), false, RCX, Mem::base(RSP, WAITING));
+    test_rr(a.buf(), false, RAX, RAX);
+    let nothing2 = a.skip_jcc(Cc::E);
+    alu_rr(a.buf(), Alu::Cmp, false, RAX, RCX);
+    let whole = a.skip_jcc(Cc::AE);
+    alu_rr(a.buf(), Alu::Sub, false, RCX, RAX);
+    mov_mr(a.buf(), false, Mem::base(RSP, WAITING), RCX);
+    mov_rm(a.buf(), true, RDX, Mem::base(RSP, AT));
+    lea(a.buf(), true, RDX, Mem::index(RDX, RAX, 1, 0));
+    mov_mr(a.buf(), true, Mem::base(RSP, AT), RDX);
+    a.back_jmp(rest);
+    a.land(whole);
     mov_rm(a.buf(), false, RAX, Mem::base(RSP, PART));
     test_rr(a.buf(), false, RAX, RAX);
     a.back_jcc(Cc::E, again);
@@ -386,6 +408,7 @@ fn write() -> CompiledFn {
     alu_ri(a.buf(), Alu::Cmp, false, RAX, INVALID_HANDLE);
     let absent2 = a.skip_jcc(Cc::E);
     a.land(nothing);
+    a.land(nothing2);
     mov_imm32(a.buf(), true, R14, -1);
     for at in [absent, absent2, done, kept] { a.land(at); }
     mov_rr(a.buf(), true, RAX, R14);
@@ -879,7 +902,7 @@ fn mmap() -> CompiledFn {
 }
 
 /// How ucrtbase.dll is to format: C99 results of `snprintf`, and rounding of what is exactly in the middle to even.
-const STANDARD: i32 = 0x22;
+pub(crate) const STANDARD: i32 = 0x22;
 
 /// `__stdio_common_vsprintf(STANDARD, rdx, r8, r9, 0, rsp + 48)`: length in `rax`, negative on errors.
 fn vsprintf(a: &mut XAsm) {

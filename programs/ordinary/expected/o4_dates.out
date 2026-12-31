@@ -1,0 +1,30 @@
+2024-02-29         2024-02-29  Thu, 29 February 2024  day 19782 week 9
+29.02.2023         error: February 2023 has no day 29
+1 jan 2000         2000-01-01  Sat, 1 January 2000  day 10957 week 52
+31 December 1999   1999-12-31  Fri, 31 December 1999  day 10956 week 52
+15.8.1947          1947-08-15  Fri, 15 August 1947  day -8175 week 33
+2024-13-01         error: there is no month 13
+30 Febtober 2020   error: `Febtober` is no month
+2024/01/01         error: `2024/01/01` is no date; write 2024-02-29, 29.02.2024 or 29 Feb 2024
+7 ma 2021          error: `7 ma 2021` is no date; write 2024-02-29, 29.02.2024 or 29 Feb 2024
+0.1.2020           error: January 2020 has no day 0
+12 Mar 2021        2021-03-12  Fri, 12 March 2021  day 18698 week 10
+ 1970-01-01        1970-01-01  Thu, 1 January 1970  day 0 week 1
+9999-12-31         9999-12-31  Fri, 31 December 9999  day 2932896 week 52
+abc                error: `abc` is no date; write 2024-02-29, 29.02.2024 or 29 Feb 2024
+earliest 1947-08-15 latest 9999-12-31
+round trip through day numbers: true
+2024-01-31 +1 months = 2024-02-29
+2024-01-31 +2 months = 2024-03-31
+2024-01-31 +11 months = 2024-12-31
+2024-01-31 +12 months = 2025-01-31
+2024-01-31 +13 months = 2025-02-28
+2024-01-31 -2 months = 2023-11-30
+2024-01-31 -11 months = 2023-02-28
+2024-01-31 -25 months = 2021-12-31
+Fri, 20 December 2024 to Tue, 7 January 2025: 18 days, 12 working days
+sundays: 2024-12-22, 2024-12-29, 2025-01-05
+true
+leap years: [1896, 1904, 1908, 1912, 1996, 2000, 2004]
+February 1900 has no day 29
+Err(Format("1-2"))

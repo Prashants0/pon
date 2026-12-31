@@ -1,0 +1,22 @@
+ 8: transfer 100 from alice to carol   -> `alice` has 50.25, needs 100.00
+10: withdraw bob 5.055                 -> amount: 3 decimals, at most 2
+11: transfer 5 from bob to bob         -> both accounts are the same
+12: deposit dave 1                     -> no account `dave`
+13: deposit carol -3                   -> amount: the amount is negative
+14: deposit carol 12.x                 -> amount: bad number (invalid digit found in string)
+16: transfer 1 from alice to carol     -> `carol` is frozen
+17: transfer 1 alice carol             -> line 17: write `transfer AMOUNT from A to B`
+19: close bob                          -> line 19: unknown command
+10 commands applied
+alice      50.75
+        deposit 120.50
+        70.25 to bob
+        deposit 0.50
+bob       -50.00
+        deposit 10.00
+        70.25 from alice
+        withdrawal 125.20
+        withdrawal 5.05
+carol       0.00  (frozen)
+total 0.75
+parsed    19.90|-0.05   | 1234.56 |

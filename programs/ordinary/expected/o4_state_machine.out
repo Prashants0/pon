@@ -1,0 +1,60 @@
+vending:
+  Select("cola"): refused in Idle: 150 more needed
+  Coin(100): Idle -> Paying { paid: 100 }
+  Coin(25): refused in Paying { paid: 100 }: a coin of 25 is not taken
+  Select("cola"): refused in Paying { paid: 100 }: 50 more needed
+  Coin(100): Paying { paid: 100 } -> Paying { paid: 200 }
+  Select("cola"): Paying { paid: 200 } -> Idle, gives a cola and 50 back
+  Cancel: refused in Idle: nothing was paid
+  Coin(50): Idle -> Paying { paid: 50 }
+  Coin(50): Paying { paid: 50 } -> Paying { paid: 100 }
+  Select("tea"): refused in Paying { paid: 100 }: there is no tea
+  Select("nuts"): refused in Paying { paid: 100 }: nuts is sold out
+  Select("water"): Paying { paid: 100 } -> Idle, gives a water and 20 back
+  Coin(200): Idle -> Paying { paid: 200 }
+  Select("water"): refused in Paying { paid: 200 }: water is sold out
+  Cancel: Paying { paid: 200 } -> Idle, gives 200 back
+  Coin(20): Idle -> Paying { paid: 20 }
+  Kick: Paying { paid: 20 } -> OutOfOrder, gives 20 back
+  Coin(10): ignored, the machine has stopped
+  Select("cola"): ignored, the machine has stopped
+vending: ends in OutOfOrder; 10 steps, 10 changed the state, 7 refused; outputs: [a cola and 50 back; a water and 20 back; 200 back; 20 back]
+takings 230, shelf [("cola", 150, 1), ("water", 80, 0), ("nuts", 120, 0)]
+door:
+  '1': Locked { wrong: 0 } -> Locked { wrong: 0 }
+  '2': Locked { wrong: 0 } -> Locked { wrong: 0 }
+  'C': Locked { wrong: 0 } -> Locked { wrong: 0 }
+  '4': Locked { wrong: 0 } -> Locked { wrong: 0 }
+  '7': Locked { wrong: 0 } -> Locked { wrong: 0 }
+  '1': Locked { wrong: 0 } -> Locked { wrong: 0 }
+  '1': Locked { wrong: 0 } -> Open, gives buzz
+  'x': refused in Open: the door is open; press L to lock it
+  '9': refused in Open: the door is open; press L to lock it
+  'L': Open -> Locked { wrong: 0 }, gives click
+  '0': Locked { wrong: 0 } -> Locked { wrong: 0 }
+  '0': Locked { wrong: 0 } -> Locked { wrong: 0 }
+  '0': Locked { wrong: 0 } -> Locked { wrong: 0 }
+  '0': Locked { wrong: 0 } -> Locked { wrong: 1 }, gives wrong code, 2 left
+  '1': Locked { wrong: 1 } -> Locked { wrong: 1 }
+  '1': Locked { wrong: 1 } -> Locked { wrong: 1 }
+  '1': Locked { wrong: 1 } -> Locked { wrong: 1 }
+  '1': Locked { wrong: 1 } -> Locked { wrong: 2 }, gives wrong code, 1 left
+  '2': Locked { wrong: 2 } -> Locked { wrong: 2 }
+  '2': Locked { wrong: 2 } -> Locked { wrong: 2 }
+  '2': Locked { wrong: 2 } -> Locked { wrong: 2 }
+  '2': Locked { wrong: 2 } -> Blocked, gives alarm
+  '3': ignored, the machine has stopped
+  '3': ignored, the machine has stopped
+  '3': ignored, the machine has stopped
+  '3': ignored, the machine has stopped
+  '4': ignored, the machine has stopped
+  '7': ignored, the machine has stopped
+  '1': ignored, the machine has stopped
+  '1': ignored, the machine has stopped
+door: ends in Blocked; 20 steps, 5 changed the state, 2 refused; outputs: [buzz; click; wrong code, 2 left; wrong code, 1 left; alarm]
+  '0': Locked { wrong: 0 } -> Locked { wrong: 0 }
+  '0': Locked { wrong: 0 } -> Locked { wrong: 0 }
+  '0': Locked { wrong: 0 } -> Locked { wrong: 0 }
+  '0': Locked { wrong: 0 } -> Open, gives buzz
+  'L': Open -> Locked { wrong: 0 }, gives click
+second door: ends in Locked { wrong: 0 }; 5 steps, 2 changed the state, 0 refused; outputs: [buzz; click]

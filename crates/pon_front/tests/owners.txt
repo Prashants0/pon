@@ -630,7 +630,7 @@ no-value | fn f(b: bool) { panic!().len(); }
 type-mismatch | fn f(b: bool) { b == &panic!(); }
 unknown-type | fn f(b: bool) { &b == &panic!(); }
 ok | fn f(b: bool) { let v = vec![panic!()]; }
-ok | fn f(b: bool) { let v = [panic!(); 2]; }
+rust unsupported | fn f(b: bool) { let v = [panic!(); 2]; }
 ok | fn f(b: bool) { let v: [i32; 2] = [panic!(); 2]; }
 ok | fn f(b: bool) { let v = [1, panic!()]; }
 ok | fn f(b: bool) { let v = [panic!(), 1]; }
@@ -671,7 +671,7 @@ no-value | fn f(x: bool) { while x & panic!() {} }
 no-value | fn f(x: bool) { let z = x && x & panic!(); }
 no-value | fn f(x: i32) { let z: i32 = 5; let q = z & if true { panic!() } else { loop {} }; }
 no-value | fn f(x: i32) { let y = panic!(); let z = x & y; }
-rust no-value | fn f(x: i32) { let y = panic!(); let z = x & y; let w: i32 = y; }
+ok | fn f(x: i32) { let y = panic!(); let z = x & y; let w: i32 = y; }
 no-value | fn f(x: u8) { let z = x & unreachable!(); }
 no-value | fn f(x: usize) { let v = [1, 2]; let z = v[x & panic!()]; }
 no-value | fn f(x: usize) { let v = [1, 2]; let z = v[panic!()]; }
@@ -700,13 +700,13 @@ move-out-of-reference | fn f() { let mut v = vec![]; for x in v.iter() { let y =
 unknown-type | fn f() { let mut v = vec![]; for x in v.iter() { let y = x.clone(); } v.push(mk()); }
 unsupported | fn f() { let mut v = vec![]; let s = v.join(""); v.push(vec![1]); }
 ok | fn f() { let mut v = vec![]; let s = v.concat(); eat(s); v.push("a"); }
-rust unknown-type | fn f() { let mut v = vec![]; let s = v.concat() + "a"; v.push("a"); }
+ok | fn f() { let mut v = vec![]; let s = v.concat() + "a"; v.push("a"); }
 ok | fn f() { let mut v = vec![]; let s = v.join("-") + "a"; v.push("a"); }
 ok | fn f() { let mut v = vec![]; look(&v.join("-")); v.push("a"); }
 unknown-type | fn f() { let mut v = vec![]; let n = v.concat().len(); v.push("a"); }
 unknown-type | fn f() { let mut v = vec![]; let s = v.concat(); let t = s.clone(); v.push("a"); }
 unknown-type | fn f() { let mut v = vec![]; let s = v.concat(); for c in s.chars() {} v.push("a"); }
-rust unknown-type | fn f() { let mut v = vec![]; if v.concat() == "a" {} v.push("a"); }
+ok | fn f() { let mut v = vec![]; if v.concat() == "a" {} v.push("a"); }
 ok | fn f() { let mut v = vec![]; println!("{}", v.concat()); v.push("a"); }
 ok | fn f() { let mut v = vec![]; println!("{}", v.join("a")); v.push("a"); }
 ok | fn f() -> String { let mut v = vec![]; let s = v.concat(); v.push("a"); s }

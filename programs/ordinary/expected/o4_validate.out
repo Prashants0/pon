@@ -1,0 +1,28 @@
+form 1: fine
+form 2: 6 faults
+  name     `Ann` is taken
+  email    `` is not a domain
+  password must have 8 to 64 characters, has 5; needs a digit; needs an upper-case letter; needs a sign, and must have 16 to 64 characters, has 5
+  age      must be between 13 and 120, is 12
+  tags     item 2: must have 1 to 8 characters, has 12
+  discount must be between 0 and 0.5, is 0.75, and or exactly 1
+form 3: 4 faults
+  name     must have 3 to 12 characters, has 1
+  email    needs an `@`
+  password needs an upper-case letter
+  age      must be between 13 and 120, is 200
+form 4: 2 faults
+  password needs a digit
+  discount must be between 0 and 0.5, is -0.1, and or exactly 1
+form 5: 4 faults
+  name     may hold only letters, digits and `_`, not ' '
+  email    nothing before the `@`
+  password needs an upper-case letter; needs a sign, and must have 16 to 64 characters, has 8
+  tags     item 1: may hold only lower-case letters, not '1'
+form 6: 5 faults
+  name     must have 3 to 12 characters, has 17
+  email    `b..c` is not a domain
+  password must have 8 to 64 characters, has 3
+  tags     item 1: must have 1 to 8 characters, has 9
+  discount must be between 0 and 0.5, is NaN, and or exactly 1
+Ok(()) Err("never") Err("never, and never") Ok(())

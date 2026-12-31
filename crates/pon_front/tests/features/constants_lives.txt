@@ -1,10 +1,10 @@
 // Constants of impl blocks with lifetimes, and which lifetimes their values have.
-rust unsupported | use std::cell::Cell; struct A<T>(T); impl<T> A<T> { const N: Option<Cell<T>> = None; } fn main() { let s = String::from("a"); let mut v = A::N; println!("{}", v.is_some()); v = Some(Cell::new(&s)); println!("{}", v.unwrap().get()); }
+ok | use std::cell::Cell; struct A<T>(T); impl<T> A<T> { const N: Option<Cell<T>> = None; } fn main() { let s = String::from("a"); let mut v = A::N; println!("{}", v.is_some()); v = Some(Cell::new(&s)); println!("{}", v.unwrap().get()); }
 ok | use std::cell::Cell; struct A<T>(T); impl<T> A<T> { const N: Option<Cell<T>> = None; } fn main() { let s = String::from("a"); let mut v = <A<&str>>::N; v = Some(Cell::new(&s)); println!("{}", v.unwrap().get()); }
 ok | use std::cell::Cell; struct A<'a>(&'a str); impl<'a> A<'a> { const N: Option<Cell<&'a str>> = None; } fn main() { let s = String::from("a"); let mut v = A::N; v = Some(Cell::new(&s)); println!("{}", v.unwrap().get()); }
-rust unsupported | struct A<T>(T); impl<T> A<T> { const N: Vec<T> = Vec::new(); } fn main() { let s = String::from("a"); let mut v = A::<&str>::N; v.push(&s); println!("{}", v[0]); }
-rust unsupported | trait T { type O; const N: Vec<Self::O>; } impl<'a> T for &'a str { type O = &'a str; const N: Vec<&'a str> = Vec::new(); } fn main() { let s = String::from("a"); let mut v = <&str as T>::N; v.push(&s); println!("{}", v[0]); }
-rust unsupported | struct A<T>(T); impl<T> A<T> { const N: Vec<T> = Vec::new(); fn new() -> Vec<T> { Self::N } } fn main() { let s = String::from("a"); let mut v = A::<&str>::new(); v.push(&s); println!("{}", v[0]); }
+ok | struct A<T>(T); impl<T> A<T> { const N: Vec<T> = Vec::new(); } fn main() { let s = String::from("a"); let mut v = A::<&str>::N; v.push(&s); println!("{}", v[0]); }
+ok | trait T { type O; const N: Vec<Self::O>; } impl<'a> T for &'a str { type O = &'a str; const N: Vec<&'a str> = Vec::new(); } fn main() { let s = String::from("a"); let mut v = <&str as T>::N; v.push(&s); println!("{}", v[0]); }
+ok | struct A<T>(T); impl<T> A<T> { const N: Vec<T> = Vec::new(); fn new() -> Vec<T> { Self::N } } fn main() { let s = String::from("a"); let mut v = A::<&str>::new(); v.push(&s); println!("{}", v[0]); }
 ok | struct A<T>(T); impl<T> A<T> { const N: Option<T> = None; } fn main() { let mut v = A::<&str>::N; { let s = String::from("a"); v = Some(&s); println!("{}", v.unwrap()); } }
 ok | use std::cell::Cell; struct A<T>(T); impl<T> A<T> { const N: Option<Cell<T>> = None; } fn main() { let s = String::from("a"); let mut v = A::<&str>::N; println!("{}", v.is_some()); v = Some(Cell::new(&s)); println!("{}", v.unwrap().get()); }
 ok | struct P<'a> { s: &'a str } impl<'a> P<'a> { const E: P<'a> = P { s: "e" }; fn get(&self) -> &'a str { self.s } } fn main() { println!("{}", P::E.get()); }
@@ -22,7 +22,7 @@ ok | struct P<'a> { s: &'a str } trait T { const E: Self; } impl<'a> T for P<'a>
 rust unsupported | struct P<'a> { s: &'a str } trait T { const E: Self; } impl<'a> T for P<'a> { const E: P<'static> = P { s: "e" }; } fn main() { println!("{}", <P as T>::E.s); }
 ok | struct P<'a> { s: &'a str } impl<'a> P<'a> { const E: P<'a> = P { s: "e" }; } fn f<'b>(x: &'b str) -> P<'b> { let mut e = P::E; e.s = x; e } fn main() { let s = String::from("k"); println!("{}", f(&s).s); }
 wrong-lifetime | struct P<'a> { s: &'a str } impl<'a> P<'a> { const E: P<'a> = P { s: "e" }; fn st(&self) -> &'static str { Self::E.s } } fn main() { println!("{}", P { s: "k" }.st()); }
-unsupported | struct P<'a> { s: &'a str } impl<'a> P<'a> { const E: P<'a> = P { s: "e" }; } fn f<'b>(x: &'b str) -> &'static str { P::<'b>::E.s } fn main() { println!("{}", f("k")); }
+wrong-lifetime | struct P<'a> { s: &'a str } impl<'a> P<'a> { const E: P<'a> = P { s: "e" }; } fn f<'b>(x: &'b str) -> &'static str { P::<'b>::E.s } fn main() { println!("{}", f("k")); }
 wrong-lifetime | struct P<'a> { s: &'a str } impl<'a> P<'a> { const E: &'a str = "e"; fn st(&self) -> &'static str { Self::E } } fn main() { println!("{}", P { s: "k" }.st()); }
 wrong-lifetime | struct P<T>(T); impl<T> P<T> { const E: Option<T> = None; } fn f<'a>(x: &'a str) -> Option<&'static str> { P::<&'a str>::E } fn main() { println!("{:?}", f("k")); }
 wrong-lifetime | struct P<T>(T); impl<T> P<T> { const E: Option<T> = None; fn e(x: &T) -> Option<T> { Self::E } } fn f<'a>(x: &'a str) -> Option<&'static str> { P::e(&x) } fn main() { println!("{:?}", f("k")); }
@@ -30,12 +30,12 @@ wrong-lifetime | struct P<T>(T); impl<T> P<T> { fn e() -> Option<T> { None } } f
 ok | struct P<T>(T); impl<T> P<T> { fn e() -> Option<T> { None } } fn f<'a>(x: &'a str) -> Option<&'a str> { P::<&'a str>::e() } fn main() { println!("{:?}", f("k")); }
 ok | struct P<T>(T); impl<T> P<T> { fn e() -> Option<T> { None } } fn f<'a>(x: &'a str) -> Option<&'a str> { P::<&str>::e() } fn main() { println!("{:?}", f("k")); }
 ok | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: usize = 4; const K: usize = Self::M + 1; fn f(&self) -> usize { let a = [0u8; Self::M]; let b: [u8; L::K] = [1; 5]; a.len() + b.len() + self.s.len() + Self::K } } fn main() { println!("{}", L { s: "ab" }.f()); let c = [0u8; L::M]; println!("{}", c.len()); }
-rust unsupported | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: i32 = 4; fn f(&self, n: i32) -> i32 { match n { Self::M => 1, L::<'a>::M => 5, _ => 2 } } } fn main() { println!("{}", L { s: "ab" }.f(4)); match 4 { L::M => println!("y"), _ => println!("n") } }
+ok | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: i32 = 4; fn f(&self, n: i32) -> i32 { match n { Self::M => 1, L::<'a>::M => 5, _ => 2 } } } fn main() { println!("{}", L { s: "ab" }.f(4)); match 4 { L::M => println!("y"), _ => println!("n") } }
 ok | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: i32 = 4; } const Z: i32 = L::M * 2; static Q: [i32; L::M as usize] = [Z; 4]; fn main() { println!("{} {:?}", Z, Q); }
 ok | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: &'static [&'static str] = &["a", "b"]; fn f(&self) -> bool { Self::M.contains(&self.s) } } fn main() { println!("{}", L { s: "ab" }.f()); for x in L::M { println!("{x}"); } }
 ok | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: [&'a str; 2] = ["a", "b"]; fn f(&self) -> &'a str { let mut m = Self::M; m[0] = self.s; m[0] } } fn main() { println!("{}", L { s: "ab" }.f()); }
 ok | struct L<'a> { s: [&'a str; 4] } impl<'a> L<'a> { const N: usize = 4; fn new(x: &'a str) -> Self { L { s: [x; Self::N] } } } struct W { a: [i32; L::N] } fn main() { println!("{:?}", L::new("k").s); println!("{}", W { a: [1; 4] }.a.len()); }
-rust unsupported | struct L<'a, T> { s: &'a [T] } impl<'a, T: Copy> L<'a, T> { const E: L<'a, T> = L { s: &[] }; fn or(self, o: &'a [T]) -> L<'a, T> { if self.s.is_empty() { L { s: o } } else { Self::E } } } fn main() { let v = vec![1, 2]; let l = L::<i32>::E.or(&v); println!("{:?}", l.s); let e = L::E.or(&v); println!("{:?}", e.s); }
+ok | struct L<'a, T> { s: &'a [T] } impl<'a, T: Copy> L<'a, T> { const E: L<'a, T> = L { s: &[] }; fn or(self, o: &'a [T]) -> L<'a, T> { if self.s.is_empty() { L { s: o } } else { Self::E } } } fn main() { let v = vec![1, 2]; let l = L::<i32>::E.or(&v); println!("{:?}", l.s); let e = L::E.or(&v); println!("{:?}", e.s); }
 ok | enum K<'a> { A(&'a str), B } impl<'a> K<'a> { const ALL: [K<'a>; 2] = [K::A("x"), K::B]; } fn main() { for k in K::ALL { match k { K::A(s) => println!("{s}"), K::B => println!("b") } } }
 ok | #[derive(Clone, Copy, PartialEq, Debug)] struct C<'a> { n: &'a str, v: u8 } impl<'a> C<'a> { pub const RED: Self = C { n: "red", v: 1 }; pub const BLUE: C<'a> = Self { n: "blue", v: 2 }; fn is(self) -> bool { self == Self::RED } } fn main() { println!("{:?} {}", C::BLUE, C::RED.is()); }
 ok | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: f64 = 1.5; const T: (&'static str, u8) = ("q", 2); const B: bool = Self::M > 1.0; } fn main() { println!("{} {:?} {}", L::M, L::T, L::B); let _ = L { s: "" }.s; }
@@ -52,7 +52,7 @@ ok | struct L<'a> { s: &'a str } impl<'a> L<'a> { const M: usize = 5; fn g<const
 ok | struct L<'a> { s: &'a str } impl<'a> L<'a> { const F: usize = f(2); } const fn f(n: usize) -> usize { n * L::G } impl L<'_> { const G: usize = 7; } fn main() { println!("{}", L::F); }
 ok | struct A<'a>(&'a str); impl<'a> A<'a> { const X: &'a str = "ab"; fn g(&self) -> &'a str { Self::X } } fn main() { println!("{}", A("c").g()); println!("{}", A::X); }
 ok | struct A<'a>(&'a str); impl<'a> A<'a> { const X: Option<&'a str> = None; fn g(&self) -> &'a str { Self::X.unwrap_or(self.0) } } fn main() { println!("{}", A("c").g()); }
-unsupported | struct A<'a>(&'a str); impl<'a> A<'a> { const X: &'a str = "ab"; } fn f<'b>() -> &'static str { A::<'b>::X } fn main() { println!("{}", f()); }
+wrong-lifetime | struct A<'a>(&'a str); impl<'a> A<'a> { const X: &'a str = "ab"; } fn f<'b>() -> &'static str { A::<'b>::X } fn main() { println!("{}", f()); }
 ok | struct A<'a>(&'a str); impl<'a> A<'a> { const X: &'a str = "ab"; } fn f() -> &'static str { A::X } fn main() { println!("{}", f()); }
 ok | struct A<'a>(&'a str); impl<'a> A<'a> { const X: &'a [&'a str] = &["ab"]; fn g(&self) -> &'a [&'a str] { Self::X } } fn main() { println!("{:?}", A("c").g()); }
 ok | use std::cell::Cell; struct A<T>(T); impl<T: Copy> A<T> { const N: Option<Cell<T>> = None; } fn f<'a>(s: &'a str) -> bool { let c: Option<Cell<&'a str>> = A::<&'a str>::N; c.is_none() } fn main() { println!("{}", f("a")); }

@@ -173,7 +173,10 @@ pub(super) fn prepare(std: &Sigs, enc: &mut Enc) -> (Vec<u8>, Vec<u8>, Vec<u8>) 
     let mut generic = vec![];
     let sigs = Sigs::new();
     let base = data.len() + enc.str_bytes.len() + enc.str_ends.len();
-    for line in include_str!("copies.txt").lines().filter(|s| !s.starts_with('#')) {
+    let (keys, limit) = (include_str!("copies.txt"), 250_000);
+    #[cfg(test)]
+    let (keys, limit) = select::TRIAL.get().map_or((keys, limit), |all| (all, usize::MAX));
+    for line in keys.lines().filter(|s| !s.starts_with('#')) {
         let Some((name, _)) = line.split_once('\t') else { continue };
         let Some((sym, Sig::Fn(f))) = std.lookup(name) else { continue };
         let Some(args) = arguments(line, &sigs) else { continue };
@@ -183,7 +186,7 @@ pub(super) fn prepare(std: &Sigs, enc: &mut Enc) -> (Vec<u8>, Vec<u8>, Vec<u8>) 
         let start = data.len();
         if encode_verified(enc, &args, &mut data).is_some() && encode_verified(enc, &deps, &mut data).is_some()
             && encode_verified(enc, &ir, &mut data).is_some()
-            && data.len() + enc.str_bytes.len() + enc.str_ends.len() - base + 16 * (generic.len() + 1) <= 250_000 {
+            && data.len() + enc.str_bytes.len() + enc.str_ends.len() - base + 16 * (generic.len() + 1) <= limit {
             generic.push([of.0, fingerprint(&args), start as u32, data.len() as u32]);
         } else {
             data.truncate(start);

@@ -85,6 +85,78 @@ fn form_of_an_executable() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The same for Windows on ARM64: the machine, the libraries, and a record for every part of the code that moves the stack.
+#[test]
+fn form_of_an_executable_for_arm() {
+    let dir = std::env::temp_dir().join(format!("pon-windows-arm-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.rs"), SOURCE).unwrap();
+    for mode in ["debug", "release"] {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_pon"));
+        c.current_dir(&dir).args(["build", "--no-daemon", "--target", "aarch64-pc-windows-msvc", "main.rs", "-o", mode]);
+        if mode == "release" { c.arg("--release"); }
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let b = std::fs::read(dir.join(mode)).unwrap();
+        let pe = u32_at(&b, 0x3C);
+        assert_eq!((&b[..2], &b[pe..pe + 4], u16_at(&b, pe + 4), u16_at(&b, pe + 24)), (&b"MZ"[..], &b"PE\0\0"[..], 0xAA64, 0x20B));
+        let sections: Vec<[usize; 5]> = (0..u16_at(&b, pe + 6)).map(|k| {
+            let s = pe + 24 + u16_at(&b, pe + 20) + 40 * k;
+            [u32_at(&b, s + 12), u32_at(&b, s + 8), u32_at(&b, s + 20), u32_at(&b, s + 16), u32_at(&b, s + 36)]
+        }).collect();
+        let mut end = 0x1000;
+        for s in &sections {
+            assert_eq!(s[0], end, "sections follow each other");
+            assert_ne!(s[4] >> 28 & 0xA, 0xA, "nothing can be written and run");
+            end = (s[0] + s[1]).next_multiple_of(0x1000);
+        }
+        assert_eq!(u32_at(&b, pe + 24 + 56), end, "size of the image");
+        let entry = u32_at(&b, pe + 24 + 16);
+        let code = sections[0][0]..sections[0][0] + sections[0][1];
+        assert!(sections[0][4] & 0x2000_0000 != 0 && code.contains(&entry) && entry % 4 == 0);
+        let place = |at: usize| { let s = sections.iter().find(|s| (s[0]..s[0] + s[3]).contains(&at)).unwrap(); at - s[0] + s[2] };
+        let text = |at: usize| { let t = &b[place(at)..]; String::from_utf8(t[..t.iter().position(|&c| c == 0).unwrap()].to_vec()).unwrap() };
+        let mut libraries = vec![];
+        let mut at = place(u32_at(&b, pe + 24 + 112 + 8));
+        while u32_at(&b, at + 12) != 0 { libraries.push(text(u32_at(&b, at + 12))); at += 20; }
+        assert_eq!(libraries, ["kernel32.dll", "ucrtbase.dll"]);
+        // Records: in order, none inside another, each begins where the stack pointer moves and says how to undo it.
+        let (table, size) = (place(u32_at(&b, pe + 24 + 112 + 24)), u32_at(&b, pe + 24 + 112 + 28));
+        assert!(size > 0 && size % 8 == 0);
+        let (mut before, mut found, mut with_ends) = (0, false, 0);
+        for at in (table..table + size).step_by(8) {
+            let (from, how) = (u32_at(&b, at), u32_at(&b, at + 4));
+            assert!(before <= from && from % 4 == 0 && how % 4 == 0 && code.contains(&from));
+            let head = u32_at(&b, place(how));
+            let (length, mut ends, mut words, mut at) = ((head & 0x3FFFF) * 4, head >> 22 & 31, head >> 27, place(how) + 4);
+            if ends == 0 && words == 0 { (ends, words, at) = (u32_at(&b, at) & 0xFFFF, u32_at(&b, at) >> 16 & 0xFF, at + 4) }
+            // No handler, and every end of the function with codes of its own; the steps end with `end`.
+            assert!(length > 0 && head >> 18 & 0xF == 0 && words > 0, "{head:x}");
+            let steps = &b[at + 4 * ends..][..4 * words];
+            assert!(steps.contains(&0xE4), "{steps:x?}");
+            let mut last = 0;
+            for scope in (0..ends).map(|k| u32_at(&b, at + 4 * k)) {
+                let (begin, index) = ((scope & 0x3FFFF) * 4, scope >> 22);
+                assert!(last <= begin && begin < length && index < 4 * words && scope >> 18 & 0xF == 0 && steps[index..].contains(&0xE4), "{scope:x}");
+                // What follows the codes of an end is a return or a jump.
+                let n = steps[index..].iter().take_while(|&&c| c != 0xE4).fold((0, 0), |(n, skip), &c| if skip > 0 { (n, skip - 1) } else { (n + 1, match c { 0xC0..=0xDF => 1, 0xE0 => 3, _ => 0 }) }).0;
+                let after = u32_at(&b, place(from + begin + 4 * n));
+                assert!(after & 0xFFFF_FC1F == 0xD65F_0000 || after & 0xFFFF_FC1F == 0xD61F_0000 || after >> 26 == 5, "{after:08x} after {n} at {:x}", from + begin);
+                last = begin;
+                with_ends += 1;
+            }
+            let first = u32_at(&b, place(from));
+            // `stp ..., [sp, -n]!`, `str ..., [sp, -n]!`, `sub sp, sp, n` or, in a later part of a long function, anything
+            let moves = first & 0x7FC0_03E0 == 0x2980_03E0 || first & 0x3F60_0FE0 == 0x3C00_0FE0 & 0x3F60_0FE0 || first & 0xFF80_03FF == 0xD100_03FF;
+            assert!(moves || steps[0] == 0xE5, "{first:08x} at {from:x}");
+            found |= (from..from + length).contains(&entry);
+            before = from + length;
+        }
+        assert!(found && with_ends > 10, "the first function has a record, and functions have ends: {with_ends}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What programs may name of the library for Windows, and which of its own parts they may not.
 #[test]
 fn helpers_are_private() {

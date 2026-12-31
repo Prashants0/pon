@@ -1,0 +1,47 @@
+      hex                        ->  (0.00x)
+      hex f                      -> 66 (2.00x)
+      hex fo                     -> 666f (2.00x)
+      hex foobar                 -> 666f6f626172 (2.00x)
+      hex aaaaaaaabbbcccccccccccc -> 6161616161616161626262636363636363636363636363 (2.00x)
+      hex [0, 255, 254, 62, 63, 250] -> 00fffe3e3ffa (2.00x)
+   base64                        ->  (0.00x)
+   base64 f                      -> Zg== (4.00x)
+   base64 fo                     -> Zm8= (2.00x)
+   base64 foobar                 -> Zm9vYmFy (1.33x)
+   base64 aaaaaaaabbbcccccccccccc -> YWFhYWFhYWFiYmJjY2NjY2NjY2NjY2M= (1.39x)
+   base64 [0, 255, 254, 62, 63, 250] -> AP/+Pj/6 (1.33x)
+base64url                        ->  (0.00x)
+base64url f                      -> Zg (2.00x)
+base64url fo                     -> Zm8 (1.50x)
+base64url foobar                 -> Zm9vYmFy (1.33x)
+base64url aaaaaaaabbbcccccccccccc -> YWFhYWFhYWFiYmJjY2NjY2NjY2NjY2M (1.35x)
+base64url [0, 255, 254, 62, 63, 250] -> AP_-Pj_6 (1.33x)
+      rle                        ->  (0.00x)
+      rle f                      -> [1, 102] (2.00x)
+      rle fo                     -> [1, 102, 1, 111] (2.00x)
+      rle foobar                 -> [1, 102, 2, 111, 1, 98, 1, 97, 1, 114] (1.67x)
+      rle aaaaaaaabbbcccccccccccc -> [8, 97, 3, 98, 12, 99] (0.26x)
+      rle [0, 255, 254, 62, 63, 250] -> [1, 0, 1, 255, 1, 254, 1, 62, 1, 63, 1, 250] (2.00x)
+    chain                        ->  (0.00x)
+    chain f                      -> 0166 (4.00x)
+    chain fo                     -> 0166016F (4.00x)
+    chain foobar                 -> 0166026F016201610172 (3.33x)
+    chain aaaaaaaabbbcccccccccccc -> 086103620C63 (0.52x)
+    chain [0, 255, 254, 62, 63, 250] -> 010001FF01FE013E013F01FA (4.00x)
+    chain                        ->  (0.00x)
+    chain f                      -> 4157593d (8.00x)
+    chain fo                     -> 4157594262773d3d (8.00x)
+    chain foobar                 -> 41575943627746694157454263673d3d (5.33x)
+    chain aaaaaaaabbbcccccccccccc -> 434745445967786a (0.70x)
+    chain [0, 255, 254, 62, 63, 250] -> 415141422f77482b4154344250774836 (5.33x)
+600 bytes in runs -> 8 bytes: [150, 0, 150, 7, 150, 14, 150, 21]
+hex rejects "abc": invalid length 3
+hex rejects "0g": invalid byte 0x67 ('g') at 1
+base64 rejects "Zm9v!A==": invalid byte 0x21 ('!') at 4
+base64 rejects "Zm9": invalid length 3
+base64url decodes "Zm9vYg" to "foob"
+rle rejects "[3, 65, 2]": input ends too early
+rle rejects "[0, 65]": invalid byte 0x00 ('\0') at 0
+chain rejects "0341zz": in hex: invalid byte 0x7a ('z') at 4
+Inner(InvalidByte { index: 0, byte: 0 }, "rle")
+as std error: in rle: invalid byte 0x00 ('\0') at 0

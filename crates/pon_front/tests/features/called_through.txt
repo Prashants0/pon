@@ -1,0 +1,16 @@
+// Calls of what a RefMut and the like lead to
+ok | use std::cell::RefCell; fn main() { let f: RefCell<Box<dyn FnMut(i32) -> i32>> = RefCell::new(Box::new(|x| x + 1)); println!("{}", (f.borrow_mut())(3)); }
+ok | use std::cell::RefCell; fn main() { let f: RefCell<Box<dyn FnMut(i32) -> i32>> = RefCell::new(Box::new(|x| x + 1)); println!("{}", f.borrow_mut()(3)); }
+ok | use std::cell::RefCell; fn main() { let f: RefCell<Box<dyn FnMut(i32) -> i32>> = RefCell::new(Box::new(|x| x + 1)); println!("{}", (*f.borrow_mut())(3)); }
+ok | use std::cell::RefCell; fn main() { let f: RefCell<Box<dyn Fn(i32) -> i32>> = RefCell::new(Box::new(|x| x + 1)); println!("{} {}", f.borrow()(3), (f.borrow())(4)); }
+ok | use std::cell::RefCell; fn main() { let mut n = 0; let f = RefCell::new(|x: i32| { n += x; n }); f.borrow_mut()(3); println!("{}", f.borrow_mut()(4)); }
+missing-trait | use std::cell::RefCell; fn main() { let f: RefCell<Box<dyn FnMut(i32) -> i32>> = RefCell::new(Box::new(|x| x + 1)); println!("{}", f.borrow()(3)); }
+ok | use std::{cell::RefCell, rc::Rc}; type H = Rc<RefCell<Box<dyn FnMut(&str)>>>; fn main() { let n = Rc::new(RefCell::new(0)); let m = n.clone(); let h: H = Rc::new(RefCell::new(Box::new(move |s| *m.borrow_mut() += s.len()))); let all = vec![h.clone(), h]; for f in &all { (f.borrow_mut())("abc") } for f in all.iter() { let mut g = f.borrow_mut(); g("x"); } println!("{}", n.borrow()); }
+ok | use std::cell::RefCell; fn main() { let v: RefCell<Vec<Box<dyn FnMut() -> i32>>> = RefCell::new(vec![Box::new(|| 3)]); println!("{}", v.borrow_mut()[0]()); for f in v.borrow_mut().iter_mut() { println!("{}", f()); } }
+not-a-function | use std::cell::RefCell; fn main() { let f = RefCell::new(3); f.borrow_mut()(3); }
+ok | struct W<F>(F); impl<F> std::ops::Deref for W<F> { type Target = F; fn deref(&self) -> &F { &self.0 } } fn main() { let w = W(|x: i32| x + 1); println!("{}", w(2)); }
+ok | fn f(g: &mut dyn FnMut(i32) -> i32) -> i32 { g(1) + g(2) } fn h<F: FnMut(i32) -> i32>(mut g: F) -> i32 { g(1) + g(2) } struct S { f: Box<dyn FnMut(i32) -> i32> } fn main() { let mut n = 0; println!("{} {}", f(&mut |x| { n += x; n }), h(|x| x * 2)); let mut s = S { f: Box::new(|x| x + 1) }; println!("{}", (s.f)(4)); let r = &mut s; println!("{}", (r.f)(5)); }
+missing-mut | struct S { f: Box<dyn FnMut(i32) -> i32> } fn main() { let s = S { f: Box::new(|x| x + 1) }; println!("{}", (s.f)(4)); }
+immutable-reference | struct S { f: Box<dyn FnMut(i32) -> i32> } fn g(s: &S) -> i32 { (s.f)(4) } fn main() { }
+ok | use std::collections::HashMap; fn main() { let mut m: HashMap<&str, Box<dyn FnMut(i32) -> i32>> = HashMap::new(); let mut n = 0; m.insert("a", Box::new(move |x| { n += x; n })); m.get_mut("a").unwrap()(3); println!("{}", (m.get_mut("a").unwrap())(4)); if let Some(f) = m.get_mut("a") { println!("{}", f(1)); } for (k, f) in m.iter_mut() { println!("{k}{}", f(0)); } }
+missing-trait | use std::rc::Rc; fn main() { let f: Rc<Box<dyn FnMut(i32) -> i32>> = Rc::new(Box::new(|x| x)); f(3); }

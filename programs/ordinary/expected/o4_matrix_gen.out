@@ -1,0 +1,59 @@
+a (2x2):
+[ 2  1 ]
+[ 5  3 ]
+  no inverse: the matrix has no inverse here
+b over integers (3x3):
+[ 2  0  1 ]
+[ 1  3  2 ]
+[ 1  1  1 ]
+  no inverse: the matrix has no inverse here
+b over fractions (3x3):
+[ 2  0  1 ]
+[ 1  3  2 ]
+[ 1  1  1 ]
+  no inverse: the matrix has no inverse here
+c (2x2):
+[ 4  7 ]
+[ 2  6 ]
+  determinant 10, inverse:
+[  0.6000000000000001  -0.7000000000000001 ]
+[                -0.2                  0.4 ]
+  m * inverse is the identity: Ok(false)
+c with one digit:
+[ 4.0  7.0 ]
+[ 2.0  6.0 ]
+
+singular (2x2):
+[ 1  2 ]
+[ 2  4 ]
+  no inverse: the matrix has no inverse here
+wide (2x3):
+[ 1  2  3 ]
+[ 4  5  6 ]
+  no inverse: a 2x3 matrix is not square
+transpose:
+[ 1  4 ]
+[ 2  5 ]
+[ 3  6 ]
+
+wide * transpose:
+[ 14  32 ]
+[ 32  77 ]
+
+error: cannot multiply 2x3 and 2x3
+error: cannot add 2x3 and 2x2
+ok:
+[  2   4   6 ]
+[  8  10  12 ]
+Err(Ragged { row: 1 })
+hilbert (3x3):
+[   1  1/2  1/3 ]
+[ 1/2  1/3  1/4 ]
+[ 1/3  1/4  1/5 ]
+  determinant 1/2160, inverse:
+[    9   -36    30 ]
+[  -36   192  -180 ]
+[   30  -180   180 ]
+  m * inverse is the identity: Ok(true)
+column sums: ["11/6", "13/12", "47/60"]
+   1/3|2/3   | -3/2  |

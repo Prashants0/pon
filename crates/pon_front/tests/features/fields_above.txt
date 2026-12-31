@@ -1,0 +1,27 @@
+// Fields that are pub(super)
+ok | mod m{pub struct S{pub(super) a:u8,b:u8} impl S{pub fn new()->S{S{a:1,b:2}} pub fn b(&self)->u8{self.b}}} fn main(){let mut s=m::S::new();s.a+=4;println!("{} {}",s.a,s.b())}
+private | mod m{pub struct S{pub(super) a:u8,b:u8} impl S{pub fn new()->S{S{a:1,b:2}}}} fn main(){println!("{}",m::S::new().b)}
+ok | mod m{pub struct S(pub(super) u8);} fn main(){let s=m::S(4);let m::S(x)=s;println!("{x}")}
+private | mod m{pub struct S(pub(super) u8,u8);} fn main(){let s=m::S(4,1);}
+ok | mod m{pub struct S(pub(super) u8,pub u8);} use m::S;fn main(){let v:Vec<S>=[1,2].into_iter().map(|x|S(x,x+1)).collect();for S(a,b) in &v{println!("{a}{b}")}}
+ok | mod m{pub mod n{pub struct S{pub(super) a:u8} pub fn s()->S{S{a:7}}} pub fn a()->u8{n::s().a}} fn main(){println!("{}",m::a())}
+private | mod m{pub mod n{pub struct S{pub(super) a:u8} pub fn s()->S{S{a:7}}}} fn main(){println!("{}",m::n::s().a)}
+ok | mod m{pub mod n{pub struct S(pub(super) u8);} pub fn f()->u8{n::S(3).0} pub mod k{pub fn g()->u8{super::n::S(4).0}}} fn main(){println!("{} {}",m::f(),m::k::g())}
+private | mod m{pub mod n{pub struct S(pub(super) u8);}} fn main(){let s=m::n::S(3);}
+private | mod m{pub mod n{pub struct S(pub(super) u8);}} fn main(){let f=m::n::S;}
+syntax | struct S{pub(super) a:u8} fn main(){println!("{}",S{a:1}.a)}
+syntax | struct S(pub(super) u8);fn main(){}
+ok | mod m{pub mod n{pub struct S{pub(super) a:u8,pub b:u8} pub fn s()->S{S{a:7,b:1}}} pub fn f()->u8{let n::S{a,b}=n::s();a+b}} fn main(){let m::n::S{b,..}=m::n::s();println!("{b}{}",m::f())}
+private | mod m{pub mod n{pub struct S{pub(super) a:u8,pub b:u8} pub fn s()->S{S{a:7,b:1}}}} fn main(){let m::n::S{b,a}=m::n::s();}
+private | mod m{pub mod n{pub struct S{pub(super) a:u8,pub b:u8}}} fn main(){let s=m::n::S{a:1,b:1};}
+ok | mod m{pub mod n{#[derive(Default,Clone,Debug,PartialEq)]pub struct S{pub(super) a:u8,pub b:u8}} pub fn f()->n::S{n::S{a:3,..Default::default()}}} fn main(){println!("{:?} {}",m::f(),m::f()==m::n::S::default())}
+private | mod m{pub mod n{#[derive(Default)]pub struct S{pub(super) a:u8,pub b:u8}}} fn main(){let s=m::n::S{b:1,..Default::default()};}
+private | mod m{pub struct S(pub(self) u8);} fn main(){let s=m::S(1);}
+ok | mod m{pub struct S(pub(super) (u8,u8));impl S{pub fn n()->S{S((1,2))}}} fn main(){println!("{}",m::S::n().0.1)}
+ok | mod m{struct S(pub(super) u8);pub fn f()->u8{S(3).0}} fn main(){println!("{}",m::f())}
+ok | fn f()->u8{mod x{pub struct S(pub(super) u8);} x::S(4).0} fn main(){println!("{}",f())}
+ok | mod m{pub fn f()->u8{struct S(pub(super) u8);S(4).0}} fn main(){println!("{}",m::f())}
+ok | mod m{pub mod a{pub struct T<X>{pub(super) v:Vec<X>} impl<X> T<X>{pub fn new()->Self{T{v:Vec::new()}}}} pub fn p(t:&mut a::T<u8>){t.v.push(4)} pub fn l(t:&a::T<u8>)->usize{t.v.len()}} fn main(){let mut t=m::a::T::new();m::p(&mut t);println!("{}",m::l(&t))}
+ok | mod shapes{pub(super) struct P{pub(super) x:i32,pub(super) y:i32} impl P{pub(super) fn d(&self)->i32{self.x*self.x+self.y*self.y}}} use shapes::P;fn main(){let p=P{x:3,y:4};println!("{} {}",p.d(),p.x)}
+ok | mod a{pub use self::b::S;mod b{pub struct S(pub(super) u8);} pub fn f()->S{S(9)}} fn main(){let s=a::f();}
+private | mod a{pub use self::b::S;mod b{pub struct S(pub(super) u8);}} fn main(){let s=a::S(1);}

@@ -1,0 +1,59 @@
+*.md (1 alternative) prefix=""
+    README.md
+    notes [draft].md
+**/*.rs (1 alternative) prefix=""
+    src/main.rs
+    src/lib.rs
+    src/parse/mod.rs
+    src/parse/expr.rs
+src/*.rs (1 alternative) prefix="src/"
+    src/main.rs
+    src/lib.rs
+src/**/data[0-9].txt (1 alternative) prefix="src/"
+    src/parse/tests/data1.txt
+    src/parse/tests/data2.txt
+src/**/data[!0-9].txt (1 alternative) prefix="src/"
+    src/parse/tests/dataX.txt
+docs/** (1 alternative) prefix="docs/"
+    docs/guide.md
+    docs/img/logo.png
+    docs/img/photo.jpeg
+**/*.{png,jpeg,gif} (3 alternatives) prefix=""
+    docs/img/logo.png
+    docs/img/photo.jpeg
+{src,docs}/*/*.{rs,png} (4 alternatives) prefix=""
+    src/parse/mod.rs
+    src/parse/expr.rs
+    docs/img/logo.png
+s?c/l*b.rs (1 alternative) prefix="s"
+    src/lib.rs
+notes \[draft\].md (1 alternative) prefix="notes [draft].md"
+    notes [draft].md
+* (1 alternative) prefix=""
+    Cargo.toml
+    README.md
+    notes [draft].md
+**/{mod,lib}.rs (2 alternatives) prefix=""
+    src/lib.rs
+    src/parse/mod.rs
+-- how often each path was matched
+Cargo.toml                #
+README.md                 ##
+docs/guide.md             #
+docs/img/logo.png         ###
+docs/img/photo.jpeg       ##
+notes [draft].md          ###
+src/lib.rs                ####
+src/main.rs               ##
+src/parse/expr.rs         ##
+src/parse/mod.rs          ###
+src/parse/tests/data1.txt #
+src/parse/tests/data2.txt #
+src/parse/tests/dataX.txt #
+never matched: ["target/debug/build.log"]
+-- bad patterns
+src/[abc: class opened at 4 is never closed / UnclosedClass(4)
+x{a,b: brace opened at 1 is never closed / UnclosedBrace(1)
+[]: class at 0 is empty / EmptyClass(0)
+tail\: pattern ends with a backslash / TrailingEscape
+ok{a,{b,c}}: fine, 3

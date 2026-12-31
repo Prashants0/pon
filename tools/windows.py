@@ -11,6 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 sys.stdout.reconfigure(encoding='utf8', errors='replace')
 MODES = [('debug', [], []), ('release', ['--release'], ['-O'])]
 MISSING = 'does not exist for Windows yet'
+# Which Windows the programs are written for: PON_WINDOWS=aarch64 for Windows on ARM64.
+TARGET = os.environ.get('PON_WINDOWS', 'x86_64') + '-pc-windows-msvc'
 # What is known to be different, with the reason.
 KNOWN = {}
 
@@ -28,7 +30,7 @@ def build(pon, folder, part='1/1'):
         for name, text in EDGES.items():
             at = f'{folder}/edge_{name}'
             open(at + '.rs', 'w', encoding='utf8').write(text)
-            for mode, ours, _ in MODES: subprocess.run([os.path.abspath(pon), 'build', '--no-daemon', *ours, '--target', 'x86_64-pc-windows-msvc', at + '.rs', '-o', f'{at}.{mode}.exe'])
+            for mode, ours, _ in MODES: subprocess.run([os.path.abspath(pon), 'build', '--no-daemon', *ours, '--target', TARGET, at + '.rs', '-o', f'{at}.{mode}.exe'])
     def one(f):
         kind, name = f.split('/')[-2:]
         i, name = inputs.get(name, {}) if kind == 'usage' else {}, f'{kind}_{name.rsplit(".", 1)[0]}'
@@ -37,7 +39,7 @@ def build(pon, folder, part='1/1'):
         open(at + '.rs', 'w', encoding='utf8').write(open(f, encoding='utf8').read())
         json.dump([i.get('args', []), i.get('stdin') or ''], open(at + '.json', 'w'))
         for mode, ours, _ in MODES:
-            p = subprocess.run([os.path.abspath(pon), 'build', '--no-daemon', *ours, '--target', 'x86_64-pc-windows-msvc', at + '.rs', '-o', f'{at}.{mode}.exe'], capture_output=True, text=True)
+            p = subprocess.run([os.path.abspath(pon), 'build', '--no-daemon', *ours, '--target', TARGET, at + '.rs', '-o', f'{at}.{mode}.exe'], capture_output=True, text=True)
             says = p.stdout + p.stderr
             if p.returncode and MISSING in says: return name, 'refused', ''
             if p.returncode: return name, 'WRONG', next((l for l in says.split('\n') if l), '')[:200]

@@ -1,0 +1,18 @@
+factorials: [1, 2, 6, 24, 120, 720, 5040, 40320, 362880, 3628800, 39916800, 479001600] in 818 steps
+gcd: [21, 255] in 26 steps
+collatz: 112 values in 1755 steps, highest Some(9232), last [8, 4, 2, 1]
+overflow: stopped at line 3 with Overflow, stack []
+by zero: stopped at line 4 with DivideByZero, stack []
+empty stack: stopped at line 2 with StackEmpty, stack []
+stray ret: stopped at line 2 with NoReturn, stack [1]
+endless: stopped at line 1 with TooLong, stack []
+ran off: stopped at line 0 with RanOff, stack []
+unknown op: cannot assemble: line 2: unknown instruction `frobnicate` / UnknownOp { line: 2, op: "frobnicate" }
+no operand: cannot assemble: line 3: `push` needs an operand / MissingOperand { line: 3, op: "push" }
+bad number: cannot assemble: line 1: bad operand `12x`: invalid digit found in string / BadOperand { line: 1, text: "12x", why: "invalid digit found in string" }
+too large: cannot assemble: line 1: bad operand `99999999999999999999`: number too large to fit in target type / BadOperand { line: 1, text: "99999999999999999999", why: "number too large to fit in target type" }
+bad slot: cannot assemble: line 1: bad operand `8`: there are 8 slots / BadOperand { line: 1, text: "8", why: "there are 8 slots" }
+no label: cannot assemble: line 1: no label `nowhere` / UnknownLabel { line: 1, label: "nowhere" }
+twice: cannot assemble: line 3: label `x` is already at line 1 / DuplicateLabel { line: 3, label: "x", first: 1 }
+nothing: stopped at line 0 with RanOff, stack []
+25 instructions; Call(14) at line 5; [Dup, JumpIfZero(22), Dup]

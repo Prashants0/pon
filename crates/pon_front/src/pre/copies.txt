@@ -96,7 +96,6 @@ elem_size	usize
 str::split	char
 VecDeque::new	i32
 weight	&i32
-HashTable::pair	i32	i32
 middle	i32
 Vec::reserve	i32
 Debug::fmt	dyn Debug
@@ -162,8 +161,6 @@ RefCell::new	i32
 Rc::new	String
 <#0 as Into<#1>>::into	&str	Box<str>
 Hash::hash	str	FastHash
-HashTable::add	i32	i32
-HashTable::seek	i32	i32	RandomState	i32
 <Cow<'2 #0> as Deref>::deref	str
 <[#0; #1] as IntoIterator>::into_iter	i32	3
 <Iter<'2 #0> as Iterator>::size_hint	&str
@@ -256,7 +253,6 @@ BTreeMap::new	i32	()
 Vec::drain	u8	RangeTo<usize>
 kids	i32	()
 <#0 as IntoIterator>::into_iter	DequeIter<i32>
-HashTable::pair	i32	()
 <#0 as IntoIterator>::into_iter	SplitWhitespace
 PartialOrd::partial_cmp	f64	f64
 max	i32
@@ -365,7 +361,6 @@ Vec::reserve	char
 <[#0; #1] as IntoIterator>::into_iter	&str	2
 Clone::clone	HashIndex
 <#0 as IntoIterator>::into_iter	Range<usize>
-HashTable::widen	i32	i32
 first_leaf	i32	()
 []::iter	(i32, ())
 OsStr::new	str
@@ -378,7 +373,6 @@ kid	String	usize
 BTreeOccupied::into_mut	String	usize
 Cursor::new	Vec<u8>
 Vec::drain	i32	RangeFull
-HashTable::pair	&str	i32
 close	()
 <RangeFrom<#0> as RangeBounds<#0>>::start_bound	usize
 Cell::set	i32
@@ -414,7 +408,6 @@ elem_size	(String, String)
 <[#0; #1] as IntoIterator>::into_iter	&i32	1
 new_node	String	usize
 Iterator::collect	ArrayIter<(i32, i32), 1>	BTreeMap<i32, i32>
-HashTable::add	i32	()
 first_leaf	String	usize
 weight	&String
 last_leaf	String	usize
@@ -430,13 +423,11 @@ Iterator::collect	Split<char>	Vec<&str>
 DebugList::entries	&i32	DequeIter<i32>
 BTreeMap::walk	i32	()
 adopt	String	usize
-HashTable::seek	i32	()	RandomState	i32
 move_all	u32
 <Rc<#0> as Display>::fmt	i32
 Cell::get	&str
 []::iter	[i32; 2]
 Vec::is_full	(i32, ())
-HashIter::walk	i32	i32
 DebugMap::entries	&i32	&i32	HashIter<i32, i32>
 <VecDeque<#0> as Debug>::fmt	i32
 range_to_inclusive	usize
@@ -451,7 +442,6 @@ weight	&[i32]
 Walk::on	i32	()
 PartialOrd::partial_cmp	&str	&str
 weight	f64
-HashTable::arrange	i32	i32
 Ord::cmp	Option<(u8, &[u8])>
 BTreeMap::walk	String	usize
 <#0 as Borrow<#0>>::borrow	usize
@@ -527,7 +517,6 @@ DebugMap::key	&String
 Vec::reserve	i64
 BTreeVacant::insert	String	usize
 Iterator::size_hint	Lines
-HashTable::pair	String	i32
 <ArrayIter<#0, #1> as Iterator>::size_hint	(i32, Option<String>)	1
 []::iter	(&str, i32)
 weight	(&i32, &i32)
@@ -559,7 +548,6 @@ BTreeMap::get	String	usize	str
 elem_size	u16
 <Rc<#0> as Debug>::fmt	i32
 <Ref<'2 #0> as Drop>::drop	String
-HashTable::widen	i32	()
 Vec::is_full	&String
 BTreeSet::iter	i32
 once	&&str
@@ -580,7 +568,6 @@ BTreeEntry::or_insert	String	usize
 BTreeMap::len	i32	i32
 <VecDeque<#0> as IntoIterator>::into_iter	i32
 <VecDeque<#0> as Drop>::drop	String
-HashTable::pair	i32	Option<String>
 BTreeMap::split	String	usize
 Vec::reserve	&[i32]
 <#0 as IntoIterator>::into_iter	HashIter<&str, i32>
@@ -595,7 +582,6 @@ VecDeque::new	usize
 <Box<#0> as PartialEq>::eq	str
 <Range<#0> as Iterator>::nth	i32
 Box::new	Option<String>
-HashTable::add	&str	i32
 <BTreeMap<#0, #1> as Debug>::fmt	i32	i32
 VecDeque::reserve	i32
 Vec::is_full	&&str
@@ -685,13 +671,10 @@ Iterator::collect	Range<i32>	VecDeque<i32>
 <VecDeque<#0> as Drop>::drop	usize
 middle	char
 elem_size	bool
-HashTable::add_any	i32	i32
 PartialEq::eq	Vec<i32>	Vec<i32>
 <BTreeSetIter<'2 #0> as Iterator>::next	i32
 RefCell::borrow_mut	Vec<i32>
 <ArrayIter<#0, #1> as Iterator>::size_hint	&str	2
-HashTable::pair	&str	()
-HashTable::pair	&str	usize
 <RangeFrom<#0> as RangeBounds<#0>>::start_bound	i32
 <ArrayIter<#0, #1> as Iterator>::next	(i32, &i32)	1
 Box::new	Range<i32>
@@ -725,9 +708,7 @@ Iterator::collect	ArrayIter<i32, 2>	Vec<i32>
 <NonZero<#0> as Display>::fmt	u32
 BinaryHeap::len	i32
 val_at	char	usize
-HashTable::seek	&str	i32	RandomState	&str
 <Range<#0> as DoubleEndedIterator>::next_back	i32
-HashTable::pair	String	usize
 <&'2 #0 as AsRef<#1>>::as_ref	Path	Path
 VecDeque::widen	usize
 RefCell::borrow	Vec<i32>
@@ -880,14 +861,12 @@ DebugMap::entries	&&str	&i32	HashIter<&str, i32>
 <(Bound<#0>, Bound<#0>) as RangeBounds<#0>>::end_bound	i32
 key_at	char	usize
 key_at	usize	()
-HashIter::walk	&str	i32
 <#0 as Borrow<#0>>::borrow	&i32
 <DequeIntoIter<#0> as Iterator>::size_hint	i32
 <BTreeMap<#0, #1> as Drop>::drop	i32	&i32
 drop	Rc<i32>
 one_more	&String
 <ArrayIter<#0, #1> as Iterator>::size_hint	usize	1
-HashTable::pair	u32	()
 VecDeque::new	(OsString, OsString)
 new_node	char	usize
 Hasher::write_u8	DefaultHasher
@@ -916,7 +895,6 @@ VecDeque::iter_mut	i32
 weight	bool
 weight	u16
 Vec::is_full	(String, usize)
-HashIter::walk	i32	()
 DebugTuple::field	IoError
 <IntoIter<#0> as Iterator>::next	Range<i32>
 Default::default	i64
@@ -946,7 +924,6 @@ PathBuf::push	&str
 Clone::clone	Vec<i32>
 Iterator::size_hint	BTreeRange<i32, i32>
 Clone::clone	Range<i32>
-HashTable::seek	i32	Option<String>	RandomState	i32
 kid	&str	()
 min	i32
 kids	&str	usize
@@ -983,7 +960,6 @@ BTreeSet::iter	&str
 BTreeMap::put	String	String
 <Once<#0> as Iterator>::next	i32
 edge	i32	()	i32
-HashTable::add	String	i32
 <&'2 mut #0 as FmtWrite>::write_str	IoFormat<Vec<u8>>
 BTreeSet::len	i32
 middle	usize
@@ -1009,7 +985,6 @@ Split::new	&str
 Display::fmt	&str
 <&'2 mut #0 as FmtWrite>::write_str	IoFormat<StdoutLock>
 PartialOrd::partial_cmp	Vec<i32>	Vec<i32>
-HashTable::add	i32	Option<String>
 Hasher::write_usize	DefaultHasher
 kid	usize	()
 open	Vec<i32>
@@ -1018,7 +993,6 @@ Clone::clone	f64
 Debug::fmt	&char
 <Vec<#0> as IntoIterator>::into_iter	(i32, ())
 Iterator::collect	BTreeRange<i32, i32>	Vec<(&i32, &i32)>
-HashTable::take_at	i32	i32
 Debug::fmt	&u32
 Debug::fmt	&u8
 weight	(&str, usize)
@@ -1082,7 +1056,6 @@ elem_size	RefCell<i32>
 weight	Vec<String>
 <[#0] as ToOwned>::to_owned	i32
 elem_size	(usize, &i32)
-HashTable::arrange	i32	()
 <Result<#0, #1> as Try>::done	()	FmtError
 BufWriter::with_capacity	Vec<u8>
 Display::fmt	f64
@@ -1124,10 +1097,7 @@ adopt	&str	()
 <DequeIter<'2 #0> as Iterator>::next	String
 <DequeIter<'2 #0> as DoubleEndedIterator>::next_back	i32
 HashVacant::insert	&str	i32
-HashTable::seek	&str	usize	RandomState	&str
 BTreeMap::find	&str	()	str
-HashTable::pair	&i32	()
-HashTable::pair	i32	&i32
 Iterator::cloned	Iter<f64>	f64
 Iterator::cloned	Iter<i32>	i32
 Iterator::copied	Iter<u32>	u32
@@ -1147,12 +1117,9 @@ last_leaf	usize	()
 <ArrayIter<#0, #1> as Iterator>::next	String	2
 RefCell::borrow_mut	String
 DebugStruct::field	Vec<i32>
-HashTable::add	&str	usize
 drop	Option<String>
 BTreeMap::range	i32	i32	i32	Range<i32>
 elem_size	PathBuf
-HashTable::add_any	&str	i32
-HashTable::seek	String	i32	RandomState	str
 Vec::as_mut_slice	i32
 elem_size	((), ())
 elem_size	(char, char)
@@ -1161,20 +1128,16 @@ elem_size	(u32, u32)
 elem_size	(u8, i32)
 elem_size	(u8, u8)
 elem_size	(usize, i32)
-HashTable::add	&str	()
 BTreeMap::insert	String	String
 BTreeMap::put	char	usize
 <BTreeMap<#0, #1> as Drop>::drop	&str	usize
 <BTreeMap<#0, #1> as Drop>::drop	i32	&str
-HashTable::widen	i32	Option<String>
 <#0 as IntoIterator>::into_iter	ArrayIter<String, 2>
 Vec::is_full	(i32, usize)
 adopt	usize	()
 key_at	String	i64
 val_at	char	String
 <Skip<#0> as Iterator>::size_hint	Args
-HashTable::seek	String	i32	RandomState	String
-HashTable::seek	String	usize	RandomState	String
 VecDeque::grow_buffer	usize
 <IntoIter<#0> as Iterator>::size_hint	Option<i32>
 HashEntry::or_insert	&str	i32
@@ -1194,12 +1157,9 @@ counts_of	RefCell<i32>
 Clone::clone	PathBuf
 <Iter<'2 #0> as Clone>::clone	u8
 Iterator::size_hint	Split<&str>
-HashTable::add	String	usize
 <#0 as IntoIterator>::into_iter	HashIter<String, i32>
 <ArrayIter<#0, #1> as Iterator>::size_hint	u16	2
 <Iter<'2 #0> as Iterator>::size_hint	[i32; 2]
-HashTable::pair	char	()
-HashTable::pair	u8	u8
 BTreeSet::contains	&str	str
 middle	u8
 parts_of	String

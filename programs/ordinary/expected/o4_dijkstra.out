@@ -1,0 +1,37 @@
+walker: (0, 0) to (19, 0) costs 37 in 29 steps; looked at 122 places, 111 with a guess
+Ao...TTTT....~~~oooB
+.o===TTTT....~~~o.^.
+.o...TT......~~~o^^.
+.o...TT..oooooooo^^.
+.o.......o...~~~....
+.ooooooooo...~~~....
+.....^^......~~~....
+.....^^^.....~~~~~~~
+walker: (1, 1) to (15, 3) costs 20 in 20 steps; looked at 95 places, 40 with a guess
+walker: no way from (13, 0) to (19, 7)
+goat: (0, 0) to (19, 0) costs 68 in 19 steps; looked at 133 places, 119 with a guess
+A....TTTT....~~~...B
+.o===TTTT....~~~..o.
+.=o..TT......~~~.o^.
+.=.o.TT..====oooo^^.
+.=..o....=..o~~~....
+.====o====.o.~~~....
+.....^o...o..~~~....
+.....^^ooo...~~~~~~~
+goat: (1, 1) to (15, 3) costs 52 in 14 steps; looked at 107 places, 107 with a guess
+goat: no way from (13, 0) to (19, 7)
+cart: no way from (0, 0) to (19, 0)
+cart: (1, 1) to (15, 3) costs 20 in 20 steps; looked at 24 places, 24 with a guess
+cart: no way from (13, 0) to (19, 7)
+cart, road closed: no way from (0, 0) to (19, 0)
+cart, road closed: no way from (1, 1) to (15, 3)
+cart, road closed: no way from (13, 0) to (19, 7)
+boat: no way from (0, 0) to (19, 0)
+boat: no way from (1, 1) to (15, 3)
+boat: no way from (13, 0) to (19, 7)
+OSL to ATH: 365 by OSL > CPH > BER > ROM > ATH (5 looked at)
+OSL to ROM: 270 by OSL > CPH > BER > ROM (4 looked at)
+ATH to BER: 560 by ATH > OSL > CPH > BER (4 looked at)
+ROM to ROM: 0 by ROM (1 looked at)
+OSL to LIS: no flights
+Some("'x' at 1,1 is no ground") Some("no land") Some("lines of different length")

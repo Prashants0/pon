@@ -2971,6 +2971,74 @@ fn main() {
     }
 }
 
+/// Types with parameters that are left out, `impl` blocks for some of them, and associated types with lifetimes, each in
+/// another file than what uses it.
+#[test]
+fn types_of_several_files() {
+    let e = Env::new();
+    let (main, shapes) = (r#"mod shapes;
+mod views;
+mod more;
+use shapes::{Grid, Pair};
+use views::Look;
+type Result<T = ()> = std::result::Result<T, String>;
+impl Pair<i32> { pub fn name(&self) -> &'static str { "whole" } pub fn sum(&self) -> i32 { self.0 + self.1 } }
+fn check(n: usize) -> Result { if n > 2 { Err(format!("{n} is too many")) } else { Ok(()) } }
+fn main() -> Result {
+    let g = Grid { cells: vec![1, 2, 3, 4, 5, 6], width: 3 };
+    for row in g.look() { println!("{row:?}"); }
+    println!("{} {} {}", Pair(1, 2).name(), Pair(1.5, 2.0).name(), Pair("a", "b").name());
+    println!("{} {} {:?}", Pair(1, 2).sum(), Pair(1.5, 2.0).sum(), Pair("a", "b").sum());
+    println!("{:?}", shapes::Real::twice(&Pair(1.5, 2.0)));
+    println!("{:?} {:?} {}", check(1), check(3), more::count(&g));
+    check(2)
+}
+"#, r#"#[derive(Debug, Clone, Copy)]
+pub struct Pair<T = i32>(pub T, pub T);
+pub type Real = Pair<f64>;
+pub struct Grid<T> { pub cells: Vec<T>, pub width: usize }
+impl Pair<f64> { pub fn name(&self) -> &'static str { "real" } pub fn sum(&self) -> f64 { self.0 + self.1 } }
+impl Pair<&str> { pub fn name(&self) -> &'static str { "text" } pub fn sum(&self) -> String { self.hidden() } fn hidden(&self) -> String { format!("{}{}", self.0, self.1) } }
+"#);
+    e.write("main.rs", main);
+    e.write("shapes.rs", shapes);
+    e.write("views.rs", r#"use crate::shapes::Grid;
+impl crate::shapes::Real { pub fn twice(&self) -> Self { Self(self.0 * 2.0, self.1 * 2.0) } }
+pub trait Look { type Rows<'a>: Iterator<Item = &'a [i32]> where Self: 'a; fn look(&self) -> Self::Rows<'_>; }
+impl Look for Grid<i32> { type Rows<'a> = std::slice::Chunks<'a, i32> where Self: 'a; fn look(&self) -> Self::Rows<'_> { self.cells.chunks(self.width) } }
+"#);
+    e.write("more.rs", r#"use super::views::Look;
+use crate::shapes::*;
+pub fn count<L: Look>(l: &L) -> i32 { l.look().map(|r| r.iter().sum::<i32>()).sum::<i32>() + last(Pair(3, 4)) }
+fn last(p: Pair) -> i32 { p.sum() }
+"#);
+    let says = "[1, 2, 3]\n[4, 5, 6]\nwhole real text\n3 3.5 \"ab\"\nPair(3.0, 4.0)\nOk(()) Err(\"3 is too many\") 28\n";
+    for mode in [" --no-daemon", "", "", " --release"] { let r = e.pon(&format!("run main.rs{mode}")); assert!(r.code == Some(0) && r.out == says, "{mode}: {r:?}") }
+    // The block that comes last in the program now comes first in its file.
+    let (first, second) = shapes.split_once("impl Pair<&str>").unwrap();
+    let (head, real) = first.split_once("impl Pair<f64>").unwrap();
+    e.write("shapes.rs", &format!("{head}impl Pair<&str>{second}impl Pair<f64>{real}"));
+    let r = e.pon("run main.rs");
+    assert!(r.code == Some(0) && r.out == says, "{r:?}");
+    // An alias changes, and its `impl` block is in a file that does not.
+    e.write("shapes.rs", &shapes.replace("Real = Pair<f64>", "Real = Pair<f32>"));
+    for mode in ["", " --no-daemon"] { let r = e.pon(&format!("run main.rs{mode}")); assert!(r.code == Some(0) && r.out == says, "{mode}: {r:?}") }
+    e.write("shapes.rs", &shapes.replace("Real = Pair<f64>", "Real = Pair<&'static str>"));
+    for mode in ["", " --no-daemon"] { let r = e.pon(&format!("check main.rs{mode}")); assert!(r.code == Some(1) && r.err.contains("views.rs"), "{mode}: {r:?}") }
+    e.write("shapes.rs", shapes);
+    // What is private there stays so under its other name.
+    for (more, code) in [
+        ("pub fn t() -> String { shapes::Pair(\"a\", \"b\").hidden() }", "error[private]"),
+        ("impl Pair<f64> { pub fn sum(&self) -> f64 { 0.0 } }", "error[duplicate-name]"),
+        ("type P = Pair<f64>; impl P { pub fn sum(&self) -> f64 { 0.0 } }", "error[duplicate-name]"),
+    ] {
+        e.write("main.rs", &format!("{main}{more}\n"));
+        for mode in ["", " --no-daemon"] { let r = e.pon(&format!("check main.rs{mode}")); assert!(r.code == Some(1) && r.err.contains(code), "{more}: {r:?}") }
+    }
+    e.write("main.rs", main);
+    assert_eq!(e.pon("run main.rs").out, says);
+}
+
 /// A test that passed counts as long as nothing changes in any of the files that its code comes from. `mock`: then
 /// another engine runs the tests, see `Engine::for_tests`.
 #[test]

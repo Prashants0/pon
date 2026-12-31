@@ -1,0 +1,29 @@
+wrote 67231 bytes
+DEBUG  573 ######################
+INFO   743 #############################
+WARN   137 #####
+ERROR   47 #
+auth   341 lines,  32 warnings or errors (9.4%)
+cache  392 lines,  39 warnings or errors (9.9%)
+db     389 lines,  54 warnings or errors (13.9%)
+web    378 lines,  59 warnings or errors (15.6%)
+lines that are no records: [(752, "this line is damaged"), (753, "")]
+slowest answer: 3891 ms (line 377: db)
+covers 74 minutes, from 08:00 to 09:14
+-- tail
+09:14:30 DEBUG web: cache miss for key k63
+09:14:36 INFO web: request 1498 done in 28 ms
+09:14:36 DEBUG cache: cache miss for key k91
+tail of more lines than there are: 1502
+-- index of 16 entries; line 1001 starts at byte 44538
+08:49:38 INFO db: request 998 done in 96 ms
+501 lines follow it
+service.1.log     16342 bytes, 367 lines
+service.2.log     16379 bytes, 366 lines
+service.3.log     16362 bytes, 367 lines
+service.4.log     16374 bytes, 363 lines
+service.5.log      1774 bytes, 39 lines
+[
+    "08:00:55 ERROR cache: request 16 failed with code 503",
+    "08:01:11 ERROR db: request 21 failed with code 503",
+]

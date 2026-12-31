@@ -18,7 +18,7 @@ borrowed-too-short | trait Tr { type A; }\Nstruct S;\Nimpl Tr for S { type A = &
 borrowed-too-short | trait Tr { type A; }\Nstruct S;\Nimpl Tr for S { type A = &'static str; }\Nfn eat(s: Option<<S as Tr>::A>) { }\Nfn main() { let s = String::from("k"); eat(Some(&s)); }
 wrong-lifetime | trait Tr { type A; }\Nstruct S;\Nimpl Tr for S { type A = &'static str; }\Nfn eat(f: &dyn Fn(<S as Tr>::A), s: &str) { f(s) }\Nfn main() { eat(&|x| println!("{}", x), "k"); }
 borrowed-too-short | trait Tr { type A; }\Nstruct S;\Nimpl Tr for S { type A = &'static str; }\Nstruct Q;\Nimpl Q { fn eat(&self, s: <S as Tr>::A) { } }\Nfn main() { let s = String::from("k"); Q.eat(&s); }
-unsupported | trait Tr { type A; }\Nstruct S;\Nimpl Tr for S { type A = &'static str; }\Nconst N: fn(<S as Tr>::A) = |_| {};\Nfn main() { let s = String::from("k"); N(&s); }
+borrowed-too-short | trait Tr { type A; }\Nstruct S;\Nimpl Tr for S { type A = &'static str; }\Nconst N: fn(<S as Tr>::A) = |_| {};\Nfn main() { let s = String::from("k"); N(&s); }
 unsupported | use std::sync::Mutex;\Ntrait Tr { type A; }\Nstruct S;\Nimpl Tr for S { type A = &'static str; }\Nstatic M: Mutex<Vec<<S as Tr>::A>> = Mutex::new(vec![]);\Nfn main() { let s = String::from("k"); M.lock().unwrap().push(&s); println!("{}", M.lock().unwrap().len()); }
 borrowed-too-short | trait Tr { type A; fn eat(&self, a: Self::A); }\Nstruct S;\Nimpl Tr for S { type A = &'static str; fn eat(&self, a: &'static str) { } }\Nfn main() { let s = String::from("k"); S.eat(&s); }
 borrowed-too-short | trait Tr { type A; fn eat(&self, a: Self::A); }\Nstruct S;\Nimpl Tr for S { type A = &'static str; fn eat(&self, a: Self::A) { } }\Nfn main() { let s = String::from("k"); S.eat(&s); }
@@ -43,8 +43,8 @@ borrowed-too-short | fn mk() -> impl Fn(&'static str) -> usize { |x| x.len() }\N
 borrowed-too-short | fn mk() -> Box<dyn Fn(&'static str) -> usize> { Box::new(|x| x.len()) }\Nfn main() { let s = String::from("k"); println!("{}", mk()(&s)); }
 borrowed-too-short | fn e(x: &'static str) -> usize { x.len() }\Nfn mk() -> fn(&'static str) -> usize { e }\Nfn main() { let s = String::from("k"); println!("{}", mk()(&s)); }
 borrowed-too-short | fn e(x: &'static str) -> usize { x.len() }\Nfn mk() -> fn(&'static str) -> usize { e }\Nfn main() { let s = String::from("k"); let f = mk(); println!("{}", f(&s)); }
-unsupported | fn e(x: &'static str) -> usize { x.len() }\Nconst F: fn(&'static str) -> usize = e;\Nfn main() { let s = String::from("k"); println!("{}", F(&s)); }
-unsupported | fn e(x: &'static str) -> usize { x.len() }\Nstatic F: fn(&'static str) -> usize = e;\Nfn main() { let s = String::from("k"); println!("{}", F(&s)); }
+borrowed-too-short | fn e(x: &'static str) -> usize { x.len() }\Nconst F: fn(&'static str) -> usize = e;\Nfn main() { let s = String::from("k"); println!("{}", F(&s)); }
+borrowed-too-short | fn e(x: &'static str) -> usize { x.len() }\Nstatic F: fn(&'static str) -> usize = e;\Nfn main() { let s = String::from("k"); println!("{}", F(&s)); }
 borrowed-too-short | fn e(x: &'static str) -> usize { x.len() }\Nstruct H { f: fn(&'static str) -> usize }\Nfn main() { let s = String::from("k"); let h = H { f: e }; println!("{}", (h.f)(&s)); }
 borrowed-too-short | struct H { f: fn(&'static str) -> usize }\Nfn u(h: &H) -> usize { let s = String::from("k"); (h.f)(&s) }\Nfn main() { println!("{}", u(&H { f: |x| x.len() })); }
 borrowed-too-short | struct H { f: Box<dyn Fn(&'static str) -> usize> }\Nfn u(h: &H) -> usize { let s = String::from("k"); (h.f)(&s) }\Nfn main() { println!("{}", u(&H { f: Box::new(|x| x.len()) })); }
@@ -159,8 +159,8 @@ ok | struct A<T>(T); impl<T: 'static> A<T> { const N: usize = 1; } fn f<U: 'stat
 borrowed-too-short | struct A<T>(T); impl<T: 'static> A<T> { fn n() -> usize { 1 } } fn f<'a>(_s: &'a str) -> usize { A::<&'a str>::n() } fn main() { println!("{}", f("a")); }
 borrowed-too-short | trait Tr<T: 'static> { const N: usize = 1; } struct S; impl<T: 'static> Tr<T> for S {} fn f<'a>(_s: &'a str) -> usize { <S as Tr<&'a str>>::N } fn main() { println!("{}", f("a")); }
 borrowed-too-short | trait Tr<T: 'static> { fn n() -> usize { 1 } } struct S; impl<T: 'static> Tr<T> for S {} fn f<'a>(_s: &'a str) -> usize { <S as Tr<&'a str>>::n() } fn main() { println!("{}", f("a")); }
-unsupported | struct A<'x, 'y>(&'x str, &'y str); impl<'x, 'y: 'x> A<'x, 'y> { const N: usize = 1; } fn f<'a, 'b>(_s: &'a str, _t: &'b str) -> usize { A::<'a, 'b>::N } fn main() { println!("{}", f("a", "b")); }
-rust unsupported | struct A<'x, 'y>(&'x str, &'y str); impl<'x, 'y: 'x> A<'x, 'y> { const N: usize = 1; } fn f<'a, 'b: 'a>(_s: &'a str, _t: &'b str) -> usize { A::<'a, 'b>::N } fn main() { println!("{}", f("a", "b")); }
+wrong-lifetime | struct A<'x, 'y>(&'x str, &'y str); impl<'x, 'y: 'x> A<'x, 'y> { const N: usize = 1; } fn f<'a, 'b>(_s: &'a str, _t: &'b str) -> usize { A::<'a, 'b>::N } fn main() { println!("{}", f("a", "b")); }
+ok | struct A<'x, 'y>(&'x str, &'y str); impl<'x, 'y: 'x> A<'x, 'y> { const N: usize = 1; } fn f<'a, 'b: 'a>(_s: &'a str, _t: &'b str) -> usize { A::<'a, 'b>::N } fn main() { println!("{}", f("a", "b")); }
 ok | struct A<'x, 'y>(&'x str, &'y str); impl<'x, 'y: 'x> A<'x, 'y> { const N: usize = 1; const M: usize = Self::N + 1; fn k(&self) -> usize { Self::N + Self::M } } fn main() { println!("{}", A("a", "b").k()); }
 borrowed-too-short | use std::marker::PhantomData; struct A<T: 'static>(PhantomData<T>); fn f<'a>(_s: &'a str) -> usize { let x = A::<&'a str>(PhantomData); 1 } fn main() { println!("{}", f("a")); }
 borrowed-too-short | use std::marker::PhantomData; struct A<T: 'static>(PhantomData<T>); fn f<U>(_s: U) -> usize { let x = A::<U>(PhantomData); 1 } fn main() { println!("{}", f("a")); }

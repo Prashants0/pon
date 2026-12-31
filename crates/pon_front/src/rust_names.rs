@@ -43,8 +43,14 @@ fn lacking_help(path: &str) -> Option<&'static str> {
         "std::fmt::Pointer" => "addresses are not shown, so there is no replacement",
         p if p == "std::pin" || p.starts_with("std::pin::") => "Pon has no `Pin`, so there is no replacement",
         "std::ffi::CStr" | "std::ffi::CString" => "Pon has no C FFI; use `&[u8]` or `String` instead",
-        "std::panic::catch_unwind" | "std::panic::set_hook" | "std::panic::take_hook" => {
+        "std::panic" => {
+            "catching panics and panic hooks are not supported; return a `Result` from the work instead of catching its panic, and leave out `set_hook`"
+        }
+        "std::panic::catch_unwind" | "std::panic::resume_unwind" | "std::panic::AssertUnwindSafe" | "std::panic::UnwindSafe" | "std::panic::RefUnwindSafe" => {
             "catching panics is not supported; return a `Result` or `Option` instead"
+        }
+        "std::panic::set_hook" | "std::panic::take_hook" | "std::panic::PanicHookInfo" => {
+            "custom panic hooks are not supported; leave the call out: the text of a panic goes to stderr as usual"
         }
         "std::env::set_var" | "std::env::remove_var" => {
             "mutating process environment variables is unsafe in Rust 2024; pass overrides to child processes with `Command::env` instead"

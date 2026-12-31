@@ -49,7 +49,9 @@ instantly after an edit.
   `checked_isqrt`, `ilog`, `ilog2`, `ilog10`, `midpoint`, `to/from_{le,be,ne}_bytes`, and unsigned
   `carrying_add`, `borrowing_sub`, `carrying_mul`, `carrying_mul_add`. `i128`/`u128` lower to two 64-bit
   scalars in the front end (with `adds`/`adc`, `subs`/`sbc`, `MulHi`, and library helpers for division,
-  formatting, and parsing). The sign and payload of a NaN are unspecified.
+  formatting, and parsing). The sign, the payload and the quiet bit of a NaN that arithmetic gives are
+  unspecified. A float that is only moved, loaded, stored, negated, or goes through `abs`, `copysign`,
+  `to_bits` or `from_bits` keeps its bits exactly, also those of a signalling NaN.
 - Statements: `let [mut] x [: T] = e;`, shadowing, `=`, `+= -= *= /= %= &= |= ^= <<= >>=`,
   expression statements.
 - Expressions: integer literals (decimal, hex, octal, binary, `_`, type suffix), `true`,
@@ -181,7 +183,12 @@ instantly after an edit.
 - `String`: `new`, `from`, `with_capacity`, `to_string` (on text and scalars), `to_owned`, `push`, `push_str`, `insert`, `insert_str`, `+`, `+=`, `len`,
   `is_empty`, `clear`, `truncate`, `clone`, comparisons with text, `contains`, `starts_with`, `ends_with` (text or char),
   `trim` and its `_start` and `_end` forms, `repeat`, `replace`, `to_uppercase` and `to_lowercase` only as their `to_ascii_` forms. Cutting inside a character panics as in Rust.
-- `capacity`, addresses and anything else that shows how memory is managed are refused.
+- `capacity` of `Vec`, `VecDeque` and `BinaryHeap` gives the number that Rust gives: lists grow, shrink and are collected
+  with the same room, also where Rust collects in place (`pon_source`). Text and maps get other room than in Rust, so `capacity`
+  of a `String`, a `HashMap` or a `HashSet` is refused, and that of a list of single bytes,
+  which may come from one, or of elements that are larger in Pon than in Rust (`exact`), when the copy for that type is made (`sure_room`). A program is refused, too,
+  if it asks for the capacity of any list and also collects in place what comes from elements of which nobody here knows how large they are in Rust, such as closures (`together`).
+  `clone` of a value that nobody else has hands it over as it is only if it has no such list. Addresses and anything else that shows how memory is managed are refused.
 - A vector or String is three Usize: address, capacity, length. An empty one owns nothing. Growing doubles
   the capacity, so `push` is constant on average.
 - Values are freed when Rust would drop them: at the end of the scope or statement, when overwritten, when an owner is
@@ -485,10 +492,15 @@ from a constant, while the Rust and C files start from the number of arguments);
   rows of a matrix, a complex number) is done on two or four at once (`Ty::F64x2`, `F32x4`, `F32x2`). It begins at stores to neighbouring
   places and at the terms of a sum, and keeps a tree of operations only if it saves clearly more than
   the moves between lanes cost (`Op::Join`, `Op::Half`). Numbers that were written one by one just before are not read together: the
-  processor would have to wait for the stores. Vectors stay within a block and never cross a call.
+  processor would have to wait for the stores.
+- **`sums`**, just before it: numbers that a loop works on in the same way from turn to turn, such as `fx += dx * f; fy += dy * f; fz += dz * f;`, are
+  lanes of one vector for as long as the loop runs, over branches and `continue` too. That saves registers above all: ten running sums leave
+  none on x86-64 for the rest of the loop. Nothing else in the loop may look at such a number. Before the loop and behind it the lanes are
+  put together and taken apart on ways that are not part of any loop. Behind the loop a vector may be in use across a call: on ARM64 only 8 bytes of a register
+  survive one, so the allocator gives such a vector a place on the stack.
 - **Back end:** instruction selection, then a register allocator with live-range
   eviction and copy hints. Allocation quality is the largest single gain.
-- **Left out until measurements ask for them:** vectorization beyond `group` and `pairs`, general unrolling,
+- **Left out until measurements ask for them:** vectorization beyond `group`, `pairs` and `sums`, general unrolling,
   instruction scheduling, profile guidance.
 - **Tried and not kept:** fewer range tests for a number whose ends are known (`among`): chess needed 0.3 % fewer instructions, nothing else changed.
   0 instead of an argument that no way reads with the variant that is known, and one parameter for two that always get the same: a sum over an enum
@@ -645,6 +657,41 @@ written on any computer, with the same bytes.
 - Networking: `sys_windows_net.pon` stands for `sys_net.pon`. A program that uses it needs `ws2_32.dll` too.
 - The stack has 8 MiB, as on Linux; programs of rustc have 1 MiB there.
 - The manifest in each program asks for UTF-8 in every function of the system with narrow text. Windows before 1903 does not know that.
+
+### Windows on ARM64
+
+`aarch64-pc-windows-msvc`, written and run like Windows x86-64. What Microsoft's pages on the ARM64 convention, on ARM64 exception
+handling and on the PE format say decided the following.
+
+- **Pon's own code is that of Linux ARM64, byte for byte.** For functions without `...` Windows keeps to ARM's rules (AAPCS64), which Pon's
+  convention fits; x18 belongs to the system there (Pon never touches it, because of macOS); pages are 4 KiB, and a frame of more must touch
+  each page in order, which Pon's prologues do for Linux already. So both code generators, the runtime and the allocator get no new case, and
+  all tests of Linux ARM64 count for this code.
+- **`pon_codegen/src/win.rs`** is `x64/win.rs` once more in ARM64, with the same state (`WIN_STATE`) and the same buffers. Most of an `Import`
+  is a jump through the table of addresses (`adrp`, `ldr`, `br`), because the arguments are where Windows wants them already. Functions with
+  `...` differ on Windows (decimals go to x registers), so `printf` is not called: the function for it reads the format, puts the arguments in
+  a row as Linux passed them, and calls `__stdio_common_vsprintf`. A function of Windows that needs less than a page of stack touches it
+  anywhere, and Pon's frames may leave up to 1 KiB below their last touched word, so each of these functions touches the word at sp before it
+  calls Windows, or the page that lets the stack grow could be skipped.
+- **`pon_link/src/pe.rs`** writes machine 0xAA64, version 6.2, and `.pdata` with a record of unwind codes (in `.xdata`) for each part of the code
+  that has a frame. It reads the prologue out of the code: one code for each instruction, and `set_fp` where x29 takes the address of the
+  frame. A function of more than 1 MiB gets several records. No in-memory code, so no instruction cache to clear: `pon run` writes a file as
+  on x86-64.
+- **The library** is the one of Windows x86-64 (`sys_windows.pon`, `windows.pon`), because the structures of the system are the same on both,
+  but for two lines that `instance.rs` changes: the name of the processor, and maps look at 8 bytes at once as on Linux ARM64.
+- **Pon itself** is built by rustc for that target. `place_windows.rs`, `daemon_windows.rs` and `image_windows.rs` call the system through
+  `extern "system"`, which has no part for a processor.
+
+No such computer stands here: `tools/windows.py` with `PON_WINDOWS=aarch64` builds every program on Linux and runs it against rustc on GitHub's
+`windows-11-arm`, as for x86-64. The records also have codes for each end of a function, so a walk can start inside one. Known gaps of
+the records, none of which changes what a program does, because Pon's own unwinding after a panic has tables of its own
+(`Target::UnwindTable`) and never asks Windows:
+
+- A function without calls whose frame is over 16 KiB touches its pages in a loop that no unwind code describes.
+- Release code keeps the frame out of paths that need none, so blocks behind the prologue that have no frame are described as if they had
+  one, and returns from such paths have no described end.
+- Code without a frame and without a record may still call a routine that never comes back, the one for panics: `bl` then leaves x30
+  pointing into the function, and a walk of Windows from inside that routine may stop there. A debugger sees a short stack.
 
 ## Testing a change
 

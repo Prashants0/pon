@@ -1,0 +1,75 @@
+glider after 0 steps, 5 alive:
+.#......
+..#.....
+###.....
+........
+........
+........
+
+glider after 2 steps, 5 alive:
+........
+..#.....
+#.#.....
+.##.....
+........
+........
+
+glider after 4 steps, 5 alive:
+........
+..#.....
+...#....
+.###....
+........
+........
+
+on a wrapping board the glider comes back after 96 steps, period Some(96)
+with walls: 16 steps, period Some(1)
+........
+........
+........
+........
+....##..
+....##..
+
+blinker: repeats after 2 with period Some(2), 3 alive
+toad: repeats after 2 with period Some(2), 6 alive
+block: repeats after 1 with period Some(1), 4 alive
+lonely: repeats after 2 with period Some(1), 0 alive
+seeds after 3:
+..#.#..
+#.....#
+#.....#
+..#.#..
+false false Some([false, false, false, true, false, false, true, false, false])
+forest at 0, 1 burning:
+*555555555|
+5555 55555|
+555  55555|
+5555555555|
+1111111111|
+forest at 3, 7 burning:
+  ~*888888|
+  ~*288888|
+~~~*288888|
+****888888|
+4444444444|
+forest at 6, 5 burning:
+     ~*999|
+     ~*999|
+     ~*999|
+     ~*999|
+     ~*777|
+forest at 9, 5 burning:
+        ~*|
+        ~*|
+        ~*|
+        ~*|
+        ~*|
+forest at 12, 0 burning:
+          |
+          |
+          |
+          |
+          |
+ages sum 0, rows [0, 0, 0, 0, 0]
+[Empty, Empty, Empty, Empty, Empty, Empty] 8

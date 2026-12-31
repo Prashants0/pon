@@ -1,0 +1,24 @@
+// Objects of traits with lifetimes that become an object of a supertrait, and operators whose other side is known late
+rust unsupported | trait B<'a>{fn b(&self)->&'a str;}trait A<'a>:B<'a>{fn a(&self)->&'a str;}struct S<'a>(&'a str);impl<'a> B<'a> for S<'a>{fn b(&self)->&'a str{self.0}}impl<'a> A<'a> for S<'a>{fn a(&self)->&'a str{&self.0[1..]}}fn up<'a,'b>(x:Box<dyn A<'a>+'b>)->Box<dyn B<'a>+'b>{x}fn main(){let s=String::from("xyz");let r;{let o:Box<dyn A<'_>>=Box::new(S(&s));println!("{}",o.a());let u=up(o);r=u.b();}println!("{r}")}
+unsupported | trait B<'a>{fn b(&self)->&'a str;}trait A<'a>:B<'a>{}fn up<'a,'c,'b>(x:Box<dyn A<'a>+'b>)->Box<dyn B<'c>+'b>{x}fn main(){}
+unsupported | trait B<'a>{fn b(&self)->&'a str;}trait A<'a>:B<'a>{}fn up<'a:'c,'c,'b>(x:Box<dyn A<'a>+'b>)->Box<dyn B<'c>+'b>{x}fn main(){}
+rust unsupported | trait B<'a>{fn b(&self)->&'a str;}trait A<'a>:B<'a>{}fn up<'a,'b>(x:&'b dyn A<'a>)->&'b dyn B<'a>{x}fn main(){}
+unsupported | trait B<'a>{fn b(&self)->&'a str;}trait A<'a>:B<'a>{}fn up<'a,'b>(x:&'b dyn A<'a>)->&'b dyn B<'b>{x}fn main(){}
+rust unsupported | trait B{fn b(&self)->u8;}trait A<'a>:B{fn a(&self)->&'a u8;}struct S<'a>(&'a u8);impl B for S<'_>{fn b(&self)->u8{*self.0}}impl<'a> A<'a> for S<'a>{fn a(&self)->&'a u8{self.0}}fn main(){let n=7;let x:&dyn A=&S(&n);let y:&dyn B=x;println!("{} {}",x.a(),y.b())}
+rust unsupported | trait B<'a,T>{fn b(&self,t:T)->&'a str;}trait A<'x,'a>:B<'a,u8>{fn a(&self)->&'x str;}struct S<'x,'a>(&'x str,&'a str);impl<'x,'a> B<'a,u8> for S<'x,'a>{fn b(&self,_:u8)->&'a str{self.1}}impl<'x,'a> A<'x,'a> for S<'x,'a>{fn a(&self)->&'x str{self.0}}fn up<'q,'x,'a>(x:&'q dyn A<'x,'a>)->&'q dyn B<'a,u8>{x}fn main(){let o=S("p","q");println!("{}{}",up(&o).b(1),(&o as &dyn A).a())}
+unsupported | trait B<'a,T>{fn b(&self,t:T)->&'a str;}trait A<'x,'a>:B<'a,u8>{}fn up<'q,'x,'a>(x:&'q dyn A<'x,'a>)->&'q dyn B<'x,u8>{x}fn main(){}
+rust unsupported | trait B<'a>{fn b(&self)->&'a str;}trait A:B<'static>{}struct S;impl B<'static> for S{fn b(&self)->&'static str{"st"}}impl A for S{}fn up(x:&dyn A)->&'static str{let y:&dyn B<'static>=x;y.b()}fn main(){println!("{}",up(&S))}
+ok | trait B<'a>{fn b(&self)->&'a str;}trait A:for<'q> B<'q>{}struct S;impl<'q> B<'q> for S{fn b(&self)->&'q str{"st"}}impl A for S{}fn up<'z>(x:&dyn A,_:&'z u8)->&'z str{x.b()}fn main(){println!("{}",up(&S,&1))}
+unsupported | trait G{type I<'a>where Self:'a;fn g(&self)->u8;}fn f(x:&dyn G)->u8{x.g()}fn main(){}
+unsupported | trait G{type I<'a>where Self:'a;fn g(&self)->u8;}trait H:G{}fn f(x:&dyn H){}fn main(){}
+ok | trait G<'t>{type I;fn g(&self,x:&'t u8)->Self::I;}struct S;impl<'t> G<'t> for S{type I=&'t u8;fn g(&self,x:&'t u8)->&'t u8{x}}fn f<'t>(x:&dyn G<'t,I=&'t u8>,n:&'t u8)->&'t u8{x.g(n)}fn main(){println!("{}",f(&S,&4))}
+ok | trait V<'a>{fn v(&mut self,s:&'a str);}struct C<'a>(Vec<&'a str>);impl<'a> V<'a> for C<'a>{fn v(&mut self,s:&'a str){self.0.push(s)}}trait G{type I<'a>where Self:'a;fn walk<'a>(&'a self,v:&mut dyn V<'a>);}struct T(String);impl G for T{type I<'a>=&'a str;fn walk<'a>(&'a self,v:&mut dyn V<'a>){for w in self.0.split(' '){v.v(w)}}}fn main(){let t=T("a b c".into());let mut c=C(vec![]);t.walk(&mut c);println!("{:?}",c.0)}
+missing-bound | trait V<'a>{}trait G{type I<'a>;fn f<'b>(x:&'b (dyn V<'b>+'b),y:&'b Self)->Self::I<'b>;}fn main(){}
+ok | trait V<'a>{}trait G{type I<'a>;fn f<'b>(x:&'b (dyn V<'b>+'b))->Self::I<'b>;}fn main(){}
+ok | trait V<'a>{}type D<'a>=Box<dyn V<'a>+'a>;struct S<'a,T=D<'a>>(T,&'a u8);impl<'a> V<'a> for u8{}fn main(){let n=1;let s:S=S(Box::new(2u8),&n);println!("{}",s.1)}
+rust unsupported | trait V<'a>{fn v(&self)->&'a u8;}impl<'a> V<'a> for &'a u8{fn v(&self)->&'a u8{self}}impl<'a> std::fmt::Debug for dyn V<'a>+'a{fn fmt(&self,f:&mut std::fmt::Formatter)->std::fmt::Result{write!(f,"V{}",self.v())}}fn main(){let n=5;let b:Box<dyn V>=Box::new(&n);println!("{:?}",b)}
+ok | use std::ops::Mul;#[derive(Clone,Copy,Debug)]struct V(f64);impl Mul<f64> for V{type Output=V;fn mul(self,o:f64)->V{V(self.0*o)}}fn main(){let k="2.5".parse().unwrap();println!("{:?}",V(2.0)*k)}
+ok | use std::ops::AddAssign;struct V(i32);impl AddAssign<&mut i32> for V{fn add_assign(&mut self,o:&mut i32){self.0+=*o;*o=0}}fn main(){let mut v=V(1);let mut n=4;let r=&mut n;v+=r;*r=3;v+=r;println!("{} {}",v.0,n)}
+ok | fn main(){let mut e=vec![];let v=vec![1u8,2];println!("{}",e==v);e.push(3);println!("{:?} {}",e,e!=v)}
+unknown-type | fn main(){let e=Vec::new();let v:Vec<String>=vec!["a".into()];assert_eq!(v[1..],e[..]);let z=[];assert!(v!=z);println!("{}",e.len())}
+rust type-mismatch | fn eq<T:PartialEq<U>,U>(a:&[T],b:&[U])->bool{a==b}fn main(){println!("{}",eq(&[1,2],&[1,2]));let n="3".parse().unwrap();println!("{}",3u8==n)}

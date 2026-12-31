@@ -238,25 +238,28 @@ borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("x"));println!("k");}
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",1));println!("k");}
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}","s"));println!("k");}
-unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",1.5));println!("k");}
-unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{:?}","s"));println!("k");}
-unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{:3}",1));println!("k");}
-unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} const C:i32=1; fn main(){take(format_args!("{}",C));println!("k");}
+borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",1.5));println!("k");}
+borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{:?}","s"));println!("k");}
+borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{:3}",1));println!("k");}
+borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} const C:i32=1; fn main(){take(format_args!("{}",C));println!("k");}
 rust borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",format_args!("a{}",2)));println!("k");}
 borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){let a=3;take(format_args!("{}",a));println!("k");}
 borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} static A:i32=3; fn main(){take(format_args!("{}",A));println!("k");}
-unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",'c'));println!("k");}
-unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",true));println!("k");}
-unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",-1));println!("k");}
+borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",'c'));println!("k");}
+borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",true));println!("k");}
+borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",-1));println!("k");}
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",1u8));println!("k");}
 literal-out-of-range | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",300u8 as i32));println!("k");}
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{x}",x="a"));println!("k");}
-unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{:x}",1));println!("k");}
+borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{:x}",1));println!("k");}
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",(1)));println!("k");}
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",&1));println!("k");}
 rust unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",concat!("a","b")));println!("k");}
 rust unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",stringify!(ab)));println!("k");}
 rust unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",line!()));println!("k");}
+rust unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} macro_rules! m{()=>{"a"}} fn main(){take(format_args!("{} {}",m!(),3));println!("k");}
+borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} macro_rules! m{()=>{7+1}} fn main(){take(format_args!("{}",m!()));println!("k");}
+borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){let a=1;take(format_args!("{} {}",line!(),a));println!("k");}
 borrowed-too-short | use std::fmt::Arguments; fn id(x:Arguments)->Arguments{x} fn main(){let a=3;let v=id(format_args!("{}",a));println!("{}",v);}
 ok | use std::fmt::Arguments; fn id(x:Arguments)->Arguments{x} fn main(){let v=id(format_args!("x"));println!("{}",v);}
 ok | use std::fmt::Arguments; fn id(x:Arguments)->Arguments{x} fn main(){let v=id(format_args!("{}",1));println!("{}",v);}
@@ -283,16 +286,16 @@ borrowed-too-short | use std::fmt::Arguments; fn id(x:Arguments)->Arguments{x} f
 ok | use std::fmt::Arguments; fn id(x:Arguments)->Arguments{x} fn main(){let a=3;for _ in 0..1{let _v=id(format_args!("{}",a));}println!("k");}
 ok | use std::fmt::Arguments; fn id(x:Arguments)->Arguments{x} fn f(x:Arguments)->Arguments{id(x)} fn main(){println!("{}",f(format_args!("{}",7)));}
 borrowed-too-short | use std::fmt::Arguments; fn id(x:Arguments)->Arguments{x} fn main(){let a=[1];let v=id(format_args!("{:?}",a));println!("{}",v);}
-unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",[1][0]));println!("k");}
+borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",[1][0]));println!("k");}
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("a{}b{}","c",4u64));println!("k");}
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{{}}"));println!("k");}
-unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{:.*}",1,2.0));println!("k");}
+borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{:.*}",1,2.0));println!("k");}
 invalid-assignment | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",()=()));println!("k");}
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",0x10));println!("k");}
 literal-out-of-range | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",4_000_000_000));println!("k");}
-unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",1+1));println!("k");}
+borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",1+1));println!("k");}
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{0} {0}","a"));println!("k");}
-unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{0} {0:?}","a"));println!("k");}
+borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{0} {0:?}","a"));println!("k");}
 ok | use std::fmt::Arguments; fn main(){let a=3;let v=Some(format_args!("{}",a));println!("{:?}",v);}
 ok | use std::fmt::Arguments; fn main(){let a=3;let v=(1,format_args!("{}",a));println!("{:?}",v);}
 ok | use std::fmt::Arguments; struct W<'a>{a:Arguments<'a>} fn main(){let a=3;let v=W{a:format_args!("{}",a)};println!("{}",v.a);}
@@ -318,12 +321,12 @@ ok | use std::fmt; struct W<'a>(Vec<fmt::Arguments<'a>>); impl<'a> W<'a>{fn writ
 rust borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",&mut 1));println!("k");}
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",&&"a"));println!("k");}
 borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",*&1));println!("k");}
-unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",{1}));println!("k");}
+borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",{1}));println!("k");}
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{:}",1));println!("k");}
 rust borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{:?}",format_args!("{}",1)));println!("k");}
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",r"a"));println!("k");}
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",1_i64));println!("k");}
-unsupported | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",1f64));println!("k");}
+borrowed-too-short | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){take(format_args!("{}",1f64));println!("k");}
 ok | use std::fmt::Arguments; fn take(_:Arguments<'static>){} fn main(){let x:u64=0;take(format_args!("{}",340282366920938463463374607431768211455u128));println!("k");}
 ok | fn main() { let a: Option<&'static str> = std::option::Option::Some("x"); println!("{:?}", a); }
 ok | fn main() { println!("{:?}", std::option::Option::None::<&'static str>); }
@@ -422,3 +425,9 @@ ok | mod m {} fn main() { println!("{:?}", [1, 2].iter().map(std::option::Option
 ok | mod m {} fn main() { println!("{:?}", std::cmp::Ordering::Less); println!("{}", std::f64::consts::PI); println!("{}", std::i32::MAX); }
 ok | mod m { pub fn f() -> Option<&'static str> { option_env!("NOT_THERE") } } fn main() { println!("{:?} {:?}", m::f(), option_env!("NOT_THERE")); }
 rust unsupported | use std::option::Option::Some; mod m {} fn main() { println!("{:?}", Some(1)); }
+rust unsupported | use std::panic::{self, AssertUnwindSafe}; fn main() { let r = panic::catch_unwind(AssertUnwindSafe(|| 1)); println!("{}", r.is_ok()); }
+rust unsupported | use std::panic; fn main() { panic::set_hook(Box::new(|_| {})); println!("a"); }
+rust unsupported | fn main() { std::panic::set_hook(Box::new(|i| eprintln!("{i}"))); println!("a"); }
+rust unsupported | fn main() { let _ = std::panic::take_hook(); println!("a"); }
+rust unsupported | use std::panic::catch_unwind; fn main() { println!("{}", catch_unwind(|| 1).is_ok()); }
+rust unsupported | use std::panic; fn main() { println!("{}", panic::catch_unwind(|| 1).is_ok()); }

@@ -3,9 +3,9 @@ unknown-method | struct B<T>(T); impl B<f64> { fn a(&self) -> i32 { 3 } } fn mai
 ok | struct B<T>(T); impl B<f64> { fn a(&self) -> i32 { 3 } } fn main() { println!("{}", B(1.0).a()); }
 ok | struct B<T>(T); impl B<i64> { fn a(&self) -> i64 { self.0 + 3 } } fn main() { println!("{}", B(1).a()); }
 unknown-method | struct B<T>(T); impl B<i64> { fn a(&self) -> i64 { 3 } } fn main() { println!("{}", B(1.5).a()); }
-rust unsupported | struct B<T>(T); impl B<i64> { fn a(&self) -> usize { std::mem::size_of_val(&self.0) } } impl B<f64> { fn a(&self) -> usize { 99 } } fn main() { println!("{}", B(1).a()); }
-rust unsupported | struct B<T>(T); impl B<i64> { fn a(&self) -> i32 { 1 } } impl B<f64> { fn a(&self) -> i32 { 99 } } fn main() { println!("{} {}", B(1).a(), B(1.0).a()); }
-unsupported | struct B<T>(T); impl B<i64> { fn a(&self) -> i32 { 1 } } impl B<i32> { fn a(&self) -> i32 { 99 } } fn main() { println!("{}", B(1).a()); }
+ok | struct B<T>(T); impl B<i64> { fn a(&self) -> usize { std::mem::size_of_val(&self.0) } } impl B<f64> { fn a(&self) -> usize { 99 } } fn main() { println!("{}", B(1).a()); }
+ok | struct B<T>(T); impl B<i64> { fn a(&self) -> i32 { 1 } } impl B<f64> { fn a(&self) -> i32 { 99 } } fn main() { println!("{} {}", B(1).a(), B(1.0).a()); }
+unknown-method | struct B<T>(T); impl B<i64> { fn a(&self) -> i32 { 1 } } impl B<i32> { fn a(&self) -> i32 { 99 } } fn main() { println!("{}", B(1).a()); }
 unknown-method | struct B<T>(T); impl B<f64> { fn a(&self) -> i32 { 3 } } fn main() { let b = B(1); println!("{}", b.a()); }
 ok | struct B<T>(T); impl B<i64> { fn a(&self) -> i32 { 3 } } fn main() { let b = B(300000000000); println!("{} {}", b.a(), b.0); }
 unknown-method | struct B<T>(T); impl B<f64> { fn a(self) -> i32 { 3 } } fn main() { println!("{}", B(1).a()); }

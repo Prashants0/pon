@@ -1,0 +1,24 @@
+Invoice for Ada Lovelace (    42)
+Thank you for being a VIP customer!
+1. ENGINE x1 -- fragile &amp; &lt;heavy&gt;
+   #bulk
+   #insured
+2. CARDS x500
+3. OIL x3 -- keep upright
+   #liquid
+Contact: none given; 16 chars of lines; first tag bulk
+---
+Invoice for Bob (123456)
+Standard terms apply.
+(no lines)
+Contact: none given; 0 chars of lines; first tag -
+---
+"`customer.name` has no value"
+"{{ a | shout }}" -> error: unknown filter `shout`
+"{% if a %}x" -> error: line 1: `endif` is not closed
+"x {% endfor %}" -> error: line 1: `endfor` without a beginning
+"{{ a" -> error: line 1: `{{` is not closed
+"a\nb {% while x %}" -> error: line 2: unknown tag `while x`
+"{% for x in a %}{{ x }}{% endfor %}" -> error: `a` is not a list
+"{% if a %}{% else %}no{% endif %}{{ a.b.c }}" -> error: `a.b.c` has no value
+"plain {text} }} only" -> "plain {text} }} only"

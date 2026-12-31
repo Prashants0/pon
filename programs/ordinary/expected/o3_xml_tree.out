@@ -1,0 +1,59 @@
+root <library> name=Some("City & County") open=Some("yes") missing=None, depth 4
+5 books:
+  1988 A Brief History of Time          Hawking          science
+  1859 On the Origin of "Species"       Darwin           science (lent)
+  1851 Moby-Dick                        Melville         fiction
+  1925 Der Prozeß                       Kafka            fiction (lent)
+  1967 Cien años de soledad             García Márquez   fiction
+path of the last title: /library/shelf/book/title
+oldest: Moby-DickMelville (/library/shelf/book)
+note: "First edition <rare> & fragile"; loose text: ["Some loose text at the end."]
+oldest is now at /library/shelf/book; strong 2 weak 1
+<library name="City &amp; County" open="yes">
+  <shelf id="s1" topic="science">
+    <book isbn="978-0" year="1988">
+      <title>A Brief History of Time</title>
+      <author>Hawking</author>
+    </book>
+    <book isbn="978-1" year="1859">
+      <title>On the Origin of &quot;Species&quot;</title>
+      <author>Darwin</author>
+      <note>First edition &lt;rare&gt; &amp; fragile</note>
+    </book>
+  </shelf>
+  <shelf id="s2" topic="fiction">
+    <!-- sorted by year -->
+    <book isbn="978-3" year="1925">
+      <title>Der Prozeß</title>
+      <author>Kafka</author>
+    </book>
+    <book isbn="978-4" year="1967">
+      <title>Cien años de soledad</title>
+      <author>García Márquez</author>
+    </book>
+    <empty-box/>
+  </shelf>
+  <shelf id="s3" topic="&lt;archive&gt;">
+    <book isbn="978-2" year="1851">
+      <title>Moby-Dick</title>
+      <author>Melville</author>
+    </book>
+  </shelf>
+  Some loose text at the end.
+</library>
+printing is stable: true
+after the root is dropped the archive has a parent: false
+"": 1:1: there is no root element
+"<a><b></a></b>": 1:10: <b> is closed by </a>
+"<a": 1:3: expected `a`, found the end
+"<a x=1/>": 1:6: expected `"`, found `1`
+"<a x='1' x='2'/>": 1:15: attribute x appears twice
+"<a>&nbsp;</a>": 1:4: unknown entity &nbsp;
+"<a>text": 1:8: the document ends inside an element
+"<a/><b/>": 1:5: content after the root element
+"<a><!-- open</a>": 1:8: the document ends inside a comment
+"<a>\n  <b>\n    <c></d>\n  </b>\n</a>": 3:11: <c> is closed by </d>
+"<a b='&#xZZ;'/>": 1:14: unknown entity &#xZZ;
+"<1a/>": <1a> with text ""
+"just text": 1:1: expected `<`, found `j`
+"<a>&#65;&#x42;&amp;</a>": <a> with text "AB&"

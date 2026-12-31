@@ -20,7 +20,7 @@ pub fn through_table(sym: SymId, k: u32, mut tt: Types) -> Option<Lowered> {
         let whole = by_address(&l.tt, &l.c.vars, &types[..count], ret)?;
         let params = l.begin(&types[..count], ret, whole);
         let (data, table) = (l.word(params[0].0, 0), l.word(params[0].0, 1));
-        types[0] = l.tt.def(Kind::Ref, U8, 0);
+        types[0] = match l.tt.owner(types[0]) { Some((s, _)) => l.tt.with(s, vec![U8]).ok()?, None => l.tt.def(Kind::Ref, U8, 0) };
         let whole = by_address(&l.tt, &l.c.vars, &types[..count], ret)?;
         let mut list = l.result_address();
         list.push(data);
@@ -136,7 +136,9 @@ impl Lower<'_, '_, '_> {
 
     /// The table of what a value of type `t` has for the `dyn` `o`.
     pub(super) fn functions(&mut self, t: Tv, o: Tv) -> Value {
-        let (t, o) = (self.c.vars.settle(t), self.c.vars.settle(o));
+        // Of a cell, the table is about what is in it.
+        let of = |t: Tv| self.c.vars.settle(self.tt.in_cell(t).filter(|_| self.tt.object_in(o).is_some_and(|i| i != o)).unwrap_or(t));
+        let (t, o) = (of(t), of(o));
         let what = Holds::Functions(t);
         let i = self.tables.iter().position(|s| s.0 == o && s.1 == what).unwrap_or_else(|| {
             let mut all = vec![self.tt.owns(&self.c.vars, t).then(|| self.helper_of(t, Helper::Drop))];
@@ -167,7 +169,7 @@ impl Lower<'_, '_, '_> {
         let from = self.c.ty(n.a);
         self.expr_into(n.a, p, from);
         let (Some((_, x)), Some((_, o))) = (self.tt.owner(from), self.tt.owner(t)) else { return };
-        let word = if self.tt.is_object(o) { self.functions(x, o) } else { let len = self.tt.get(x).map_or(0, |d| d.len); self.constant(Ty::Usize, len) };
+        let word = if self.tt.object_in(o).is_some() { self.functions(x, o) } else { let len = self.tt.get(x).map_or(0, |d| d.len); self.constant(Ty::Usize, len) };
         self.set_word(p, 1, word);
     }
     /// Something at a place that has both words of what leads to a `dyn`.
@@ -191,7 +193,7 @@ impl Lower<'_, '_, '_> {
             return self.drop_elements(v.at, Held::Num(0), len, elem);
         }
         if to == STR { return }
-        if !self.tt.is_object(to) {
+        if self.tt.object_in(to).is_none() {
             let p = Place::Val(self.word(p, 0), 0);
             let p = self.stable(p, CF);
             return self.drop_value(p, to);
@@ -204,7 +206,9 @@ impl Lower<'_, '_, '_> {
         let cond = self.emit(Inst::Cmp { op: CmpOp::Ne, ty: Ty::Usize, a, b });
         self.end(Term::Branch { cond, then: some, els: none });
         self.place_label(some);
-        let args = vec![self.word(p, 0), self.emit(Inst::Get(f))];
+        let mut at = self.word(p, 0);
+        if !self.tt.is_object(to) { let by = self.constant(Ty::Usize, 8); at = self.plain(BinOp::Add, Ty::Usize, at, by) }
+        let args = vec![at, self.emit(Inst::Get(f))];
         self.emit(Inst::CallAt { args: args.into(), ret: Ty::Unit });
         self.jump(none);
         self.place_label(none);

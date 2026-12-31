@@ -67,6 +67,7 @@ fn compile_expanded(src: &str, map: Option<&pon_front::macros::Maps>, tests: boo
         sigs.set_marks(s, i);
     }
     let (mut fns, mut diags, mut blocked) = (Vec::new(), Vec::new(), false);
+    let mut needed = vec![];
     // Not all of the program may use these. Of two with one name, the first counts.
     let apart: std::collections::HashMap<_, _> = items.iter().rev().filter(|i| i.testing).filter_map(|i| Some((sigs.lookup(&i.name)?.0, i))).collect();
     for i in &items {
@@ -77,6 +78,7 @@ fn compile_expanded(src: &str, map: Option<&pon_front::macros::Maps>, tests: boo
                 let text = &src[i.start as usize..i.end as usize];
                 let used = l.callees.iter().chain(&l.uses).filter_map(|s| apart.get(s));
                 diags.extend(used.filter_map(|u| u.tests_only(i, text)).next());
+                needed.extend(l.callees);
                 fns.push(l.ir)
             }
             Err(d) => {
@@ -102,6 +104,8 @@ fn compile_expanded(src: &str, map: Option<&pon_front::macros::Maps>, tests: boo
             return Err(vec![Diag { start: at.0 + d.start, end: if d.end == 0 { at.1 } else { at.0 + d.end }, ..d }])
         }
         for f in &fns[items.len()..] { verify(f, &fns, sigs.name(f.sym)) }
+        // As the engine does it, of the program as a whole.
+        if let Some((_, d)) = pon_front::together(|sym| needed.contains(&sym) || fns.iter().any(|f| f.sym == sym), src) { return Err(vec![d]) }
         Ok(Program { src: src.into(), items, fns, sigs })
     } else { Err(diags) }
 }
@@ -396,6 +400,16 @@ fn batch_errors(srcs: &[String], dir: &std::path::Path, tests: bool, late: bool)
             let Some(i) = at.rsplit("/m").next().and_then(|m| m.split_once(".rs:")?.0.parse::<usize>().ok()) else { continue };
             if errors[i].is_none() { errors[i] = Some(e.to_string()); news += 1 }
         }
+        // Some errors come without a place, so the program must be found that has them.
+        if news == 0 && let text = String::from_utf8_lossy(&out.stderr) && let Some(e) = text.lines().find(|l| l.starts_with("error[E")) {
+            let left: Vec<_> = (0..srcs.len()).filter(|&i| errors[i].is_none()).collect();
+            if let [i] = left[..] { errors[i] = Some(e.to_string()); return errors }
+            for chunk in left.chunks(left.len().div_ceil(2)) {
+                let group = chunk.iter().map(|&i| srcs[i].clone()).collect::<Vec<_>>();
+                for (&i, e) in chunk.iter().zip(batch_errors(&group, dir, tests, late)) { errors[i] = e }
+            }
+            return errors;
+        }
         assert!(news > 0, "{}", String::from_utf8_lossy(&out.stderr));
         // Some parse errors stop rustc after one file. Bound the work of
         // reading the remaining modules again by halving a slow batch.
@@ -416,6 +430,12 @@ fn batch_errors(srcs: &[String], dir: &std::path::Path, tests: bool, late: bool)
 pub fn rustc_run_all(srcs: &[String], dir: &PathBuf) -> Vec<(String, End)> {
     use std::fmt::Write;
     if srcs.is_empty() { return vec![] }
+    // What ends the process ends all programs after it too, so it runs alone.
+    if srcs.len() > 1 && srcs.iter().any(|s| s.contains("process::exit")) {
+        let rest: Vec<_> = srcs.iter().filter(|s| !s.contains("process::exit")).cloned().collect();
+        let mut together = rustc_run_all(&rest, dir).into_iter();
+        return srcs.iter().map(|s| if s.contains("process::exit") { rustc_run_all(std::slice::from_ref(s), dir).remove(0) } else { together.next().unwrap() }).collect();
+    }
     let mut text = String::from("#![allow(warnings, arithmetic_overflow, unconditional_panic)]\n");
     let mut firsts = Vec::new();
     for (i, s) in srcs.iter().enumerate() {
@@ -441,6 +461,7 @@ pub fn rustc_run_all(srcs: &[String], dir: &PathBuf) -> Vec<(String, End)> {
         Command::new("timeout").arg("10").arg(&exe).output().unwrap()
     } else { Command::new(&exe).output().unwrap() };
     let text = String::from_utf8(out.stdout).unwrap();
+    if let [s] = srcs && s.contains("process::exit") && !text.ends_with("\u{3}end\u{3}") && let Some(code) = out.status.code() { return vec![(text, End::Exit(code))] }
     let runs: Vec<&str> = text.split_terminator("\u{3}end\u{3}").collect();
     assert_eq!(runs.len(), srcs.len(), "rustc build stopped early: {}", String::from_utf8_lossy(&out.stderr));
     runs.iter().zip(firsts).map(|(r, first)| match r.split_once("\u{1}panic\u{1}").filter(|x| x.1.contains('\u{2}')) {

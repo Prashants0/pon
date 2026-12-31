@@ -24,6 +24,23 @@ impl Checker<'_, '_, '_> {
         self.select();
         Some((sym, ret))
     }
+    /// What stands on the right of an operator with `l`, if nothing is known of it: when only one `impl` is there for `l`, it is what that takes.
+    pub(super) fn only_operand(&mut self, op: u8, assigns: bool, l: Tv, r: Tv) -> Tv {
+        let Some((name, _)) = instance::OPERATORS.get(op as usize) else { return r };
+        if let Some((of, _)) = self.sigs.look(&if assigns { format!("::{name}Assign") } else { format!("::{name}") }, true) { self.tt.ask(&Trait { of, args: vec![l, r] }, 0); }
+        self.select();
+        self.res(r)
+    }
+    /// The same in a copy: the template knew both sides, and what is a number here need not say of which type it is.
+    #[cold]
+    pub(super) fn operands_planned(&mut self, id: u32, l: Tv, r: Tv) -> (Tv, Tv) {
+        if let Some(p) = self.planned(id) && let [a, b] = &p.env[..] {
+            let (a, b) = (self.tt.known(a), self.tt.known(b));
+            // What is compared may stand behind references.
+            if self.may_follow(r) && self.tt.same(l, a) { self.unify(r, b); } else if self.may_follow(l) && self.tt.same(r, b) { self.unify(l, a); }
+        }
+        (self.res(l), self.res(r))
+    }
     /// The same for something and what stands on its right. As in rustc, that turns into the only type that can stand there,
     /// as an argument does, so a `&mut` is borrowed again. If there are more of them, it is moved as it is. Gives its type too,
     /// and whether it turned into that.
@@ -98,26 +115,32 @@ impl Checker<'_, '_, '_> {
 
     /// What a `Box`, an owner or guard of the library, or a type of the program leads to.
     pub(super) fn led_to(&mut self, t: Tv) -> Option<Tv> { self.tt.boxed(t).or_else(|| self.tt.shared_target(t)).or_else(|| self.tt.custom_target(t)) }
-    /// Call the `deref` of types of the program until there is one that has what is looked for, which
-    /// stands at `at`. False if there is none. A copy does what the template did: what only its own
-    /// types have does not count.
+    /// Does a value lead to a type that must be asked for its `Deref`? In a copy, did it in the template?
+    pub(super) fn leads_on(&self, id: u32, at: (u32, u32)) -> bool {
+        match self.plan { Some(p) => p.behind.contains(&(at.1, at.0)), None => self.tt.may_lead() && self.tt.may_lead_on(self.tt.last_target(self.c.tys[id as usize])) }
+    }
+    /// Go through references, pointers of the library and the `Deref` of types of the program and of parameters until
+    /// there is a type that has what is looked for, which stands at `at`. False if there is none. A copy takes as many
+    /// steps as the template did: what only its own types have does not count.
     pub(super) fn walk(&mut self, id: u32, at: (u32, u32), mut has: impl FnMut(&mut Self, Tv) -> bool) -> bool {
         let key = (at.1, at.0);
-        let steps = if let Some(p) = self.plan { p.behind.iter().filter(|b| **b == key).count() } else {
-            let (mut t, mut steps) = (self.tt.last_target(self.c.tys[id as usize]), 0);
-            while !has(self, t) {
-                let Some(to) = self.tt.custom_target(t) else { return false };
-                (t, steps) = (self.tt.last_target(to), steps + 1);
-            }
-            steps
-        };
-        for _ in 0..steps {
-            while self.is_reference(self.res(self.c.tys[id as usize])) { self.star(id) }
-            self.star(id);
-            self.unbox(id);
-            if self.plan.is_none() { self.c.behind.push(key) }
+        if let Some(p) = self.plan {
+            for _ in p.behind.iter().filter(|b| **b == key) { self.star(id) }
+            return true;
         }
-        true
+        let (mut t, mut asked) = (self.tt.last_target(self.c.tys[id as usize]), 0);
+        while !has(self, t) {
+            let Some(to) = self.tt.custom_target(t) else { return false };
+            (t, asked) = (self.tt.last_target(to), asked + 1);
+        }
+        loop {
+            let t = self.res(self.c.tys[id as usize]);
+            let asks = self.tt.may_lead_on(t);
+            if asks && asked == 0 || !asks && asked == 0 && self.tt.last_target(t) == self.base_of(t) { return true }
+            asked -= asks as u32;
+            self.star(id);
+            self.c.behind.push(key);
+        }
     }
     pub(super) fn shared_deref(&mut self, id: u32, base: u32, t: Tv, target: Tv) {
         if self.tt.as_struct(t).is_some_and(|s| instance::is_std(s.sym) && self.sigs.name(s.sym) == "LazyCell")

@@ -1,0 +1,44 @@
+[Root, Name("usr"), Name("local"), Current, Name("bin"), Parent, Name("lib")]
+[Name("a"), Name("b")]
+"/usr//local/./bin/../lib/" -> "/usr/local/lib"
+"a/./b/../../c" -> "c"
+"../../x/./y" -> "../../x/y"
+"a/.." -> "."
+"/" -> "/"
+"/.." -> error: `/..` leaves the root
+"" -> error: empty path
+"./" -> "."
+"a/b/../../../.." -> "../.."
+"/a/b/c/../../../" -> "/"
+"héllo/wörld/../ünï" -> "héllo/ünï"
+join("/home/ann", "docs/a.txt") = Ok("/home/ann/docs/a.txt")
+join("/home/ann", "../bob/./b.txt") = Ok("/home/bob/b.txt")
+join("/home/ann", "/etc/hosts") = Ok("/etc/hosts")
+join("rel", "../../up") = Ok("../up")
+join("/", "../x") = Err(AboveRoot { path: "//../x" })
+/a/b/c/d from /a/b: c/d
+/a/b from /a/b/c/d: ../..
+/a/x/y from /a/b/c: ../../x/y
+/a/b from /a/b: .
+a/b from /a: error: `a/b` is not inside `/a`
+x/../y/z from y: z
+"/a/b/report.final.pdf": name Some("report.final.pdf"), extension Some("pdf")
+"/a/.bashrc": name Some(".bashrc"), extension None
+"noext": name Some("noext"), extension None
+"dir/": name Some("dir"), extension None
+"/": name None, extension None
+"a/b/..": name Some("b"), extension None
+"archive.tar.gz": name Some("archive.tar.gz"), extension Some("gz")
+["/usr/local/lib/pon", "/usr/local/lib", "/usr/local", "/usr", "/"]
+["a/b/c", "a/b", "a"]
+[""]
+["src", "app"]
+[] []
+*.rs     ["main.rs", "lib.rs", "main_test.rs", "überprüfung.rs", ".rs"]
+main*    ["main.rs", "main_test.rs"]
+?????.*  ["notes.md"]
+*        ["main.rs", "lib.rs", "main_test.rs", "notes.md", "a.rs.bak", "überprüfung.rs", ".rs"]
+*r*s*    ["main.rs", "lib.rs", "main_test.rs", "a.rs.bak", "überprüfung.rs", ".rs"]
+*.??     ["main.rs", "lib.rs", "main_test.rs", "notes.md", "überprüfung.rs", ".rs"]
+ü*g.rs   ["überprüfung.rs"]
+empty path / Empty

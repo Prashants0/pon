@@ -1,0 +1,38 @@
+// Closures in closures, and closures that a block or a choice gives
+ok | struct W{p:Vec<u8>}impl W{fn c(&self)->impl Iterator<Item=u8>+'_{(0..2).map(|i|Some(i).map(|b|self.p[b]).unwrap())}} fn main(){let w=W{p:vec![1,2]};println!("{:?}",w.c().collect::<Vec<_>>())}
+ok | struct W{p:Vec<u8>}impl W{fn c(&self)->impl Iterator<Item=&u8>{(0..2).filter_map(|i|Some(i).map(|b|&self.p[b]))}} fn main(){let w=W{p:vec![1,2]};println!("{:?}",w.c().collect::<Vec<_>>())}
+ok | struct W{p:Vec<u8>}impl W{fn c(&self)->impl Iterator<Item=&u8>{(0..2).filter_map(|i|Some(i).and_then(|b|self.p.get(b)))}} fn main(){let w=W{p:vec![1,2]};println!("{:?}",w.c().collect::<Vec<_>>())}
+ok | struct W{p:Vec<u8>}impl W{fn c(&self)->impl Iterator<Item=&u8>{std::iter::successors(Some(&self.p[0]),|p|self.p.get(**p as usize))}} fn main(){let w=W{p:vec![1,2]};println!("{:?}",w.c().collect::<Vec<_>>())}
+ok | struct W{p:Vec<u8>}impl W{fn c(&self)->impl Iterator<Item=&u8>{std::iter::successors(None,|p:&&u8|self.p.get(**p as usize))}} fn main(){let w=W{p:vec![1,2]};println!("{:?}",w.c().collect::<Vec<_>>())}
+ok | fn c(p:&Vec<u8>)->impl Iterator<Item=&u8>{std::iter::successors(Some(&p[0]),|q|Some(**q as usize).and_then(|b|p.get(b)))} fn main(){let w=vec![1,2];println!("{:?}",c(&w).collect::<Vec<_>>())}
+ok | fn c<'a>(p:&'a Vec<u8>)->Box<dyn Fn(usize)->&'a u8+'a>{Box::new(|i|{let f=||&p[i];f()})} fn main(){let w=vec![1,2];println!("{:?}",c(&w)(1))}
+returns-local-reference | fn c<'a>(p:&'a Vec<u8>)->Box<dyn Fn(usize)->&'a u8+'a>{Box::new(|i|{let f=||{let q=p;&q[i]};f()})} fn main(){let w=vec![1,2];println!("{:?}",c(&w)(1))}
+ok | struct S{v:Vec<u8>}fn c<'a>(p:&'a S)->Box<dyn Fn(usize)->&'a u8+'a>{Box::new(|i|{let f=||&p.v[i];f()})} fn main(){let w=S{v:vec![1,2]};println!("{:?}",c(&w)(1))}
+ok | struct S{v:Vec<u8>}fn c<'a>(p:&'a S)->Box<dyn Fn(usize)->u8+'a>{Box::new(|i|{let f=||{let g=||p.v[i];g()};f()})} fn main(){let w=S{v:vec![1,2]};println!("{:?}",c(&w)(1))}
+ok | struct S{v:Vec<u8>}fn c<'a>(p:&'a mut S)->Box<dyn FnMut(usize)->u8+'a>{Box::new(|i|{let mut f=||{p.v[i]+=1;p.v[i]};f()})} fn main(){let mut w=S{v:vec![1,2]};println!("{:?}",c(&mut w)(1))}
+returns-local-reference | struct S{v:Vec<u8>}fn c<'a>(p:S)->Box<dyn Fn(usize)->u8+'a>{Box::new(|i|{let f=||p.v[i];f()})} fn main(){}
+ok | struct S<'s>{v:&'s Vec<u8>}fn c<'a>(p:S<'a>)->Box<dyn Fn(usize)->u8+'a>{Box::new(|i|{let f=||p.v[i];f()})} fn main(){let w=vec![1,2];println!("{:?}",c(S{v:&w})(1))}
+ok | struct S<'s>{v:&'s Vec<u8>}fn c<'a>(p:S<'a>)->Box<dyn Fn(usize)->u8+'a>{Box::new(|i|p.v[i])} fn main(){let w=vec![1,2];println!("{:?}",c(S{v:&w})(1))}
+ok | struct S<'s>{v:&'s Vec<u8>}fn c<'a>(p:S<'a>)->Box<dyn Fn(usize)->usize+'a>{Box::new(|i|{let f=||p.v.len();f()})} fn main(){let w=vec![1,2];println!("{:?}",c(S{v:&w})(1))}
+returns-local-reference | struct S<'s>{v:&'s Vec<u8>}fn c<'a>(p:S<'a>)->Box<dyn Fn(usize)->usize+'a>{Box::new(|i|{let f=||{let q=&p;q.v.len()};f()})} fn main(){}
+ok | fn c<'a>(p:&'a [u8])->impl Fn(u8)->usize+'a{|k|p.iter().filter(|x|**x==k&&p.contains(x)).count()} fn main(){let w=[1,2,1];println!("{:?}",c(&w)(1))}
+ok | struct S{a:Vec<u8>,b:Vec<u8>}impl S{fn m(&self)->impl Iterator<Item=(u8,u8)>+'_{self.a.iter().flat_map(|x|self.b.iter().map(|y|(*x,*y)))}} fn main(){let s=S{a:vec![1],b:vec![2,3]};println!("{:?}",s.m().collect::<Vec<_>>())}
+ok | struct S{a:Vec<u8>,b:Vec<u8>}impl S{fn m(&self)->impl Iterator<Item=(u8,u8)>+'_{self.a.iter().flat_map(|x|self.b.iter().map(move|y|(*x,*y)))}} fn main(){let s=S{a:vec![1],b:vec![2,3]};println!("{:?}",s.m().collect::<Vec<_>>())}
+returns-local-reference | struct S{a:Vec<u8>,b:Vec<u8>}impl S{fn m(&self,k:u8)->impl Iterator<Item=(u8,u8)>+'_{self.a.iter().flat_map(|x|self.b.iter().map(move|y|(*x+k,*y)))}} fn main(){}
+ok | struct E{c:i64}fn main(){let f:Box<dyn Fn(&E)->i64>=Box::new({let k=2;move|e|e.c+k});println!("{}",f(&E{c:1}))}
+ok | struct E{c:i64}fn main(){let mut v:Vec<Box<dyn Fn(&E)->i64>>=vec![];v.push(Box::new({let k=2;move|e|e.c+k}));println!("{}",v[0](&E{c:1}))}
+ok | struct E{c:i64}fn main(){let mut v:Vec<Box<dyn Fn(&E)->i64>>=vec![];v.push({let k=2;Box::new(move|e|e.c+k)});println!("{}",v[0](&E{c:1}))}
+ok | struct E{c:i64}fn g(f:impl Fn(&E)->i64){println!("{}",f(&E{c:1}))} fn main(){g({let k=2;move|e|e.c+k});g({|e|e.c})}
+ok | struct E{c:i64}fn g(f:&dyn Fn(&E)->i64){println!("{}",f(&E{c:1}))} fn main(){g(&{let k=2;move|e|e.c+k})}
+ok | struct E{c:i64}fn g(f:&dyn Fn(&E)->i64){println!("{}",f(&E{c:1}))} fn main(){g(&{let k=2;move|e:&E|e.c+k})}
+rust wrong-lifetime | struct E{c:i64}fn main(){let f:Box<dyn Fn(&E)->i64>=Box::new(if true{|e|e.c}else{|e|e.c+1});println!("{}",f(&E{c:1}))}
+ok | struct E{c:i64}fn main(){let f:Box<dyn Fn(&E)->i64>=if true{Box::new(|e|e.c)}else{Box::new(|e|e.c+1)};println!("{}",f(&E{c:1}))}
+ok | struct E{c:i64}fn main(){let f:std::rc::Rc<dyn Fn(&E)->i64>=std::rc::Rc::new({let k=2;move|e|e.c+k});println!("{}",f(&E{c:1}))}
+ok | struct E{c:i64}fn main(){let f:Box<dyn Fn(&E)->i64>=Box::new((|e|e.c));println!("{}",f(&E{c:1}))}
+rust wrong-lifetime | struct E{c:i64}fn main(){let f:Box<dyn Fn(&E)->i64>=Box::new(match 1{1=>|e|e.c,_=>|e|e.c+1});println!("{}",f(&E{c:1}))}
+ok | struct E{c:i64}fn main(){let f:Option<Box<dyn Fn(&E)->i64>>=Some(Box::new({let k=2;move|e|e.c+k}));println!("{}",f.unwrap()(&E{c:1}))}
+ok | struct E{c:i64}struct S{f:Box<dyn Fn(&E)->i64>}fn main(){let s=S{f:Box::new({let k=2;move|e|e.c+k})};println!("{}",(s.f)(&E{c:1}))}
+ok | struct E{c:i64}fn m()->Box<dyn Fn(&E)->i64>{let k=2;Box::new({move|e|e.c+k})}fn main(){println!("{}",m()(&E{c:1}))}
+rust type-mismatch | struct E{c:i64}fn main(){let f:Box<dyn Fn(&E)->i64>=Box::new('a:{let k=2;if k==3{break 'a |e:&E|e.c} |e:&E|e.c+1});println!("{}",f(&E{c:1}))}
+ok | struct E{c:i64}fn main(){let v=vec![E{c:3}];println!("{:?}",v.iter().map({let k=2;move|e|e.c+k}).collect::<Vec<_>>())}
+unknown-type | struct E{c:i64}fn main(){let b=Box::new({|e|e.c});println!("{}",b(&E{c:1}))}

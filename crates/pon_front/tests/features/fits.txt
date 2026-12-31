@@ -10,7 +10,7 @@ wrong-signature | trait A { fn v(&self); } struct P; impl A for P { fn v(self) {
 wrong-signature | trait A { fn v(self); } struct P; impl A for P { fn v(&self) {} } fn main() { P.v(); }
 wrong-signature | trait A { fn v(); } struct P; impl A for P { fn v(&self) {} } fn main() { P.v(); }
 wrong-signature | trait A { fn v(&self); } struct P; impl A for P { fn v() {} } fn main() { P::v(); }
-rust unsupported | trait A { fn v(&self); } struct P; impl A for P { fn v(self: &P) { println!("a"); } } fn main() { P.v(); }
+ok | trait A { fn v(&self); } struct P; impl A for P { fn v(self: &P) { println!("a"); } } fn main() { P.v(); }
 ok | trait A { fn v(self); } struct P; impl A for P { fn v(mut self) { println!("a"); } } fn main() { P.v(); }
 not-in-trait | trait A { fn v(&self) -> i32; } struct P; impl A for P { fn v(&self) -> i32 { 1 } fn w(&self) {} } fn main() { P.v(); }
 missing-item | trait A { fn v(&self) -> i32; fn w(&self); } struct P; impl A for P { fn v(&self) -> i32 { 1 } } fn main() { P.v(); }
@@ -47,7 +47,7 @@ wrong-signature | trait A { fn v<'a, 'b>(&self, a: &'a str, b: &'b str) -> &'a s
 ok | trait A { fn v<'a>(&self, a: &'a str, b: &'a str) -> &'a str; } struct P; impl A for P { fn v<'a, 'b>(&self, a: &'a str, b: &'b str) -> &'a str { a } } fn main() { println!("{}", P.v("x", "y")); }
 wrong-signature | trait A { fn v<'a, 'b: 'a>(&self, a: &'a str, b: &'b str) -> &'a str; } struct P; impl A for P { fn v<'a, 'b>(&self, a: &'a str, b: &'b str) -> &'a str { a } } fn main() { println!("{}", P.v("x", "y")); }
 wrong-signature | trait A { fn v<'a, 'b>(&self, a: &'a str, b: &'b str) -> &'a str; } struct P; impl A for P { fn v<'a, 'b: 'a>(&self, a: &'a str, b: &'b str) -> &'a str { a } } fn main() { println!("{}", P.v("x", "y")); }
-rust unsupported | trait A { fn v(&self) -> impl Iterator<Item = i32>; } struct P; impl A for P { fn v(&self) -> std::vec::IntoIter<i32> { vec![1].into_iter() } } fn main() { println!("{}", P.v().count()); }
+ok | trait A { fn v(&self) -> impl Iterator<Item = i32>; } struct P; impl A for P { fn v(&self) -> std::vec::IntoIter<i32> { vec![1].into_iter() } } fn main() { println!("{}", P.v().count()); }
 wrong-signature | trait A { fn v(&self, x: Option<i32>) -> Vec<i32>; } struct P; impl A for P { fn v(&self, x: Option<i32>) -> Vec<i64> { vec![] } } fn main() { println!("{}", 1); }
 ok | trait A { fn v(&self) -> Self; } struct P; impl A for P { fn v(&self) -> P { P } } fn main() { P.v(); }
 wrong-signature | trait A { fn v(&self) -> Self; } struct P; struct Q; impl A for P { fn v(&self) -> Q { Q } } fn main() { P.v(); }
@@ -100,7 +100,7 @@ wrong-signature | struct P(Vec<i32>); impl std::ops::Index<usize> for P { type O
 wrong-signature | struct P(Vec<i32>); impl std::ops::Deref for P { type Target = Vec<i32>; fn deref(&self) -> &[i32] { &self.0 } } fn main() { println!("{}", P(vec![1]).len()); }
 wrong-signature | struct P(i32); impl std::ops::AddAssign<i32> for P { fn add_assign(&mut self, i: i64) { } } fn main() { let mut p = P(1); p += 2; println!("{}", p.0); }
 wrong-signature | struct P(i32); impl std::ops::Neg for P { type Output = P; fn neg(self) -> i32 { 1 } } fn main() { println!("{}", (-P(1)).0); }
-unsupported | trait A<T = Self> { fn a(&self, t: T) -> i32; } struct P; impl A for P { fn a(&self, t: i32) -> i32 { t } } fn main() { println!("{}", P.a(P)); }
+wrong-signature | trait A<T = Self> { fn a(&self, t: T) -> i32; } struct P; impl A for P { fn a(&self, t: i32) -> i32 { t } } fn main() { println!("{}", P.a(P)); }
 wrong-signature | trait A { fn a() -> i32; fn b() -> i32 { Self::a() } } struct P; impl A for P { fn a() -> u8 { 1 } } fn main() { println!("{}", P::b()); }
 ok | fn many(a:&mut [i32],b:&[i32],c:&str,d:&str,e:&str,f:&[i32],g:usize)->(usize,String) {  a[g] += b[1] + f[0];  (a.len(),format!("{}{}{} {}",c,d,e,a[g])) } fn main(){ let mut a=[1,2]; let b=vec![3,4]; let t=String::from("world"); println!("{:?}",many(&mut a,&b,"hello ",&t,"!",&[10],1));println!("{a:?}"); }
 ok | fn join(a: &str, b: &str, c: &str, d: &str, e: &str) -> String { format!("{a}/{b}/{c}/{d}/{e}") } fn main() { let x = String::from("abc"); println!("{}", join(&x[1..], "é", &x, "", "last")); }
