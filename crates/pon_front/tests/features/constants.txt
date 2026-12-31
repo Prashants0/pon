@@ -27,7 +27,7 @@ type-mismatch | fn main() { let b: &str = b"a"; println!("{:?}", b); }
 unclosed-string | fn main() { let b = b"a\
 ok | fn find(h: &[u8], n: &[u8]) -> Option<usize> { h.windows(n.len()).position(|w| w == n) } fn main() { println!("{:?} {:?}", find(b"hello world", b"wor"), find(b"abc", b"x")); let mut t = *b"mut"; t[0] = b'c'; println!("{:?}", std::str::from_utf8(&t)); }
 ok | #[derive(Clone, Copy, Debug)] struct V { x: f64, y: f64 } const ZERO: V = V { x: 0.0, y: 0.0 }; const DIRS: [(i32, i32); 4] = [(0, 1), (1, 0), (0, -1), (-1, 0)]; fn main() { let mut v = ZERO; for (dx, dy) in DIRS { v.x += dx as f64; v.y += 2.0 * dy as f64; } for &(dx, dy) in DIRS.iter() { v.x += dx as f64 * 0.5; let _ = dy; } for (i, (dx, dy)) in DIRS.iter().enumerate() { v.y += (i as i32 * (dx + dy)) as f64; } println!("{v:?} {:?}", ZERO); }
-rust unsupported | const A: [i32; 2] = [1, 2]; fn main() { match [1, 2] { A => println!("y"), _ => println!("n") } }
+ok | const A: [i32; 2] = [1, 2]; fn main() { match [1, 2] { A => println!("y"), _ => println!("n") } }
 ok | const C: char = 'x'; const CS: [char; 3] = [C, 'y', '\u{1F600}']; const S: &str = "a"; const SS: [&str; 2] = [S, "b"]; const NEST: &[[&str; 2]] = &[SS, SS]; fn main() { println!("{:?} {:?} {:?}", CS, SS, NEST); println!("{}", CS.iter().collect::<String>()); let s: String = NEST.concat().concat(); println!("{s}"); }
 ok | const A: &str = if N > 2 { "big" } else { "small" }; const N: usize = 3; const P: (i32, &str) = if N == 3 { (1, "x") } else { (2, "y") }; fn main() { println!("{A} {:?}", P); }
 recursive-constant | const A: [i32; 3] = B; const B: [i32; 3] = A; fn main() { println!("{:?}", A); }
@@ -94,9 +94,9 @@ not-a-function | const N: i32 = 3; fn main() { println!("{}", N(3)); }
 not-a-function | struct S; impl S { const N: i32 = 3; } fn main() { println!("{}", S::N(3)); }
 wrong-argument-count | struct S; impl S { const F: fn(i32) -> i32 = |x| x; } fn main() { println!("{}", S::F(3, 4)); }
 type-mismatch | struct S; impl S { const F: fn(i32) -> i32 = |x| x; } fn main() { println!("{}", S::F("a")); }
-not-a-function | struct S; impl S { const F: fn(i32) -> i32 = |x| x; } fn main() { println!("{}", S::F::<i32>(3)); }
+wrong-count | struct S; impl S { const F: fn(i32) -> i32 = |x| x; } fn main() { println!("{}", S::F::<i32>(3)); }
 ok | struct G<T>(T); impl<T: Copy + std::ops::Add<Output = T>> G<T> { const D: fn(T) -> T = |x| x + x; fn go(self) -> T { Self::D(self.0) } } fn main() { println!("{} {}", G(4).go(), G(1.5).go()); println!("{}", G::<u8>::D(7)); }
 not-constant | const F: fn(i32) -> i32 = |x| x + 1; const B: i32 = F(2); fn main() { println!("{}", B); }
 ok | const Q: fn(i32) = |x| println!("q{x}"); fn main() { let v: Vec<i32> = vec![1, 2]; v.into_iter().for_each(Q); [3].into_iter().for_each(|x| Q(x)); }
 rust unsupported | trait A { const G: &'static dyn Fn(i32) -> i32; } struct X; impl A for X { const G: &'static dyn Fn(i32) -> i32 = &|a| a * 3; } fn main() { println!("{}", X::G(1)); }
-rust recursive-constant | static F: fn(usize) -> usize = |n| if n == 0 { 1 } else { n * F(n - 1) }; fn main() { println!("{}", F(4)); }
+rust unsupported | static F: fn(usize) -> usize = |n| if n == 0 { 1 } else { n * F(n - 1) }; fn main() { println!("{}", F(4)); }

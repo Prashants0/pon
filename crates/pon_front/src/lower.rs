@@ -243,6 +243,8 @@ struct Lower<'l, 'a, 's> {
     refs: bool,
     /// The temporary value of this node lasts as long as the variable that is being declared.
     lasting: u32,
+    /// The value behind which something is borrowed without a `&` that is written, as before a method.
+    borrowed: u32,
     /// Locals with the addresses in variables that may be made to refer to something else.
     vary: Vec<u32>,
     /// Slots that vectors and text in locals are copied to when a call needs their address.
@@ -469,8 +471,30 @@ fn closure(p: &mut Parser, c: &mut Checked, tt: &mut Types, k: usize, at: (u32, 
     low.ir.strs = own_texts(&mut low.ir, &strs);
     strs.truncate(count_strs);
     (p.strs, c.callees, c.inner[k].keeps) = (strs, callees, keeps);
-    sigs.keep_code(sym, low);
+    if named && p.nodes[body as usize].kind == K::Call { c.inner[k].direct = passes_on(&low.ir) }
+    // The item itself knows its places best.
+    if !tt.from_text || !sigs.has_code(sym) { sigs.keep_code(sym, low) }
     Some(())
+}
+
+/// The function that the code of the name of a function calls first, if that is with just what it gets itself. What comes after it only
+/// looks after values that are gone. As pointers to a function are compared, all of them should lead to one place.
+fn passes_on(f: &IrFn) -> Option<SymId> {
+    let mut copies: Vec<(SlotId, Local)> = vec![];
+    let at = |v: Value| f.insts.get(v.0 as usize);
+    for i in &f.insts {
+        match i {
+            Inst::Get(_) | Inst::SlotAddr(_) => {}
+            Inst::Copy { to, from, .. } => match (at(*to)?, at(*from)?) { (Inst::SlotAddr(s), Inst::Get(l)) => copies.push((*s, *l)), _ => return None },
+            Inst::Call { callee, args, ret, caller } => {
+                let same = |i: usize, a: Value| match at(a) { Some(Inst::Get(l)) => l.0 as usize == i, Some(Inst::SlotAddr(s)) => copies.contains(&(*s, Local(i as u32))), _ => false };
+                let fits = *ret == f.ret && *caller == Pos::default() && args.len() == f.param_count as usize && args.iter().enumerate().all(|(i, a)| same(i, *a));
+                return fits.then_some(*callee);
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// The texts that a function uses out of `all`, which get new numbers in it.
@@ -650,7 +674,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             dead: false, careful: cleanup, start: 0, depth: 0, block_depth: 0,
             loops: List::with_room(4), rest: Vec::new(), resume: None, beyond: None, raw_access: false, cleanup, cleaning: false, top: false, odd: !c.lasting.is_empty(), drops: Vec::new(), cuts: None, flags: flag::Flags::by(ground.apart), again: &mut ground.apart, floor: 0, held: Vec::new(), fail: None, spec_flags: 0, spine: List::with_room(8), lent: Vec::new(), texts: Vec::new(), firsts: Default::default(), tables: Vec::new(), params: 0,
             fn_line, col, ret_to: Place::Zero, outcome: None, returned: UNIT, shapes: RefCell::default(), mixes: Cell::new(false), ret_label: None, end_label: None, early: false, ret: Ty::Unit, too_many: false, skipped: false,
-            ret_ref: None, refs: c.keeps, lasting: NONE, vary: vec![],
+            ret_ref: None, refs: c.keeps, lasting: NONE, borrowed: NONE, vary: vec![],
             sigs: tt.sigs, p, c, tt,
         }
     }
@@ -875,8 +899,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// End the block with a panic that frees something first, or whose text whoever catches it gets in another way.
     #[inline(never)]
     fn lands(&mut self, msg: u32, pos: Pos) -> bool {
-        // Rust's library makes these with what it knows of the error.
-        if pon_ir::cleanup() && (self.tt.frame.std && ["RefCell already", "a Display implementation"].iter().any(|t| self.p.strs[msg as usize].starts_with(t)) || pos == Pos::LIBRARY && self.p.strs[msg as usize].starts_with("a formatting trait")) {
+        // Rust's library makes these with what it knows of the error, or with a text that it is given.
+        let text = &*self.p.strs[msg as usize];
+        if pon_ir::cleanup() && (self.tt.frame.std && ["RefCell already", "a Display implementation", "out of bounds access", "window size"].iter().any(|t| text.starts_with(t)) || pos == Pos::LIBRARY && text.starts_with("a formatting trait") && text.ends_with(": Error")) {
             self.panic_with_text(msg, pos);
             return true;
         }
@@ -919,7 +944,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         };
         // The first line is the only one that starts outside the item.
         let before = if i == 0 { self.col } else { 0 };
-        Pos { line: (i as i32 - self.fn_line as i32).max(0) as u32, col: before + col + 1 }
+        // Less than 0 if the text of a constant begins in a later line than the item.
+        Pos { line: (i as i32).wrapping_sub(self.fn_line as i32).max(0) as u32, col: before + col + 1 }
     }
 
     fn constant(&mut self, ty: Ty, v: u64) -> Value {
@@ -1267,7 +1293,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             self.set_word(words, 1, len);
             if matches!(to, To::Return) { self.ret(NO_VALUE) }
         } else {
-            let p = self.place(id, true);
+            let p = self.lent(id, true);
             let at = self.address(p);
             if matches!(to, To::Return) { self.ret(at) } else { self.set_word(words, 0, at) }
         }
@@ -1282,7 +1308,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let whole = self.tt.boxed(of);
         let Some((sym, i)) = self.tt.as_struct(whole.unwrap_or(of)).and_then(|s| Some((s.sym, s.closure? as usize))) else { return NO_VALUE };
         let (l, mut types) = (&self.tt.closures[i], [UNIT; 8]);
-        let ret = self.c.vars.settle(l.ret);
+        let ret = if self.c.vars.find(l.ret) == NEVER { NEVER } else { self.c.vars.settle(l.ret) };
         for (t, p) in types[1..].iter_mut().zip(self.tt.parts(self.c.vars.settle(l.params), Kind::Tuple)) { *t = self.c.vars.settle(*p) }
         let (env, owned) = if whole.is_some() { (of, true) } else { self.tt.handed(&self.c.vars, of) };
         types[0] = env;
@@ -1611,6 +1637,12 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         }
     }
 
+    /// The place of something that is only looked at where it is, so that nothing is moved out of it.
+    fn lent(&mut self, id: u32, mem: bool) -> Place {
+        self.borrowed = whole_of(&self.p, id);
+        self.place(id, mem)
+    }
+
     fn raw_field(&mut self, n: Node, mem: bool) -> Place {
         let t = self.ty(n.a);
         if n.b == BOXED && self.tt.boxed(t).is_some() {
@@ -1694,7 +1726,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             }
             _ => {
                 let array = self.tt.kind(t) == Some(Kind::Array);
-                let p = self.place(id, array);
+                let p = self.lent(id, array);
                 self.view_at(p, t)
             }
         }
@@ -1860,7 +1892,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             K::Point if self.tt.is_pointer(self.c.ty(n.a)) => self.expr_into(n.a, p, t),
             K::Point => {
                 self.expr(n.a, To::Nowhere);
-                let Some(sym) = self.tt.as_struct(self.c.ty(n.a)).map(|s| s.sym) else { return };
+                let of = self.c.vars.settle(self.c.ty(n.a));
+                let Some(sym) = self.tt.as_struct(of).map(|s| s.sym) else { return };
+                let sym = self.c.inner.iter().find(|i| i.named && self.c.vars.settle(i.ty) == of).and_then(|i| i.direct).unwrap_or(sym);
                 self.c.callees.add(sym);
                 let (part, v) = (self.field(p, t, 0).0, self.emit(Inst::FnAddr(sym)));
                 self.store(part, Ty::Usize, v);
@@ -1936,9 +1970,10 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
             self.repeat(0, d.len, |l, i| { let to = l.scaled(p, i, e); let v = l.take(v); l.store(to, ty, v) });
         }
     }
-    /// The value for an array of no elements is dropped at once.
+    /// The value for an array of no elements is dropped at once. That of a constant is not even made.
     #[inline(never)]
     fn fill_none(&mut self, id: u32, t: Tv) {
+        if let K::Table | K::Long = self.p.nodes[id as usize].kind { return }
         let at = self.new_place(t, false);
         self.expr_into(id, at, t);
         self.drop_value(at, t);
@@ -2191,6 +2226,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     /// The same with these types of parameters and result, and the parameters that the result may lead to.
     /// The flag after `this` says whether the function owns that then. Without a callee, `this` is its address, or leads to a `dyn`.
     fn call_with(&mut self, callee: Option<SymId>, (types, ret, kept): ([Tv; 8], Tv, u8), this: Option<(u32, bool)>, n: Node, to: To) -> Value {
+        let never = ret == NEVER;
+        let (ret, to) = if never { (UNIT, To::Nowhere) } else { (ret, to) };
         let first = this.is_some() as usize;
         let count = n.c as usize + first;
         if count > types.len() { return self.too_many_args(n) }
@@ -2223,7 +2260,9 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         let at = if n.kind == K::Method || n.kind == K::Call && n.b as usize >= NAME && self.p.extra[n.b as usize - NAME + 1] < 8 {
             self.name_site(n)
         } else { self.p.place(n.start, n.end) };
-        self.finish_call(callee, types[0], ret, boxed, table, &args[..count], at, to)
+        let v = self.finish_call(callee, types[0], ret, boxed, table, &args[..count], at, to);
+        if never { self.end(Term::Unreachable) }
+        v
     }
     #[inline(never)]
     fn finish_call(&mut self, callee: Option<SymId>, first_ty: Tv, ret: Tv, boxed: bool, table: bool, args: &[Arg], at: u32, to: To) -> Value {
@@ -2361,6 +2400,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         };
         if self.is_wide(t) { let v = self.view(id); return Arg::Slice(self.steady(v, later)) }
         let elem = self.c.vars.settle(d.elem);
+        if d.kind == Kind::Ref { self.borrowed = whole_of(&self.p, id) }
         let p = self.place(id, kept || elem < STRUCT || !matches!(self.tt.kind(elem), Some(Kind::Vec | Kind::String | Kind::RefStr)));
         let p = self.stable(p, later);
         match (self.in_memory(p, elem), d.kind) {
@@ -2525,7 +2565,8 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
     fn settled_number(&self, id: u32) -> Option<u64> {
         let n = self.p.nodes[id as usize];
         match n.kind {
-            K::Raw if n.op == special::KIND_OF => Some(self.tt.kind_of(&self.c.vars, self.c.ty(n.a))),
+            // What `fused` tells is asked for when the number is made.
+            K::Raw if n.op == special::KIND_OF => { let t = self.c.vars.settle(self.c.ty(n.a)); self.tt.fuse_of(t).is_none().then(|| self.tt.kind_of(&self.c.vars, t)) }
             K::Lit => Some(n.a as u64 | (n.b as u64) << 32),
             K::Bin if n.op == BinOp::And as u8 => { let b = self.settled_number(n.b)?; Some(self.settled_number(n.a)? & b) }
             _ => None,

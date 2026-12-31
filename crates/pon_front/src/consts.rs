@@ -1,7 +1,7 @@
 //! The values of constants and array lengths. Everything in an expression is
 //! evaluated, also what would never run, so an error anywhere refuses it.
 use crate::builtin as method;
-use crate::check::{Checked, Checker, scalar};
+use crate::check::{Checker, scalar};
 use crate::parse::*;
 use crate::types::*;
 use crate::diag;
@@ -41,8 +41,8 @@ pub enum Tree {
     Repeat(Arc<Tree>, u64),
     /// A list of `u8`.
     Bytes(Vec<u8>),
-    /// A pointer to a function.
-    Fn(SymId),
+    /// A pointer to this function.
+    Func(SymId),
 }
 impl Tree {
     /// Look through references.
@@ -99,23 +99,24 @@ fn value_here(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) ->
     let checked = checked.map_err(|t| (vec![], t))?;
     if let Some(at) = tt.cycle.take() { return Err((p.diags, Trouble::Cycle(at))) }
     if blocked || !p.diags.is_empty() { return Err((p.diags, Trouble::Blocked)) }
-    found(tt, &p, &checked, (e, ty), text, (owner, of))
+    // The length of an array may be a variable of this constant, and `Types` asks its own variables for that.
+    let outer = std::mem::replace(&mut tt.vars, checked.vars);
+    let found = found(tt, &p, &checked.tys, (e, ty), of);
+    tt.vars = outer;
+    // It takes more than looking at it.
+    found.unwrap_or_else(|| ran(tt, text, ty, (owner, of)))
 }
-/// The value of what was checked. Apart, because checking one constant leads to others.
+/// The value of what was checked, or nothing if it has to run. Apart, because checking one constant leads to others.
 #[cfg_attr(debug_assertions, inline(never))]
-fn found(tt: &mut Types, p: &Parser, checked: &Checked, (e, ty): (u32, Tv), text: &str, (owner, of): (&str, SymId)) -> Result<Arc<Tree>, (Vec<Diag>, Trouble)> {
-    let typed = Typed { tys: &checked.tys, vars: &checked.vars, tt, wraps: None };
-    let bad = |(code, at, msg): Bad| (vec![diag(code, at.0, at.1, msg)], Trouble::Blocked);
-    if of != NOBODY && (typed.tt.holds_cell(typed.vars, ty) || typed.tt.owns(typed.vars, ty)) {
+fn found(tt: &Types, p: &Parser, tys: &[Tv], (e, ty): (u32, Tv), of: SymId) -> Option<Result<Arc<Tree>, (Vec<Diag>, Trouble)>> {
+    let typed = Typed { tys, vars: &tt.vars, tt, wraps: None };
+    if of != NOBODY && (tt.holds_cell(&tt.vars, ty) || tt.owns(&tt.vars, ty)) {
         let (shows, missed) = crate::types::missed_in(|| shows_cell(p, typed, e));
-        if !missed { typed.tt.sigs.keep_cell(of, shows) }
+        if !missed { tt.sigs.keep_cell(of, shows) }
     }
-    let found = eval_or_tree(p, typed, e, ty);
-    match found {
-        Ok(v) => Ok(v),
-        // It takes more than looking at it.
-        Err((code, ..)) if code == "unsupported" && !p.nodes.iter().any(|n| n.kind == K::Number) => ran(tt, text, ty, (owner, of)),
-        Err(e) => Err(bad(e)),
+    match eval_or_tree(p, typed, e, ty) {
+        Err(("unsupported", ..)) if !p.nodes.iter().any(|n| n.kind == K::Number) => None,
+        r => Some(r.map_err(|(code, at, msg)| (vec![diag(code, at.0, at.1, msg)], Trouble::Blocked))),
     }
 }
 /// The same by running it like a function.
@@ -125,6 +126,7 @@ pub fn ran(tt: &mut Types, text: &str, ty: Tv, (owner, of): (&str, SymId)) -> Re
     let v = tt.sigs.worth(of, |m| {
         let low = crate::of_value(text, ty, (owner, of), tt).map_err(|d| { diags = d; Stop::Blocked })?;
         m.uses.extend(low.uses);
+        m.uses.extend(low.callees.iter().filter(|c| !crate::instance::is_made(**c)));
         m.value(Rc::new(low.ir), tt, ty)
     });
     let v = v.map_err(|s| match s.trouble() {
@@ -216,13 +218,32 @@ pub fn wide(ty: Ty, v: u64) -> i128 {
     if ty.is_signed() { ((v << up) as i64 >> up) as i128 } else { v as i128 }
 }
 
+/// The code and message for a constant with this value that needs itself. rustc allows that inside of a closure, because what one does is no part
+/// of the value.
+#[cold]
+pub fn needs_own_value(value: &str) -> (&'static str, &'static str) {
+    let is_closure = |i: usize| {
+        let before = value[..i].trim_end();
+        before.ends_with(['=', '(', ',', '{', '[', ';', '>', '&', '!']) || before.is_empty() || ["move", "return", "else"].iter().any(|w| before.ends_with(w))
+    };
+    if value.match_indices('|').any(|(i, _)| is_closure(i)) {
+        ("unsupported", "a closure in the value of a constant cannot use the constant itself; write a function, and use its name as the value")
+    } else { ("recursive-constant", "the value of this constant depends on itself") }
+}
+
 /// Is this made here, only to take a part of it, and must the rest be freed? Whether that can be is not seen here.
 fn is_lost(p: &Parser, c: Typed, mut id: u32) -> bool {
     while p.nodes[id as usize].kind == K::Ref { id = p.nodes[id as usize].a }
     let n = p.nodes[id as usize];
-    // A constant is made anew wherever it stands, unlike a static, which stands behind a `K::Deref`. For what its value has
-    // to free, rustc looks at that value and not only at its type.
-    n.kind == K::Table && n.op == 0 && c.tt.owns(c.vars, c.ty(id)) && c.tt.sigs.shows_cell(SymId(n.c)) || !matches!(n.kind, K::Table | K::Nothing | K::Field | K::Index | K::Deref | K::Path) && { let t = c.ty(id); t >= STRUCT && c.tt.owns(c.vars, t) }
+    let t = c.ty(id);
+    if t < STRUCT || !c.tt.owns(c.vars, t) { return false }
+    match n.kind {
+        // The value of another constant is made here once more, unless nothing in it has to go away.
+        K::Table if n.op == 0 && n.c != NONE => c.tt.sigs.shows_cell(SymId(n.c)),
+        K::Table | K::Nothing | K::Deref | K::Path => false,
+        K::Field | K::Index => is_lost(p, c, whole_of(p, id)),
+        _ => true,
+    }
 }
 #[inline(never)]
 fn eval_or_tree(p: &Parser, c: Typed, e: u32, ty: Tv) -> Result<Arc<Tree>, Bad> {
@@ -353,6 +374,8 @@ pub fn lasts(p: &Parser, c: Typed, id: u32, sure: u32) -> bool {
     let is_open = |m: &Node| (m.kind == K::Long || m.kind == K::Number && m.op == 1) && m.start >= n.start && m.end <= n.end;
     may_last(p, c, id, sure) && !shows_cell(p, c, id) && (sure > 0 || tree(p, c, id).is_ok() || p.nodes.iter().any(is_open))
 }
+/// Is this closure the one of `format_args!`? That stands for a list that rustc does not keep.
+pub fn formats(p: &Parser, n: Node) -> bool { p.raw(n.start + 1, n.end).iter().skip_while(|b| **b <= b' ').take(8).eq(b"__values") }
 /// For `sure`: is it only about what Rust does? That knows more kinds of values that last.
 pub const IN_RUST: u32 = 1;
 /// `sure` is 0 outside of a constant. Before it there may be calls, all of a `const fn`, and other statements.
@@ -399,7 +422,7 @@ fn may_last(p: &Parser, c: Typed, id: u32, sure: u32) -> bool {
             from.retain(|v| *v == NONE || !leaves(p, c, *v));
             from.len() == 1 && from[0] != NONE && may(from[0])
         }
-        K::Closure if sure == IN_RUST => c.tt.as_struct(c.ty(id)).is_some_and(|s| s.count == 0),
+        K::Closure if sure == IN_RUST => c.tt.as_struct(c.ty(id)).is_some_and(|s| s.count == 0) && !formats(p, n),
         K::Point if sure == IN_RUST => may(n.a),
         K::Call if sure == IN_RUST && crate::is_std(SymId(n.a)) && c.tt.sigs.name(SymId(n.a)).starts_with("range") => all(n.b, n.c),
         K::Call | K::Method if n.start < sure => {
@@ -440,7 +463,7 @@ pub fn shows_cell(p: &Parser, c: Typed, id: u32) -> bool { cell_in(p, c, id, &mu
 fn cell_in(p: &Parser, c: Typed, id: u32, seen: &mut Vec<u32>) -> bool {
     let t = c.ty(id);
     if !c.tt.may_hold_cell(c.vars, t) && !c.tt.owns(c.vars, t) { return false }
-    if c.tt.as_struct(t).is_some_and(|s| s.custom & crate::Known::Drop.bit() != 0) { return true }
+    if c.tt.as_struct(t).is_some_and(|s| s.marked()) { return true }
     let n = p.nodes[id as usize];
     let mut shows = |id: u32| cell_in(p, c, id, seen);
     match n.kind {
@@ -457,19 +480,24 @@ fn cell_in(p: &Parser, c: Typed, id: u32, seen: &mut Vec<u32>) -> bool {
         K::Match => (0..n.c).any(|i| shows(p.extra[(n.b + i * 3 + 2) as usize])),
         // The values that a variable gets, if all are seen.
         K::Path if seen.contains(&n.c) => false,
-        K::Path => {
-            seen.push(n.c);
-            let is = |id: u32| { let of = p.nodes[whole_of(p, id) as usize]; of.kind == K::Path && of.c == n.c };
-            let mut shows = |m: &Node| match m.kind {
-                K::Let if m.c == n.c && m.b != NONE => cell_in(p, c, m.b, seen),
-                K::Assign if is(m.a) => cell_in(p, c, m.b, seen),
-                K::Ref => m.op & PASS_MUT != 0 && is(m.a),
-                _ => false,
-            };
-            !p.nodes.iter().any(|l| l.kind == K::Let && l.c == n.c) || p.nodes.iter().any(&mut shows)
-        }
+        K::Path => variable_in(p, c, n.c, seen),
         _ => true,
     }
+}
+/// The same for what a variable may hold.
+pub fn variable_shows(p: &Parser, c: Typed, var: u32) -> bool { variable_in(p, c, var, &mut vec![]) }
+fn variable_in(p: &Parser, c: Typed, var: u32, seen: &mut Vec<u32>) -> bool {
+    seen.push(var);
+    let is = |id: u32| { let of = p.nodes[whole_of(p, id) as usize]; of.kind == K::Path && of.c == var };
+    let mut shows = |m: &Node| match m.kind {
+        K::Let if m.c == var && m.b != NONE => cell_in(p, c, m.b, seen),
+        K::Assign if is(m.a) => cell_in(p, c, m.b, seen),
+        K::Ref => m.op & PASS_MUT != 0 && is(m.a),
+        // Others may change it, as `replace` does.
+        K::Method => !matches!(m.op, method::BY_VALUE | method::BY_REF | method::LEN | method::IS_EMPTY | method::IS_SOME | method::IS_NONE | method::IS_OK | method::IS_ERR | method::AS_REF | method::UNWRAP | method::EXPECT) && is(m.a),
+        _ => false,
+    };
+    !p.nodes.iter().any(|l| l.kind == K::Let && l.c == var) || p.nodes.iter().any(&mut shows)
 }
 /// Is there a cell in this value of type `t`, so that it can change?
 pub fn has_cell(tt: &Types, vars: &Vars, t: Tv, tree: &Tree) -> bool {
@@ -568,6 +596,8 @@ pub fn unary(p: &Parser, c: Typed, id: u32, v: u128) -> Result<u128, Bad> {
     if n.kind == K::Not { return Ok(if is_128_ty(t) { !v } else { mask(t, !v as u64) as u128 }) }
     if t == F64 { return Ok((v as u64 ^ 1 << 63) as u128) }
     if t == F32 { return Ok((v as u64 ^ 1 << 31) as u128) }
+    // A reference to it, as in `&-5`: the value is the same.
+    if !is_int_ty(t) && !is_128_ty(t) { return Ok(v) }
     let (least, back) = if is_128_ty(t) { (1 << 127, v.wrapping_neg()) } else { (mask(t, 1 << (scalar(t).bits() - 1)) as u128, mask(t, (v as u64).wrapping_neg()) as u128) };
     // For a literal, the sign belongs to the number.
     if v != least || p.nodes[n.a as usize].kind == K::Lit { return Ok(back) }

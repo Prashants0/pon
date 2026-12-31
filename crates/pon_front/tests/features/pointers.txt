@@ -67,8 +67,8 @@ ok | enum Tok { Num(f64), Op(fn(f64, f64) -> f64) }\Nfn main() { let e = vec![To
 ok | fn get(op: &str) -> Option<fn(i64, i64) -> i64> { match op { "+" => Some(|a, b| a + b), "-" => Some(|a, b| a - b), "max" => Some(i64::max), _ => None } }\Nfn main() { for o in ["+", "-", "max", "x"] { match get(o) { Some(f) => println!("{o} {}", f(7, 5)), None => println!("{o} ?") } } }
 ok | fn get(op: char) -> Result<fn(i64, i64) -> i64, String> { let f: fn(i64, i64) -> i64 = match op { '+' => |a, b| a + b, '-' => |a, b| a - b, c => return Err(format!("bad {c}")) }; Ok(f) }\Nfn main() { println!("{}", get('+').unwrap()(1, 2)); println!("{:?}", get('?').map(|f| f(1, 1))); }
 ok | fn a() {}\Nfn b() {}\Nfn main() { let c = std::env::args().count() > 5; let f = if c { a } else { b }; f(); println!("x"); }
-rust type-mismatch | fn a() {}\Nfn main() { let f: fn() = a; println!("{:?}", f == a); }
-rust unsupported | #[derive(Debug, Clone)]\Nstruct S { f: fn() }\Nfn main() {}
+ok | fn a() {}\Nfn main() { let f: fn() = a; println!("{:?}", f == a); }
+ok | #[derive(Debug, Clone)]\Nstruct S { f: fn() }\Nfn main() {}
 ok | #[derive(Clone)]\Nstruct S { n: i32, f: fn(i32) -> i32 }\Nfn main() { let s = S { n: 1, f: |x| x }; let t = s.clone(); println!("{}", (t.f)(t.n) + (s.f)(1)); }
 unknown-method | struct S { f: fn(i32) -> i32 }\Nfn main() { let s = S { f: |x| x }; println!("{}", s.f(1)); }
 rust unsupported | fn main() { let f: fn(i32, i32, i32, i32, i32, i32, i32) -> i32 = |a, b, c, d, e, f, g| a + b + c + d + e + f + g; println!("{}", f(1, 2, 3, 4, 5, 6, 7)); }
@@ -179,10 +179,10 @@ rust unsupported | #[repr(align(64))] struct A(u8); fn main() { let (x, y) = ([0
 rust unsupported | #[repr(align(64))] struct A(u8); fn main() { let x = [1u8, 2]; println!("{} {}", std::ptr::eq(&x[..1], &x[..1]), A(1).0); }
 rust unsupported | #[repr(align(64))] struct A(u8); fn same<T: ?Sized>(a: &T, b: &T) -> bool { std::ptr::eq(a, b) } fn main() { println!("{} {}", same("a", "b"), A(1).0); }
 ok | #[repr(align(64))] struct A(u8); impl PartialEq for A { fn eq(&self, o: &A) -> bool { std::ptr::eq(self, o) || self.0 == o.0 } } fn main() { let (a, b) = (A(1), A(1)); println!("{} {} {}", a == a, a == b, std::ptr::eq(&a, &b)); }
-rust unsupported | fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", format!("{:?}", g).len() > 2); }
-rust unsupported | fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", format!("{:?}", vec![(1, Some(g))]).len() > 2); }
-rust unsupported | #[derive(Debug)] struct W<T>(T); fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", format!("{:?}", W(g)).len() > 2); }
-rust unsupported | fn main() { println!("{}", format!("{:?}", Option::<u8>::Some as fn(u8) -> Option<u8>).len() > 2); }
+ok | fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", format!("{:?}", g).len() > 2); }
+ok | fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", format!("{:?}", vec![(1, Some(g))]).len() > 2); }
+ok | #[derive(Debug)] struct W<T>(T); fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", format!("{:?}", W(g)).len() > 2); }
+ok | fn main() { println!("{}", format!("{:?}", Option::<u8>::Some as fn(u8) -> Option<u8>).len() > 2); }
 not-printable | struct N; fn f() {} fn main() { println!("{:?}", (N, f as fn())); }
 not-printable | fn f(x: u8) -> u8 { x } fn main() { let g: fn(u8) -> u8 = f; println!("{}", g); }
 not-printable | fn main() { let g = |x: u8| x; println!("{:?}", Some(g)); }

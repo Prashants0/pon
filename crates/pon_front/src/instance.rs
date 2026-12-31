@@ -180,6 +180,7 @@ impl Sigs {
     pub fn lost(&self) -> Option<String> { self.table().lost.clone() }
     /// The code of a closure, which is made together with the function around it.
     pub(crate) fn keep_code(&self, sym: SymId, code: Lowered) { self.table().code.insert(sym.0, code); }
+    pub(crate) fn has_code(&self, sym: SymId) -> bool { self.table().code.contains_key(&sym.0) }
     pub(crate) fn code_of(&self, sym: SymId) -> Option<Lowered> { self.table().code.get(&sym.0).cloned() }
     /// What checking a generic function has found out.
     pub(crate) fn keep_plan(&self, of: SymId, plan: Plan) { self.table().plans.insert(of, Arc::new(plan)); }
@@ -380,6 +381,7 @@ pub(crate) struct Std {
     pub(crate) operators: Vec<SymId>,
     pub(crate) sized: SymId,
     pub(crate) box_sym: SymId,
+    pub(crate) cell_sym: SymId,
     pub(crate) pointer_sym: SymId,
     impls: OnceLock<Impls>,
 }
@@ -399,9 +401,8 @@ pub(crate) fn build_std_from(files: &[(&'static str, &str)]) -> Result<(Std, Vec
     let calls = ["Fn", "FnMut", "FnOnce"].map(&mut find);
     let operators = ["", "Assign"].iter().flat_map(|end| OPERATORS.iter().map(move |o| format!("{}{end}", o.0))).chain(["Neg".into(), "Not".into()]).map(|n| find(&n)).collect();
     let sized = find("Sized");
-    let box_sym = sigs.lookup("Box").map_or(SymId(0), |(s, _)| SymId(s.0 | STD));
-    let pointer_sym = sigs.lookup("FnPointer").map_or(SymId(0), |(s, _)| SymId(s.0 | STD));
-    Ok((Std { sigs, known, calls, operators, sized, box_sym, pointer_sym, impls: OnceLock::new() }, origins))
+    let [box_sym, cell_sym, pointer_sym] = ["Box", "RefCell", "FnPointer"].map(|n| sigs.lookup(n).map_or(SymId(0), |(s, _)| SymId(s.0 | STD)));
+    Ok((Std { sigs, known, calls, operators, sized, box_sym, cell_sym, pointer_sym, impls: OnceLock::new() }, origins))
 }
 static TARGET_PLATFORM: AtomicU8 = AtomicU8::new(Platform::host() as u8);
 pub fn set_target(platform: Platform) { TARGET_PLATFORM.store(platform as u8, Relaxed); }
@@ -867,6 +868,12 @@ pub fn is_box(sym: SymId) -> bool {
     if let Some(p) = crate::pre::get() { return p.box_sym == sym }
     std().box_sym == sym
 }
+/// `Box` and `RefCell`, which are asked for too often to compare names.
+pub fn often() -> [SymId; 2] {
+    if let Some(p) = crate::pre::get() { return [p.box_sym, p.cell_sym] }
+    let s = std();
+    [s.box_sym, s.cell_sym]
+}
 /// The library's types whose contents change behind a `&`.
 pub fn is_atomic(name: &str) -> bool { name.starts_with("Atomic") && name != "AtomicOrdering" }
 pub fn is_cell(sym: SymId, sigs: &Sigs) -> bool { is_std(sym) && { let name = sigs.name(sym); matches!(name, "Cell" | "RefCell" | "UnsafeCell" | "OnceCell" | "LazyCell" | "OnceLock" | "LazyLock" | "SyncOnce" | "RwLock" | "Mutex" | "Barrier" | "Condvar") || is_atomic(name) } }
@@ -1061,7 +1068,7 @@ pub(crate) fn subst_type(t: &Type, lives: &[Lt], args: &[Type]) -> Type {
         Type::Option(u) => Type::Option(Box::new(subst_type(u, args))),
         Type::Result(b) => Type::Result(Box::new((subst_type(&b.0, args), subst_type(&b.1, args)))),
         Type::Tuple(parts) => Type::Tuple(parts.iter().map(|p| subst_type(p, args)).collect()),
-        Type::Dyn(of) => Type::Dyn(Box::new((trait_ref(&of.0), life(of.1), of.2.clone()))),
+        Type::Dyn(of) => Type::Dyn(Box::new((trait_ref(&of.0), life(of.1), of.2.clone(), of.3))),
         Type::Pointer(of) => Type::Pointer(Box::new(trait_ref(of))),
         Type::Assoc(a) => Type::Assoc(Box::new((subst_type(&a.0, args), a.1.as_ref().map(trait_ref), a.2.clone()))),
         Type::Number(n) => match **n {

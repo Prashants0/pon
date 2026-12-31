@@ -132,9 +132,9 @@ ok | const E: &[&str] = &["a", "b"]; fn g<'a>(v: &'a [&'a str], b: bool) -> &'a 
 borrowed-too-short | use std::cell::Cell; const C: Cell<&str> = Cell::new("a"); fn main() { let s = String::from("b"); let c = C; c.set(&s); println!("{}", c.get()); }
 borrowed-too-short | use std::cell::Cell; const C: Cell<&'static str> = Cell::new("a"); fn main() { let s = String::from("b"); let c: Cell<&str> = C; c.set(&s); println!("{}", c.get()); }
 ok | const C: Option<&str> = None; fn main() { let s = String::from("b"); let mut c = C; if c.is_none() { c = Some(&s); } println!("{:?}", c); }
-rust unsupported | const C: Vec<&str> = Vec::new(); fn main() { let s = String::from("b"); let mut c = C; c.push(&s); println!("{:?}", c); }
+ok | const C: Vec<&str> = Vec::new(); fn main() { let s = String::from("b"); let mut c = C; c.push(&s); println!("{:?}", c); }
 ok | static K: [&str; 2] = ["a", "b"]; fn main() { let s = String::from("b"); let mut c = K; c[0] = &s; println!("{:?}", c); }
-rust wrong-lifetime | const F: fn(&str) -> &str = |x| x; fn main() { let s = String::from("b"); println!("{:?}", F(&s)); }
+ok | const F: fn(&str) -> &str = |x| x; fn main() { let s = String::from("b"); println!("{:?}", F(&s)); }
 ok | struct A<'a> { s: Vec<&'a str> } impl A<'_> { const N: A<'static> = A { s: Vec::new() }; } fn main() { let s = String::from("b"); let mut c = A::N; c.s.push(&s); println!("{:?}", c.s); }
 ok | fn main() { let v = vec!["a", "bc"]; println!("{:?}", v.iter().map(|x| x.len()).collect::<Vec<_>>()); println!("{:?}", v.into_iter().map(str::len).collect::<Vec<_>>()); }
 ok | fn main() { let v = vec![Some("a"), None]; println!("{:?}", v.into_iter().map(Option::unwrap_or_default).collect::<Vec<&str>>()); }
@@ -422,8 +422,8 @@ ok | type SS = &'static str; struct W<T>(T); fn main() { let s = String::from("h
 ok | type SS = &'static str; struct W<T>(T); fn main() { let s = String::from("hi"); let w = W::<_>("lit"); println!("{} {}", w.0, s); }
 borrowed-too-short | type SS = &'static str; struct W<T>(T); fn main() { let s = String::from("hi"); let w = W::<SS>(s.as_str()); println!("{} {}", w.0, s); }
 ok | type SS = &'static str; struct W<T>(T); fn main() { let s = String::from("hi"); let w = W::<SS>("lit"); println!("{} {}", w.0, s); }
-unsupported | type SS = &'static str; struct W<T>(T); fn main() { let s = String::from("hi"); let w = W::<&'static str> { 0: s.as_str() }; println!("{} {}", w.0, s); }
-unsupported | type SS = &'static str; struct W<T>(T); fn main() { let s = String::from("hi"); let w = W::<SS> { 0: s.as_str() }; println!("{} {}", w.0, s); }
+borrowed-too-short | type SS = &'static str; struct W<T>(T); fn main() { let s = String::from("hi"); let w = W::<&'static str> { 0: s.as_str() }; println!("{} {}", w.0, s); }
+borrowed-too-short | type SS = &'static str; struct W<T>(T); fn main() { let s = String::from("hi"); let w = W::<SS> { 0: s.as_str() }; println!("{} {}", w.0, s); }
 borrowed-too-short | type SS = &'static str; mod m { pub struct W<T> { pub x: T } } fn main() { let s = String::from("hi"); let w = m::W::<&'static str> { x: s.as_str() }; println!("{} {}", w.x, s); }
 ok | type SS = &'static str; mod m { pub struct W<T> { pub x: T } } fn main() { let s = String::from("hi"); let w = m::W::<&'static str> { x: "lit" }; println!("{} {}", w.x, s); }
 ok | type SS = &'static str; mod m { pub struct W<T> { pub x: T } } fn main() { let s = String::from("hi"); let w = m::W::<&str> { x: s.as_str() }; println!("{} {}", w.x, s); }

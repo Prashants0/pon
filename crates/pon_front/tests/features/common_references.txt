@@ -1,0 +1,125 @@
+// The branches of `if` and `match`, and the elements of an array, can be references of several types that turn into one.
+ok | fn f(c: i32) { let (mut a, b) = (1, 2); let r = match c { 0 => &mut a, 1 => &b, _ => &mut a }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+ok | fn f(c: bool) { let (mut a, b) = (1, 2); let r = if c { &mut a } else { &b }; println!("{r}"); } fn main() { f(true); f(false); }
+ok | fn f(c: i32) { let (mut a, b) = (1, 2); let r = if c == 0 { &mut a } else if c == 1 { &b } else { &mut a }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+ok | fn f(c: i32) { let (mut a, mut d, b) = (1, 3, 2); let r = if c == 0 { &mut a } else if c == 1 { &mut d } else { &b }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+ok | fn main() { let (mut a, b) = (1, 2); let r = [&mut a, &b]; println!("{r:?}"); }
+ok | fn main() { let (mut a, b) = (1, 2); let r = vec![&mut a, &b, &b]; println!("{r:?}"); }
+type-mismatch | fn main() { let (mut a, b) = (1, 2); let mut i = 0; let r = loop { i += 1; if i > 3 { break &mut a; } if i > 5 { break &b; } }; println!("{r}"); }
+ok | fn main() { let s = String::from("a"); let r = [&s, "b"]; println!("{r:?}"); }
+ok | fn main() { let s = String::from("a"); let r = vec![&s, "b", "c"]; println!("{r:?}"); }
+ok | fn main() { let s = String::from("a"); let r = ["b", &s]; println!("{r:?}"); }
+ok | fn f(c: bool) { let s = String::from("a"); let r = if c { &s } else { "b" }; println!("{r}"); } fn main() { f(true); f(false); }
+ok | fn f(c: i32) { let s = String::from("a"); let r = match c { 0 => &s, _ => "b" }; println!("{r}"); } fn main() { f(0); f(1); }
+ok | fn f(c: i32) { let s = String::from("a"); let r = match c { 0 => &s, 1 => &s, 2 => "c", _ => &s }; println!("{r}"); } fn main() { f(0); f(1); f(2); f(3); }
+ok | fn f(c: i32) { let v = vec![1, 2]; let r = match c { 0 => &v, _ => &v[1..] }; println!("{r:?}"); } fn main() { f(0); f(1); }
+ok | fn f(c: i32) { let v = [1, 2]; let r = match c { 0 => &v, _ => &v[1..] }; println!("{r:?}"); } fn main() { f(0); f(1); }
+type-mismatch | fn f(c: i32) { let r = match c { 0 => &[1, 2], _ => &[1, 2, 3] }; println!("{r:?}"); } fn main() { f(0); f(1); }
+ok | fn f(c: i32) { let mut v = vec![1, 2]; let r = match c { 0 => &mut v, _ => &mut v[1..] }; r[0] = 5; println!("{v:?}"); } fn main() { f(0); f(1); }
+ok | fn f(c: i32) { let mut a = 1; let m = &mut a; let b = 2; let r = match c { 0 => m, _ => &b }; println!("{r}"); *m += 1; println!("{a}"); } fn main() { f(0); f(1); }
+use-after-move | fn f(c: i32) { let mut a = 1; let m = &mut a; let mut b = 2; let r = match c { 0 => m, _ => &mut b }; println!("{r}"); *m += 1; println!("{a}"); } fn main() { f(0); f(1); }
+type-mismatch | fn f(c: i32) { let s = Box::new(String::from("a")); let r = match c { 0 => &s, 1 => &*s, _ => "b" }; println!("{r}"); } fn main() { f(0); f(1); }
+ok | fn f(c: i32) { let s = Box::new(String::from("a")); let r = match c { 0 => &s, _ => "b" }; println!("{r}"); } fn main() { f(0); f(1); }
+ok | use std::fmt::Display; fn f(c: i32) { let s = 1; let d: &dyn Display = &"q"; let r = match c { 0 => &s, _ => d }; println!("{r}"); } fn main() { f(0); f(1); }
+ok | use std::fmt::Display; fn g() -> Box<dyn Display> { Box::new(1.5) } fn f(c: i32) { let r = match c { 0 => Box::new(5), _ => g() }; println!("{r}"); } fn main() { f(0); f(1); }
+rust unsupported | fn f(c: i32) { let r = match c { 0 => &String::from("x"), 1 => { let k = "z"; k } _ => "b" }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+ok | fn f(c: i32) { let mut s = String::from("a"); let r = match c { 0 => { s.push('b'); &mut s } _ => "b" }; println!("{r}"); } fn main() { f(0); f(1); }
+ok | fn f(c: i32) { let mut s = String::from("a"); let t = String::from("t"); let r = match c { 0 => { s.push('b'); &mut s } 1 => return, _ => &t }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+immutable-reference | fn f(c: i32) { let (mut a, b) = (1, 2); let r = match c { 0 => &mut a, 1 => &b, _ => &mut a }; *r = 4; println!("{r}"); } fn main() { f(0); }
+ok | fn f(c: i32) { let (mut a, b) = (1, 2u8); let r = match c { 0 => &mut a, 1 => &b, _ => &mut a }; println!("{r}"); let x: u8 = a; println!("{x}"); } fn main() { f(0); }
+type-mismatch | fn f(c: i32) { let (mut a, b) = (1u16, 2u8); let r = match c { 0 => &mut a, _ => &b }; println!("{r}"); } fn main() { f(0); }
+ok | fn f<'a>(c: i32, m: &'a mut i32, k: &'a i32) -> &'a i32 { let r = match c { 0 => m, _ => k }; r } fn main() { println!("{} {}", f(0, &mut 4, &5), f(1, &mut 4, &5)); }
+ok | fn f<'a>(c: i32, m: &'a mut i32, k: &'a i32) -> &'a i32 { match c { 0 => m, _ => k } } fn main() { println!("{} {}", f(0, &mut 4, &5), f(1, &mut 4, &5)); }
+type-mismatch | fn a(x: i32) -> i32 { x + 1 } fn b(x: i32) -> i32 { x * 2 } fn main() { for c in 0..3 { let f = match c { 0 => a, 1 => b, _ => |x| x - 1 }; println!("{}", f(10)); } let v = [a, b]; println!("{}", v[1](4)); let mut i = 0; let g = loop { i += 1; if i > 5 { break a; } if i > 2 { break b; } }; println!("{}", g(7)); }
+ok | fn main() { let k = (1, String::from("a")); let r = [&k.1, "b"].join("-"); println!("{r}"); let n: Option<&String> = None; let z = match n { Some(s) => s, None => "none" }; println!("{z}"); }
+ok | fn main() { let n: Option<String> = Some("q".into()); let z = if let Some(s) = &n { s } else { "none" }; println!("{z}"); }
+ok | use std::path::*; fn main() { let p = PathBuf::from("a/b"); let q = Path::new("c"); for c in [true, false] { let r = if c { &p } else { q }; println!("{}", r.display()); } }
+ok | fn main() { let a = [1, 2, 3]; let b: &[i32] = &[4]; for c in [true, false] { let r = if c { &a } else { b }; println!("{r:?}"); } let l = [&a, b]; println!("{l:?}"); }
+ok | fn main() { let s = String::from("a"); let t = std::rc::Rc::new(String::from("t")); for c in 0..3 { let r = match c { 0 => &t, 1 => &s, _ => &s }; println!("{r}"); } }
+ok | fn main() { let s = String::from("a"); let v: Vec<_> = vec![&s, "b"]; println!("{v:?}"); }
+ok | fn main() { let s = String::from("a"); let v: [_; 2] = [&s, "b"]; println!("{v:?}"); }
+ok | fn main() { let s = String::from("a"); let v: &[_] = &[&s, "b"]; println!("{v:?}"); }
+ok | fn main() { let s = String::from("a"); for x in [&s, "b"] { println!("{x}"); } for x in &[&s, "b"] { println!("{x}"); } println!("{}", [&s, "b"].concat()); }
+ok | fn p(v: &[&str]) { println!("{v:?}"); } fn main() { let s = String::from("a"); p(&[&s, "b"]); p(&vec![&s, "b"]); }
+ok | fn p<T: std::fmt::Debug>(v: &[T]) { println!("{v:?}"); } fn main() { let s = String::from("a"); p(&[&s, "b"]); }
+type-mismatch | fn f(c: i32) { let (s, b): (String, Box<str>) = ("s".into(), "b".into()); let r = if c == 0 { "x" } else if c == 1 { &s } else { &b }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+ok | fn f(c: i32) { let (s, b): (String, Box<str>) = ("s".into(), "b".into()); let r = match c { 0 => "x", 1 => &s, _ => &b }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+type-mismatch | fn f(c: i32) { let (s, b): (String, Box<str>) = ("s".into(), "b".into()); let r = match c { 0 => &s, 1 => &b, _ => "x" }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+type-mismatch | fn f(c: i32) { let (s, b): (String, Box<String>) = ("s".into(), Box::new("b".into())); let r = match c { 0 => &b, 1 => &s, _ => "x" }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+type-mismatch | fn f(c: i32) { let (s, b): (String, Box<String>) = ("s".into(), Box::new("b".into())); let r = match c { 0 => &s, 1 => &b, _ => "x" }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+ok | fn f(c: i32) { let (s, b): (String, Box<String>) = ("s".into(), Box::new("b".into())); let r = if c == 0 { &b } else if c == 1 { &s } else { "x" }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+ok | fn f(c: i32) { let (s, b): (String, Box<String>) = ("s".into(), Box::new("b".into())); let r = if c == 0 { &s } else if c == 1 { &b } else { "x" }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+type-mismatch | fn f(c: i32) { let (s, b): (String, Box<String>) = ("s".into(), Box::new("b".into())); let r = [&b, &s, "x"]; println!("{r:?}"); } fn main() { f(0); }
+type-mismatch | fn f(c: i32) { let (s, b): (String, Box<String>) = ("s".into(), Box::new("b".into())); let r = [&s, &b, "x"]; println!("{r:?}"); } fn main() { f(0); }
+type-mismatch | fn f(c: i32) { let s = String::from("a"); let r = 'o: loop { loop { if c == 0 { break 'o &s; } break; } let k = loop { break 7; }; if c == 1 { break "one"; } break { println!("{k}"); &s }; }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+type-mismatch | fn f(c: i32) { let s = String::from("a"); let r = loop { if c == 0 { break &s; } let g = |x: i32| { let z = loop { if x > 1 { break &s[..]; } break "short"; }; z.len() }; if c == 1 { break "one"; } println!("{}", g(c)); break &s; }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+type-mismatch | fn f(c: i32) { let s = String::from("a"); let r = loop { let g = |x: i32| { let z = loop { if x > 1 { break &s; } break "short"; }; z.len() }; if c == 1 { break 1; } println!("{}", g(c)); break 5; }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+type-mismatch | fn f(c: i32) { let s = String::from("a"); let r = 'b: { if c == 0 { break 'b &s; } if c == 1 { break 'b "one"; } "end" }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+type-mismatch | fn f(c: i32) { let s = String::from("a"); let r = 'b: { if c == 0 { break 'b &s; } if c == 1 { break 'b &s; } "end" }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+ok | trait A { fn n(&self) -> i32; } struct X; struct Y(i32); impl A for X { fn n(&self) -> i32 { 1 } } impl A for Y { fn n(&self) -> i32 { self.0 } } fn d(y: &mut Y) -> &mut dyn A { y } fn f(c: i32) { let mut x = X; let mut y = Y(5); let r = match c { 0 => &mut x, _ => d(&mut y) }; println!("{}", r.n()); } fn main() { f(0); f(1); }
+ok | trait A { fn n(&self) -> i32; } struct X; struct Y(i32); impl A for X { fn n(&self) -> i32 { 1 } } impl A for Y { fn n(&self) -> i32 { self.0 } } fn d(y: &Y) -> &dyn A { y } fn e(y: &mut X) -> &mut dyn A { y } fn f(c: i32) { let mut x = X; let y = Y(5); let r = if c == 0 { e(&mut x) } else { d(&y) }; println!("{}", r.n()); } fn main() { f(0); f(1); }
+ok | trait A { fn n(&self) -> i32; } struct X; struct Y(i32); impl A for X { fn n(&self) -> i32 { 1 } } impl A for Y { fn n(&self) -> i32 { self.0 } } fn f(c: i32) { let r = match c { 0 => Box::new(X) as Box<dyn A>, 1 => Box::new(Y(3)), _ => Box::new(Y(4)) }; println!("{}", r.n()); } fn main() { f(0); f(1); f(2); }
+ok | trait A { fn n(&self) -> i32; } struct X; struct Y(i32); impl A for X { fn n(&self) -> i32 { 1 } } impl A for Y { fn n(&self) -> i32 { self.0 } } fn f(c: i32) { let r = match c { 0 => Box::new(X), 1 => Box::new(Y(3)) as Box<dyn A>, _ => Box::new(Y(4)) }; println!("{}", r.n()); } fn main() { f(0); f(1); f(2); }
+type-mismatch | trait A { fn n(&self) -> i32; } struct X; struct Y(i32); impl A for X { fn n(&self) -> i32 { 1 } } impl A for Y { fn n(&self) -> i32 { self.0 } } fn f(c: i32) { let r = match c { 0 => Box::new(X), _ => Box::new(Y(4)) }; println!("{}", r.n()); } fn main() { f(0); f(1); f(2); }
+ok | struct W(String); impl std::ops::Deref for W { type Target = String; fn deref(&self) -> &String { println!("deref"); &self.0 } } fn f(c: i32) { let w = W("w".into()); let r = match c { 0 => &w, 1 => &w, _ => "x" }; println!("{r}"); } fn main() { f(0); f(1); f(2); }
+ok | struct W(String); impl std::ops::Deref for W { type Target = String; fn deref(&self) -> &String { println!("deref"); &self.0 } } fn main() { let w = W("w".into()); let r = [&w, &w, "x"]; println!("{r:?}"); let s = [&w, &w.0]; println!("{s:?}"); }
+borrow-conflict | struct W(Vec<i32>); impl std::ops::Deref for W { type Target = Vec<i32>; fn deref(&self) -> &Vec<i32> { &self.0 } } impl std::ops::DerefMut for W { fn deref_mut(&mut self) -> &mut Vec<i32> { println!("mut"); &mut self.0 } } fn f(c: bool) { let mut w = W(vec![1]); let mut v = vec![2]; let r = if c { &mut w } else { &mut v }; r.push(5); println!("{r:?} {}", w.len()); } fn main() { f(true); f(false); }
+ok | fn f(c: bool) { let s = String::from("a"); let r = if c { s.as_str() } else { &s }; let q = if c { Some(&s) } else { None }; println!("{r} {q:?}"); } fn main() { f(true); f(false); }
+type-mismatch | fn f(c: bool) { let s = String::from("a"); let r = if c { Some(&s) } else { Some("b") }; println!("{r:?}"); } fn main() { f(true); }
+type-mismatch | fn f(c: bool) { let s = String::from("a"); let r = if c { (&s, 1) } else { ("b", 1) }; println!("{r:?}"); } fn main() { f(true); }
+ok | fn f(c: bool) -> usize { let s = String::from("a"); let r = if c { &s } else { return 4 }; r.len() } fn main() { println!("{} {}", f(true), f(false)); }
+ok | fn f(c: i32) -> usize { let s = String::from("abc"); let r = match c { 0 => return 4, 1 => panic!("x"), 2 => &s, _ => "b" }; r.len() } fn main() { println!("{} {} {}", f(0), f(2), f(3)); }
+ok | fn main() { let v = vec![String::from("a")]; let r = v.get(0).map(|s| if s.len() > 3 { s } else { "short" }); println!("{r:?}"); let q = match v.first() { Some(s) => s, None => "none" }; println!("{q}"); }
+ok | fn main() { let mut a = [1, 2, 3]; let mut e: [i32; 0] = []; for c in [true, false] { let r = if c { &mut a[..] } else { &mut e }; if let Some(x) = r.first_mut() { *x += 1; } } println!("{a:?}"); for c in [true, false] { let r = if c { &mut a } else { &mut e[..] }; if let Some(x) = r.first_mut() { *x += 1; } } println!("{a:?}"); }
+borrowed-too-short | fn f(c: bool) { let mut a = 1; let r; { let b = 2; r = if c { &mut a } else { &b }; } println!("{r}"); } fn main() { f(true); }
+assign-while-borrowed | fn f(c: bool) { let mut a = 1; let b = 2; let r = if c { &mut a } else { &b }; a = 5; println!("{r}"); } fn main() { f(true); }
+borrow-conflict | fn f(c: bool) { let mut a = 1; let b = 2; let r = if c { &mut a } else { &b }; println!("{a} {r}"); } fn main() { f(true); }
+borrow-conflict | fn f(c: bool) { let mut a = String::from("k"); let r = if c { &mut a } else { "b" }; println!("{a} {r}"); } fn main() { f(true); f(false); }
+borrow-conflict | fn f(c: bool) { let s = String::from("a"); let t = if c { &s } else { "b" }; drop(s); println!("{t}"); } fn main() { f(true); }
+ok | fn f(c: bool) { let mut a = 1; let m = &mut a; let b = 2; let r = [m, &b]; println!("{r:?}"); *m += 1; println!("{m}"); } fn main() { f(true); }
+use-after-move | fn f(c: bool) { let mut a = 1; let m = &mut a; let mut b = 2; let r = [m, &mut b]; println!("{r:?}"); *m += 1; println!("{m}"); } fn main() { f(true); }
+ok | use std::rc::Rc; fn f(c: i32) { let s: Rc<str> = "a".into(); let t = Rc::new(String::from("t")); let r = match c { 0 => &t, 1 => &*s, _ => "k" }; println!("{r}"); let q = [&s, "b"]; println!("{q:?}"); } fn main() { f(0); f(1); f(2); }
+ok | fn main() { let a = [1, 2]; let v = vec![3]; let r = [&a[..], &v, &[], &[9, 8, 7]]; println!("{r:?}"); let q = [&v, &a[..]]; println!("{q:?}"); let z = [&a, &v[..], &[5]]; println!("{z:?}"); }
+ok | fn f<T: std::fmt::Debug>(c: bool, a: &Vec<T>, b: &[T]) { let r = if c { a } else { b }; println!("{r:?}"); } fn main() { f(true, &vec![1], &[2]); f(false, &vec!["a"], &["b"]); }
+ok | fn f<T: std::ops::Deref<Target = str>>(c: bool, a: &T) -> usize { let r = if c { a } else { "none" }; r.len() } fn main() { println!("{} {}", f(true, &String::from("ab")), f(false, &Box::<str>::from("x"))); }
+ok | fn f<T: std::ops::Deref<Target = i32>>(c: bool, a: T, b: &i32) -> i32 { let r = match c { true => &a, _ => b }; *r + 1 } fn main() { println!("{} {}", f(true, Box::new(4), &2), f(false, std::rc::Rc::new(5), &2)); }
+type-mismatch | fn f(c: bool) { let s = String::from("a"); let r; if c { r = &s; } else { r = "b"; } println!("{r}"); } fn main() { f(true); }
+ok | fn f(c: bool) { let s = String::from("a"); let mut r = if c { &s } else { "b" }; r = &r[..1]; r = &s; println!("{r}"); } fn main() { f(true); f(false); }
+type-mismatch | fn f(c: bool) { let s = String::from("a"); let r = if c { &s } else { "b" }; let q: &String = r; println!("{q}"); } fn main() { f(true); }
+unknown-method | fn f(c: bool) { let mut s = String::from("a"); let r = if c { &mut s } else { "b" }; r.push('x'); } fn main() { f(true); }
+borrow-conflict | fn f(c: bool) { let mut s = String::from("a"); let r = if c { &mut s } else { "b" }; s.push('x'); println!("{r}"); } fn main() { f(true); }
+borrow-conflict | fn f(c: bool) { let mut s = String::from("a"); let r = if c { &mut s } else { "b" }; println!("{s}{r}"); s.push('x'); println!("{s}"); } fn main() { f(true); }
+returns-local-reference | fn f(c: bool) -> &'static str { let s = String::from("a"); let r = if c { &s } else { "b" }; r } fn main() { f(true); }
+ok | fn f<'a>(c: bool, s: &'a String) -> &'a str { let r = if c { s } else { "b" }; r } fn main() { println!("{}", f(true, &"q".to_string())); }
+wrong-lifetime | fn f<'a, 'b>(c: bool, s: &'a String, t: &'b str) -> &'a str { let r = if c { s } else { t }; r } fn main() { println!("{}", f(true, &"q".to_string(), "k")); }
+ok | fn f<'a>(c: i32, s: &'a mut String, t: &'a String) -> &'a str { let r = match c { 0 => s, 1 => t, _ => return "zz" }; r } fn main() { println!("{} {}", f(0, &mut "q".to_string(), &"k".to_string()), f(2, &mut "q".to_string(), &"k".to_string())); }
+ok | fn main() { let s = String::from("a"); let r = if true { if false { &s } else { "in" } } else { &s }; println!("{r}"); let q = if true { &s } else { match 3 { 3 => "x", _ => &s } }; println!("{q}"); }
+ok | fn main() { let s = String::from("a"); let r = match 1 { 0 => &s, 1 => { if s.len() > 3 { &s } else { &s } } _ => { "k" } }; println!("{r}"); }
+ok | fn main() { let s = String::from("a"); let r = match 1 { 0 => panic!(), 1 => &s, 2 => unreachable!(), _ => "k" }; println!("{r}"); let l = [panic_or(&s), &s, "z"]; println!("{l:?}"); } fn panic_or(s: &String) -> &String { s }
+ok | fn main() { let s = String::from("a"); let r = [&s; 2]; let q = [r[0], "b"]; println!("{q:?}"); let t = (if true { &s } else { "c" }, 1); println!("{t:?}"); }
+ok | fn main() { let v = vec![String::from("a"), String::from("b")]; for i in 0..3 { let r = v.get(i).map_or("none", |s| s); println!("{r}"); let q = if let Some(s) = v.get(i) { s } else { "none" }; println!("{q}"); let Some(z) = v.get(i) else { continue }; println!("{z}"); } }
+ok | use std::collections::HashMap; fn main() { let mut m = HashMap::new(); m.insert(1, String::from("one")); for k in 1..3 { let r = match m.get(&k) { Some(s) => s, None => "?" }; println!("{r} {}", r.to_uppercase()); } }
+ok | struct P { name: String, nick: Option<String> } impl P { fn show(&self) -> &str { match &self.nick { Some(n) => n, None => &self.name } } fn show2(&self) -> &str { let r = match &self.nick { Some(n) if n.len() > 1 => n, Some(_) => "short", None => &self.name }; r } } fn main() { for n in [None, Some("x".to_string()), Some("yy".into())] { let p = P { name: "n".into(), nick: n }; println!("{} {}", p.show(), p.show2()); } }
+type-mismatch | fn main() { let a = [1, 2, 3]; let b = [4, 5]; let r = if a.len() > 5 { &a } else { &b }; println!("{r:?}"); }
+type-mismatch | fn main() { let a = [1, 2, 3]; let b = [4, 5]; let r = if a.len() > 5 { &a[..] } else { &b }; println!("{r:?}"); let q = match 2 { 1 => &a, 2 => &b, _ => &a[..] }; println!("{q:?}"); }
+ok | fn main() { let a = [1, 2, 3]; let b = [4, 5]; let q = match 2 { 1 => &a[..], 2 => &b, _ => &a }; println!("{q:?}"); let z = [&a[..], &b, &a]; println!("{z:?}"); let y = [&a, &a, &b[..]]; println!("{y:?}"); }
+type-mismatch | fn main() { let x = 5u8; let y = 6i32; let r = if true { &x } else { &y }; println!("{r}"); }
+ok | trait A { fn n(&self) -> i32; } impl A for i32 { fn n(&self) -> i32 { *self } } impl A for u8 { fn n(&self) -> i32 { 100 } } fn f(d: &dyn A, c: i32) -> i32 { let k = 7u8; let r = match c { 0 => &3, 1 => d, _ => &k }; r.n() } fn main() { println!("{} {} {}", f(&9, 0), f(&9, 1), f(&9, 2)); }
+missing-trait | trait A { fn n(&self) -> i32; } impl A for i32 { fn n(&self) -> i32 { *self } } fn f(d: &dyn A, c: i32) -> i32 { let k = "s"; let r = match c { 0 => &3, 1 => d, _ => k }; r.n() } fn main() { println!("{}", f(&9, 0)); }
+missing-trait | trait A { fn n(&self) -> i32; } impl A for i32 { fn n(&self) -> i32 { *self } } fn f(d: &dyn A, c: i32) -> i32 { let k = String::new(); let r = match c { 0 => &k, _ => d }; r.n() } fn main() { println!("{}", f(&9, 0)); }
+ok | trait A { fn n(&self) -> i32; } impl A for i32 { fn n(&self) -> i32 { *self } } fn f(d: Box<dyn A>, c: i32) -> i32 { let r = [Box::new(4), d]; r[c as usize].n() } fn main() { println!("{} {}", f(Box::new(9), 0), f(Box::new(9), 1)); }
+ok | trait A { fn n(&self) -> i32; } impl A for i32 { fn n(&self) -> i32 { *self } } use std::rc::Rc; fn f(d: Rc<dyn A>, c: i32) -> i32 { let e = Rc::new(6); let r = if c == 0 { e } else { d }; r.n() } fn main() { println!("{} {}", f(Rc::new(9), 0), f(Rc::new(9), 1)); }
+ok | trait A { fn n(&self) -> i32; } impl A for i32 { fn n(&self) -> i32 { *self } } use std::rc::Rc; fn f(d: Rc<dyn A>, c: i32) -> i32 { let e = Rc::new(6); let r = if c == 0 { e.clone() } else { d }; println!("{}", Rc::strong_count(&e)); r.n() } fn main() { println!("{} {}", f(Rc::new(9), 0), f(Rc::new(9), 1)); }
+ok | fn main() { let s = String::from("a"); let c = |b: bool| if b { &s } else { "z" }; println!("{} {}", c(true), c(false)); }
+type-mismatch | fn main() { let s = String::from("a"); let c = |b: bool| { if b { return &s; } "z" }; println!("{} {}", c(true), c(false)); }
+ok | fn main() { let s = String::from("a"); let c = |b: bool| { if b { return "z"; } &s }; println!("{} {}", c(true), c(false)); }
+ok | fn main() { let mut a = vec![1]; let mut b = vec![2]; let r = if true { &mut a } else { &mut b[..] }; r[0] = 9; println!("{a:?} {b:?}"); }
+ok | fn main() { let mut a = vec![1]; let m = &mut a; let mut b = [2]; { let r = match 0 { 0 => m, _ => &mut b[..] }; r[0] = 9; } m.push(3); println!("{a:?} {b:?}"); }
+use-after-move | fn g(m: &mut Vec<i32>) { let mut b = vec![2]; { let r = match 0 { 0 => m, _ => &mut b }; r[0] = 9; } m.push(3); println!("{m:?} {b:?}"); } fn main() { g(&mut vec![0]); }
+ok | fn g(m: &mut Vec<i32>) { let b = vec![2]; { let r = match 0 { 0 => m, _ => &b }; println!("{}", r[0]); } m.push(3); println!("{m:?} {b:?}"); } fn main() { g(&mut vec![0]); }
+use-after-move | fn g(m: &mut Vec<i32>) { let b = vec![2]; { let r = match 0 { 0 => { m } _ => &b }; println!("{}", r[0]); } m.push(3); println!("{m:?} {b:?}"); } fn main() { g(&mut vec![0]); }
+move-out-of-reference | struct S<'a> { v: &'a mut Vec<i32> } impl<'a> S<'a> { fn g(&mut self, b: &Vec<i32>) -> i32 { let r = if b.len() > 1 { &mut *self.v } else { b }; r[0] } fn h(&mut self, b: &[i32]) -> i32 { let r = if b.len() > 1 { self.v } else { b }; r[0] } } fn main() { let mut v = vec![4]; let mut s = S { v: &mut v }; println!("{} {}", s.g(&vec![1, 2]), s.h(&[7])); s.v.push(1); }
+move-out-of-reference | struct S<'a> { v: &'a mut Vec<i32> } impl<'a> S<'a> { fn h(&mut self, b: &mut Vec<i32>) -> i32 { let r = if b.len() > 1 { self.v } else { b }; r[0] } } fn main() { let mut v = vec![4]; let mut s = S { v: &mut v }; println!("{}", s.h(&mut vec![7])); }
+ok | use std::borrow::Cow; fn main() { let c: Cow<str> = Cow::Owned("own".into()); for i in 0..2 { let r = if i == 0 { &c } else { "lit" }; println!("{r}"); } let l = [&c, "b"]; println!("{l:?}"); }
+ok | use std::cell::*; fn main() { let c = RefCell::new(String::from("cell")); let b = c.borrow(); for i in 0..2 { let r = if i == 0 { &b } else { "lit" }; println!("{r}"); } }
+type-mismatch | fn main() { let s = String::from("a"); let t: Option<&str> = None; let r = t.unwrap_or(if s.is_empty() { "e" } else { &s }); println!("{r}"); let x: Option<&String> = Some(&s); let y = match x { Some(v) => Some(v), None => Some("q") }; println!("{y:?}"); }

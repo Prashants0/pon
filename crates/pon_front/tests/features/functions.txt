@@ -2,7 +2,7 @@
 ok | fn d(x: i32) -> i32 { x * 2 } fn ap<F: Fn(i32) -> i32>(f: F, x: i32) -> i32 { f(x) } fn main() { println!("{}", ap(d, 4)); let g = d; println!("{}", g(5)); }
 ok | #[derive(Debug, Clone, PartialEq)] enum J { S(String), N(f64), P(i32, i32), U } fn ap<T, U, F: Fn(T) -> U>(f: F, x: T) -> U { f(x) } fn main() { println!("{:?} {:?}", ap(J::S, "a".to_string()), ap(J::N, 1.5)); let p = J::P; println!("{:?} {:?}", p(1, 2), J::U); }
 ok | fn ap<T, U, F: Fn(T) -> U>(f: F, x: T) -> U { f(x) } fn main() { println!("{:?} {:?}", ap(Some, 4), ap(str::len, "abc")); println!("{:?}", ap(Ok::<i32, String>, 4)); }
-rust unsupported | fn ap<T, U, F: Fn(T) -> U>(f: F, x: T) -> U { f(x) } fn main() { println!("{}", ap(str::to_string, "abc")); println!("{}", ap(String::from, "abc")); println!("{}", ap(i32::abs, -4)); println!("{}", ap(ToString::to_string, &5)); }
+ok | fn ap<T, U, F: Fn(T) -> U>(f: F, x: T) -> U { f(x) } fn main() { println!("{}", ap(str::to_string, "abc")); println!("{}", ap(String::from, "abc")); println!("{}", ap(i32::abs, -4)); println!("{}", ap(ToString::to_string, &5)); }
 type-mismatch | fn ap<T, U, F: Fn(T) -> U>(f: F, x: T) -> U { f(x) } fn main() { println!("{}", ap(i32::abs, &-4)); }
 ok | fn mk<T, F: FnOnce() -> T>(f: F) -> T { f() } fn main() { let v: Vec<i32> = mk(Vec::new); println!("{:?}", v); let s = mk(String::new); println!("{:?}", s); let x: i32 = mk(Default::default); println!("{x}"); let y: u8 = mk(u8::default); println!("{y}"); }
 ok | struct P(i32); struct Q { a: i32 } impl P { fn new(a: i32) -> P { P(a) } fn get(&self) -> i32 { self.0 } } fn ap<T, U, F: Fn(T) -> U>(f: F, x: T) -> U { f(x) } fn main() { let p = ap(P, 3); println!("{}", ap(P::get, &p)); println!("{}", ap(P::new, 7).get()); let q = Q { a: 1 }; println!("{}", q.a); }

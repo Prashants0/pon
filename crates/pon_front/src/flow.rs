@@ -274,7 +274,7 @@ thread_local! { static ROOM: std::cell::RefCell<Room> = std::cell::RefCell::defa
 
 #[allow(clippy::too_many_arguments)]
 fn start<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, (sym, ret): (SymId, Tv), body: u32, first_line: u32, full: bool, within: Option<Within>, listed: Listed) -> Flow<'p, 'a, 's> {
-    let sure = if is_constant(tt, sym) { p.nodes.iter().filter_map(|n| divides(p, n)).min().unwrap_or(u32::MAX) } else { 0 };
+    let sure = if within.is_none() && is_constant(tt, sym) { p.nodes.iter().filter_map(|n| divides(p, n)).min().unwrap_or(u32::MAX) } else { 0 };
     Flow {
         p, c, body, tt, diags: vec![], paths: vec![], path_of: vec![], events: vec![], blocks: vec![], order: vec![],
         dead: true, borrows: vec![], loops: vec![], told: vec![], moves: vec![],
@@ -360,7 +360,7 @@ fn walk<'p, 'a, 's>(p: &'p Parser<'a>, c: &'p Checked, tt: &'p mut Types<'s>, he
     let value = f.value(body);
     if f.within.is_some() { f.made_itself(value) }
     // All references in the value of a constant last for ever.
-    if full && head.0 == crate::instance::NOBODY { for r in f.regions_of(value).to_vec() { f.l.flow(r, ALWAYS, f.span(f.tail(body))) } }
+    if full && head.0 == crate::instance::NOBODY && f.within.is_none() { for r in f.regions_of(value).to_vec() { f.l.flow(r, ALWAYS, f.span(f.tail(body))) } }
     f.leave(value, f.span(f.tail(body)));
     f.dead = false;
     if f.clash || f.within.as_ref().is_some_and(|w| w.record) { return f }
@@ -509,6 +509,8 @@ impl<'p> Flow<'p, '_, '_> {
     fn is_empty(&self, id: u32) -> bool { self.tt.get(self.c.ty(id)).is_some_and(|d| d.kind == crate::types::Kind::Array && d.len == 0) }
     /// Does rustc make this value last for ever if that is needed?
     fn lasts_anyway(&self, id: u32, sure: u32) -> bool {
+        // There is nothing in a closure that keeps nothing.
+        if let n @ Node { kind: K::Closure, c, .. } = self.node(id) { return self.c.inner.get(c as usize).is_some_and(|i| i.keeps.is_empty()) && !crate::consts::formats(self.p, n) }
         let types = crate::consts::Typed { tys: &self.c.tys, vars: &self.tt.vars, tt: self.tt, wraps: None };
         crate::consts::lasts(self.p, types, id, sure)
     }
@@ -778,6 +780,8 @@ impl<'p> Flow<'p, '_, '_> {
                 // Even `let _ = a[0];` looks at `a`.
                 if !early { self.need(&p, self.span(n.a)); self.touch(&p, self.span(n.a)) }
                 self.into_element(&mut p);
+                // Of `a[i..j]` that was the step to all of its elements.
+                if n.kind == K::Part { p.ty = self.behind_type(self.c.ty(id)) }
                 p
             }
             K::Raw if !self.full && n.op == crate::parse::special::PTR_REF => {
@@ -789,7 +793,8 @@ impl<'p> Flow<'p, '_, '_> {
             K::Ref if !self.full => {
                 let mutable = n.op & PASS_MUT != 0;
                 let mut p = self.find(n.a, mutable);
-                if mutable { self.writable(&p, self.span(id)) }
+                // `&mut &a[..]` changes the reference, which is a value of its own, and not what that leads to.
+                if mutable && matches!(self.node(n.a).kind, K::Ref | K::Method) && self.refers(n.a) { self.clash = true } else if mutable { self.writable(&p, self.span(id)) }
                 (p.exclusive, p.frozen) = (p.exclusive || mutable, !mutable);
                 p
             }

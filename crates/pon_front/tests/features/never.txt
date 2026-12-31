@@ -1,0 +1,94 @@
+// Functions that never return: `fn stop() -> !`.
+ok | fn die(m: &str) -> ! { eprintln!("{m}"); panic!("exit {}", 3) } fn main() { let a = std::env::args().count(); let x: i32 = if a > 0 { 5 } else { die("no") }; println!("{x}"); if x == 5 { die("five") } println!("after"); }
+ok | fn die() -> ! { panic!("gone") } fn f(x: Option<i32>) -> i32 { match x { Some(v) => v, None => die() } } fn main() { println!("{}", f(Some(1))); println!("{}", f(None)); }
+ok | fn die() -> ! { panic!("gone") } fn f(x: Option<String>) -> String { match x { Some(v) => v, None => die() } } fn main() { println!("{}", f(Some("a".into()))); println!("{}", f(None)); }
+ok | fn die() -> ! { panic!("gone") } fn f(x: Option<String>) -> String { x.unwrap_or_else(|| die()) } fn main() { println!("{}", f(Some("a".into()))); println!("{}", f(None)); }
+ok | fn die(e: std::num::ParseIntError) -> ! { println!("bad: {e}"); panic!("exit {}", 2) } fn main() { let n: i32 = "12".parse().unwrap_or_else(|e| die(e)); println!("{n}"); let n: i32 = "x".parse().unwrap_or_else(|e| die(e)); println!("{n}"); }
+ok | fn die() -> ! { panic!("exit {}", 1) } fn f(x: Option<&str>) -> &str { let Some(v) = x else { die() }; v } fn main() { println!("{}", f(Some("a"))); println!("{}", f(None)); }
+ok | fn die() -> ! { panic!("exit {}", 1) } fn f(x: Option<&str>) -> &str { let Some(v) = x else { die(); }; v } fn main() { println!("{}", f(Some("a"))); println!("{}", f(None)); }
+ok | fn die() -> ! { panic!("exit {}", 1) } fn f() -> i32 { die() } fn main() { println!("a"); f(); println!("b"); }
+ok | fn die() -> ! { panic!("exit {}", 1) } fn f() -> i32 { die(); } fn main() { println!("a"); f(); println!("b"); }
+ok | fn die() -> ! { panic!("exit {}", 1) } fn f() -> Vec<i32> { die(); } fn main() { println!("a"); f(); println!("b"); }
+ok | fn run() -> ! { let mut n = 0; loop { n += 1; println!("{n}"); if n == 3 { panic!("exit {}", 0) } } } fn main() { run() }
+ok | fn main() -> ! { println!("a"); panic!("exit {}", 4) }
+ok | fn die(c: i32) -> ! { if c > 0 { panic!("exit {}", c) } else { panic!("zero") } } fn main() { let v = vec![String::from("x")]; println!("{}", v[0]); die(v.len() as i32 - 1) }
+ok | fn die(c: i32) -> ! { match c { 0 => panic!("zero"), 1 => die(0), n => panic!("exit {}", n) } } fn main() { die(1) }
+ok | struct Cli { name: String } impl Cli { fn usage(&self) -> ! { println!("usage: {} FILE", self.name); panic!("exit {}", 2) } fn new() -> Self { Cli { name: "t".into() } } fn bad(self, m: &str) -> ! { println!("{m}"); self.usage() } } fn main() { let c = Cli::new(); let n = std::env::args().count(); let s: String = if n > 100 { "x".into() } else { c.bad("few") }; println!("{s}"); }
+ok | trait Fail { fn fail(&self) -> !; fn twice(&self) -> i32 { self.fail() } } struct A; impl Fail for A { fn fail(&self) -> ! { panic!("A") } } fn main() { let a = A; println!("{}", a.twice()); }
+ok | trait Fail { fn fail(&self) -> !; } struct A; impl Fail for A { fn fail(&self) -> ! { panic!("A") } } fn go(f: &dyn Fail) -> i32 { f.fail() } fn main() { println!("{}", go(&A)); }
+ok | trait Fail { fn fail(&self) -> !; } struct A; impl Fail for A { fn fail(&self) -> ! { panic!("A") } } fn go<T: Fail>(f: T, x: bool) -> u8 { let y = if x { f.fail() } else { 4 }; y } fn main() { println!("{}", go(A, false)); println!("{}", go(A, true)); }
+wrong-signature | trait Fail { fn fail(&self); } struct A; impl Fail for A { fn fail(&self) -> ! { panic!("A") } } fn main() { A.fail() }
+wrong-signature | trait Fail { fn fail(&self) -> !; } struct A; impl Fail for A { fn fail(&self) { panic!("A") } } fn main() { A.fail() }
+ok | fn die<T: std::fmt::Display>(x: T) -> ! { println!("{x}"); panic!("exit {}", 1) } fn main() { let r: Result<i32, String> = Err("e".into()); let v = match r { Ok(v) => v, Err(e) => die(e) }; println!("{v}"); }
+ok | fn die<T: std::fmt::Display>(x: T) -> ! { println!("{x}"); panic!("exit {}", 1) } fn main() { let v: Vec<i32> = vec![1, 2]; for i in v { if i == 2 { die(i) } println!("i{i}"); } }
+missing-return | fn f() -> ! { } fn main() { f() }
+type-mismatch | fn f() -> ! { 5 } fn main() { f() }
+missing-return | fn f() -> ! { println!("x"); } fn main() { f() }
+missing-return-value | fn f() -> ! { return; } fn main() { f() }
+type-mismatch | fn f(x: bool) -> ! { if x { panic!() } } fn main() { f(true) }
+type-mismatch | fn f(x: bool) -> ! { while x { } } fn main() { f(true) }
+type-mismatch | fn f(x: bool) -> ! { loop { if x { break } } } fn main() { f(true) }
+ok | fn f() -> ! { return panic!("p") } fn main() { f() }
+type-mismatch | fn g() {} fn f() -> ! { g() } fn main() { f() }
+ok | fn f() -> ! { let x: i32 = panic!("q"); } fn main() { f() }
+unknown-type | fn f() -> ! { Default::default() } fn main() { f() }
+ok | fn f() -> ! { todo!() } fn main() { f() }
+ok | fn f() -> ! { unimplemented!("later") } fn main() { f() }
+ok | fn f() -> ! { unreachable!() } fn main() { f() }
+ok | fn die() -> ! { panic!("d") } fn main() { let s = String::from("a"); let t = if s.len() > 3 { drop(s); die() } else { s }; println!("{t}"); }
+ok | fn die() -> ! { panic!("d") } fn main() { let s = String::from("a"); if s.len() > 3 { drop(s); die() } println!("{s}"); }
+use-after-move | fn die() -> ! { panic!("d") } fn main() { let s = String::from("a"); if s.len() > 3 { drop(s); println!("x"); } println!("{s}"); }
+ok | fn die() -> ! { panic!("d") } fn main() { let x: i32; if std::env::args().count() > 0 { x = 4 } else { die() } println!("{x}"); }
+ok | fn die() -> ! { panic!("d") } fn main() { let x: i32; loop { if std::env::args().count() > 0 { x = 4; break } die() } println!("{x}"); }
+ok | fn die() -> ! { panic!("d") } fn main() { let mut v = vec![1]; let r = &mut v; let k = if r.len() > 4 { v.push(1); die() } else { r }; k.push(2); println!("{v:?}"); }
+ok | fn die() -> ! { panic!("d") } fn main() { let x = die(); println!("a"); }
+ok | fn die() -> ! { panic!("d") } fn main() { let x = (1, die()); println!("a"); }
+ok | fn die() -> ! { panic!("d") } fn g(a: i32, b: i32) {} fn main() { g(1, die()); println!("a"); }
+ok | fn die() -> ! { panic!("d") } fn g(a: String, b: String) {} fn main() { g("a".to_string(), die()); println!("a"); }
+ok | fn die(x: i32) -> ! { panic!("d") } fn main() { die(panic!("e")) }
+type-mismatch | fn die() -> ! { panic!("d") } fn main() { let x: u8 = Some(3).unwrap_or_else(die); println!("{x}"); }
+ok | fn die() -> ! { panic!("d") } fn main() { let f = die; println!("a"); let x: i32 = if true { 1 } else { f() }; println!("{x}"); f() }
+ok | fn die(x: i32) -> ! { panic!("d{x}") } fn main() { let f = die; println!("a"); let x: String = if std::env::args().count() > 50 { "a".into() } else { f(4) }; println!("{x}"); }
+ok | fn die() -> ! { panic!("d") } fn f(a: u32) -> Result<u32, String> { if a > 3 { die() } Ok(a) } fn main() { println!("{:?}", f(1)); println!("{:?}", f(4)); }
+ok | fn die() -> ! { panic!("d") } fn main() { let v: Vec<u32> = [1, 2, 3].iter().map(|x| if *x < 3 { *x } else { die() }).collect(); println!("{v:?}"); }
+ok | fn die() -> ! { panic!("d") } fn main() { let b = true || die(); println!("{b}"); let c = b && die(); println!("{c}"); }
+no-value | fn die() -> ! { panic!("d") } fn main() { let mut n = 1; n += die(); println!("{n}"); }
+no-value | fn die() -> ! { panic!("d") } fn main() { let x = die() + 1; println!("a"); }
+no-value | fn die() -> ! { panic!("d") } fn main() { let x: i32 = -die(); println!("a"); }
+no-value | fn die() -> ! { panic!("d") } fn main() { die().foo(); }
+rust non-exhaustive | fn die() -> ! { panic!("d") } fn main() { match die() { } }
+ok | fn die() -> ! { panic!("d") } fn main() { println!("{}", die()); }
+ok | fn die() -> ! { panic!("d") } fn main() { let s: &str = die(); println!("{s}"); }
+ok | fn die() -> ! { panic!("d") } fn main() { let s: &str = match 5 { 5 => "x", _ => die() }; println!("{s}"); }
+ok | fn die() -> ! { panic!("d") } fn f<'a>(a: &'a [i32]) -> &'a i32 { if let Some(x) = a.first() { return x } die() } fn main() { println!("{}", f(&[1])); println!("{}", f(&[])); }
+ok | fn die(s: String) -> ! { panic!("{s}") } fn main() { let s = String::from("q"); let n = s.len(); if n == 1 { die(s) } else { println!("{s}") } }
+ok | fn die(s: String) -> ! { panic!("{s}") } fn main() { let s = String::from("q"); die(s); println!("{s}"); }
+ok | const fn bad() -> ! { panic!("const") } const X: i32 = if 1 > 0 { 4 } else { bad() }; fn main() { println!("{X}"); }
+constant-overflow | const fn bad() -> ! { panic!("const") } const X: i32 = if 1 < 0 { 4 } else { bad() }; fn main() { println!("{X}"); }
+unsupported | fn f() -> &! { panic!() } fn main() { }
+ok | mod m { pub fn die(c: u8) -> ! { panic!("exit {}", c as i32) } } use m::die; fn main() { let x = std::env::args().nth(9).unwrap_or_else(|| die(7)); println!("{x}"); }
+ok | fn die() -> ! { panic!("d") } #[derive(Debug)] enum E { A, B } fn p(s: &str) -> E { match s { "a" => E::A, "b" => E::B, _ => die() } } fn main() { println!("{:?} {:?}", p("a"), p("b")); p("c"); }
+ok | fn f() -> ! { fn g() -> ! { panic!("inner") } g() } fn main() { f() }
+ok | fn f() -> ! { let g = || -> ! { panic!("inner") }; g() } fn main() { f() }
+ok | fn quit(x: i32) -> ! { println!("bye {x}"); panic!("exit {}", 3) } fn main() { let f: fn(i32) -> ! = quit; f(2) }
+rust unknown-type | fn f() -> ! { None.unwrap() } fn main() { f() }
+unknown-type | fn f() -> ! { "5".parse().unwrap() } fn main() { f() }
+unknown-type | fn f() -> ! { return Default::default() } fn main() { f() }
+rust unknown-type | fn f() -> ! { let v = vec![]; v[0] } fn main() { f() }
+ok | fn f() -> ! { let x = panic!("a"); x } fn main() { f() }
+ok | fn f() -> ! { loop { break panic!("b") } } fn main() { f() }
+ok | fn f() -> ! { { panic!("b") } } fn main() { f() }
+ok | fn f() -> ! { (panic!("b")) } fn main() { f() }
+ok | fn f() -> ! { 'a: loop { loop { continue 'a } } } fn main() { }
+ok | fn f(x: bool) -> ! { if x { return loop {} } f(!x) } fn main() { }
+ok | fn f<T>(x: T) -> T { x } fn g() -> ! { f(panic!("c")) } fn main() { g() }
+ok | fn main() -> ! { loop { println!("x"); panic!("exit {}", 0) } }
+ok | fn main() -> ! { panic!("m") }
+missing-return | fn main() -> ! { }
+ok | struct S; impl S { fn a(&self) -> ! { Self::b() } fn b() -> ! { panic!("exit {}", 9) } } fn main() { let s = S; let t: u64 = [1u64, 2].iter().map(|x| if *x > 1 { s.a() } else { *x }).sum(); println!("{t}"); }
+ok | use std::fmt::Display; fn fatal(c: &str, e: impl Display) -> ! { println!("{c}: {e}"); panic!("exit {}", 1) } fn main() { let n: u8 = match "300".parse::<u8>() { Ok(n) => n, Err(e) => fatal("parse", e) }; println!("{n}"); }
+ok | use std::fmt::Display; fn fatal(e: &dyn Display) -> ! { println!("{e}"); panic!("exit {}", 1) } fn main() { let n: Vec<u8> = "1 2 x".split(' ').map(|p| p.parse::<u8>().unwrap_or_else(|e| fatal(&e))).collect(); println!("{n:?}"); }
+rust unknown-type | fn fail<T>(m: &str) -> T { panic!("{m}") } fn die() -> ! { fail("x") } fn main() { die() }
+ok | fn fail<T>(m: &str) -> T { panic!("{m}") } fn die() -> ! { fail::<()>("x"); loop {} } fn main() { die() }
+ok | #[inline(never)] #[cold] pub fn die() -> ! { panic!("d") } fn main() { die() }
+ok | pub(crate) fn die() -> ! where { panic!("d") } fn main() { die() }

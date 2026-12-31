@@ -157,7 +157,7 @@ ok | trait A { fn f(&self) -> i32; } impl<T: A> A for Vec<T> { fn f(&self) -> i3
 ok | trait A { fn f(&self) -> i32; } impl<T: A + ?Sized> A for &T { fn f(&self) -> i32 { 1 } }
 ok | trait A { fn f(&self) -> i32; } impl<T: A> A for &T { fn f(&self) -> i32 { (*self).f() + 1 } } impl A for i32 { fn f(&self) -> i32 { *self } } fn g<T: A>(t: T) -> i32 { t.f() } fn main() { println!("{} {}", g(&5), g(&&5)); }
 duplicate-name | struct B; impl B { fn f(&self) {} } impl B { fn f(&self) {} }
-rust unsupported | struct B<T>(T); impl B<i32> { fn f(&self) -> i32 { 1 } } impl B<u8> { fn f(&self) -> i32 { 2 } } fn main() { println!("{} {}", B(1i32).f(), B(1u8).f()); }
+ok | struct B<T>(T); impl B<i32> { fn f(&self) -> i32 { 1 } } impl B<u8> { fn f(&self) -> i32 { 2 } } fn main() { println!("{} {}", B(1i32).f(), B(1u8).f()); }
 unknown-method | struct B<T>(T); impl<T: std::fmt::Debug> Clone for B<T> { fn clone(&self) -> Self { panic!() } } struct C; fn main() { let a = B(C).clone(); }
 ok | struct B<T>(T); impl<T: PartialOrd> Clone for B<T> { fn clone(&self) -> Self { panic!() } } fn main() { let a = B(vec![1]); if false { let b = a.clone(); } }
 ok | trait Q {} impl Q for i32 {} struct B<T>(T); impl<T: Q> Clone for B<T> { fn clone(&self) -> Self { panic!() } } fn main() { let a: B<i32> = B(1); if false { let b = a.clone(); let c = vec![a].clone(); } }

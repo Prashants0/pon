@@ -72,6 +72,7 @@ def run(folder):
         # Where in its library a program stops is not the same line in rustc's and in Pon's.
         # After a panic that is caught others may follow; the number of a thread is another one each time.
         rest = re.sub(r"(?m)^(thread '.*?') \(\d+\)", r'\1', re.sub(r'(?m)^note: .*\n?', '', m[3])) if m else ''
+        rest = re.sub(r'panicked at (?:[^\n]*[/\\])?library[/\\][^\n]*:\d+:\d+:', 'panicked at library:', rest)
         return m and ('library' if re.search(r'(^|[/\\])library[/\\]', m[1]) else m[2], rest.strip())
     def one(name):
         args, stdin = json.load(open(f'{folder}/{name}.json'))

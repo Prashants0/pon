@@ -292,7 +292,13 @@ fn attributes(ts: &[Tree], mut i: usize) -> (Vec<Attribute<'_>>, usize) {
     loop {
         match ts.get(i) {
             Some(t) if t.kind == T::OuterDoc => { out.push(Attribute { name: "doc", ts: &[] }); i += 1 }
-            Some(t) if t.kind == T::Hash && ts.get(i + 1).is_some_and(|b| b.kind == T::LBracket) => { out.push(Attribute { name: text(&ts[i + 1].kids, 0), ts: &ts[i + 1].kids }); i += 2 }
+            Some(t) if t.kind == T::Hash && ts.get(i + 1).is_some_and(|b| b.kind == T::LBracket) => {
+                // What a macro was given as `$a:meta` is one thing.
+                let mut all = &ts[i + 1].kids;
+                while let [one] = &all[..] && one.kind == T::Open && one.frag.is_some() { all = &one.kids }
+                out.push(Attribute { name: text(all, 0), ts: all });
+                i += 2
+            }
             _ => return (out, i),
         }
     }

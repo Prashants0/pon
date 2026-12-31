@@ -15,8 +15,12 @@ found/za53 accepted: what always fails, in a loop whose condition is a `match` o
 found/za54 accepted: what always fails, after an `if !flag { return; }`
 found/za55 accepted: what always fails, in the `else` of an `if` with a `continue`
 found/za56 accepted: what always fails, behind a condition of several parts with a `!`
+found/xq38 accepted: what always fails, behind a name that a pattern of a `match` gives the value
+found/xq39 accepted: what always fails, where a pattern of `if let` or `match` takes a tuple apart
+found/xq40 accepted: what always fails in what never runs, in a reference to a value made of constants alone
 found/za62 accepted: `#[forbid(..)]` before a `match` of a closure with a written result does not reach into the arms
 found/za64 refused: the same with `#[allow(..)]`, which does not reach into the arms either
+found/za65 refused: a closure that changes something, called through a `DerefMut` of the program; what kind of closure it is comes out only after its types
 found/yh01 refused: a constant made by a function whose parameter is of a type that needs that constant for its own size
 found/zj06 refused: a trait brought in with `as _`, while two `*` bring traits of the same name
 ordinary/app_json refused: a static of an enum that can own memory
@@ -29,3 +33,4 @@ found/zs18_variant_beside_private_value accepted: a variant that a `*` brings be
 found/zs18_star_ring_private_path accepted: a path through a ring of `*` that is private when rustc first comes to it
 found/zs19_made_by_macro_beside_star accepted: a `use` that begins with a name made inside of a macro call, while a `*` beside it brings another of this name
 found/mg53 refused: a static whose closure calls it again
+found/zs20_doubly_imported_name accepted: a module that a `use` names in a block where a `*` brings the same one, which rustc calls ambiguous because of a second `*`

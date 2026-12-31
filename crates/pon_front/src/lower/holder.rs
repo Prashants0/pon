@@ -49,6 +49,7 @@ impl Lower<'_, '_, '_> {
                 NO_VALUE
             }
             method::AS_REF | method::AS_MUT | method::AS_DEREF => {
+                if n.op != method::AS_MUT { self.borrowed = whole_of(&self.p, n.a) }
                 let p = self.place(n.a, n.op != method::AS_DEREF);
                 let p = self.stable(p, CF);
                 let out = self.target(to, result);

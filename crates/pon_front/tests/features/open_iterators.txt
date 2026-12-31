@@ -1,0 +1,39 @@
+// Iterators over what is not known, or not yet
+unknown-variable | fn main() {  let v = [X; 2]; ("{}", v.iter().flatten().count()) }
+bad-operator | fn main() { let r: &'static usize = &-5  }
+bad-operator | fn main() { let r: &'static usize = &-5; }
+ok | fn main() { let r: &'static i32 = &-5; println!("{r}"); }
+ok | fn main() { let r: &'static i32 = &!5; println!("{r}"); }
+ok | fn main() { let r: &'static usize = &!5; println!("{r}"); }
+bad-operator | fn main() { let r: &usize = &-5; }
+bad-operator | fn main() { let r: &'static bool = &-true; }
+ok | fn main() { let r: &'static f64 = &-1.5; println!("{r}"); }
+bad-operator | const C: &usize = &-5; fn main(){}
+bad-operator | fn f()->&'static u8{&-1} fn main(){}
+bad-operator | fn f()->&'static [u8;2]{&[-1,2]} fn main(){}
+unknown-variable | fn main() { let v = [X; 2]; println!("{}", v.iter().flatten().count()); }
+unknown-variable | fn main() { let v = [X; 2]; let n = v.iter().flatten().count(); }
+unknown-variable | fn main() { let v = [X; 2]; let n = v.iter().flatten().next(); }
+unknown-variable | fn main() { let v = [X; 2]; let n = v.iter().flatten(); }
+unknown-variable | fn main() { let v = X; let n = v.iter().flatten().count(); }
+unknown-variable | fn main() { let v = [X]; let n = v.iter().flatten().count(); }
+unknown-variable | fn main() { let v = [X; 2]; let n = v.iter().map(|x|x.a).count(); }
+unknown-variable | fn main() { let v = vec![X]; let n = v.iter().flatten().count(); }
+unknown-variable | fn main() { let v = Some(X); let n = v.iter().flatten().count(); }
+unknown-variable | fn main() { let v = Some(X); let n = v.flatten(); }
+unknown-variable | fn main() { let v = [X; 2]; for x in v.iter().flatten() {} }
+unknown-variable | fn main() { let v = [X; 2]; let n:Vec<u8> = v.into_iter().flatten().collect(); }
+unknown-variable | fn main() { let v = [X; 2]; let n:u8 = v.iter().sum(); }
+unknown-variable | fn main() { let v = [X; 2]; let n:u8 = v.iter().flat_map(|x|x).sum(); }
+unknown-variable | fn main() { let v = [X; 2]; let n = v.iter().zip(X).unzip(); }
+ok | fn main(){let mut v=vec![];let n=v.iter().flatten().count();v.push(vec![1u8]);println!("{n}");}
+ok | fn main(){let mut v=vec![];v.push(vec![]);let n=v.iter().flatten().count();v.push(vec![1u8]);println!("{n}");}
+ok | fn main(){let mut v=vec![];let n=v.iter().flatten().next().is_none();v.push(vec![1u8]);println!("{n}");}
+ok | fn main(){let mut v=vec![];for x in v.iter().flatten(){let _:&u8=x;}v.push(vec![1u8]);}
+ok | fn main(){let mut v=vec![];let n=v.iter().flat_map(|x|x).count();v.push(vec![1u8]);println!("{n}");}
+unknown-type | fn main(){let v=vec![];let n=v.iter().flatten().count();}
+not-copy | fn main(){let v=[Default::default();2];let n=v.iter().flatten().count();let w:&[Vec<u8>;2]=&v;println!("{n}");}
+ok | fn main(){let mut v=Vec::new();let n:Vec<&u8>=v.iter().flatten().collect();println!("{}",n.len());v.push(Some(1u8));}
+ok | fn main(){let mut v=Vec::new();let n:Vec<_>=v.iter().flatten().copied().collect();println!("{}",n.len());v.push(Some(1u8));let _:Vec<u8>=n;}
+ok | fn main(){let mut v=Vec::new();let n=v.iter().map(|x|x).count();println!("{n}");v.push(1u8);}
+ok | fn main(){let mut v=Vec::new();let n=v.iter().zip(0..3).count();println!("{n}");v.push(1u8);}

@@ -1,0 +1,59 @@
+// What is still open in a `match` or `?`, or in what is looked for in a text. Checked with rustc 1.100.1 --edition 2024.
+ok | fn f(v: &[i32]) -> Result<(), i32> { for x in v { if *x < 0 { Err(*x)?; } } Ok(()) } fn main() { println!("{:?} {:?}", f(&[1, -2]), f(&[1])); }
+ok | fn f(v: &[i32]) -> Result<(), i32> { for x in v { if *x < 0 { let y = Err(*x)?; } } Ok(()) } fn main() { println!("{:?} {:?}", f(&[1, -2]), f(&[1])); }
+ok | fn f(v: &[i32]) -> Option<i32> { for x in v { if *x < 0 { None?; } } Some(1) } fn main() { println!("{:?} {:?}", f(&[1, -2]), f(&[1])); }
+ok | use std::ops::ControlFlow; fn f(v: &[i32]) -> ControlFlow<i32, ()> { for x in v { if *x < 0 { let y = ControlFlow::Break(*x)?; } } ControlFlow::Continue(()) } fn main() { println!("{:?} {:?}", f(&[1, -2]), f(&[1])); }
+ok | use std::ops::ControlFlow; fn f(v: &[i32]) -> ControlFlow<i32, ()> { for x in v { if *x < 0 { let y: u8 = ControlFlow::Break(*x)?; } } ControlFlow::Continue(()) } fn main() { println!("{:?} {:?}", f(&[1, -2]), f(&[1])); }
+ok | use std::ops::ControlFlow; fn f(v: &[i32]) -> ControlFlow<i32, ()> { for x in v { if *x < 0 { let y = ControlFlow::Break(*x)?; println!("{}", std::mem::size_of_val(&y)); } } ControlFlow::Continue(()) } fn main() { println!("{:?} {:?}", f(&[1, -2]), f(&[1])); }
+ok | use std::ops::ControlFlow; fn f(v: &[i32]) -> ControlFlow<i32, ()> { let c = ControlFlow::Break(v[0]); c?; ControlFlow::Continue(()) } fn main() { println!("{:?}", f(&[1, -2])); }
+ok | use std::ops::ControlFlow; fn f(v: &[i32]) -> ControlFlow<i32, ()> { let c = ControlFlow::Break(v[0]); let d = c; d } fn g(v: i32) -> ControlFlow<i32, u8> { if v > 1 { ControlFlow::Break(v)? } else { 3u8 }; ControlFlow::Continue(3) } fn main() { println!("{:?} {:?}", f(&[1, -2]), g(2)); }
+ok | use std::ops::ControlFlow; fn f(v: &[i32]) -> ControlFlow<i32, ()> { ControlFlow::Break(v[0])? } fn main() { println!("{:?}", f(&[1, -2])); let g = |x: i32| { ControlFlow::Break(x)?; ControlFlow::Continue(1u8) }; println!("{:?}", g(4)); }
+ok | use std::ops::ControlFlow; fn f(v: &[i32]) -> ControlFlow<i32, ()> { let c = ControlFlow::Break(v[0]); match c { ControlFlow::Continue(x) => x, ControlFlow::Break(b) => return ControlFlow::Break(b) }; ControlFlow::Continue(()) } fn main() { println!("{:?}", f(&[1, -2])); }
+ok | use std::ops::ControlFlow::*; use std::ops::ControlFlow; fn f(x: i32) -> ControlFlow<String> { let k = if x > 1 { Break(format!("{x}"))? } else { 2 }; println!("{k}"); Continue(()) } fn main() { println!("{:?} {:?}", f(1), f(2)); }
+ok | use std::ops::ControlFlow; fn f(x: i32) -> ControlFlow<i32, u8> { let c: ControlFlow<i32> = ControlFlow::Break(x); c?; ControlFlow::Continue(1) } fn main() { println!("{:?}", f(2)); }
+ok | use std::ops::ControlFlow; fn main() { let r = (1..10).try_for_each(|x| { if x == 4 { ControlFlow::Break(x)?; } ControlFlow::Continue(()) }); println!("{:?}", r); }
+ok | use std::ops::ControlFlow; fn main() { let r = (1..10).try_fold(0, |a, x| { if x == 4 { ControlFlow::Break(a)?; } ControlFlow::Continue(a + x) }); println!("{:?}", r); }
+unknown-type | use std::ops::ControlFlow; fn main() { let c = ControlFlow::Break(1); println!("{:?}", c.is_break()); }
+ok | use std::ops::ControlFlow; fn f(x: i32) -> ControlFlow<i32, ()> { let c = ControlFlow::Break(x); let d = c?; d } fn main() { println!("{:?}", f(1)); }
+ok | use std::ops::ControlFlow; fn f(x: i32) -> ControlFlow<i32, ()> { let v: u8 = { ControlFlow::Break(x)? }; ControlFlow::Continue(()) } fn main() { println!("{:?}", f(1)); }
+bad-try | use std::ops::ControlFlow; fn f(x: i32) -> ControlFlow<i32, ()> { ControlFlow::Break("a")?; ControlFlow::Continue(()) } fn main() { println!("{:?}", f(1)); }
+ok | fn f(b: bool) -> Result<(), i32> { let c = Err(1); let x = match c { Ok(x) => x, Err(b) => return Err(b) }; Ok(()) } fn main() { println!("{:?}", f(true)); }
+ok | fn f(b: bool) -> Result<(), i32> { let c = if b { None } else { None }; if let Some(x) = c { x } else { return Err(3) }; Ok(()) } fn main() { println!("{:?}", f(true)); }
+unknown-type | fn f(b: bool) -> i32 { let c = None; let Some(x) = c else { return 3 }; 4 } fn main() { println!("{:?}", f(true)); }
+unknown-type | fn f(b: bool) -> i32 { let x = if b { return 1 } else { Default::default() }; 3 } fn main() { println!("{:?}", f(true)); }
+ok | fn f(b: bool) -> i32 { let c = None; let x = match c { None => return 1, Some(x) => x }; 3 } fn main() { println!("{:?}", f(true)); }
+ok | fn f(b: bool) -> i32 { let c = None; let x = match c { Some(x) => x, None => return 1 }; 3 } fn main() { println!("{:?}", f(true)); }
+ok | fn f(b: bool) -> i32 { let c = None; let x = match c { Some(x) => x, None => loop {} }; 3 } fn main() { }
+ok | fn f(b: bool) -> i32 { let c = None; let x = c.unwrap_or_else(|| panic!()); 3 } fn main() { }
+unknown-type | fn f(b: bool) -> i32 { let c = None; match c { Some(x) => { let y = x; }, None => return 1 }; 3 } fn main() { println!("{:?}", f(true)); }
+ok | fn f(b: bool) -> i32 { let c = None; while b { let x = match c { Some(x) => x, None => break }; } 3 } fn main() { println!("{:?}", f(true)); }
+missing-mut | fn f(b: bool) -> i32 { let c = Vec::new(); while b { let x = match c.pop() { Some(x) => x, None => break }; } 3 } fn main() { println!("{:?}", f(true)); }
+ok | fn f(b: bool) -> i32 { let c = None; let x = match c { Some(x) => x, None => return 1 }; let y: u8 = x; 3 } fn main() { println!("{:?}", f(true)); }
+ok | fn f(b: bool) -> i32 { let c = None; let x = match c { Some(x) => x, None => return 1 }; println!("{:?}", x); 3 } fn main() { println!("{:?}", f(true)); }
+ok | fn f(b: bool) -> i32 { let c = None; let x = if b { return 1 } else { c.unwrap() }; 3 } fn main() { println!("{:?}", f(true)); }
+ok | fn f(b: bool) -> i32 { let c = None; let x = if b { c.unwrap() } else { return 1 }; 3 } fn main() { println!("{:?}", f(false)); }
+ok | fn f(b: bool) -> i32 { let c = None; let x = if let Some(x) = c { x } else { return 1 }; 3 } fn main() { println!("{:?}", f(false)); }
+unknown-type | fn f(b: bool) -> i32 { let c = None; let x = loop { if b { break c.unwrap() } else { return 1 } }; 3 } fn main() { println!("{:?}", f(false)); }
+unknown-type | fn f(b: bool) -> i32 { let c = None; let x = match b { true => c.unwrap(), false => c.unwrap() }; 3 } fn main() { println!("{:?}", f(false)); }
+ok | fn f(b: bool) -> i32 { let mut v = Vec::new(); let x = match b { true => v.pop().unwrap(), false => return 1 }; v.push(2u8); v.len() as i32 } fn main() { println!("{:?}", f(false)); }
+ok | fn f(b: bool) -> i32 { let c = None; let mut x = match c { Some(x) => x, None => return 1 }; x = 4u8; 3 } fn main() { println!("{:?}", f(false)); }
+ok | fn f(b: bool) -> i32 { let c = None; let x = match c { Some(x) => x, None => return 1 }; let c: Option<u8> = c; 3 } fn main() { println!("{:?}", f(false)); }
+no-value | fn f(b: bool) -> i32 { let c = None; let x = match c { Some(x) => x, None => return 1 }; x.len(); 3 } fn main() { println!("{:?}", f(false)); }
+no-value | fn f(b: bool) -> i32 { let c = None; let x = match c { Some(x) => x, None => return 1 }; x + 1 } fn main() { println!("{:?}", f(false)); }
+unknown-type | fn f(b: bool) -> i32 { let c = "a".parse(); let x = match c { Ok(x) => x, Err(_) => return 1 }; 3 } fn main() { println!("{:?}", f(false)); }
+unknown-type | fn f(b: bool) -> i32 { let c = (0..3).map(|x| x).collect(); let x = match b { true => c, false => return 1 }; 3 } fn main() { println!("{:?}", f(false)); }
+ok | fn main() { let mut y = Vec::new(); if std::env::args().count() > 9 { println!("{}", "abc".replace(y[0], "")); } y.push("b"); println!("{}", "abc".replace(y[0], "")); }
+unknown-type | fn main() { let mut y = Vec::new(); if std::env::args().count() < 9 { y.extend(None); if y.len() > 0 { println!("{}", "abc".contains(y[0])); } } y.push('b'); println!("{}", "abc".contains(y[0])); }
+ok | fn main() { let mut y = None; for i in 0..3 { if let Some(c) = y { println!("{:?} {} {:?}", "abcb".find(c), "abc".starts_with(c), "abcb".split(c).collect::<Vec<_>>()); } y = Some(if i == 0 { 'b' } else { 'a' }); } }
+ok | fn main() { let mut y = None; for i in 0..3 { if let Some(c) = y { println!("{:?} {} {:?}", "abcb".rfind(c), "abc".ends_with(c), "abcb".split_once(c)); } let s = i.to_string(); y = Some(if i == 0 { "bc" } else { "a" }); drop(s); } }
+borrowed-too-short | fn main() { let mut y = None; for i in 0..3 { if let Some(c) = y { println!("{:?}", "abcb".find(c)); } let s = i.to_string(); y = Some(&s); } }
+ok | fn main() { let s = "b".to_string(); let mut y = None; for _ in 0..2 { if let Some(c) = y { println!("{:?}", "abcb".find(c)); } y = Some(&s); } }
+rust unsupported | fn main() { let mut y = None; for _ in 0..2 { if let Some(c) = y { println!("{:?}", "abcb".find(c)); } y = Some(|c: char| c == 'c'); } }
+rust unsupported | fn main() { let mut y = None; for _ in 0..2 { if let Some(c) = y { println!("{:?}", "abcb".find(c)); } y = Some(['c', 'b']); } }
+unsupported | fn main() { let mut y = None; for _ in 0..2 { if let Some(c) = y { println!("{:?}", "abcb".find(c)); } y = Some(5u8); } }
+unknown-type | fn main() { let mut y = None; if let Some(c) = y { println!("{:?}", "abcb".find(c)); } }
+unknown-type | fn main() { println!("{:?}", "abcb".find(Default::default())); }
+ok | fn main() { let mut y = Vec::new(); while y.len() < 3 { let n = y.iter().filter(|x| "xbz".contains(**x)).count(); y.push(if n == 0 { "b" } else { "z" }); } println!("{:?}", y); }
+ok | fn main() { let s = String::from("a,b"); let mut sep = None; let mut out = vec![]; for r in 0..2 { if let Some(p) = sep { for q in s.split(p) { out.push(q); } } sep = Some(','); } println!("{:?}", out); }
+ok | fn main() { let mut y = None; for _ in 0..2 { if let Some(c) = y { println!("{:?}", "abcb".trim_matches(c)); println!("{:?}", "abcb".strip_prefix(c)); } y = Some('a'); } }
+ok | fn main() { let mut y = None; let mut t = String::from("aXbX"); for _ in 0..2 { if let Some(c) = y { t = t.replacen(c, "-", 1); println!("{:?} {:?}", t, t.matches(c).count()); } y = Some("X"); } }

@@ -35,7 +35,7 @@ impl<'s> Flow<'_, '_, 's> {
             return false;
         }
         // `Self::A` gets its number where it is first met.
-        if let Header::Trait(t) = of { for a in &t.assoc { let _ = self.tt.resolve_unsized(&Type::Assoc(Box::new((Type::Param(0), None, a.name.clone())))); } }
+        if let Header::Trait(t) = of { for a in &t.assoc { let own = generic::own_type(self.tt, self.sym, &a.name); let _ = self.tt.resolve_unsized(&own); } }
         for _ in 0..g.lives.len() { let r = self.l.outer(NONE); self.lives.push(r) }
         for _ in 0..self.tt.params.len() { let r = self.l.outer(NONE); self.rigid.push(r) }
         let (named, env) = (self.lives.clone(), self.tt.frame.env.clone());
@@ -63,7 +63,7 @@ impl<'s> Flow<'_, '_, 's> {
                 self.lasting_formed(&g.lasting, n);
                 for s in &t.supers { self.bound_formed(&Type::Param(0), s, n) }
                 for a in &t.assoc {
-                    let this = Type::Assoc(Box::new((Type::Param(0), None, a.name.clone())));
+                    let this = generic::own_type(self.tt, self.sym, &a.name);
                     for b in &a.bounds { self.bound_formed(&this, b, n) }
                 }
             }
@@ -161,13 +161,14 @@ impl<'s> Flow<'_, '_, 's> {
         for t in s.of.args.iter().chain([&s.around.this]) { if self.tt.is_bounded(t) { self.annotate(t, ERR, n, &mut vec![]) } }
         let Some(t) = self.tt.trait_sig(is.of) else { return self.unknown(at) };
         let theirs = Names { of: is.of, env: &is.args, named: &runs[is.args.len()], types: &runs, sound: false, at, ..known };
-        self.outlive(Some(&t.around.gen_), theirs);
-        for s in &t.supers { self.holds(&Type::Param(0), s, theirs, 0) }
+        // For a type with lifetimes of its own, only what is needed must be written here again.
+        if !crate::families::is_family(&s.of.name) { self.outlive(Some(&t.around.gen_), theirs) }
+        for s in t.supers.iter().filter(|s| !crate::families::is_family(&s.name)) { self.holds(&Type::Param(0), s, theirs, 0) }
         for b in t.around.gen_.bounds.iter().skip(1) { self.bound(b, theirs, 0) }
         for (name, ty) in &s.assoc {
             let mut run = vec![];
             self.annotate(ty, ERR, n, &mut run);
-            let this = Type::Assoc(Box::new((Type::Param(0), None, name.clone())));
+            let this = generic::own_type(self.tt, is.of, name);
             for a in t.assoc.iter().filter(|a| a.name == *name) {
                 for b in &a.bounds { self.holds(&this, b, theirs, 0) }
                 for l in &a.lives { let l = self.life(*l, theirs.named); for r in &run { self.l.flow(*r, l, at) } }
@@ -193,6 +194,16 @@ impl<'s> Flow<'_, '_, 's> {
         let runs = self.runs_of(run, Some(by), &is, n);
         for a in &by.assoc { self.annotate(&a.1, ERR, n, &mut vec![]) }
         self.header_asks(&is, &runs, n.at)
+    }
+    /// The `where` of a type with lifetimes of its own holds wherever it is named: a header may rely on it, and a body must see to it.
+    pub(super) fn family_asks(&mut self, ty: &Type, by: &TraitRef, n: Names) {
+        if !self.tt.demands_by(by, is_std(n.of)) { return }
+        let (this, mut run) = (self.in_place(ty, n), vec![]);
+        self.annotate(ty, this, n, &mut run);
+        let Ok((is, _)) = self.tt.inside(n.of, n.env.to_vec(), |tt| tt.trait_ref(this, by)) else { return self.told_elsewhere(n.at) };
+        let Some(t) = self.tt.trait_sig(is.of) else { return };
+        let runs = self.runs_of(run, Some(by), &is, n);
+        self.outlive(Some(&t.around.gen_), Names { of: is.of, env: &is.args, named: &runs[is.args.len()], types: &runs, calls: false, own: false, anon: Anon::New, sound: false, at: n.at, hidden: None });
     }
     /// What the header of a trait demands of its arguments.
     fn header_asks(&mut self, is: &Trait, runs: &[Vec<u32>], at: (u32, u32)) {

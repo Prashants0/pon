@@ -74,7 +74,7 @@ fn what_is_not_chosen_still_happens() {
         let node = |op, ty| Node { ty, op };
         let f = Func {
             sym: SymId(0), ret: ty, slots: vec![Slot { size: 8, align: 8 }],
-            promises: vec![], mixes: false, strs: vec![], tables: vec![], pool: vec![],
+            promises: vec![], mixes: false, raw_access: false, strs: vec![], tables: vec![], pool: vec![],
             nodes: vec![
                 node(Op::Param, Ty::Bool), node(Op::Param, ty), node(Op::SlotAddr(SlotId(0)), Ty::Usize), node(Op::Load { addr: Value(2), off: 0 }, ty),
                 node(op, ty), node(Op::Const(42), ty), node(Op::Select { cond: Value(0), a: Value(5), b: Value(4) }, ty),
@@ -129,13 +129,13 @@ fn unset_operands_hide_nothing() {
         order.extend([Value(n), Value(n + 1)]);
         let table = Table { bytes: [1u64, 2, 3, 4, 5].iter().flat_map(|x| x.to_le_bytes()).collect(), ..Default::default() };
         let f = Func {
-            sym: SymId(0), ret, slots: vec![Slot { size: 40, align: 16 }, Slot { size: 8, align: 8 }], promises: vec![], mixes: false, strs: vec!["one".into()],
+            sym: SymId(0), ret, slots: vec![Slot { size: 40, align: 16 }, Slot { size: 8, align: 8 }], promises: vec![], mixes: false, raw_access: false, strs: vec!["one".into()],
             tables: vec![table.into()], pool: pool.to_vec(), nodes,
             blocks: vec![Block { params: vec![Value(0)], nodes: order, term: Term::Return(Some(Value(n + 1))), loop_depth: 0 }],
         };
         pon_ssa::verify::verify(&f).unwrap_or_else(|e| panic!("{op:?}: {e:?}"));
         let g = Func {
-            sym: SymId(1), ret: Ty::Usize, slots: vec![], promises: vec![], mixes: false, strs: vec![], tables: vec![], pool: vec![],
+            sym: SymId(1), ret: Ty::Usize, slots: vec![], promises: vec![], mixes: false, raw_access: false, strs: vec![], tables: vec![], pool: vec![],
             nodes: vec![node(Op::Param, Ty::Usize)], blocks: vec![Block { params: vec![Value(0)], nodes: vec![], term: Term::Return(Some(Value(0))), loop_depth: 0 }],
         };
         let funcs = [(f.sym, f), (g.sym, g)].into_iter().collect();

@@ -247,6 +247,8 @@ pub mod special {
     pub const ROOM_OF: u8 = 196;
     /// A number that only this type has; address and length of the name that Rust gives it. See `type_text`.
     pub const TYPE_KEY: u8 = 197;
+    /// The size of an element, where the room of its list is told. Of single bytes that may come from text, for which there is not the same room as in Rust.
+    pub const SURE_ROOM: u8 = 193;
     pub const TYPE_NAME: u8 = 198;
     pub const TYPE_NAME_LEN: u8 = 199;
     // These are true or false while code is made, and only that side of an `if` becomes code.
@@ -1115,7 +1117,7 @@ impl<'a> Parser<'a> {
                 let rhs = self.expr(1);
                 let end = self.nodes[rhs as usize].end;
                 self.joins(start, end, &[left, op_start, self.right(rhs)]);
-                if t == T::Eq && matches!(self.nodes[lhs as usize].kind, K::Tuple | K::Array) { lhs = self.assign_parts(lhs, rhs); continue }
+                if t == T::Eq && self.is_taken_apart(lhs) { lhs = self.assign_parts(lhs, rhs); continue }
                 if !matches!(self.nodes[lhs as usize].kind, K::Path | K::Field | K::Index | K::Part | K::Deref) {
                     if self.nodes[lhs as usize].kind != K::Err {
                         let e = self.nodes[lhs as usize].end;
@@ -1340,7 +1342,7 @@ impl<'a> Parser<'a> {
     fn can_begin_value(&self) -> bool {
         matches!(
             self.lx.tok,
-            T::Ident | T::SelfValue | T::SelfType | T::Up | T::Const | T::Underscore | T::Int | T::Float | T::Str | T::Char | T::Lifetime | T::Bad | T::Break
+            T::Ident | T::SelfValue | T::SelfType | T::Up | T::Const | T::Int | T::Float | T::Str | T::Char | T::Lifetime | T::Bad | T::Break
                 | T::Continue | T::Return | T::False | T::True | T::For | T::If | T::Loop | T::Match | T::While
                 | T::OtherKw | T::LParen | T::LBrace | T::LBracket | T::DotDot | T::PathSep | T::Not | T::AndAnd
                 | T::OrOr | T::Minus | T::Star | T::And | T::Or | T::Lt | T::Shl | T::LArrow | T::Hash | T::Open
@@ -1540,8 +1542,9 @@ impl<'a> Parser<'a> {
         let mut name = crate::written::path(&self.piece(at.0, at.1));
         let (first, rest) = name.split_at(name.find("::").unwrap_or(name.len()));
         if let Some(k) = self.scope.known.iter().rev().find(|k| *k.0 == *first) { name = format!("{}{rest}", k.1).into() }
+        let own = self.scope.has_own_result(&name);
         let name = self.scope.type_name(name);
-        let holds = match &*name { "Vec" | "Option" => 1, "Result" => 2, _ => 0 };
+        let holds = match &*name { _ if own => 0, "Vec" | "Option" => 1, "Result" => 2, _ => 0 };
         if holds != 0 && !args.is_empty() && args.len() != holds {
             self.soft("wrong-count", at.0, self.lx.prev_end, format!("`{name}` takes {holds} type{}", if holds == 1 { "" } else { "s" }), None);
             return None;
@@ -1549,7 +1552,7 @@ impl<'a> Parser<'a> {
         // `Vec::<>` leaves them open.
         let last = if holds > 0 { args.pop().unwrap_or(Type::Open) } else { Type::Open };
         Some(match &*name {
-            "Vec" => Type::Vec(Box::new(last)), "Option" => Type::Option(Box::new(last)), "Result" => Type::Result(Box::new((args.pop().unwrap_or(Type::Open), last))),
+            "Vec" => Type::Vec(Box::new(last)), "Option" => Type::Option(Box::new(last)), "Result" if !own => Type::Result(Box::new((args.pop().unwrap_or(Type::Open), last))),
             _ => Type::Of(Box::new(crate::Of { name, lives: vec![], args })),
         })
     }
@@ -1764,8 +1767,9 @@ impl<'a> Parser<'a> {
                 let next_eq = self.lx.ahead();
                 let fix = (next_eq.starts_with(b"=") && !next_eq.starts_with(b"=="))
                     .then(|| insert(start, "let ", "use `let`"));
-                let d = diag_fix("unsupported", start, end, d, fix);
-                self.stop(d)
+                if fix.is_some() { return self.stop(diag_fix("unsupported", start, end, d, fix)) }
+                self.lx.next();
+                self.blank("unsupported", start, end, d)
             }
             T::Lt | T::Shl => self.qualified(start, end, leaf),
             T::Open => self.group(),
@@ -2100,7 +2104,7 @@ impl<'a> Parser<'a> {
         let param = self.scope.gen_.types.iter().position(|t| t.as_bytes() == self.src(start, end));
         let mut of = if first == T::SelfType { self.scope.this.clone() } else { param.map(|i| Type::Param(i as u8)) };
         // Is the last part of the path a name that stands after `of`?
-        let (mut inner, mut listed) = (false, false);
+        let (mut inner, mut listed, mut empty) = (false, false, false);
         while self.lx.tok == T::PathSep {
             let before = name[1];
             name[1] = end;
@@ -2114,12 +2118,16 @@ impl<'a> Parser<'a> {
                 // `Name::<T>::..`
                 let args: Vec<Type> = self.types.drain(list[0] as usize..).map(|t| t.0).collect();
                 // `Self::<>` is `Self`.
-                if first == T::SelfType && name[2] == start { if !args.is_empty() { self.types_of_self(start) } } else { of = Some(self.holder((start, end), args)?) }
+                if first == T::SelfType && name[2] == start { if !args.is_empty() { self.types_of_self(start) } }
+                // `Name::<>::f` says as little as `Name::f`: the types stay open, also those that have a default.
+                else if args.is_empty() { empty = true; continue } else { of = Some(self.holder((start, end), args)?) }
                 inner = false;
                 continue;
             }
             if inner && let Some(t) = of.take() { of = Some(self.type_in(t, (start, name[2], end))?) }
             inner = true;
+            // The brackets would stand within what is before the last name.
+            if std::mem::take(&mut empty) && let rest = self.lx.ahead() && rest.starts_with(b"::") && !rest[2..].trim_ascii_start().starts_with(b"<") { self.stop_unsupported("`::<>` is only supported before the last name of a path; leave it out"); return None }
             if self.lx.tok != T::Ident && !crate::written::goes_up(&self.lx, &crate::written::path(&self.piece(start, end))) { self.stop_unsupported("this kind of path is not supported"); return None }
             (name[2], end, hash) = (self.lx.start, self.lx.end, self.lx.hash);
             self.lx.next();
@@ -2173,8 +2181,9 @@ impl<'a> Parser<'a> {
         let mut rest = NONE;
         while self.lx.tok != T::RBrace && !self.fatal {
             if self.lx.tok == T::DotDot {
+                let from = self.lx.start;
                 self.lx.next();
-                rest = self.expr(0);
+                rest = if self.lx.tok == T::RBrace { self.blank("syntax", from, self.lx.prev_end, "expected an expression".into()) } else { self.expr(0) };
                 self.join(&mut up, rest);
                 if self.lx.tok != T::RBrace {
                     // The enclosing list must never see field offsets as node ids.
@@ -2184,13 +2193,18 @@ impl<'a> Parser<'a> {
                 break;
             }
             let given = self.given_here();
-            if self.lx.tok != T::Ident {
+            // The fields of `struct A(i32, i32)` are called `0` and `1`.
+            let number = self.lx.tok == T::Int;
+            if self.lx.tok != T::Ident && !number {
                 self.tmp.truncate(base);
-                if self.lx.tok == T::Int { return self.stop_unsupported("the number of a field is not supported here; write `Name(..)`") }
                 return self.unexpected("a field name");
             }
             let (s, e, hash) = (self.lx.start, self.lx.end, self.lx.hash);
             self.lx.next();
+            if number && self.lx.tok != T::Colon {
+                self.tmp.truncate(base);
+                return self.unexpected("`:`");
+            }
             let value = if self.lx.tok == T::Colon {
                 self.lx.next();
                 self.expr(0)

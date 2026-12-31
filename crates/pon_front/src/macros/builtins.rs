@@ -307,7 +307,7 @@ pub(super) fn levels(name: &str, args: &[Tree]) -> (u32, u32) {
 /// A fragment is one thing beside others, and inside as it was written.
 pub(super) fn stringify(ts: &[Tree]) -> Res<String> {
     let mut out = String::new();
-    append(ts, &mut out, false)?;
+    append(ts, &mut out)?;
     // It would be broken into lines, by rules of its own.
     if out.len() > 74 { return Err("unsupported: too long to be shown as text".into()) }
     Ok(out)
@@ -325,18 +325,16 @@ fn tight(a: &Tree, b: &Tree) -> bool {
         _ => &*a.text == "." && !punct(b) || &*a.text == "$" && word(b),
     }
 }
-/// The same to be read as code again, however long it is.
-fn code(ts: &[Tree]) -> Res<String> { let mut out = String::new(); append(ts, &mut out, true)?; Ok(out) }
-fn append(ts: &[Tree], out: &mut String, code: bool) -> Res<()> {
+fn append(ts: &[Tree], out: &mut String) -> Res<()> {
     for (i, t) in ts.iter().enumerate() {
         if i > 0 && !tight(&ts[i - 1], t) { out.push(' ') }
         if t.from == From::Doc { return Err("unsupported: a doc comment shown as text".into()) }
-        if !code && t.text.contains('\n') { return Err("unsupported: more than one line shown as text".into()) }
+        if t.text.contains('\n') { return Err("unsupported: more than one line shown as text".into()) }
         if t.from == From::Dollar { out.push('$') }
         out.push_str(&t.text);
         let padded = t.kind == T::LBrace && t.wide;
         if padded { out.push(' ') }
-        append(&t.kids, out, code)?;
+        append(&t.kids, out)?;
         if padded { out.push(' ') }
         out.push_str(close(&t.text));
     }
@@ -493,14 +491,14 @@ pub(super) fn literal(t: &Tree) -> Res<String> {
 
 /// Each key is a static, which holds a function that makes the first value. `number`: that of this
 /// expansion, since one call of a macro may make several keys of one name. `context`: that of a name that no one can write.
+/// What was written goes into it as it is, and not as text: what a macro was given would be no group any more.
 fn local_keys(args: &[Tree], site: &Tree, file: &str, (number, context): (u32, u32)) -> Res<Vec<Tree>> {
-    use std::fmt::Write;
-    let mut text = String::new();
+    let mut out = vec![];
     let args = if args.last().is_some_and(|t| t.kind == T::Semi) { &args[..args.len()-1] } else { args };
     if args.is_empty() { return Err("expected a thread-local static".into()) }
     for part in args.split(|t| &*t.text == ";") {
         let (attrs, i) = attributes(part, 0);
-        let mut cfg = String::new();
+        let (mut cfg, mut conditions) = (String::new(), vec![]);
         let mut skip = false;
         for a in attrs {
             if a.is_idle() { continue }
@@ -509,39 +507,52 @@ fn local_keys(args: &[Tree], site: &Tree, file: &str, (number, context): (u32, u
                 if &*a.ts[1].kids[0].text == "any" { skip = true; continue }
                 if &*a.ts[1].kids[0].text == "all" { continue }
             }
-            write!(cfg, "#[{}] ", code(a.ts)?).unwrap();
+            cfg += "#[__operand] ";
+            conditions.push(a.ts);
         }
         if skip { continue }
-        let mut p = &part[i..];
-        let vis = if p.first().is_some_and(|t| t.kind == T::Pub) {
-            let n = if p.get(1).is_some_and(|t| t.kind == T::LParen) { 2 } else { 1 };
-            let v = code(&p[..n])? + " ";
-            p = &p[n..];
-            v
-        } else { String::new() };
-        let Some(eq) = p.iter().position(|t| &*t.text == "=") else { return Err("expected a thread-local initializer".into()) };
+        let p = &part[i..];
+        let public = match p {
+            [v, ..] if v.frag == Some(Kind::Visibility) => 1,
+            [v, inside, ..] if v.kind == T::Pub && inside.kind == T::LParen => 2,
+            [v, ..] if v.kind == T::Pub => 1,
+            _ => 0,
+        };
+        let (public, p) = p.split_at(public);
+        // The first one that is not in `<..>`, as in `Box<dyn Iterator<Item = i32>>`.
+        let mut deep = 0;
+        let eq = p.iter().position(|t| {
+            deep += match &*t.text { "<" => 1, ">" => -1, ">>" => -2, _ => 0 };
+            deep == 0 && &*t.text == "="
+        });
+        let Some(eq) = eq else { return Err("expected a thread-local initializer".into()) };
         if eq < 4 || &*p[0].text != "static" || &*p[2].text != ":" || p[1].kind != T::Ident {
             return Err("unsupported: expected static NAME: Type = value;".into())
         }
-        let name = &p[1].text;
-        let ty = code(&p[3..eq])?;
+        let (name, ty) = (&p[1], &p[3..eq]);
+        let whole;
         let (init, eager) = match &p[eq + 1..] {
-            [c, g] if &*c.text == "const" && &*g.text == "{" => (format!("{{ {} }}", code(&g.kids)?), true),
-            expr => (code(expr)?, false),
+            [c, g] if &*c.text == "const" && (&*g.text == "{" || g.frag == Some(Kind::Block)) => (std::slice::from_ref(g), true),
+            expr => { whole = Tree { kind: T::Open, text: "".into(), frag: Some(Kind::Expr), kids: expr.into(), ..site.clone() }; (std::slice::from_ref(&whole), false) }
         };
-        let id = format!("{file}/{}/{number}/{name}", site.at).bytes().fold(14695981039346656037u64, |h, b| (h ^ b as u64).wrapping_mul(1099511628211));
+        let id = format!("{file}/{}/{number}/{}", site.at, name.text).bytes().fold(14695981039346656037u64, |h, b| (h ^ b as u64).wrapping_mul(1099511628211));
         let constant = if eager { "const " } else { "" };
         // In brackets, as the text of a value begins at its first name, and not at the mark before that.
-        writeln!(text, "
-            {cfg}{vis}static {name}: std::thread::LocalKey<{ty}> = (__formed_key({id}usize, __pon_tls_init{id}, {eager}));
-            {cfg}{constant}fn __pon_tls_init{id}() -> {ty} {{ return {init} }}").unwrap();
+        let code = format!("
+            {cfg} __operand static __operand: std::thread::LocalKey<__operand> = (__formed_key({id}usize, __pon_tls_init{id}, {eager}));
+            {cfg} {constant}fn __pon_tls_init{id}() -> __operand {{ return __operand }}");
+        let made = trees(&mut written(&code), 0, "", 0, Read::All).map_err(|d| d.message)?;
+        let given = conditions.iter().copied().chain([public, std::slice::from_ref(name), ty]).chain(conditions.iter().copied()).chain([ty, init]);
+        fn fill<'t>(tokens: &[Tree], given: &mut dyn Iterator<Item = &'t [Tree]>, site: &Tree, context: u32) -> Vec<Tree> {
+            tokens.iter().flat_map(|t| {
+                if &*t.text == "__operand" { return given.next().unwrap_or(&[]).to_vec() }
+                vec![Tree {
+                    kids: fill(&t.kids, given, site, context).into(), at: site.at, end: site.end, call: site.call,
+                    context: if &*t.text == "__formed_key" { context } else { site.context }, ..t.clone()
+                }]
+            }).collect()
+        }
+        out.extend(fill(&made, &mut { given }, site, context));
     }
-    let made = trees(&mut written(&text), 0, "", 0, Read::All).map_err(|d| d.message)?;
-    fn mark(tokens: &[Tree], site: &Tree, context: u32) -> Rc<[Tree]> {
-        tokens.iter().map(|t| Tree {
-            kids: mark(&t.kids, site, context), at: site.at, end: site.end, call: site.call,
-            context: if &*t.text == "__formed_key" { context } else { site.context }, ..t.clone()
-        }).collect()
-    }
-    Ok(mark(&made, site, context).to_vec())
+    Ok(out)
 }

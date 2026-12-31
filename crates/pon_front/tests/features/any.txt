@@ -25,7 +25,7 @@ ok | use std::any::*; struct L<'a>(&'a str); struct N<const K: usize>; enum E<A,
 rust unsupported | use std::any::*; fn main() { struct In; println!("{}", type_name::<In>()); }
 ok | use std::any::*; fn main() { let v: Vec<Box<dyn Any>> = vec![Box::new(1), Box::new("a")]; println!("{v:?} {}", v[1].downcast_ref::<&str>().unwrap()); let b = &v[0]; println!("{} {}", b.type_id() == TypeId::of::<i32>(), (**b).type_id() == TypeId::of::<i32>()); }
 borrow-conflict | use std::any::Any; fn main() { let mut b: Box<dyn Any> = Box::new(1); let a = b.downcast_ref::<i32>(); *b.downcast_mut::<i32>().unwrap() = 2; println!("{a:?}"); }
-rust unsupported | use std::any::Any; trait A: Any { fn n(&self) -> i32; } struct K; impl A for K { fn n(&self) -> i32 { 1 } } fn main() { let b: Box<dyn A> = Box::new(K); let a: Box<dyn Any> = b; println!("{}", a.is::<K>()); }
+ok | use std::any::Any; trait A: Any { fn n(&self) -> i32; } struct K; impl A for K { fn n(&self) -> i32 { 1 } } fn main() { let b: Box<dyn A> = Box::new(K); let a: Box<dyn Any> = b; println!("{}", a.is::<K>()); }
 wrong-lifetime | use std::any::Any; trait A: Any { fn n(&self) -> i32; } struct K<'a>(&'a i32); impl<'a> A for K<'a> { fn n(&self) -> i32 { 1 } } fn main() {}
 unknown-method | fn main() { let v = vec![std::borrow::Cow::Borrowed("a")]; println!("{}", v.join_texts(",")); }
 ok | use std::borrow::Cow; fn main() { let v: Vec<Cow<str>> = vec!["a".into(), "b".into()]; let s = String::from("-"); println!("{}", v.join(&s)); }
@@ -57,3 +57,27 @@ ok | use std::any::Any; fn f(x: &i32, g: impl Fn(&(dyn Any + 'static))) -> &i32 
 ok | use std::any::Any; fn f(x: &dyn Any) -> Option<&(dyn Any + 'static)> { Some(x) } fn main() { println!("{:?}", f(&3).unwrap().downcast_ref::<i32>()); }
 missing-lifetime | use std::any::Any; fn main() { let h: &dyn Fn(&(dyn Any + 'static)) -> Option<&i32> = &|x| x.downcast_ref(); println!("{:?}", h(&5)); }
 ok | use std::any::Any; struct S { a: Box<dyn Any> } fn f(x: &Box<dyn Any + Send + 'static>, y: S) -> bool { x.is::<i32>() && y.a.is::<i32>() } fn g(x: &S) -> Option<&i32> { x.a.downcast_ref() } fn main() { let b: Box<dyn Any + Send> = Box::new(1); println!("{} {:?}", f(&b, S { a: Box::new(2) }), g(&S { a: Box::new(4) })); }
+missing-lifetime | use std::any::Any; struct W<'a>(&'a str); fn f(a: Box<dyn Any + 'static>, b: W) -> &str { b.0 } fn main() {}
+missing-lifetime | use std::any::Any; struct W<'a>(&'a str); fn f(a: W, b: Box<dyn Any + 'static>) -> &str { a.0 } fn main() {}
+missing-lifetime | use std::any::Any; struct W<'a>(&'a str); type F = fn(Box<dyn Any + 'static>, W) -> &str; fn main() {}
+missing-lifetime | use std::any::Any; struct W<'a>(&'a str); type F = fn(W, Box<dyn Any + 'static>) -> &str; fn main() {}
+ok | use std::any::Any; struct W<'a>(&'a str); fn f(a: Box<dyn Any + 'static>) -> &str { "a" } fn g(a: Box<dyn Any + 'static>, b: i32) -> &dyn Any { &5 } fn h(a: Box<dyn Any + 'static>) -> W<'_> { W("w") } fn main() { let s: &'static str = f(Box::new(1)); println!("{s} {:?} {}", g(Box::new(1), 2).downcast_ref::<i32>(), h(Box::new(3)).0); }
+ok | use std::any::Any; type F = fn(Box<dyn Any + 'static>) -> &str; fn f(a: Box<dyn Any>) -> &'static str { "q" } fn main() { let g: F = f; println!("{}", g(Box::new(1))); }
+ok | use std::any::Any; struct S; impl S { fn f(a: Box<dyn Any + 'static>) -> &str { "a" } } trait T { fn t(a: Box<dyn Any + 'static>) -> &str; } impl T for S { fn t(a: Box<dyn Any + 'static>) -> &str { "t" } } fn main() { println!("{} {}", S::f(Box::new(1)), S::t(Box::new(1))); }
+ok | use std::any::Any; fn f(a: &dyn Fn(&dyn Any) -> &str) -> &str { a(&1); "a" } fn main() { println!("{}", f(&|_| "x")); }
+ok | use std::any::Any; fn f(a: &dyn Fn(&(dyn Any + 'static), &str) -> &'static str) -> &str { "a" } fn main() { println!("{}", f(&|_, _| "x")); }
+ok | fn f<'a>(a: &dyn Fn(&'static str, &'a str), b: fn(&'static str)) -> &str { "a" } fn main() { println!("{}", f(&|_, _| (), |_| ())); }
+ok | struct W<'a>(&'a str); fn f<'a>(a: &'a W<'a>) -> &str { a.0 } type F<'a> = fn(&'a W<'a>) -> &str; type G<'a> = fn(&'a &'a str) -> &str; fn main() { let g: F = f; println!("{}", g(&W("x"))); }
+ok | use std::any::Any; fn f(a: &'static (dyn Any + 'static)) -> &str { "a" } fn main() { println!("{}", f(&1)); }
+ok | use std::any::Any; fn f(a: &'static dyn Any) -> &str { "a" } fn main() { println!("{}", f(&1)); }
+missing-lifetime | use std::any::Any; fn f(a: Box<dyn Any>) -> &str { "a" } fn main() {}
+missing-lifetime | type F = fn(&'static str, &'static str) -> &str; fn main() {}
+missing-lifetime | type F<'a> = fn(&'a str, &'a str) -> &str; fn main() {}
+missing-lifetime | fn g(f: &dyn Fn(&'static str, &'static str) -> &str) {} fn main() {}
+missing-lifetime | fn g(f: Box<dyn Fn(&'static str, &'static str) -> &str>) {} fn main() {}
+missing-lifetime | struct S { f: fn(&'static str, &'static str) -> &str } fn main() {}
+missing-lifetime | fn main() { let f: fn(&'static str, &'static str) -> &str = |a, b| a; }
+missing-lifetime | fn g(f: for<'a> fn(&'a str, &'a str) -> &str) {} fn main() {}
+ok | struct W<'a>(&'a str); fn g(f: fn((&'static str, &'static str), i32) -> &str) -> &'static str { f(("a", "b"), 1) } fn main() { println!("{}", g(|a, _| a.1)); }
+missing-lifetime | struct W<'a>(&'a str); type F<'a> = fn(W<'a>, &'a str) -> W; fn main() {}
+ok | struct W<'a>(&'a str); fn g(f: fn(W, i32) -> W) { println!("{}", f(W("k"), 1).0) } fn main() { g(|w, _| w) }

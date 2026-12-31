@@ -24,6 +24,23 @@ impl Checker<'_, '_, '_> {
         self.select();
         Some((sym, ret))
     }
+    /// What stands on the right of an operator with `l`, if nothing is known of it: when only one `impl` is there for `l`, it is what that takes.
+    pub(super) fn only_operand(&mut self, op: u8, assigns: bool, l: Tv, r: Tv) -> Tv {
+        let Some((name, _)) = instance::OPERATORS.get(op as usize) else { return r };
+        if let Some((of, _)) = self.sigs.look(&if assigns { format!("::{name}Assign") } else { format!("::{name}") }, true) { self.tt.ask(&Trait { of, args: vec![l, r] }, 0); }
+        self.select();
+        self.res(r)
+    }
+    /// The same in a copy: the template knew both sides, and what is a number here need not say of which type it is.
+    #[cold]
+    pub(super) fn operands_planned(&mut self, id: u32, l: Tv, r: Tv) -> (Tv, Tv) {
+        if let Some(p) = self.planned(id) && let [a, b] = &p.env[..] {
+            let (a, b) = (self.tt.known(a), self.tt.known(b));
+            // What is compared may stand behind references.
+            if self.may_follow(r) && self.tt.same(l, a) { self.unify(r, b); } else if self.may_follow(l) && self.tt.same(r, b) { self.unify(l, a); }
+        }
+        (self.res(l), self.res(r))
+    }
     /// The same for something and what stands on its right. As in rustc, that turns into the only type that can stand there,
     /// as an argument does, so a `&mut` is borrowed again. If there are more of them, it is moved as it is. Gives its type too,
     /// and whether it turned into that.
@@ -100,26 +117,32 @@ impl Checker<'_, '_, '_> {
 
     /// What a `Box`, an owner or guard of the library, or a type of the program leads to.
     pub(super) fn led_to(&mut self, t: Tv) -> Option<Tv> { self.tt.boxed(t).or_else(|| self.tt.shared_target(t)).or_else(|| self.tt.custom_target(t)) }
-    /// Call the `deref` of types of the program until there is one that has what is looked for, which
-    /// stands at `at`. False if there is none. A copy does what the template did: what only its own
-    /// types have does not count.
+    /// Does a value lead to a type that must be asked for its `Deref`? In a copy, did it in the template?
+    pub(super) fn leads_on(&self, id: u32, at: (u32, u32)) -> bool {
+        match self.plan { Some(p) => p.behind.contains(&(at.1, at.0)), None => self.tt.may_lead() && self.tt.may_lead_on(self.tt.last_target(self.c.tys[id as usize])) }
+    }
+    /// Go through references, pointers of the library and the `Deref` of types of the program and of parameters until
+    /// there is a type that has what is looked for, which stands at `at`. False if there is none. A copy takes as many
+    /// steps as the template did: what only its own types have does not count.
     pub(super) fn walk(&mut self, id: u32, at: (u32, u32), mut has: impl FnMut(&mut Self, Tv) -> bool) -> bool {
         let key = (at.1, at.0);
-        let steps = if let Some(p) = self.plan { p.behind.iter().filter(|b| **b == key).count() } else {
-            let (mut t, mut steps) = (self.tt.last_target(self.c.tys[id as usize]), 0);
-            while !has(self, t) {
-                let Some(to) = self.tt.custom_target(t) else { return false };
-                (t, steps) = (self.tt.last_target(to), steps + 1);
-            }
-            steps
-        };
-        for _ in 0..steps {
-            while self.is_reference(self.res(self.c.tys[id as usize])) { self.star(id) }
-            self.star(id);
-            self.unbox(id);
-            if self.plan.is_none() { self.c.behind.push(key) }
+        if let Some(p) = self.plan {
+            for _ in p.behind.iter().filter(|b| **b == key) { self.star(id) }
+            return true;
         }
-        true
+        let (mut t, mut asked) = (self.tt.last_target(self.c.tys[id as usize]), 0);
+        while !has(self, t) {
+            let Some(to) = self.tt.custom_target(t) else { return false };
+            (t, asked) = (self.tt.last_target(to), asked + 1);
+        }
+        loop {
+            let t = self.res(self.c.tys[id as usize]);
+            let asks = self.tt.may_lead_on(t);
+            if asks && asked == 0 || !asks && asked == 0 && self.tt.last_target(t) == self.base_of(t) { return true }
+            asked -= asks as u32;
+            self.star(id);
+            self.c.behind.push(key);
+        }
     }
     pub(super) fn shared_deref(&mut self, id: u32, base: u32, t: Tv, target: Tv) {
         if self.tt.as_struct(t).is_some_and(|s| instance::is_std(s.sym) && matches!(self.sigs.name(s.sym), "LazyCell" | "LazyLock"))
@@ -215,11 +238,11 @@ impl Checker<'_, '_, '_> {
         self.becomes_call(id, sym, vec![t], &[n.a]);
         Some(ret)
     }
-    /// What is compared, `id`, turned into something of type `to`, and a `&` will lead to that.
-    fn becomes_right(&mut self, id: u32, to: Tv, asserts: bool) {
+    /// What is compared, `id`, turned into something of type `to`, and a `&` will lead to that. Is it `lent` as `&mut`?
+    fn becomes_right(&mut self, id: u32, to: Tv, asserts: bool, lent: bool) {
         let (n, have) = (self.node(id), self.res(self.c.tys[id as usize]));
         // An assertion has it behind a `&`, where it cannot be borrowed as `&mut`.
-        if asserts && self.plan.is_none() && self.tt.kind(to) == Some(Kind::RefMut) { self.report("immutable-reference", (n.start, n.end), format!("`{}` is a `&mut`, which cannot be passed on in an assertion; use `assert!` with `==`", self.text((n.start, n.end))), None) }
+        if asserts && self.plan.is_none() && (self.tt.kind(to) == Some(Kind::RefMut) || lent && self.tt.raw_pointer(to).is_some_and(|p| p.1)) { self.report("immutable-reference", (n.start, n.end), format!("`{}` is a `&mut`, which cannot be passed on in an assertion; use `assert!` with `==`", self.text((n.start, n.end))), None) }
         if n.kind == K::Path && n.op & (PASS_ON | PASS_MUT) == PASS_ON | PASS_MUT {
             // Only this new `&mut` is looked at.
             self.p.nodes[id as usize].op = 0;
@@ -244,8 +267,9 @@ impl Checker<'_, '_, '_> {
         self.numbers_as_planned(if asserts { iterate::HEAD | id } else { self.key_of(id) }, &[a, b]);
         let found = if self.is_reference(self.res(l.1)) { self.operates(name, function, &[a, b]).map(|f| f.0) } else {
             self.operates_on(if asserts { iterate::HEAD | id } else { self.key_of(id) }, (name, function), a, (r.0, b)).map(|(sym, _, t, turned)| {
+                let lent = self.tt.kind(self.res(b)) == Some(Kind::RefMut);
                 (r.1, b) = (t, t);
-                if turned { self.becomes_right(r.0, t, asserts) }
+                if turned { self.becomes_right(r.0, t, asserts, lent) }
                 sym
             })
         };

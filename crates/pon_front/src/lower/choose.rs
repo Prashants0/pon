@@ -87,6 +87,8 @@ pub(super) struct Choice {
     temp: bool,
     /// It goes away as a whole, what is left of it: it is the last in `drops` before the names.
     loud: bool,
+    /// It is a constant, whose parts are only copied.
+    fixed: bool,
     /// Owning temporary in `drops` when `of` projects out of a temporary (e.g. `**Box::new(Box::new(..))`).
     owner: Option<(Place, Tv, Vec<Up>)>,
 }
@@ -502,9 +504,12 @@ impl Lower<'_, '_, '_> {
         let t = m.spots[0].ty;
         let names = || m.rows.iter().flat_map(|r| &r.names);
         let (mem, all) = (names().any(|n| n.2), names().any(|n| n.1 == 0));
+        let lent = mem && !names().any(|n| n.2 && self.is_ref_mut(n.0));
         if self.is_place(of) {
+            if lent { self.borrowed = whole_of(&self.p, of) }
             let before = self.drops.len();
             let p = self.raw_place(of, mem);
+            m.fixed = lent && self.borrowed == NONE;
             m.whole = Some(self.stable(p, CF));
             if self.root_steps(of).is_none()
                 && let Some((base_expr, steps)) = self.temp_owner_steps(of)
@@ -519,9 +524,11 @@ impl Lower<'_, '_, '_> {
             let p = self.place(of, mem);
             m.behind = Some(self.stable(p, CF));
         } else if self.must_last(of) {
-            // Moving something out of it would write there.
-            if names().any(|n| !n.2 && self.tt.owns(&self.c.vars, m.spots[n.1 as usize].ty)) { self.not_kept(of) }
-            else if let Some(p) = self.constant_place(of, true) { m.whole = Some(self.stable(p, CF)) }
+            // What is moved out of it is only copied, so nothing is written there.
+            if let Some(p) = self.constant_place(of, true) { (m.whole, m.fixed) = (Some(self.stable(p, CF)), true) }
+        } else if lent && let Some(p) = { self.borrowed = of; self.constant_place(of, true) } {
+            // Nothing in it has to be freed, whatever its names take.
+            (m.whole, m.fixed) = (Some(self.stable(p, CF)), true);
         } else {
             let p = self.new_place(t, mem);
             self.expr_into(of, p, t);
@@ -741,7 +748,7 @@ impl Lower<'_, '_, '_> {
         for &(d, spot, by_ref) in &row.names {
             let t = m.spots[spot as usize].ty;
             if by_ref || !self.tt.owns(&self.c.vars, t) { continue }
-            if still || !m.temp {
+            if (still || !m.temp) && !m.fixed {
                 let whole = self.only_part(m, spot);
                 let from = self.place_of(m, whole);
                 self.forget(from, m.spots[whole as usize].ty)
@@ -765,6 +772,7 @@ impl Lower<'_, '_, '_> {
         }
         spot
     }
+    fn is_ref_mut(&self, d: u32) -> bool { self.tt.kind(self.c.vars.settle(self.c.decls[d as usize].ty)) == Some(Kind::RefMut) }
     /// Does a text or decimal fit?
     fn holds(&mut self, p: Place, t: Tv, test: &Test) -> Value {
         match test {

@@ -1,0 +1,42 @@
+// What a use brings through another one, and names that could be a variant or a type
+ok | use std::fmt; fn main() { use fmt::Write; let mut s = String::new(); write!(s, "a{}", 1).unwrap(); println!("{s}"); }
+ok | use std::fmt; use fmt::Write; fn main() { let mut s = String::new(); write!(s, "a{}", 1).unwrap(); println!("{s}"); }
+ok | use std::fmt::{self, Display}; fn f(x: &dyn Display) -> String { use fmt::Write; let mut s = String::new(); write!(s, "a{}", x).unwrap(); s } fn main() { println!("{}", f(&3)); }
+ok | use std::fmt; fn main() { let mut s = String::new(); { use fmt::Write; write!(s, "a{}", 1).unwrap(); } println!("{s}"); }
+missing-trait | use std::fmt; fn main() { let mut s = String::new(); { use fmt::Write; write!(s, "a{}", 1).unwrap(); } write!(s, "b").unwrap(); println!("{s}"); }
+missing-trait | use std::fmt; fn f() { use fmt::Write; } fn main() { let mut s = String::new(); write!(s, "a{}", 1).unwrap(); println!("{s}"); }
+ok | use std::fmt; fn main() { use fmt::Write as _; let mut s = String::new(); write!(s, "a{}", 1).unwrap(); println!("{s}"); }
+ok | use std::fmt; fn main() { use fmt::Write as W; let mut s = String::new(); write!(s, "a{}", 1).unwrap(); s.write_str("k").unwrap(); println!("{s}"); }
+rust unknown-trait | use std::fmt; fn main() { use fmt::{Write, Display}; let mut s = String::new(); write!(s, "a{}", 1).unwrap(); let d: &dyn Display = &s; println!("{d}"); }
+ok | use std::io; fn main() { use io::Write; let mut o = io::stdout(); writeln!(o, "x").unwrap(); o.flush().unwrap(); }
+ok | use std::io; fn f(o: &mut dyn io::Write) { use io::Write; writeln!(o, "x").unwrap(); } fn main() { f(&mut io::stdout()); }
+rust missing-trait | use std::io; fn main() -> io::Result<()> { use io::prelude::*; let mut o = io::stdout().lock(); writeln!(o, "x")?; Ok(()) }
+ok | use std::collections; fn main() { use collections::HashMap; let mut m = HashMap::new(); m.insert(1, 2); println!("{m:?}"); }
+ok | use std::collections as c; fn main() { use c::{BTreeMap, hash_map::Entry}; let mut m = BTreeMap::new(); m.insert(1, 2); println!("{m:?}"); let mut h = c::HashMap::from([(1, 2)]); if let Entry::Occupied(o) = h.entry(1) { println!("{}", o.get()); } }
+ok | use std::cmp; fn main() { use cmp::Reverse; let mut v = [1, 3, 2]; v.sort_by_key(|x| Reverse(*x)); println!("{v:?} {}", cmp::max(1, 2)); }
+ok | use std::fmt as f; fn main() { use f::Write; let mut s = String::new(); s.write_char('c').unwrap(); println!("{s}"); }
+ok | mod m { pub trait T { fn t(&self) -> u8 { 1 } } impl T for u8 {} } use m as k; fn main() { use k::T; println!("{}", 1u8.t()); }
+ok | fn main() { use std::fmt; use fmt::Write; let mut s = String::new(); write!(s, "a{}", 1).unwrap(); println!("{s}"); }
+ok | fn main() { use std::fmt; { use fmt::Write; let mut s = String::new(); write!(s, "a{}", 1).unwrap(); println!("{s}"); } }
+ok | mod m { use std::fmt; pub fn g() -> String { use fmt::Write; let mut s = String::new(); write!(s, "a{}", 1).unwrap(); s } } fn main() { println!("{}", m::g()); }
+ok | mod m { use std::fmt; use fmt::Write; pub fn g() -> String { let mut s = String::new(); write!(s, "a{}", 1).unwrap(); s } } fn main() { println!("{}", m::g()); }
+ok | use std::fmt; struct S; impl S { fn g(&self) -> String { use fmt::Write; let mut s = String::new(); write!(s, "a{}", 1).unwrap(); s } } fn main() { println!("{}", S.g()); }
+ok | use std::fmt; fn main() { let c = || { use fmt::Write; let mut s = String::new(); write!(s, "a{}", 1).unwrap(); s }; println!("{}", c()); }
+ambiguous-type | enum E { Error, B } impl TryFrom<u8> for E { type Error = String; fn try_from(x: u8) -> Result<Self, Self::Error> { if x == 0 { Ok(E::B) } else { Err("no".into()) } } } fn main() { println!("{}", E::try_from(0).is_ok()); }
+ok | enum E { Error, B } impl TryFrom<u8> for E { type Error = String; fn try_from(x: u8) -> Result<Self, String> { if x == 0 { Ok(E::B) } else { Err("no".into()) } } } fn main() { println!("{}", E::try_from(0).is_ok()); }
+ok | enum E { Error, B } impl TryFrom<u8> for E { type Error = String; fn try_from(x: u8) -> Result<Self, <Self as TryFrom<u8>>::Error> { if x == 0 { Ok(E::B) } else { Err("no".into()) } } } fn main() { println!("{}", E::try_from(0).is_ok()); }
+ambiguous-type | enum E { Item, B } impl Iterator for E { type Item = u8; fn next(&mut self) -> Option<Self::Item> { None } } fn main() { println!("{}", E::B.count()); }
+ambiguous-type | enum E { Item(u8), B } impl Iterator for E { type Item = u8; fn next(&mut self) -> Option<Self::Item> { None } } fn main() { println!("{}", E::B.count()); }
+ambiguous-type | enum E { Item, B } impl Iterator for E { type Item = u8; fn next(&mut self) -> Option<u8> { let x: Option<Self::Item> = None; x } } fn main() { println!("{}", E::B.count()); }
+unknown-type | enum E { Item, B } impl Iterator for E { type Item = u8; fn next(&mut self) -> Option<u8> { let x: Option<E::Item> = None; x } } fn main() { println!("{}", E::B.count()); }
+ok | enum E { Item, B } impl Iterator for E { type Item = u8; fn next(&mut self) -> Option<u8> { let _ = Self::Item; let _ = E::Item; None } } fn main() { println!("{}", E::B.count()); }
+ambiguous-type | enum E { Item, B } trait T { type Item; fn f(&self) -> Self::Item; } impl T for E { type Item = u8; fn f(&self) -> Self::Item { 3 } } fn main() { println!("{}", E::B.f()); }
+ok | enum E { Item, B } trait T { type Item; fn f(&self) -> Self::Item; } impl T for E { type Item = u8; fn f(&self) -> u8 { 3 } } fn main() { println!("{}", E::B.f()); }
+ambiguous-type | #[derive(Debug)] enum Output { Output, B } impl std::ops::Neg for Output { type Output = Output; fn neg(self) -> Self::Output { Output::B } } fn main() { println!("{:?}", -Output::Output); }
+ok | #[derive(Debug)] enum E { Output, B } impl std::ops::Neg for E { type Output = E; fn neg(self) -> Self { E::B } } fn main() { println!("{:?}", -E::Output); }
+ambiguous-type | enum E<T> { Item(T), B } impl<T> Iterator for E<T> { type Item = u8; fn next(&mut self) -> Option<Self::Item> { None } } fn main() { println!("{}", E::<u8>::B.count()); }
+ambiguous-type | enum E<T> { Item(T), B } trait T2 { type Item; fn f(&self) -> Vec<Self::Item>; } impl<T> T2 for E<T> { type Item = u8; fn f(&self) -> Vec<Self::Item> { vec![] } } fn main() { println!("{}", E::<u8>::B.f().len()); }
+ok | struct Item; struct S; impl Iterator for S { type Item = Item; fn next(&mut self) -> Option<Self::Item> { None } } fn main() { println!("{}", S.count()); }
+ambiguous-type | enum E { Err, B } impl std::str::FromStr for E { type Err = u8; fn from_str(s: &str) -> Result<Self, Self::Err> { Ok(E::B) } } fn main() { println!("{}", "".parse::<E>().is_ok()); }
+ok | enum E { Err, B } impl std::str::FromStr for E { type Err = u8; fn from_str(s: &str) -> Result<Self, u8> { Ok(E::B) } } fn main() { println!("{}", "".parse::<E>().is_ok()); }
+unknown-type | enum E { Item, B } fn f() -> E::Item { 1 } fn main() { }

@@ -7,20 +7,13 @@ use crate::types::*;
 use crate::{diag, is_std};
 use pon_ir::{Diag, SymId};
 
-/// The first thing that cannot be there. All types are known. `of` is the constant, or `NOBODY`, and None for a `const fn`.
-/// `whole` is the node that gives the value.
-pub fn wrong(p: &Parser, c: &Checked, tt: &Types, of: Option<SymId>, whole: u32) -> Option<Diag> {
-    let constant = of.is_some();
-    let mut f = Look { p, c, tt, whole, closures: vec![], apart: vec![] };
+/// The first thing that cannot be there. All types are known.
+/// `root`: the node that gives the value. `apart`: it has no name, so its closures would have none either.
+pub fn wrong(p: &Parser, c: &Checked, tt: &Types, constant: bool, root: u32, apart: bool) -> Option<Diag> {
+    let f = Look { p, c, tt, root };
     let what = if constant { "a constant" } else { "a `const fn`" };
-    // What a closure does is no business of what makes it. A constant with a name can keep it as a function.
-    let named = of.is_some_and(|s| s != crate::instance::NOBODY);
-    if named && p.nodes.iter().any(|n| n.kind == K::Closure) {
-        f.closures = p.nodes.iter().filter(|n| n.kind == K::Closure).map(|n| (n.start, n.end)).collect();
-        f.apart = p.nodes.iter().map(|n| !matches!(n.kind, K::Object | K::Point) && f.closures.iter().any(|a| a.0 <= n.start && n.end <= a.1)).collect();
-    }
-    let closure = p.nodes.iter().position(|n| n.kind == K::Closure && !named).map(|i| (i as u32, Reason::NotHere("a closure or a function as a value".into(), Some("call the function directly or build it in a regular `fn`"))));
-    let found = closure.or_else(|| (0..p.nodes.len() as u32).filter(|id| f.is_here(*id)).find_map(|id| f.node(id, constant).map(|r| (id, r)))).or_else(|| f.kept());
+    let closure = p.nodes.iter().position(|n| n.kind == K::Closure && apart).map(|i| (i as u32, Reason::NotHere("a closure or a function as a value".into(), Some("call the function directly or build it in a regular `fn`"))));
+    let found = closure.or_else(|| (0..p.nodes.len() as u32).filter(|id| !f.is_inner(*id)).find_map(|id| f.node(id, constant).map(|r| (id, r)))).or_else(|| f.kept(constant));
     found.map(|(id, r)| {
         let n = p.nodes[id as usize];
         match r {
@@ -37,11 +30,19 @@ const OF_REF: &str = "this calculates with a reference, by a function of a trait
 /// Rust does not allow it either, or only Pon does not.
 enum Reason { Never(String), NotHere(String, Option<&'static str>), /** This function is not a `const fn`. */ Call(String) }
 
-struct Look<'l, 'a, 's> { p: &'l Parser<'a>, c: &'l Checked, tt: &'l Types<'s>, whole: u32, closures: Vec<(u32, u32)>, /** The nodes in those, if there are any. */ apart: Vec<bool> }
+struct Look<'l, 'a, 's> { p: &'l Parser<'a>, c: &'l Checked, tt: &'l Types<'s>, root: u32 }
 
 impl Look<'_, '_, '_> {
-    fn is_here(&self, id: u32) -> bool { !self.apart.get(id as usize).is_some_and(|a| *a) }
     fn ty(&self, id: u32) -> Tv { self.c.vars.settle(self.c.tys[id as usize]) }
+    /// What a closure does is no business of the function that makes it.
+    fn is_inner(&self, id: u32) -> bool {
+        let n = self.p.nodes[id as usize];
+        // What makes a pointer or a `dyn` of the closure stands where that does, but is not in it.
+        self.c.inner.iter().any(|i| {
+            let c = self.p.nodes[i.node as usize];
+            i.node != id && c.start <= n.start && n.end <= c.end && !(matches!(n.kind, K::Object | K::Point) && (c.start, c.end) == (n.start, n.end))
+        })
+    }
     /// The type without references.
     fn behind(&self, id: u32) -> Tv {
         let mut t = self.ty(id);
@@ -70,7 +71,7 @@ impl Look<'_, '_, '_> {
             K::Invoke => never("this calls a value"),
             K::Object => here("making a `dyn`"),
             K::Make if n.op != make::NEW => never("this needs memory of its own"),
-            K::Array | K::Repeat if n.op == VEC => never("this needs memory of its own"),
+            K::Array | K::Repeat if n.op == VEC && (n.kind == K::Repeat || n.b > 0) => never("this needs memory of its own"),
             K::Return if constant => never("this is a `return`"),
             K::Part | K::Range => here("a range"),
             K::Index if !matches!(self.tt.kind(self.behind(n.a)), Some(Kind::Array | Kind::Slice)) => never("this takes an element with a function of a trait"),
@@ -107,7 +108,6 @@ impl Look<'_, '_, '_> {
         // Of the functions of the integers, `clamp` belongs to a trait (`Ord`).
         if is_std(sym) && (STD.contains(&name) || name.split_once("::").is_some_and(|(t, f)| number(t) && !matches!(f, "clamp" | "escape_ascii"))) { return None }
         if self.tt.sigs.function(sym).is_some_and(|f| f.fixed.is_some()) { return None }
-        if name == "range" { return Some(Reason::NotHere("a range".into(), Some("use a `while` loop with an index instead"))) }
         if is_std(sym) && is_later(name) { return Some(Reason::NotHere(format!("calling `{}`", crate::names::shown(name)).into(), None)) }
         Some(Reason::Call(name.into()))
     }
@@ -115,17 +115,19 @@ impl Look<'_, '_, '_> {
     /// Something that must be freed, or may have to be, goes away here, or could for all this knows. rustc does not
     /// allow it. So such a value must be passed on where it is made, and a variable with one must be moved, and
     /// not just in one of two branches.
-    fn kept(&self) -> Option<(u32, Reason)> {
+    fn kept(&self, constant: bool) -> Option<(u32, Reason)> {
         let owns = |t: Tv| { let t = self.c.vars.settle(t); t >= PRIMS && self.tt.owns(&self.c.vars, t) && !self.tt.is_copy(&self.c.vars, t) };
         let nodes = &self.p.nodes;
-        let passed = self.passed();
+        let typed = crate::consts::Typed { tys: &self.c.tys, vars: &self.c.vars, tt: self.tt, wraps: None };
+        // The value counts, where it can be seen: nothing has to go away in a `None`.
+        let has = |id: u32| owns(self.ty(id)) && crate::consts::shows_cell(self.p, typed, id);
+        let mut passed = self.passed();
+        if constant { self.lasts(self.root, &mut passed) }
         let gone = |id: u32| match nodes[id as usize].kind {
-            K::Assign => owns(self.ty(nodes[id as usize].a)),
-            // Of a constant rustc knows whether its value has something to free.
-            K::Table if nodes[id as usize].op == 0 && !passed[id as usize] && owns(self.ty(id)) => self.tt.sigs.shows_cell(SymId(nodes[id as usize].c)),
-            _ => !passed[id as usize] && !self.is_place(id) && owns(self.ty(id)),
+            K::Assign => has(nodes[id as usize].a),
+            _ => !passed[id as usize] && !self.is_place(id) && has(id),
         };
-        if let Some(id) = (0..nodes.len() as u32).find(|id| self.is_here(*id) && gone(*id)) { return Some((id, Reason::NotHere("letting go of a value that may own something".into(), Some("avoid dropping owned values such as `Vec` or `String` in constants")))) }
+        if let Some(id) = (0..nodes.len() as u32).find(|id| !self.is_inner(*id) && gone(*id)) { return Some((id, Reason::NotHere("letting go of a value that may own something".into(), Some("avoid dropping owned values such as `Vec` or `String` in constants")))) }
         // rustc takes it that something can still go away in a variable once there was a reference to it.
         let lent: Vec<u32> = nodes.iter().filter_map(|n| match n.kind {
             K::Ref | K::Match | K::Same => Some(n.a),
@@ -133,8 +135,8 @@ impl Look<'_, '_, '_> {
             K::Is | K::Bind => Some(n.b),
             _ => None,
         }).filter_map(|id| self.variable(id)).collect();
-        let leaves = (0..nodes.len() as u32).any(|id| nodes[id as usize].kind == K::Return && self.is_here(id));
-        for (d, v) in self.c.decls.iter().enumerate().filter(|(_, v)| owns(v.ty) && !self.closures.iter().any(|a| (a.0..a.1).contains(&v.start))) {
+        let leaves = (0..nodes.len() as u32).any(|id| nodes[id as usize].kind == K::Return && !self.is_inner(id));
+        for (d, v) in self.c.decls.iter().enumerate().filter(|(d, v)| owns(v.ty) && crate::consts::variable_shows(self.p, typed, *d as u32) && !self.c.inner.iter().any(|i| (i.decls.0..i.decls.1).contains(&(*d as u32)))) {
             let is_sure = |at: u32| !leaves && !nodes.iter().any(|n| {
                 matches!(n.kind, K::If | K::Match | K::Loop | K::While | K::And | K::Or) && (n.start..n.end).contains(&at) && !(n.start..n.end).contains(&v.start)
             });
@@ -149,9 +151,9 @@ impl Look<'_, '_, '_> {
     fn passed(&self) -> Vec<bool> {
         let (nodes, extra) = (&self.p.nodes, &self.p.extra);
         let mut passed = vec![false; nodes.len()];
-        passed[self.whole as usize] = true;
+        passed[self.root as usize] = true;
         // The checker may have put the value behind that.
-        if self.closures.is_empty() { *passed.last_mut().unwrap() = true }
+        if self.c.inner.is_empty() { *passed.last_mut().unwrap() = true }
         for n in nodes.iter() {
             let mut on = |ids: &[u32]| for id in ids { if *id != NONE { passed[*id as usize] = true } };
             match n.kind {
@@ -159,6 +161,7 @@ impl Look<'_, '_, '_> {
                 K::If => on(&[n.b, n.c]),
                 K::Match => for i in 0..n.c { on(&[extra[(n.b + i * 3 + 2) as usize]]) },
                 K::Struct => for i in 0..n.b { on(&[extra[n.a as usize + NAME + i as usize * 4 + 3]]) },
+                K::Repeat => on(&[n.a]),
                 K::Variant | K::Tuple | K::Array => on(&extra[n.a as usize..][..n.b as usize]),
                 K::Call => on(&extra[n.b as usize..][..n.c as usize]),
                 K::Method => {
@@ -171,6 +174,23 @@ impl Look<'_, '_, '_> {
             }
         }
         passed
+    }
+    /// What the value of a constant refers to stays for ever, as in `&[Vec::new()]`.
+    fn lasts(&self, id: u32, passed: &mut [bool]) {
+        let Some(n) = self.p.nodes.get(id as usize) else { return };
+        let extra = &self.p.extra;
+        match n.kind {
+            K::Ref => {
+                let of = whole_of(self.p, n.a);
+                for id in [n.a, of] { passed[id as usize] = true; self.lasts(id, passed) }
+            }
+            K::Block => self.lasts(n.c, passed),
+            K::If => for id in [n.b, n.c] { self.lasts(id, passed) },
+            K::Match => for i in 0..n.c { self.lasts(extra[(n.b + i * 3 + 2) as usize], passed) },
+            K::Struct => for i in 0..n.b { self.lasts(extra[n.a as usize + NAME + i as usize * 4 + 3], passed) },
+            K::Tuple | K::Array | K::Variant => for id in &extra[n.a as usize..][..n.b as usize] { self.lasts(*id, passed) },
+            _ => {}
+        }
     }
     /// The variable that this is a part of.
     fn variable(&self, id: u32) -> Option<u32> {
@@ -195,6 +215,7 @@ fn is_later(name: &str) -> bool {
 /// Functions of the library that are `const`, besides those of the integers.
 const STD: &[&str] = &[
     "ZeroablePrimitive::is_zero",
+    "range", "range_inclusive", "range_from", "range_to", "range_to_inclusive", "range_full",
     "f64::clamp", "f64::copysign", "f64::fract", "f64::from_be_bytes", "f64::from_bits", "f64::from_le_bytes", "f64::from_ne_bytes",
     "f64::is_finite", "f64::is_infinite", "f64::is_nan", "f64::is_normal", "f64::is_subnormal",
     "f64::is_sign_negative", "f64::is_sign_positive", "f64::midpoint", "f64::mul_add", "f64::recip", "f64::round_ties_even", "f64::signum",
@@ -205,6 +226,7 @@ const STD: &[&str] = &[
     "f32::to_be_bytes", "f32::to_bits", "f32::to_degrees", "f32::to_le_bytes", "f32::to_ne_bytes", "f32::to_radians",
     "char::eq_ignore_ascii_case", "char::is_digit", "char::is_lowercase", "char::is_uppercase",
     "[;]::as_slice", "[]::rotate_left", "[]::rotate_right", "[]::split_at", "[]::split_at_mut", "[]::split_first", "[]::split_first_mut", "[]::split_last",
+    "VecDeque::new", "BTreeMap::new", "BTreeSet::new", "BinaryHeap::new", "LinkedList::new", "OnceCell::new", "Weak::new",
     "[]::split_last_mut", "str::eq_ignore_ascii_case", "str::is_char_boundary", "str::split_at", "Ordering::reverse", "Ordering::then", "Ordering::is_eq",
     "Ordering::is_ne", "Ordering::is_lt", "Ordering::is_le", "Ordering::is_gt", "Ordering::is_ge", "Cell::new", "Cell::get", "RefCell::new", "identity", "from_utf8", "mem_replace", "mem_swap",
     "Cell::replace", "Cell::into_inner", "Option::flatten", "Option::transpose",

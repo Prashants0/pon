@@ -53,3 +53,7 @@ wrong-lifetime | trait T { fn a(&self) -> i32; } impl<'a> PartialEq for dyn T + 
 wrong-lifetime | trait T { fn a(&self) -> i32; } impl<'a> PartialEq for dyn T + 'a { fn eq(&self, o: &(dyn T + 'a)) -> bool { self.a() == o.a() } } fn f<'p, 'q>(a: &'p mut (dyn T + 'p), b: &'q (dyn T + 'q)) -> bool { a == b } fn main() { }
 ok | trait T { fn a(&self) -> i32; } impl<'a> PartialEq for dyn T + 'a { fn eq(&self, o: &(dyn T + 'a)) -> bool { self.a() == o.a() } } fn f<'p, 'q>(a: &'p mut (dyn T + 'p), b: &'p (dyn T + 'q)) -> bool { a == b } fn main() { }
 ok | trait T { fn a(&self) -> i32; } impl<'a> PartialEq for dyn T + 'a { fn eq(&self, o: &(dyn T + 'a)) -> bool { self.a() == o.a() } } fn f<'p, 'q>(a: &'q mut (dyn T + 'p), b: &'p (dyn T + 'q)) -> bool { a == b } fn main() { }
+immutable-reference | fn main() { let mut x = 1i32; let pc: *mut i32 = &mut x; assert_ne!(pc, &mut x); }
+immutable-reference | #[derive(Debug)] struct S(*mut i32); impl PartialEq<*mut i32> for S { fn eq(&self, o: &*mut i32) -> bool { self.0 == *o } } fn main() { let mut x = 1i32; let s = S(&mut x); assert_eq!(s, &mut x); }
+ok | fn main() { let mut x = 1i32; let pc: *const i32 = &x; assert_eq!(pc, &mut x); let pc: *mut i32 = &mut x; assert!(pc == &mut x); println!("{}", pc == &mut x); }
+immutable-reference | fn main() { let mut x = 1i32; let pc: *mut i32 = &mut x; let m = &mut x; assert_eq!(pc, m); }

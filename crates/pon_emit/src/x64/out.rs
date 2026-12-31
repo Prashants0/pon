@@ -1016,7 +1016,9 @@ impl X64Out {
     }
 
     fn mv(&mut self, dst: Loc, src: Loc, c: Con) {
+        if dst >= SLOT && src >= SLOT { self.note(Ev::Kill(if self.is_wide(dst) { FLOAT + SCRATCH_X1 as Loc } else { SCRATCH_G1 as Loc })) }
         self.note(Ev::Move(dst, src, c));
+        if dst >= SLOT && !self.is_wide(dst) { self.note(Ev::Narrow(dst)) }
         let is_fp = |l: Loc| (FLOAT..SLOT).contains(&l);
         if dst < SLOT {
             match src {
@@ -1117,7 +1119,7 @@ impl X64Out {
                 scan += 1;
             }
             let l = self.pend[scan].dst;
-            let free = if (FLOAT..SLOT).contains(&l) {
+            let free = if (FLOAT..SLOT).contains(&l) || l >= SLOT && self.is_wide(l) {
                 FLOAT + SCRATCH_X0 as Loc
             } else {
                 SCRATCH_G0 as Loc

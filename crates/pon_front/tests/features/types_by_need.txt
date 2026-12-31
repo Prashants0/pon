@@ -1,0 +1,24 @@
+// Types that are named by an alias, in a constant or only behind a `Vec`, and are first needed there.
+ok | struct State { n: i32 } type A = fn(&mut State) -> i32; static H: A = |s| s.n; fn main() { println!("{}", H(&mut State { n: 4 })); }
+ok | struct State { n: i32 } type A = fn(&State) -> i32; const H: A = |s| s.n; fn main() { println!("{}", H(&State { n: 4 })); }
+ok | struct State { n: i32 } type A = fn(&mut State) -> i32; static H: [(i32, A); 1] = [(1, |s| s.n)]; fn main() { println!("{}", H[0].1(&mut State { n: 4 })); }
+ok | struct State { v: Vec<Inner> } struct Inner { x: u8 } type A = Option<fn(&State) -> u8>; static H: A = Some(|s| s.v[0].x); fn main() { println!("{:?}", H.map(|f| f(&State { v: vec![Inner { x: 3 }] }))); }
+ok | struct State { n: i32 } type A = fn(&State) -> i32; type B = [A; 2]; struct T; impl T { const H: B = [|s| s.n, |s| s.n * 2]; } fn main() { for h in T::H { println!("{}", h(&State { n: 4 })); } }
+ok | struct State { n: i32 } type A = fn(&State) -> i32; trait T { const H: A = |s| s.n; } impl T for u8 {} impl T for u16 { const H: A = |s| s.n + 1; } fn f<X: T>() -> i32 { (X::H)(&State { n: 4 }) } fn main() { println!("{} {}", f::<u8>(), u16::H(&State { n: 1 })); }
+ok | struct State<T> { n: T } type A<T> = fn(&State<T>) -> i32; const H: A<i32> = |s| s.n; const N: usize = 3; fn main() { println!("{}", H(&State { n: 4 })); }
+ok | struct State { n: i32 } type A = &'static State; static H: A = &State { n: 4 }; const G: i32 = H2.n; const H2: A = &State { n: 5 }; fn main() { println!("{} {}", H.n, G); }
+ok | struct State { n: i32 } type A = &'static [State]; const H: A = &[State { n: 4 }]; const G: i32 = H[0].n; fn main() { println!("{} {}", H[0].n, G); }
+ok | enum E { A(i32), B } type P = fn(&E) -> i32; static H: P = |e| match e { E::A(x) => *x, E::B => 0 }; fn main() { println!("{} {}", H(&E::A(4)), H(&E::B)); }
+ok | struct State { n: i32 } type A = fn(&mut State) -> i32; fn f(a: A) -> i32 { a(&mut State { n: 3 }) } fn main() { println!("{}", f(|s| s.n)); }
+ok | struct State { n: i32 } type A<'a> = &'a [State]; fn f(a: A) -> i32 { a[0].n } fn main() { println!("{}", f(&[State { n: 3 }])); }
+ok | struct State { n: i32 } type A = Vec<State>; fn f(a: &A) -> i32 { a[0].n } fn g() -> A { vec![] } fn main() { println!("{} {}", f(&vec![State { n: 3 }]), g().len()); }
+ok | struct State { n: i32 } type A = fn(&State) -> i32; struct T { a: A } impl T { fn r(&self) -> i32 { (self.a)(&State { n: 1 }) } } fn main() { println!("{}", T { a: |s| s.n }.r()); }
+ok | struct State { n: i32 } type A = Box<dyn Fn(&State) -> i32>; fn f() -> A { Box::new(|s| s.n) } fn main() { println!("{}", f()(&State { n: 4 })); }
+ok | struct State { n: i32 } type A = fn(&State) -> i32; fn f() -> A { |s| s.n } fn main() { let g: A = |s| s.n + 1; println!("{} {}", f()(&State { n: 4 }), g(&State { n: 4 })); }
+ok | struct State { n: i32 } const F: fn() -> i32 = || { let g: fn(&State) -> i32 = |s| s.n; g(&State { n: 1 }) }; fn main() { println!("{}", F()); }
+ok | struct State { n: i32 } type A = fn(&State) -> i32; const F: fn() -> i32 = || { let g: A = |s| s.n; g(&State { n: 1 }) }; fn main() { println!("{}", F()); }
+ok | struct State { n: i32 } type A<'a> = &'a State; const F: fn(A) -> i32 = |s| s.n; fn main() { println!("{}", F(&State { n: 1 })); }
+ok | struct State { n: i32 } type A<'a> = &'a State; const fn f(s: A) -> i32 { s.n } const K: i32 = f(&State { n: 6 }); fn main() { println!("{K} {}", [0; f(&State { n: 2 }) as usize].len()); }
+ok | struct State { n: i32 } type A = &'static State; const X: A = Z; const Z: A = &State { n: 5 }; const Y: i32 = X.n; fn main() { println!("{Y}"); }
+ok | struct State { n: i32 } type A = Option<&'static State>; const X: A = None; const Y: i32 = match X { Some(s) => s.n, None => 7 }; fn main() { println!("{Y}"); }
+ok | use std::collections::HashMap; type R<T, E = X> = Result<T, E>; type M<V, K = String> = HashMap<K, V>; type P<A, B = A> = (A, B); #[derive(Debug)] enum X { Bad(String) } fn p(s: &str) -> R<i32> { s.parse().map_err(|_| X::Bad(s.to_string())) } fn q(s: &str) -> R<i32, String> { s.parse::<i32>().map_err(|e| e.to_string()) } fn main() { let mut m: M<u8> = M::new(); m.insert("a".into(), 3); let x: P<i64> = (1, 2); let y: P<u8, char> = (1, 'c'); let v: R<Vec<i32>> = ["1", "2"].iter().map(|s| p(s)).collect(); println!("{:?} {:?} {:?} {m:?} {x:?} {y:?} {v:?}", p("4"), p("x"), q("y")); }

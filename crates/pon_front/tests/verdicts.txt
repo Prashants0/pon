@@ -1233,7 +1233,7 @@ ok | struct S; impl S where u8: Copy { fn f() where i8: Copy {} } fn main() { S:
 ok | struct S<T>(T); impl S<u8> where u8: Copy { fn f(&self) {} } fn main() { S(1).f(); }
 ok | fn f(s: &str) where str: AsRef<str> {} fn main() { f(""); }
 ok | fn f(s: &str) where [u8]: AsRef<[u8]>, dyn std::fmt::Debug: std::fmt::Debug {} fn main() { f(""); }
-rust missing-trait | fn f<'a>(s: &'a str) where for<'b> &'b str: PartialEq<&'a str> {} fn main() { f(""); }
+rust unsupported | fn f<'a>(s: &'a str) where for<'b> &'b str: PartialEq<&'a str> {} fn main() { f(""); }
 ok | trait T { fn f(&self) where u8: Copy; } impl T for u8 { fn f(&self) where u8: Copy {} } fn main() { 1u8.f(); }
 unknown-method | trait Tr { fn go(&self) -> i32; } impl Tr for fn(i32) -> i32 { fn go(&self) -> i32 { self(4) } } fn d(x: i32) -> i32 { x * 2 } fn main() { println!("{}", d.go()); }
 unknown-method | trait Tr { fn go(&self); } impl<A> Tr for fn(A) { fn go(&self) { println!("one"); } } fn d(x: &i32) {} fn main() { let f: fn(&i32) = d; f.go(); }
@@ -1383,22 +1383,22 @@ missing-lifetime | trait Tr<'a> { fn g(&self) {} } struct S; impl<'a> Tr<'a> for
 missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = &'a u8; } type Q = <S as Tr<'_>>::A; fn main() { }
 missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = u8; } struct Q { a: <S as Tr<'_>>::A } fn main() { }
 missing-lifetime | trait Tr<'a> { type A; } struct S; impl<'a> Tr<'a> for S { type A = u8; } fn f<T>() where <S as Tr<'_>>::A: Copy {} fn main() { }
-unsupported | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A as Z<_>>::N; }
-unsupported | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { <A as Z<_>>::N; }
-unsupported | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v: i32 = <A as Z<_>>::N; }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A as Z<_>>::N; }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { <A as Z<_>>::N; }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v: i32 = <A as Z<_>>::N; }
 unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A as Z<_>>::f(); println!("{v}"); }
 unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { <A as Z<_>>::f(); }
-unsupported | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A>::N; }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A>::N; }
 unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A as Z<_>>::f; println!("{}", v()); }
 unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = A::f(); }
 unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = A.s(); }
 unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = <A as Z<_>>::s(&A); }
 unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = Z::s(&A); }
 unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = Z::<_>::s(&A); }
-unsupported | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = A::N; }
+unknown-type | trait Z<T> { const N: i32; fn f() -> i32 { 1 } fn s(&self) -> i32 { 4 } } struct A; impl Z<u8> for A { const N: i32 = 8; } impl Z<i8> for A { const N: i32 = 9; fn f() -> i32 { 2 } } fn main() { let v = A::N; }
 unknown-type | trait Z<T> { fn f() -> i32 { 1 } } struct A; impl<T> Z<T> for A { } fn main() { println!("{}", <A as Z<_>>::f()); }
-unsupported | trait Z<T> { const N: i32 = 3; } struct A; impl<T> Z<T> for A { } fn main() { println!("{}", <A as Z<_>>::N); }
-unsupported | const K: i32 = <A as Z<_>>::N; trait Z<T> { const N: i32 = 3; } struct A; impl Z<u8> for A { } impl Z<i8> for A {} fn main() { println!("{}", K); }
+unknown-type | trait Z<T> { const N: i32 = 3; } struct A; impl<T> Z<T> for A { } fn main() { println!("{}", <A as Z<_>>::N); }
+unknown-type | const K: i32 = <A as Z<_>>::N; trait Z<T> { const N: i32 = 3; } struct A; impl Z<u8> for A { } impl Z<i8> for A {} fn main() { println!("{}", K); }
 ok | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } const M: i32 = <Self as X>::N + 1; } trait Y { const N: i32; } impl X for u8 {} impl X for str {} fn main() { }
 ok | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } fn f() -> i32 { <Self as X>::N } } trait Y { const N: i32; } impl X for u8 {} impl X for str {} fn main() { }
 ok | trait X { const N: i32 = 1; fn g() -> i32 { 5 } fn v(self) -> i32 where Self: Sized { 2 } fn r(&self) -> i32 { 6 } fn f() -> i32 { <Self as X>::g() } } trait Y { const N: i32; } impl X for u8 {} impl X for str {} fn main() { }
@@ -1420,7 +1420,7 @@ ok | trait Plain { type B; } impl Plain for u8 { type B = u8; } struct S<T>(T) w
 missing-trait | trait Z<T> { fn f(t: T) -> i32; } struct A; impl Z<u8> for A { fn f(t: u8) -> i32 { 1 } } impl Z<i8> for A { fn f(t: i8) -> i32 { 2 } } fn main() { println!("{}", <A as Z<_>>::f(3)); }
 unknown-type | trait Z { fn f() -> i32; } impl Z for Vec<u8> { fn f() -> i32 { 1 } } impl Z for Vec<i8> { fn f() -> i32 { 2 } } fn main() { println!("{}", <Vec<_> as Z>::f()); }
 missing-trait | trait Z { fn f(&self) -> i32; } impl Z for u8 { fn f(&self) -> i32 { 1 } } impl Z for i8 { fn f(&self) -> i32 { 2 } } fn main() { println!("{}", <_ as Z>::f(&1)); }
-unsupported | trait Z { const N: i32; } impl Z for Vec<u8> { const N: i32 = 5; } impl Z for Vec<i8> { const N: i32 = 5; } fn main() { println!("{}", <Vec<_> as Z>::N); }
+unknown-type | trait Z { const N: i32; } impl Z for Vec<u8> { const N: i32 = 5; } impl Z for Vec<i8> { const N: i32 = 5; } fn main() { println!("{}", <Vec<_> as Z>::N); }
 unknown-type | fn main() { let x = <_ as Default>::default(); }
 unknown-type | fn main() { let v = <Vec<_> as Default>::default(); }
 unknown-type | fn main() { let v = <Vec<_>>::new(); }

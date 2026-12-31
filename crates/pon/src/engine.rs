@@ -42,6 +42,8 @@ pub trait Stages: Sync {
     /// What to say of an item that failed though nothing was reported.
     fn left(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Diag> { let _ = (sym, sigs); None }
     fn unmade<'s>(&self, sym: SymId, sigs: &'s Self::Sigs) -> (Option<&'s str>, Diag) { let _ = (sym, sigs); (None, Diag { code: "", message: String::new(), start: 0, end: 0, fix: None }) }
+    /// What is wrong if a program `needs` some provided functions together, and the one whose call shows it.
+    fn together(&self, needs: &dyn Fn(SymId) -> bool) -> Option<(SymId, Diag)> { let _ = needs; None }
     /// What other items can change meaning when `item` is added, removed, or changes signature.
     /// Returns `true` when every item and provided function must be checked again.
     fn affects<'a>(&self, _sigs: &'a Self::Sigs, item: &'a Item, words: &mut Vec<Word<'a>>, _syms: &mut Vec<SymId>) -> bool {
@@ -152,6 +154,7 @@ impl Stages for Real {
     fn lost(&self, sigs: &Self::Sigs) -> Option<String> { sigs.lost() }
     fn left(&self, sym: SymId, sigs: &Self::Sigs) -> Option<Diag> { sigs.left(sym) }
     fn unmade<'s>(&self, sym: SymId, sigs: &'s Self::Sigs) -> (Option<&'s str>, Diag) { pon_front::unmade(sym, sigs) }
+    fn together(&self, needs: &dyn Fn(SymId) -> bool) -> Option<(SymId, Diag)> { pon_front::together(needs) }
     fn affects<'a>(&self, sigs: &'a Self::Sigs, item: &'a Item, words: &mut Vec<Word<'a>>, syms: &mut Vec<SymId>) -> bool {
         sigs.affects(item, words, syms)
     }
@@ -572,9 +575,9 @@ impl<S: Stages> Engine<S> {
             if !self.early && self.broken.is_none() && map.is_none() && self.map.is_none()
                 && src.parts == Parts::ONE
                 && let Some(old) = &self.src && old.parts == Parts::ONE
-                && let Some(i) = pon_front::changed_body(&old.text, &src.text, &mut self.items)
+                && let Some((items, body)) = pon_front::changed_body(&old.text, &src.text, &mut self.items)
             {
-                break (src, map, std::mem::take(&mut self.items), Some(i), read_ns, t0.elapsed().as_nanos() as u64);
+                break (src, map, items, body, read_ns, t0.elapsed().as_nanos() as u64);
             }
             let scanned = self.stages.scan(&src.text, &src.parts, &mut self.kept);
             let scan_ns = t0.elapsed().as_nanos() as u64;
@@ -810,6 +813,16 @@ impl<S: Stages> Engine<S> {
         } else {
             compile_all(&self.stages, &self.sigs, src, &items, &fns, &redo, compile_debug)
         };
+        // The roots of the provided call graph are the callees of the
+        // program's functions. If they did not change, the graph and its
+        // order still hold. Closures can change code without changing names.
+        let keep_provided = if let [i] = redo.as_slice() {
+            !old_extras.is_empty() && !redo_provided && changed_sigs.is_empty()
+            && same_order && map.is_none() && old_map.is_none()
+            && items[*i].is_fn() && fns[*i].done
+            && results[0].as_ref().is_ok_and(|(_, low)| low.callees == fns[*i].callees)
+            && old_extras.iter().all(|f| f.done && self.stages.closure_in(f.sym, &self.sigs) != Some(fns[*i].sym))
+        } else { false };
         for (&i, result) in redo.iter().zip(results) {
             let f = &mut fns[i];
             let same = result.as_ref().is_ok_and(|(_, low)| f.is_the_same(&low.ir));
@@ -829,7 +842,7 @@ impl<S: Stages> Engine<S> {
         }
         if !same_order || self.index.is_empty() {
             self.index = fns.iter().enumerate().map(|(i, f)| (f.sym, i as u32)).collect();
-        } else {
+        } else if !keep_provided {
             for f in &old_extras { self.index.remove(&f.sym); }
         }
         let no_new_provided = same_order
@@ -839,7 +852,9 @@ impl<S: Stages> Engine<S> {
             && redo.iter().all(|&i| fns[i].callees.iter().all(|&c| !self.stages.is_provided(c, &self.sigs)));
         self.src = Some(whole);
         self.items = items;
-        if !no_new_provided {
+        if keep_provided {
+            fns.extend(old_extras);
+        } else if !no_new_provided {
             let redone = redo.iter().map(|&i| fns[i].sym).collect();
             for &i in &redo {
                 if !self.items[i].is_fn() { changed_sigs.insert(fns[i].sym); }
@@ -1168,6 +1183,10 @@ impl<S: Stages> Engine<S> {
             // For one of the library, the place in it says nothing: what counts is where the program calls it.
             if name.is_none() && d.end != 0 && let Some(called) = self.calls_it(f.sym) { (at, d.start, d.end) = (called, 0, 0) }
             (d.start, d.end, d.fix) = (at.0 + d.start, if d.end == 0 { at.1 } else { at.0 + d.end }, None);
+            out.push(d);
+        }
+        if out.is_empty() && let Some((sym, mut d)) = self.stages.together(&|s| self.index.contains_key(&s)) {
+            (d.start, d.end) = self.calls_it(sym).unwrap_or_default();
             out.push(d);
         }
         out.sort_by_key(|d| (d.start, d.end));

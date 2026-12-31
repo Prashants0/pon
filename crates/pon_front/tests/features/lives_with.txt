@@ -10,7 +10,7 @@ ok | trait Z { const E: Self; } impl<'a> Z for &'a str { const E: &'a str = ""; 
 borrowed-too-short | trait Z { const E: Self; } impl<'a> Z for &'a str { const E: &'a str = ""; } fn g<T: Z>(t: T) -> T { T::E } fn main() { let r; { let s = String::from("a"); r = g(s.as_str()); } println!("{r:?}"); }
 borrowed-too-short | struct D<'a>(&'a str); impl Drop for D<'_> { fn drop(&mut self) { println!("{}", self.0) } } fn main() { let d; let s = String::from("a"); d = D(&s); }
 ok | struct D<'a>(&'a str); impl Drop for D<'_> { fn drop(&mut self) { println!("{}", self.0) } } fn main() { let s = String::from("a"); let d; d = D(&s); }
-unsupported | struct D<'a>(&'a str); impl<'a> Drop for D<'a> { fn drop(&mut self) { println!("{}", self.0) } } fn mk<'a>(s: &'a str) -> impl Sized + use<'a> { D(s) } fn main() { let d; let s = String::from("a"); d = mk(&s); }
+borrowed-too-short | struct D<'a>(&'a str); impl<'a> Drop for D<'a> { fn drop(&mut self) { println!("{}", self.0) } } fn mk<'a>(s: &'a str) -> impl Sized + use<'a> { D(s) } fn main() { let d; let s = String::from("a"); d = mk(&s); }
 ok | struct D<'a>(&'a str); impl<'a> Drop for D<'a> { fn drop(&mut self) { println!("{}", self.0) } } fn mk(s: &str) -> impl Sized { D(s) } fn main() { let s = String::from("a"); let d = mk(&s); println!("x"); }
 borrow-conflict | struct D<'a>(&'a str); impl<'a> Drop for D<'a> { fn drop(&mut self) { println!("{}", self.0) } } fn mk(s: &str) -> impl Sized { D(s) } fn main() { let mut s = String::from("a"); let d = mk(&s); s.push('x'); }
 unsupported | struct D<'a>(&'a str); impl Drop for D<'static> { fn drop(&mut self) { println!("{}", self.0) } } fn main() { let d = D("a"); }

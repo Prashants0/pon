@@ -30,8 +30,8 @@ missing-trait | use std::cell::Cell; static A: Cell<i32> = Cell::new(3);\Nfn mai
 missing-trait | use std::cell::Cell; static A: Option<&'static Cell<i32>> = None;\Nfn main() { println!("{}", A.is_none()); }
 missing-trait | use std::rc::Rc; static A: Option<&'static Rc<i32>> = None;\Nfn main() { println!("{}", A.is_none()); }
 missing-trait | trait T {} static A: Option<&'static dyn T> = None;\Nfn main() { println!("{}", A.is_none()); }
-rust unsupported | static A: String = String::new();\Nfn main() { println!("[{}]", A); }
-rust unsupported | static A: Vec<i32> = Vec::new();\Nfn main() { println!("[{}]", A.len()); }
+ok | static A: String = String::new();\Nfn main() { println!("[{}]", A); }
+ok | static A: Vec<i32> = Vec::new();\Nfn main() { println!("[{}]", A.len()); }
 unsupported | struct S; impl S { static A: i32 = 3; }\Nfn main() { }
 syntax | static A: i32;\Nfn main() { }
 missing-type | static A = 3;\Nfn main() { }

@@ -1,0 +1,22 @@
+// References to parts of what a name before an @ holds
+ok | fn main(){let (x,ref y)=(3u8,"s".to_string());println!("{x}{y}");}
+ok | fn main(){let ref y="s".to_string();println!("{y}");}
+ok | struct P(u8,String);fn main(){let P(x,ref y)=P(3u8,"s".to_string());println!("{x}{y}");}
+ok | struct P(u8,String);fn main(){let ref p@P(x,ref y)=P(3u8,"s".to_string());println!("{x}{y}{}",p.0);}
+borrowed-too-short | #[derive(Clone,Copy)]struct P(u8,usize);fn main(){let p@P(x,ref y)=P(3u8,"s".to_string().len());println!("{x}{y}{}",p.0);}
+borrowed-too-short | fn main(){let (a,t@(x,ref y))=(1u8,(3u8,"s".to_string().len()));println!("{a}{t:?}{x}{y}");}
+bad-pattern | fn main(){let [a@ref b,_]=["s".to_string(),"t".to_string()];println!("{b}");}
+missing-binding | fn main(){let (a@Some(ref b)|a@None)=Some(1u8) else {return};println!("{a:?}{b}");}
+ok | fn main(){let t@(x,ref y)=(3u8,"s".to_string().len());println!("{t:?}{x}");}
+borrowed-too-short | fn main(){let t@(x,ref y)=(3u8,"s".to_string().len()) else {return};println!("{t:?}{x}{y}");}
+ok | fn main(){if let t@(x,ref y)=(3u8,"s".to_string().len()) {println!("{t:?}{x}{y}");}}
+ok | fn main(){match (3u8,"s".to_string().len()){t@(x,ref y)=>println!("{t:?}{x}{y}")}}
+borrowed-too-short | fn main(){let t@(x,ref y)={(3u8,"s".to_string().len())};println!("{t:?}{x}{y}");}
+ok | fn main(){let t@(x,ref y)=(3u8,7usize+1);println!("{t:?}{x}{y}");}
+borrowed-too-short | fn f()->(u8,u8){(1,2)} fn main(){let t@(x,ref y)=f();println!("{t:?}{x}{y}");}
+ok | fn f()->(u8,u8){(1,2)} fn main(){let (x,ref y)=f();println!("{x}{y}");}
+bad-pattern | fn f()->(u8,u8){(1,2)} fn main(){let t@(x,ref y)=&f();println!("{t:?}{x}{y}");}
+borrowed-too-short | fn main(){let t@(x,ref y)=(3u8,"s".to_string().len());println!("{t:?}{x}{y}");}
+ok | fn main(){let t@(x,ref y)=(3u8,5usize);println!("{t:?}{x}{y}");}
+ok | fn main(){let t@(x,y)=(3u8,"s".to_string().len());println!("{t:?}{x}{y}");}
+ok | fn main(){let v=(3u8,"s".to_string().len());let t@(x,ref y)=v;println!("{t:?}{x}{y}");}

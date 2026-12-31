@@ -15,7 +15,7 @@ fn function(sym: usize, stores: &[u32], calls: &[(usize, usize, u32)]) -> IrFn {
         insts.push(Inst::Call { callee: SymId(callee as u32), caller: Pos::default(), args: args.into(), ret: Ty::Unit });
     }
     let blocks = vec![Block { start: 0, end: insts.len() as u32, term: Term::Return(None), loop_depth: 0 }];
-    IrFn { sym: SymId(sym as u32), locals: vec![Ty::Usize; 3], param_count: 3, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], mixes: false, strs: vec![], tables: vec![] }
+    IrFn { raw_access: false, sym: SymId(sym as u32), locals: vec![Ty::Usize; 3], param_count: 3, ret: Ty::Unit, insts, blocks, slots: vec![], promises: vec![], mixes: false, strs: vec![], tables: vec![] }
 }
 
 /// The answers for all functions, asked in this order.

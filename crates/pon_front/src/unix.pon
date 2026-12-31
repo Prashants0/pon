@@ -136,6 +136,7 @@ impl<'a> Components<'a> {
 }
 impl AsRef<Path> for Components<'_> { fn as_ref(&self) -> &Path { self.as_path() } }
 impl AsRef<OsStr> for Components<'_> { fn as_ref(&self) -> &OsStr { self.as_path().as_os_str() } }
+impl<'a> FusedIterator for Components<'a> {}
 impl<'a> Iterator for Components<'a> {
     type Item = Component<'a>;
     fn next(&mut self) -> Option<Self::Item> {

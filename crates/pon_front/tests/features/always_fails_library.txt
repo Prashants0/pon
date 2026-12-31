@@ -1,0 +1,108 @@
+// What always fails beside values of the library, and through assignments that take apart
+always-fails | fn f(k: i32){let s=(0u8,|x: i32| x + k);let _=5/s.0;} fn main(){f(1)}
+always-fails | fn f(){let s=(0u8,0..3);let _=5/s.0;} fn main(){f()}
+always-fails | fn f(){let s=(0u8,std::time::Duration::ZERO);let _=5/s.0;} fn main(){f()}
+always-fails | fn f(){let s=(0u8,std::cmp::Ordering::Less);let _=5/s.0;} fn main(){f()}
+always-fails | fn f(){let s=(0u8,std::cell::Cell::new(1));let _=5/s.0;} fn main(){f()}
+always-fails | fn f(){let s=(0u8,Some(3));let _=5/s.0;} fn main(){f()}
+always-fails | fn g(x: i32) -> i32 { x } fn f(){let s=(0u8,g as fn(i32) -> i32);let _=5/s.0;} fn main(){f()}
+always-fails | fn g(x: i32) -> i32 { x } fn f(){let s=(0u8,g);let _=5/s.0;} fn main(){f()}
+always-fails | fn f(){let s=(0u8,"a",'c',());let _=5/s.0;} fn main(){f()}
+always-fails | fn f(){let s=(0u8,[0u8;1022]);let _=5/s.0;} fn main(){f()}
+ok | fn f(){let s=(0u8,[0u8;1023]);let _=5/s.0;} fn main(){f()}
+ok | fn f(){let s=(0u8,[std::time::Duration::ZERO;70]);let _=5/s.0;} fn main(){f()}
+ok | fn f(){let s=(0u8,[std::cmp::Ordering::Less;1023]);let _=5/s.0;} fn main(){f()}
+ok | fn f<T>(){let s=(0u8,Vec::<T>::new);let _=5/s.0;} fn main(){f::<u8>()}
+always-fails | fn f<T>(){let s=(0u8,Vec::<i32>::new);let _=5/s.0;} fn main(){f::<u8>()}
+always-fails | fn f<T>(){let s=(0u8,|x: i32| x);let _=5/s.0;} fn main(){f::<u8>()}
+always-fails | fn f(){let s=(0u8,|x: i32| x);let _=5/s.0;} fn main(){f()}
+always-fails | fn f(){let s=(0u8,Vec::<i32>::new);let _=5/s.0;} fn main(){f()}
+ok | fn f<T: Default>(){let s=(0u8,T::default);let _=5/s.0;} fn main(){f::<u8>()}
+always-fails | fn f<T: Default>(){let s=(0u8,|| T::default());let _=5/s.0;} fn main(){f::<u8>()}
+ok | fn g<T>(x: T) -> T { x } fn f<T>(){let s=(0u8,g::<T>);let _=5/s.0;} fn main(){f::<u8>()}
+always-fails | fn g<T>(x: T) -> T { x } fn f<T>(){let s=(0u8,g::<i64>);let _=5/s.0;} fn main(){f::<u8>()}
+always-fails | fn f<T: Default>(t: T){let s=(0u8,|| 5);let _=5/s.0;} fn main(){f::<u8>(1)}
+ok | struct S<T>(T); impl<T> S<T> { fn f(&self){let s=(0u8,Vec::<T>::new);let _=5/s.0;} } fn main(){S(1).f()}
+always-fails | const F: fn(i32) -> i32 = |x| x / 0; fn main() {}
+always-fails | const F: fn(i32) -> i32 = |x| x / 0; fn main() { println!("{}", F(1)); }
+always-fails | static F: fn(i32) -> i32 = |x| { let y = 0; x / y }; fn main() {}
+always-fails | static F: fn() -> i32 = || [1, 2][5]; fn main() {}
+always-fails | static F: fn() -> u8 = || 255u8 + 1; fn main() {}
+ok | #[allow(arithmetic_overflow)] static F: fn() -> u8 = || 255u8 + 1; fn main() {}
+ok | #[allow(unconditional_panic)] const F: fn(i32) -> i32 = |x| x / 0; fn main() {}
+always-fails | struct S; impl S { const F: fn(i32) -> i32 = |x| x / 0; } fn main() {}
+always-fails | struct S; impl S { const F: fn(i32) -> i32 = |x| x / 0; } fn main() { println!("{}", (S::F)(1)); }
+always-fails | struct S<T>(T); impl<T> S<T> { const F: fn(i32) -> i32 = |x| x / 0; } fn main() { println!("{}", (S::<i32>::F)(1)); }
+always-fails | trait T { const F: fn(i32) -> i32 = |x| x / 0; } fn main() { }
+always-fails | static F: [fn(i32) -> i32; 2] = [|x| x, |x| { if x > 3 { x / 0 } else { 1 } }]; fn main() {}
+ok | static F: fn(i32) -> i32 = |x| if false { x / 0 } else { 1 }; fn main() { println!("{}", F(1)); }
+always-fails | fn main(){let a;let b;(a,b)=(255u8,1u8);let _=a+b;}
+always-fails | fn main(){let (a,b);(a,b)=(255u8,1u8);let _=a+b;}
+always-fails | fn main(){let a;let b;a=255u8;b=1u8;let _=a+b;}
+always-fails | fn main(){let (a,b);a=255u8;b=1u8;let _=a+b;}
+always-fails | fn main(){let (a,b)=(255u8,1u8);let _=a+b;}
+always-fails | fn main(){let t=(1u8,2u8);let a;let b;(a,b)=t;let _=a-b;}
+always-fails | fn main(){let t=(1u8,2u8);let (a,b);(a,b)=t;let _=a-b;}
+always-fails | fn main(){let t=(1u8,2u8);let a;(a,_)=t;let _=a-2;}
+always-fails | fn main(){let a;(a,_)=(1u8,2u8);let _=a-2;}
+always-fails | fn main(){let a;let b;[a,b]=[1u8,2u8];let _=a-b;}
+always-fails | fn main(){let a;[a,..]=[1u8,2u8];let _=a-2;}
+always-fails | struct P{x:u8,y:u8} fn main(){let a;P{x:a,..}=P{x:1,y:2};let _=a-2;}
+always-fails | struct P(u8,u8); fn main(){let a;P(a,_)=P(1,2);let _=a-2;}
+always-fails | struct P(u8,u8); fn main(){let P(a,_)=P(1,2);let _=a-2;}
+always-fails | fn main(){let mut a=5u8;(a,_)=(1u8,2u8);let _=a-2;}
+ok | fn main(){let mut a=5u8;if std::env::args().count()>9{(a,_)=(9u8,2u8);}let _=a-7;}
+ok | fn main(){let mut a=5u8;(a,_)=(9u8,2u8);let _=a-7;}
+ok | fn f(flag:bool){let x;(x,_)=(255u8,String::new());if flag{let _=x+1;}} fn main(){f(false)}
+always-fails | fn f(flag:bool){let x;(x,_)=(255u8,1);if flag{let _=x+1;}} fn main(){f(false)}
+always-fails | fn f(flag:bool){let x;let y;(x,y)=(255u8,String::new());if flag{let _=x+1;}} fn main(){f(false)}
+always-fails | fn f(flag:bool){let x;let y;(x,y)=(255u8,1);if flag{let _=x+1;}} fn main(){f(false)}
+always-fails | fn f(flag:bool){let (x,y)=(255u8,String::new());if flag{let _=x+1;}} fn main(){f(false)}
+ok | fn f(flag:bool){let (x,_)=(255u8,String::new());if flag{let _=x+1;}} fn main(){f(false)}
+always-fails | fn f(flag:bool){let (x,y)=(255u8,String::new());let _=x+1;} fn main(){}
+ok | fn f(flag:bool){let (x,_)=(255u8,String::new());let _=x+1;} fn main(){}
+always-fails | fn f(flag:bool){let x;let y;(x,y)=(255u8,String::new());let _=x+1;} fn main(){}
+always-fails | fn f(flag:bool){let x;let y;(x,y)=(255u8,vec![1]);if flag{let _=x+1;}} fn main(){}
+always-fails | fn f(flag:bool){let (x,y)=(255u8,vec![1]);if flag{let _=x+1;}} fn main(){}
+always-fails | fn f(flag:bool){let x;let y;(x,y)=(255u8,"a".to_string());if flag{let _=x+1;}} fn main(){}
+always-fails | fn f(flag:bool){let x;let y;let z;(x,y,z)=(255u8,String::new(),1);if flag{let _=x+1;}} fn main(){}
+ok | fn f(flag:bool){let x;let y;(x,y,_)=(255u8,String::new(),String::new());if flag{let _=x+1;}} fn main(){}
+always-fails | fn f(flag:bool){let x;let y;(x,y)=(255u8,String::new());drop(y);if flag{let _=x+1;}} fn main(){}
+always-fails | fn f(flag:bool,s:String){let x;let y;(x,y)=(255u8,s);if flag{let _=x+1;}} fn main(){}
+always-fails | fn f(flag:bool,s:String){let x;let mut y=String::new();(x,y)=(255u8,s);if flag{let _=x+1;}} fn main(){}
+always-fails | struct P{x:u8,y:String} fn f(flag:bool){let P{x,y}=P{x:255,y:String::new()};if flag{let _=x+1;}} fn main(){}
+always-fails | struct P{x:u8,y:String} fn f(flag:bool){let x;let y;P{x,y}=P{x:255,y:String::new()};if flag{let _=x+1;}} fn main(){}
+ok | fn g(){} fn f(){let t=(255u8,String::new());g();let (x,y)=t;let _=x+1;} fn main(){}
+ok | fn f(){let t=(255u8,String::new());let _=t.0+1;} fn main(){}
+ok | fn f(){let t=(255u8,String::new());drop(t);} fn main(){}
+ok | fn f(){let t=(255u8,String::new());let u=t;let _=u.0+1;} fn main(){}
+ok | fn f(){let t=(255u8,String::new());let (x,_)=t;let _=x+1;} fn main(){}
+ok | fn f(){let t=(255u8,String::new());let (x,ref y)=t;let _=x+1;} fn main(){}
+ok | fn f(){let (x,y,_)=(255u8,String::new(),String::new());let _=x+1;} fn main(){}
+always-fails | fn f(){let (x,_,z)=(255u8,1,String::new());let _=x+1;} fn main(){}
+ok | fn f(){let (x,..)=(255u8,1,String::new());let _=x+1;} fn main(){}
+always-fails | fn f(){let (x,(y,z))=(255u8,(1,String::new()));let _=x+1;} fn main(){}
+ok | fn f(){let (x,(y,_))=(255u8,(1,String::new()));let _=x+1;} fn main(){}
+ok | fn f(){let (x,(y,_))=(255u8,(255u8,1));let _=y+1;} fn main(){}
+ok | fn f(){let (x,(y,z))=(255u8,(255u8,String::new()));let _=y+1;} fn main(){}
+always-fails | fn f(){let (x,y)=(255u8,Some(String::new()));let _=x+1;} fn main(){}
+ok | fn f(){let (x,Some(y))=(255u8,Some(String::new())) else {return};let _=x+1;} fn main(){}
+always-fails | fn f(){let (x,y)=(255u8,Box::new(1));let _=x+1;} fn main(){}
+always-fails | fn f(){let (x,y)=(255u8,&String::new());let _=x+1;} fn main(){}
+always-fails | fn f(){let (x,y@(_,_))=(255u8,(String::new(),1));let _=x+1;} fn main(){}
+always-fails | struct D;impl Drop for D{fn drop(&mut self){}} fn f(){let (x,y)=(255u8,D);let _=x+1;} fn main(){}
+ok | struct D;impl Drop for D{fn drop(&mut self){}} fn f(){let (x,_)=(255u8,D);let _=x+1;} fn main(){}
+ok | struct D(u8);impl Drop for D{fn drop(&mut self){}} fn f(){let D(x)=D(255);let _=x+1;} fn main(){}
+ok | fn f(){let [x,y]=[(255u8,String::new()),(1,String::new())];let _=x.0+1;} fn main(){}
+always-fails | fn f(c:bool){if c{let (x,y)=(255u8,String::new());let _=x+1;}} fn main(){}
+always-fails | fn f(){let (x,y)=(255u8,String::from("a"));let _=x+1;} fn main(){}
+always-fails | fn f(){let (x,y)={(255u8,String::new())};let _=x+1;} fn main(){}
+ok | fn f(){match (255u8,String::new()){(x,_)=>{let _=x+1;}}} fn main(){}
+always-fails | fn f(){let (i,mut v)=(200u8,vec![1]);v.push(2);let _=i*2;} fn main(){}
+ok | fn f(){let (mut i,mut v)=(255u8,vec![1]);v.push(2);i+=1;} fn main(){}
+ok | fn f(){let (mut i,mut v)=(255u8,vec![1]);i+=1;v.push(i);} fn main(){}
+always-fails | fn f(){let (i,v)=(0usize,vec![1]);let _=i-1;} fn main(){}
+always-fails | fn f(){let (i,v)=(0usize,vec![1]);let _=v[i-1];} fn main(){}
+always-fails | fn f(){let (a,b,s)=(1,0,String::new());let _=a/b;} fn main(){}
+ok | struct P{x:u8,y:String} fn f(){let P{x,..}=P{x:255,y:String::new()};let _=x+1;} fn main(){}
+always-fails | fn f(v:Vec<u8>){let (x,y)=(255u8,&v);let _=x+1;} fn main(){}

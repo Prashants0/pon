@@ -1,0 +1,17 @@
+// Private functions of types with parameters.
+private | mod m { pub struct S<T>(pub T); impl S<u8> { fn f(&self) -> i32 { 1 } } } use m::S; fn main() { println!("{}", S(1u8).f()); }
+private | mod m { pub struct S<T>(pub T); impl<T> S<T> { fn f(&self) -> i32 { 1 } } } use m::S; fn main() { println!("{}", S(1u8).f()); }
+private | mod m { pub struct S<T>(pub T); impl<T> S<T> { fn f() -> i32 { 1 } } } use m::S; fn main() { println!("{}", S::<u8>::f()); }
+private | mod m { pub struct S<T>(pub T); impl<T> S<T> { fn f(&self) -> i32 { 1 } } } use m::S; fn main() { println!("{}", S::f(&S(1u8))); }
+unknown-constant | mod m { pub struct S<T>(pub T); impl<T> S<T> { fn f(&self) -> i32 { 1 } } } use m::S; fn main() { let g = S::<u8>::f; println!("{}", g(&S(1u8))); }
+private | mod m { pub struct S<T>(pub T); impl<T> S<T> { fn f(self: Box<Self>) -> i32 { 1 } } } use m::S; fn main() { println!("{}", Box::new(S(1u8)).f()); }
+private | mod m { pub struct S<'a>(pub &'a str); impl<'a> S<'a> { fn f(&self) -> i32 { 1 } } } use m::S; fn main() { println!("{}", S("a").f()); }
+private | mod m { pub struct S<T>(pub T); impl<T> S<T> { pub(super) fn g(&self) -> i32 { 1 } pub(self) fn f(&self) -> i32 { 1 } } } use m::S; fn main() { println!("{} {}", S(1).g(), S(1u8).f()); }
+ok | mod m { pub struct S<T>(pub T); impl<T> S<T> { pub(super) fn g(&self) -> i32 { self.f() + Self::f(self) } fn f(&self) -> i32 { 1 } } pub mod k { pub fn h() -> i32 { super::S(1).f() } } } use m::S; fn main() { println!("{} {}", S(1).g(), m::k::h()); }
+ok | mod m { pub struct S<T>(pub T); impl<T> S<T> { fn f(&self) -> i32 { 1 } } } use m::S; trait F { fn f(&self) -> i32; } impl<T> F for S<T> { fn f(&self) -> i32 { 2 } } fn main() { println!("{}", S(1u8).f()); }
+ok | mod m { pub struct S<T>(pub T); impl<T> S<T> { pub fn f(&self) -> i32 { 1 } } } use m::S; impl<T> S<T> { fn z(&self) -> i32 { self.f() } } fn main() { println!("{}", S(1u8).z()); }
+private | mod m { pub struct S<T>(pub T); impl<T> S<T> { fn len(&self) -> usize { 1 } } impl<T> std::ops::Deref for S<T> { type Target = T; fn deref(&self) -> &T { &self.0 } } } use m::S; fn main() { println!("{}", S(1u8).len()); }
+ok | mod m { pub struct S<T>(pub T); impl<T> S<T> { fn len(&self) -> usize { 1 } } impl<T> std::ops::Deref for S<T> { type Target = T; fn deref(&self) -> &T { &self.0 } } } use m::S; fn main() { println!("{}", S(vec![1u8, 2, 3]).len()); }
+private | mod m { pub struct S(pub u8); impl S { fn f(&self) -> i32 { 1 } } } use m::S; fn main() { println!("{}", S(1u8).f()); }
+private | mod m { #[derive(Default)] pub struct S<T>(pub T); impl<T> S<T> { fn f(&mut self) {} } } use m::S; fn main() { let mut s: S<i32> = S::default(); s.f(); }
+ok | mod m { pub struct S<T>(pub T); fn k() -> i32 { let s = S(1); s.f() } pub fn j() -> i32 { k() } impl<T> S<T> { fn f(&self) -> i32 { 1 } } } fn main() { println!("{}", m::j()); }

@@ -1,0 +1,10 @@
+// Larger and smaller of two references, and Result::as_deref.
+ok | fn main() { let v = [3, 1, 2]; let (a, b) = (&v[0], &v[1]); println!("{} {} {:?}", a.min(b), *a.max(b), v.iter().fold(&v[0], |m, x| m.max(x))); }
+ok | fn f<'a>(a: &'a i32, b: &'a i32) -> &'a i32 { a.max(b) } fn main() { println!("{} {}", f(&1, &2), (&7u8).min(&3)); let c = &'x'; println!("{} {}", c.max(&'a'), c.clamp(&'a', &'c')); }
+ok | fn main() { let a = &1.5f64; println!("{} {} {}", a.max(2.0), a.min(0.5), a.clamp(2.0, 3.0)); let v = [1.5f32, 0.5]; println!("{:?}", v.iter().fold(0.0, |m: f32, x| x.max(m))); }
+ok | fn main() { let a = &&3; let b = &&4; let c: &&i32 = a.max(b); println!("{c} {}", **a.min(b)); let mut x = 1; let mut y = 2; let m = (&mut x).max(&mut y); *m = 9; println!("{x} {y}"); }
+type-mismatch | fn main() { let a = &1; let b = 2; println!("{}", a.max(b)); }
+type-mismatch | fn main() { let a = &1; let b = &2; let c: i32 = a.max(b); println!("{c}"); }
+borrowed-too-short | fn main() { let a = &1; let c; { let b = 2; c = a.max(&b); } println!("{c}"); }
+ok | fn main() { let s = [String::from("b"), String::from("a")]; println!("{} {}", (&s[0]).max(&s[1]), s[0].as_str().min(&s[1])); let t = (1, 2); println!("{:?}", (&t).max(&(0, 5))); }
+borrow-conflict | fn main() { let r: Result<Vec<i32>, String> = Ok(vec![1, 2]); println!("{:?} {:?}", r.as_deref(), r.as_deref().map(|v| v.iter().max())); let mut e: Result<String, i32> = Err(3); println!("{:?} {:?}", e.as_deref(), e.as_deref_mut()); let r: Result<String, i32> = Ok("ab".into()); match r.as_deref() { Ok("ab") => println!("yes"), _ => println!("no") } }

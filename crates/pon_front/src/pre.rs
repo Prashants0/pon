@@ -4,6 +4,7 @@
 //! Writer and reader for every type and for the outer file layout derive from single-source
 //! macros (`codec_struct!`, `codec_enum!`, `codec_unit!`, `fixed_le_struct!`). Lookup tables
 //! are zero-copy little-endian slices; signatures, plans and library IR decode lazily on demand.
+use crate::families::{Family, Member};
 use crate::check::{Hold, Keep, Kept, Plan, Planned};
 use crate::instance::{Calls, STD, STD_TEXT, WrittenTraits, is_std, std_files, std_text, target_platform};
 use crate::types::{FEW, Kind};
@@ -20,7 +21,7 @@ use pon_ir::{
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-const MAGIC: u32 = 0x504F_4E3A;
+const MAGIC: u32 = 0x504F_4E3B;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PreErr { Eof, BadUtf8, BadTag, BadIndex, BadMagic, StaleSource }
@@ -176,6 +177,10 @@ impl<'a, T: Codec<'a>> Codec<'a> for Vec<T> {
         Ok(v)
     }
 }
+impl<'a, T: Codec<'a>> Codec<'a> for crate::written::Few<T> {
+    fn enc(&self, e: &mut Enc) { self.0.enc(e); }
+    fn dec(d: &mut Dec<'a>) -> Result<Self, PreErr> { Ok(Self(Codec::dec(d)?)) }
+}
 impl<'a, T: Codec<'a>> Codec<'a> for Box<[T]> {
     fn enc(&self, e: &mut Enc) { e.push_vu32(self.len() as u32); for x in self { x.enc(e); } }
     fn dec(d: &mut Dec<'a>) -> Result<Self, PreErr> { Ok(Vec::<T>::dec(d)?.into_boxed_slice()) }
@@ -184,9 +189,17 @@ impl<'a, A: Codec<'a>, B: Codec<'a>> Codec<'a> for (A, B) {
     fn enc(&self, e: &mut Enc) { self.0.enc(e); self.1.enc(e); }
     fn dec(d: &mut Dec<'a>) -> Result<Self, PreErr> { Ok((A::dec(d)?, B::dec(d)?)) }
 }
+impl<'a, A: Codec<'a>, B: Codec<'a>, C: Codec<'a>, D: Codec<'a>> Codec<'a> for (A, B, C, D) {
+    fn enc(&self, e: &mut Enc) { self.0.enc(e); self.1.enc(e); self.2.enc(e); self.3.enc(e); }
+    fn dec(d: &mut Dec<'a>) -> Result<Self, PreErr> { Ok((A::dec(d)?, B::dec(d)?, C::dec(d)?, D::dec(d)?)) }
+}
 impl<'a, A: Codec<'a>, B: Codec<'a>, C: Codec<'a>> Codec<'a> for (A, B, C) {
     fn enc(&self, e: &mut Enc) { self.0.enc(e); self.1.enc(e); self.2.enc(e); }
     fn dec(d: &mut Dec<'a>) -> Result<Self, PreErr> { Ok((A::dec(d)?, B::dec(d)?, C::dec(d)?)) }
+}
+impl<'a> Codec<'a> for crate::written::Unsaid {
+    fn enc(&self, e: &mut Enc) { self.0.enc(e) }
+    fn dec(d: &mut Dec<'a>) -> Result<Self, PreErr> { Ok(Self(bool::dec(d)?)) }
 }
 impl<'a, T: Codec<'a>, const N: usize> Codec<'a> for [T; N] {
     fn enc(&self, e: &mut Enc) { for x in self { x.enc(e); } }
@@ -337,19 +350,21 @@ codec_enum!(Term { Jump(a), Branch { cond, then, els }, Return(a), Panic { msg, 
 codec_struct!(Of { name, lives, args });
 codec_struct!(TraitRef { name, lives, args, assoc });
 codec_struct!(Bound { ty, of });
-codec_struct!(Generics { lives, types, numbers, bounds, loose, outlives, lasting, opaque, around });
+codec_struct!(Generics { lives, types, numbers, bounds, loose, outlives, lasting, defaults, opaque, exact, around });
 codec_struct!(Around { gen_, this, of });
 codec_struct!(FieldSig { name, ty, open, plain_prim });
 codec_struct!(VariantSig { name, form, fields, number, usual });
 codec_struct!(StructSig { fields, variants, form, derives, numbers, repr, generics, clone_at });
 codec_struct!(ConstSig { ty, value, place, at });
 codec_struct!(Fixed { text, constant });
-codec_struct!(AssocSig { name, bounds, loose, lives });
+codec_struct!(Family { gen_, at });
+codec_struct!(Member { name, ty, of });
+codec_struct!(AssocSig { name, bounds, loose, lives, own });
 codec_struct!(MethodSig { name, sig, default });
-codec_struct!(TraitSig { around, supers, assoc, methods });
-codec_struct!(ImplSig { around, of, danger, assoc, methods });
+codec_struct!(TraitSig { around, supers, assoc, methods, families });
+codec_struct!(ImplSig { around, of, danger, assoc, methods, families, types });
 codec_struct!(AliasSig { generics, ty });
-codec_struct!(FnSig { params, ret, has_self, danger, generics, body, fixed, tracked });
+codec_struct!(FnSig { params, ret, has_self, danger, typed, generics, body, fixed, tracked });
 codec_struct!(Keep { root, steps, how, at, node, decl });
 codec_struct!(Kept { params, ret, keeps, kind, fixed });
 codec_struct!(Planned { key, sym, env, stars, borrow });
@@ -435,7 +450,7 @@ fixed_le_struct!(PreLibFn { sig_off: u32, sig_len: u32, ir_off: u32, ir_len: u32
 struct PreFile<'a> {
     magic: u32, source_hash: u64, source_lens: [u32; 4],
     str_bytes: Blob<'a>, str_ends: Blob<'a>, sym_text: Blob<'a>, slots: Blob<'a>, syms: Blob<'a>,
-    known: Vec<SymId>, calls: [SymId; 3], operators: Vec<SymId>, sized: SymId, box_sym: SymId, pointer_sym: SymId,
+    known: Vec<SymId>, calls: [SymId; 3], operators: Vec<SymId>, sized: SymId, box_sym: SymId, cell_sym: SymId, pointer_sym: SymId,
     impls_of_idx: Blob<'a>, impl_syms: Blob<'a>, methods: Blob<'a>, method_traits: Blob<'a>,
     written: Blob<'a>, written_needs: Blob<'a>, lib_named_count: u32, lib_syms: Blob<'a>,
     sig_blob: Blob<'a>, plan_blob: Blob<'a>, lib_sig_blob: Blob<'a>, lib_ir_blob: Blob<'a>,
@@ -443,7 +458,7 @@ struct PreFile<'a> {
 }
 codec_struct!(PreFile<'a> {
     magic, source_hash, source_lens, str_bytes, str_ends, sym_text, slots, syms,
-    known, calls, operators, sized, box_sym, pointer_sym,
+    known, calls, operators, sized, box_sym, cell_sym, pointer_sym,
     impls_of_idx, impl_syms, methods, method_traits,
     written, written_needs, lib_named_count, lib_syms,
     sig_blob, plan_blob, lib_sig_blob, lib_ir_blob, copies, generic, copy_data,
@@ -512,7 +527,7 @@ pub(crate) struct PreLib {
     slots: LeTable<'static, u32>, syms: LeTable<'static, PreSym>,
     sigs: Cells<Box<Sig>>, plans: Cells<Arc<Plan>>, headers: Cells<Box<header::Header>>,
     pub(crate) known: Vec<SymId>, pub(crate) by_sym: Vec<Option<Known>>, pub(crate) calls: [SymId; 3], pub(crate) operators: Vec<SymId>,
-    pub(crate) sized: SymId, pub(crate) box_sym: SymId, pub(crate) pointer_sym: SymId,
+    pub(crate) sized: SymId, pub(crate) box_sym: SymId, pub(crate) cell_sym: SymId, pub(crate) pointer_sym: SymId,
     impls_of_idx: LeTable<'static, [u32; 4]>, impl_syms: LeTable<'static, SymId>,
     methods: LeTable<'static, (u32, u32, u32)>, method_traits: LeTable<'static, SymId>,
     written: LeTable<'static, PreWritten>, written_needs: LeTable<'static, [u32; Known::NAMES.len()]>,
@@ -546,7 +561,7 @@ impl PreLib {
             text, str_bytes: f.str_bytes.0, str_ends: f.str_ends.0,
             slots: LeTable::from_blob(f.slots.0)?, syms,
             sigs: Cells::new(syms.len()), plans: Cells::new(syms.len()), headers: Cells::new(syms.len()),
-            known: f.known, calls: f.calls, operators: f.operators, sized: f.sized, box_sym: f.box_sym, pointer_sym: f.pointer_sym,
+            known: f.known, calls: f.calls, operators: f.operators, sized: f.sized, box_sym: f.box_sym, cell_sym: f.cell_sym, pointer_sym: f.pointer_sym,
             impls_of_idx: LeTable::from_blob(f.impls_of_idx.0)?, impl_syms: LeTable::from_blob(f.impl_syms.0)?,
             methods: LeTable::from_blob(f.methods.0)?, method_traits: LeTable::from_blob(f.method_traits.0)?,
             written: LeTable::from_blob(f.written.0)?, written_needs: LeTable::from_blob(f.written_needs.0)?,
@@ -879,10 +894,7 @@ fn generate_from(std_files: &[(&'static str, &str)], lib_src: &'static str, sort
     if !errors.is_empty() { return Err(errors.join("\n")); }
 
     let (copies, generic, copy_data) = copies::prepare(&st.sigs, &mut enc);
-    let (box_sym, pointer_sym) = (
-        st.sigs.lookup("Box").map_or(SymId(0), |f| SymId(f.0.0 | STD)),
-        st.sigs.lookup("FnPointer").map_or(SymId(0), |f| SymId(f.0.0 | STD)),
-    );
+    let [box_sym, cell_sym, pointer_sym] = ["Box", "RefCell", "FnPointer"].map(|n| st.sigs.lookup(n).map_or(SymId(0), |f| SymId(f.0.0 | STD)));
     let (str_bytes, str_ends) = (std::mem::take(&mut enc.str_bytes), std::mem::take(&mut enc.str_ends));
     let (slots_raw, syms_raw) = (LeTable::encode(st.sigs.all_slots()), LeTable::encode(&pre_syms));
     let (impls_of_idx_raw, impl_syms_raw) = (LeTable::encode(&impls_of_idx), LeTable::encode(&impl_syms));
@@ -893,7 +905,7 @@ fn generate_from(std_files: &[(&'static str, &str)], lib_src: &'static str, sort
         magic: MAGIC, source_hash: source_hash(), source_lens: source_lens(enc.text),
         str_bytes: Blob(&str_bytes), str_ends: Blob(&str_ends), sym_text: Blob(st.sigs.all_text().as_bytes()),
         slots: Blob(&slots_raw), syms: Blob(&syms_raw), known: st.known, calls: st.calls, operators: st.operators,
-        sized: st.sized, box_sym, pointer_sym, impls_of_idx: Blob(&impls_of_idx_raw), impl_syms: Blob(&impl_syms_raw),
+        sized: st.sized, box_sym, cell_sym, pointer_sym, impls_of_idx: Blob(&impls_of_idx_raw), impl_syms: Blob(&impl_syms_raw),
         methods: Blob(&methods_raw), method_traits: Blob(&method_traits_raw), written: Blob(&written_raw),
         written_needs: Blob(&written_needs_raw), lib_named_count: lib.items.len() as u32, lib_syms: Blob(&lib_syms_raw),
         sig_blob: Blob(&sig_blob), plan_blob: Blob(&plan_blob), lib_sig_blob: Blob(&lib_sig_blob), lib_ir_blob: Blob(&lib_ir_blob),
@@ -907,6 +919,7 @@ fn generate_from(std_files: &[(&'static str, &str)], lib_src: &'static str, sort
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::written::Few;
 
     fn roundtrip<T: for<'a> Codec<'a> + PartialEq + std::fmt::Debug>(val: &T) {
         let mut e = Enc::with_std_index();
@@ -939,7 +952,7 @@ mod tests {
             Type::Slice(Box::new(Type::Prim(Prim::I32))), Type::Ref(2, Box::new(Type::Str)), Type::RefMut(1, Box::new(Type::String)),
             Type::Vec(Box::new(Type::Prim(Prim::Bool))), Type::String, Type::Str, Type::Tuple(vec![Type::Prim(Prim::I8), Type::Prim(Prim::U8)].into_boxed_slice()),
             Type::Option(Box::new(Type::Prim(Prim::Char))), Type::Result(Box::new((Type::Prim(Prim::Unit), Type::Fault(2)))), Type::Fault(1),
-            Type::Open, Type::Closure(u32::MAX), Type::Pointer(Box::new(tr.clone())), Type::Dyn(Box::new((tr.clone(), 127, vec!["Send".into()]))), Type::Number(Box::new(Len::Param(2))),
+            Type::Open, Type::Closure(u32::MAX), Type::Pointer(Box::new(tr.clone())), Type::Dyn(Box::new((tr.clone(), 127, vec!["Send".into()], Default::default()))), Type::Number(Box::new(Len::Param(2))),
         ] { roundtrip(&ty); }
         roundtrip(&Body { text: STD_TEXT[..64.min(STD_TEXT.len())].into(), col: 4 });
         roundtrip(&Body { text: "fn synthetic_inline() { 1 }".into(), col: 0 });
@@ -947,16 +960,16 @@ mod tests {
         let gen_ = Arc::new(Generics {
             lives: vec!["a".into()], types: vec!["T".into()], numbers: vec![(1, Prim::Usize)],
             bounds: vec![Bound { ty: Type::Param(0), of: tr.clone() }], loose: vec![Type::Param(0)],
-            outlives: vec![(2, 1)], lasting: vec![(Type::Param(0), 2)], opaque: vec![vec![tr.clone()]], around: None,
+            outlives: vec![(2, 1)], lasting: vec![(Type::Param(0), 2)], defaults: crate::written::Few(Some(Box::new(vec![(0, Type::String)]))), opaque: vec![vec![tr.clone()]], exact: 1, around: None,
         });
         let around = Arc::new(Around { gen_: (*gen_).clone(), this: Type::Param(0), of: Some(tr.clone()) });
-        let fnsig = FnSig { params: vec![Type::Param(0)], ret: Type::Prim(Prim::Bool), has_self: true, danger: true, generics: Some(gen_.clone()), body: Some(Arc::new(Body { text: "fn f() {}".into(), col: 2 })), fixed: Some(Arc::new(Fixed { text: "const fn f() {}".into(), constant: true })), tracked: true };
+        let fnsig = FnSig { params: vec![Type::Param(0)], ret: Type::Prim(Prim::Bool), has_self: true, danger: true, typed: true, generics: Some(gen_.clone()), body: Some(Arc::new(Body { text: "fn f() {}".into(), col: 2 })), fixed: Some(Arc::new(Fixed { text: "const fn f() {}".into(), constant: true })), tracked: true };
         for sig in [
             Sig::Fn(fnsig.clone()),
             Sig::Struct(StructSig { fields: vec![FieldSig { name: "x".into(), ty: Type::Prim(Prim::I32), open: crate::OPEN, plain_prim: true }], variants: Some(vec![VariantSig { name: "A".into(), form: Form::Plain, fields: vec![], number: Some(ConstValue::Bits(1)), usual: true }]), form: Form::Named, derives: 5, numbers: Prim::U8, repr: 3, generics: Some(gen_.clone()), clone_at: (1, 10) }),
             Sig::Const(ConstSig { ty: Type::Prim(Prim::Usize), value: ConstValue::Bits(7), place: true, at: (1, 2) }),
-            Sig::Trait(TraitSig { around: around.clone(), supers: vec![tr.clone()], assoc: vec![AssocSig { name: "Item".into(), bounds: vec![tr.clone()], loose: true, lives: vec![1] }], methods: vec![MethodSig { name: "next".into(), sig: fnsig, default: true }] }),
-            Sig::Impl(ImplSig { around, of: tr, danger: true, assoc: vec![("Item".into(), Type::Prim(Prim::I32))], methods: vec!["next".into()] }),
+            Sig::Trait(TraitSig { around: around.clone(), supers: vec![tr.clone()], assoc: vec![AssocSig { name: "Item".into(), bounds: vec![tr.clone()], loose: true, lives: vec![1], own: None }], methods: vec![MethodSig { name: "next".into(), sig: fnsig, default: true }], families: Few::default() }),
+            Sig::Impl(ImplSig { around, of: tr, danger: true, assoc: vec![("Item".into(), Type::Prim(Prim::I32))], methods: vec!["next".into()], families: Few::default(), types: Few::default() }),
             Sig::Alias(AliasSig { generics: Some(gen_), ty: Type::Prim(Prim::U64) }),
             Sig::Use("std::collections::BTreeMap".into()),
         ] { roundtrip(&sig); }

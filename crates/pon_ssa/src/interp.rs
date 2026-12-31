@@ -150,26 +150,107 @@ pub fn fma(ty: Ty, a: u64, b: u64, c: u64) -> u64 {
         f64::from_bits(a).mul_add(f64::from_bits(b), f64::from_bits(c)).to_bits()
     }
 }
+// dyld charges for the math imports even on a check that never folds a
+// math call. Resolve libSystem's functions together on the first such call.
+#[cfg(target_os = "macos")]
+mod math {
+    use std::ffi::{CStr, c_char, c_void};
+    use std::sync::LazyLock;
+
+    fn lookup(name: &CStr) -> *mut c_void {
+        unsafe extern "C" { fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void; }
+        const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+        // SAFETY: the name is terminated and libSystem stays loaded for the process.
+        let ptr = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) };
+        assert!(!ptr.is_null(), "missing libSystem function {name:?}");
+        ptr
+    }
+
+    macro_rules! table {
+        ($($ty:ty => [$($name:ident),+]),+ $(,)?) => {
+            pub struct Math { $($(pub $name: $ty,)+)+ }
+            pub static MATH: LazyLock<Math> = LazyLock::new(|| Math {
+                // SAFETY: each group below gives the C prototype of its libm functions.
+                $($($name: unsafe {
+                    let name = CStr::from_bytes_with_nul(concat!(stringify!($name), "\0").as_bytes()).unwrap();
+                    std::mem::transmute::<*mut c_void, $ty>(lookup(name))
+                },)+)+
+            });
+        };
+    }
+    table! {
+        extern "C" fn(f32) -> f32 => [sinf, cosf, tanf, expf, logf, log2f, log10f, asinf, acosf, atanf, sinhf, coshf, tanhf, asinhf, acoshf, exp2f, expm1f, log1pf, cbrtf],
+        extern "C" fn(f32, f32) -> f32 => [powf, atan2f, hypotf],
+        extern "C" fn(f64) -> f64 => [sin, cos, tan, exp, log, log2, log10, asin, acos, atan, sinh, cosh, tanh, asinh, acosh, exp2, expm1, log1p, cbrt],
+        extern "C" fn(f64, f64) -> f64 => [pow, atan2, hypot],
+    }
+}
+
+macro_rules! math {
+    ($name:ident, $x:ident.$method:ident($($y:ident)?)) => {{
+        #[cfg(target_os = "macos")]
+        { (math::MATH.$name)($x $(, $y)?) }
+        #[cfg(not(target_os = "macos"))]
+        { $x.$method($($y)?) }
+    }};
+}
+
 /// A pure C function, or None for the others.
 pub fn pure(f: CFn, a: &[u64]) -> Option<u64> {
     if f.sig().1 == Ty::F32 {
         let x = f32::from_bits(*a.first()? as u32);
         let y = f32::from_bits(*a.get(1).unwrap_or(&0) as u32);
         return Some(match f {
-            CFn::PowF => x.powf(y), CFn::Atan2F => x.atan2(y), CFn::SinF => x.sin(), CFn::CosF => x.cos(), CFn::TanF => x.tan(),
-            CFn::ExpF => x.exp(), CFn::LnF => x.ln(), CFn::Log2F => x.log2(), CFn::Log10F => x.log10(),
-            CFn::AsinF => x.asin(), CFn::AcosF => x.acos(), CFn::AtanF => x.atan(), CFn::SinhF => x.sinh(), CFn::CoshF => x.cosh(), CFn::TanhF => x.tanh(), CFn::AsinhF => x.asinh(), CFn::AcoshF => x.acosh(),
-            CFn::Exp2F => x.exp2(), CFn::ExpM1F => x.exp_m1(), CFn::Ln1pF => x.ln_1p(), CFn::CbrtF => x.cbrt(), CFn::HypotF => x.hypot(y),
+            CFn::PowF => math!(powf, x.powf(y)),
+            CFn::Atan2F => math!(atan2f, x.atan2(y)),
+            CFn::SinF => math!(sinf, x.sin()),
+            CFn::CosF => math!(cosf, x.cos()),
+            CFn::TanF => math!(tanf, x.tan()),
+            CFn::ExpF => math!(expf, x.exp()),
+            CFn::LnF => math!(logf, x.ln()),
+            CFn::Log2F => math!(log2f, x.log2()),
+            CFn::Log10F => math!(log10f, x.log10()),
+            CFn::AsinF => math!(asinf, x.asin()),
+            CFn::AcosF => math!(acosf, x.acos()),
+            CFn::AtanF => math!(atanf, x.atan()),
+            CFn::SinhF => math!(sinhf, x.sinh()),
+            CFn::CoshF => math!(coshf, x.cosh()),
+            CFn::TanhF => math!(tanhf, x.tanh()),
+            CFn::AsinhF => math!(asinhf, x.asinh()),
+            CFn::AcoshF => math!(acoshf, x.acosh()),
+            CFn::Exp2F => math!(exp2f, x.exp2()),
+            CFn::ExpM1F => math!(expm1f, x.exp_m1()),
+            CFn::Ln1pF => math!(log1pf, x.ln_1p()),
+            CFn::CbrtF => math!(cbrtf, x.cbrt()),
+            CFn::HypotF => math!(hypotf, x.hypot(y)),
             _ => return None,
         }.to_bits() as u64);
     }
     let x = f64::from_bits(*a.first()?);
     let y = f64::from_bits(*a.get(1).unwrap_or(&0));
     Some(match f {
-        CFn::Pow => x.powf(y), CFn::Atan2 => x.atan2(y), CFn::Sin => x.sin(), CFn::Cos => x.cos(), CFn::Tan => x.tan(),
-        CFn::Exp => x.exp(), CFn::Ln => x.ln(), CFn::Log2 => x.log2(), CFn::Log10 => x.log10(),
-        CFn::Asin => x.asin(), CFn::Acos => x.acos(), CFn::Atan => x.atan(), CFn::Sinh => x.sinh(), CFn::Cosh => x.cosh(), CFn::Tanh => x.tanh(), CFn::Asinh => x.asinh(), CFn::Acosh => x.acosh(),
-        CFn::Exp2 => x.exp2(), CFn::ExpM1 => x.exp_m1(), CFn::Ln1p => x.ln_1p(), CFn::Cbrt => x.cbrt(), CFn::Hypot => x.hypot(y),
+        CFn::Pow => math!(pow, x.powf(y)),
+        CFn::Atan2 => math!(atan2, x.atan2(y)),
+        CFn::Sin => math!(sin, x.sin()),
+        CFn::Cos => math!(cos, x.cos()),
+        CFn::Tan => math!(tan, x.tan()),
+        CFn::Exp => math!(exp, x.exp()),
+        CFn::Ln => math!(log, x.ln()),
+        CFn::Log2 => math!(log2, x.log2()),
+        CFn::Log10 => math!(log10, x.log10()),
+        CFn::Asin => math!(asin, x.asin()),
+        CFn::Acos => math!(acos, x.acos()),
+        CFn::Atan => math!(atan, x.atan()),
+        CFn::Sinh => math!(sinh, x.sinh()),
+        CFn::Cosh => math!(cosh, x.cosh()),
+        CFn::Tanh => math!(tanh, x.tanh()),
+        CFn::Asinh => math!(asinh, x.asinh()),
+        CFn::Acosh => math!(acosh, x.acosh()),
+        CFn::Exp2 => math!(exp2, x.exp2()),
+        CFn::ExpM1 => math!(expm1, x.exp_m1()),
+        CFn::Ln1p => math!(log1p, x.ln_1p()),
+        CFn::Cbrt => math!(cbrt, x.cbrt()),
+        CFn::Hypot => math!(hypot, x.hypot(y)),
         CFn::Fma => x.mul_add(y, f64::from_bits(*a.get(2)?)),
         _ => return None,
     }.to_bits())
@@ -453,11 +534,12 @@ impl<'a> Interp<'a> {
             if ty.is_float() || (lo..=hi).contains(&x) { return Ok(()) }
             Err(Stop::Broken(format!("{v:?} = {:?} is {x}, which is not in {lo}..={hi}", f.node(v).op)))
         };
-        let (mut b, mut incoming) = (0usize, args.iter().map(|&a| (a, false)).collect::<Vec<_>>());
+        let (mut b, mut incoming) = (0usize, args.iter().map(|&a| (a, false, 0)).collect::<Vec<_>>());
         loop {
             let bl = &f.blocks[b];
             for (p, a) in bl.params.iter().zip(&incoming) {
-                (val[p.0 as usize], undefined[p.0 as usize]) = *a;
+                (val[p.0 as usize], undefined[p.0 as usize]) = (a.0, a.1);
+                if !high.is_empty() { high[p.0 as usize] = a.2 }
                 if !a.1 { check(*p, a.0)? }
             }
             for &v in &bl.nodes {
@@ -651,7 +733,7 @@ impl<'a> Interp<'a> {
                 Term::Panic { msg, loc } => return Err(Stop::Panic(f.strs[*msg as usize].clone(), *loc)),
                 Term::Unreachable => return Err(Stop::Broken("reached Unreachable".into())),
             };
-            incoming = e.args.iter().map(|v| (val[v.0 as usize], undefined[v.0 as usize])).collect();
+            incoming = e.args.iter().map(|v| (val[v.0 as usize], undefined[v.0 as usize], high.get(v.0 as usize).copied().unwrap_or(0))).collect();
             b = e.to.0 as usize;
         }
     }

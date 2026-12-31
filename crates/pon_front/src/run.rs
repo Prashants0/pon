@@ -218,7 +218,7 @@ impl<'s> Machine<'s> {
         if tt.is_object(t) { return odd() }
         if tt.is_pointer(t) {
             let Some(sym) = self.load(at, Ty::Usize)?.checked_sub(FUNCTIONS).and_then(|s| u32::try_from(s).ok()) else { return odd() };
-            return Ok(Tree::Fn(SymId(sym)).into())
+            return Ok(Tree::Func(SymId(sym)).into())
         }
         let Some(d) = tt.get(t) else {
             let Some(s) = tt.as_struct(t).filter(|s| s.closure.is_none()) else { return odd() };
@@ -387,6 +387,8 @@ impl<'s> Machine<'s> {
                 let n = v(&args[2]);
                 cut(Ty::I32, self.bytes(v(&args[0]), n)?.cmp(self.bytes(v(&args[1]), n)?) as i64 as u64)
             }
+            // Nothing goes on here after a panic.
+            Inst::CallC { f: CFn::Landing, .. } => 0,
             Inst::Bounds { index, len, .. } if v(index) < v(len) => 0,
             Inst::Bounds { index, len, .. } => return Err(Stop::Panic(format!("index out of bounds: the len is {} but the index is {}", v(len), v(index)))),
             Inst::PanicBytes { addr, len, .. } => return Err(Stop::Panic(String::from_utf8_lossy(self.bytes(v(addr), v(len) & !pon_ir::LASTS)?).into_owned())),

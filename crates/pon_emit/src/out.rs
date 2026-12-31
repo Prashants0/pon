@@ -671,7 +671,9 @@ impl Out {
     }
 
     fn mv(&mut self, dst: Loc, src: Loc, c: Con) {
+        if dst >= SLOT && src >= SLOT { self.note(Ev::Kill(if src != REMAT && self.is_wide(src) { D30 } else { X17 })) }
         self.note(Ev::Move(dst, src, c));
+        if dst >= SLOT && !self.is_wide(dst) { self.note(Ev::Narrow(dst)) }
         let float = |l: Loc| (FLOAT..SLOT).contains(&l);
         if dst < SLOT {
             match src {
@@ -688,7 +690,8 @@ impl Out {
             return;
         }
         let from = match src {
-            s if s >= SLOT && s != REMAT && self.is_wide(s) => { self.spill(true, D31, s); D31 }
+            // Not d31, which may hold what a circle of moves begins with.
+            s if s >= SLOT && s != REMAT && self.is_wide(s) => { self.spill(true, D30, s); D30 }
             REMAT if c == Con::Num(0) => ZR,
             REMAT => { self.make(X17, c); X17 }
             s if s >= SLOT => { self.spill(true, X17, s); X17 }
@@ -697,7 +700,7 @@ impl Out {
         self.spill(false, from, dst);
     }
 
-    /// Carries out the moves in `pend` as if all at once. Uses x17, and x16 or
+    /// Carries out the moves in `pend` as if all at once. Uses x17 and d30, and x16 or
     /// d31 for cycles.
     fn moves(&mut self) {
         if self.pend.is_empty() { return; }
@@ -726,7 +729,7 @@ impl Out {
             // Only cycles are left. Free the destination of one move.
             while self.writer[self.pend[scan].dst as usize] != scan as u32 { scan += 1; }
             let l = self.pend[scan].dst;
-            let free = if (FLOAT..SLOT).contains(&l) { D31 } else { X16 };
+            let free = if (FLOAT..SLOT).contains(&l) || l >= SLOT && self.is_wide(l) { D31 } else { X16 };
             self.mv(free, l, Con::Num(0));
             for m in &mut self.pend { if m.src == l && self.writer[m.dst as usize] != NONE { m.src = free; self.readers[free as usize] += 1; self.readers[l as usize] -= 1; } }
             self.ready.push(scan as u32);

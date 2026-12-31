@@ -1,0 +1,26 @@
+// `&mut &a[..]`: a changeable reference to a reference that is made there, and what may be written through it
+ok | fn d(i:&mut &[u8])->u8{let (h,r)=i.split_first().unwrap();*i=r;*h} fn v(i:&mut &[u8])->Vec<u8>{(0..2).map(|_|d(i)).collect()} fn main(){println!("{:?}",v(&mut &[1,2,3][..]))}
+ok | fn main(){let o=vec![1u8,2];let mut f=|i:&mut &[u8]|{*i=&i[1..];};let mut s=&o[..];f(&mut s);println!("{s:?}");f(&mut &o[..]);}
+ok | fn d(i:&mut &[u8])->u8{let (h,r)=i.split_first().unwrap();*i=r;*h} fn main(){let o=vec![1u8,2];println!("{}",d(&mut &o[..]))}
+ok | fn d(i:&mut &[u8])->u8{let (h,r)=i.split_first().unwrap();*i=r;*h} fn main(){let o=vec![1u8,2];println!("{}",d(&mut &o[..1]))}
+ok | trait D:Sized{fn d(i:&mut &[u8])->Option<Self>;} impl D for u8{fn d(i:&mut &[u8])->Option<u8>{let (h,r)=i.split_first()?;*i=r;Some(*h)}} fn main(){let o=vec![1u8,2];println!("{:?}",u8::d(&mut &o[..]))}
+ok | trait D:Sized{fn d(i:&mut &[u8])->Option<Self>;} impl D for u8{fn d(i:&mut &[u8])->Option<u8>{let (h,r)=i.split_first_chunk()?;*i=r;Some(u8::from_le_bytes(*h))}} fn main(){let o=vec![1u8,2];println!("{:?}",u8::d(&mut &o[..]))}
+ok | fn d(i:&mut &[u8])->Option<u16>{let (h,r)=i.split_first_chunk()?;*i=r;Some(u16::from_le_bytes(*h))} fn main(){let o=vec![1u8,2];println!("{:?}",d(&mut &o[..]))}
+ok | fn d(i:&mut &[u8])->Option<u16>{let (h,r)=i.split_first_chunk::<2>()?;*i=r;Some(u16::from_le_bytes(*h))} fn main(){let o=vec![1u8,2];println!("{:?}",d(&mut &o[..]))}
+ok | fn d(i:&mut &[u8])->Option<u8>{let (h,r)=i.split_first()?;*i=r;Some(*h)} fn main(){let o=vec![1u8,2];println!("{:?}",d(&mut &o[..]))}
+ok | fn d(i:&mut &str)->Option<char>{let c=i.chars().next()?;*i=&i[c.len_utf8()..];Some(c)} fn main(){let mut s="ab";println!("{:?}{:?}{:?}",d(&mut s),d(&mut s),d(&mut s))}
+ok | fn d(i:&mut &[u8])->Option<u8>{let (h,r)=i.split_last_chunk::<1>()?;*i=h;Some(r[0])} fn main(){let o=vec![1u8,2];println!("{:?}",d(&mut &o[..]))}
+ok | fn main(){let mut a=[1u8,2,3];let s=&mut a[..];if let Some((h,r))=s.split_first_chunk_mut::<2>(){h[0]=9;r[0]=8}println!("{a:?}")}
+ok | struct N{v:i32,n:Option<Box<N>>} impl Drop for N{fn drop(&mut self){let mut c=self.n.take();while let Some(mut b)=c{c=b.n.take()}}} fn main(){let mut l=None;for v in 0..100000{l=Some(Box::new(N{v,n:l}))}println!("{}",l.as_ref().map_or(0,|n|n.v))}
+ok | fn d(i:&mut &str){*i="q"} fn main(){let s=String::from(" a ");d(&mut s.trim());d(&mut s.as_str());d(&mut &s[1..]);d(&mut &*s);println!("{s}")}
+ok | fn d(i:&mut &str)->usize{*i=&i[1..];i.len()} fn main(){let s=String::from("abc");println!("{} {}",d(&mut s.trim()),d(&mut &s[..]))}
+ok | fn d(i:&mut &mut [u8]){i[0]=9} fn main(){let mut s=vec![1u8,2];d(&mut &mut s[..]);d(&mut s.as_mut_slice());println!("{s:?}")}
+ok | fn d(i:&mut &u8){*i=&7} fn main(){let s=1u8;d(&mut &s);let r=&mut &s;*r=&5;println!("{s}{r}")}
+type-mismatch | fn d(i:&mut &mut u8){**i=7} fn main(){let mut s=1u8;d(&mut &s);}
+immutable-reference | fn d(i:&mut u8){*i=7} fn main(){let s=1u8;d(&mut *&s);}
+immutable-reference | fn d(i:&mut [u8]){i[0]=7} fn main(){let s=vec![1u8];d(&mut (&s)[..]);}
+ok | use std::io::Read;fn main(){let b=vec![1u8,2,3];let mut o=[0;2];(&b[..]).read_exact(&mut o).unwrap();let r:&mut dyn Read=&mut &b[1..];r.read_exact(&mut o).unwrap();println!("{o:?}")}
+borrow-conflict | fn d<'a>(i:&mut &'a [u8])->&'a [u8]{let (a,b)=i.split_at(1);*i=b;a} fn main(){let mut v=vec![1u8,2];let a=d(&mut &v[..]);v.push(1);println!("{a:?}")}
+ok | fn d<'a>(i:&mut &'a [u8])->&'a [u8]{let (a,b)=i.split_at(1);*i=b;a} fn main(){let v=vec![1u8,2];let a=d(&mut &v[..]);println!("{a:?}")}
+ok | fn d(i:&mut Option<&u8>){*i=None} fn main(){let v=vec![1u8,2];d(&mut v.first());d(&mut Some(&v[0]));println!("{v:?}")}
+ok | struct S{b:Vec<u8>} fn d(i:&mut &[u8]){*i=&[]} impl S{fn f(&self){d(&mut &self.b[..]);d(&mut self.b.as_slice());d(&mut &self.b[1..]);println!("{}",self.b.len())}} fn main(){S{b:vec![1,2]}.f()}

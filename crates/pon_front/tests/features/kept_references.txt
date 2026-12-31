@@ -1,0 +1,37 @@
+// A `move` closure that is called again and changes a reference it keeps.
+ok | fn runs(v: &[i32]) -> impl Iterator<Item = &[i32]> { let mut rest = v; std::iter::from_fn(move || { let first = rest.first()?; let n = rest.iter().position(|x| x != first).unwrap_or(rest.len()); let (a, b) = rest.split_at(n); rest = b; Some(a) }) } fn main() { println!("{:?}", runs(&[1, 1, 2, 3, 3]).collect::<Vec<_>>()); }
+borrowed-too-short | fn main() { let a = 1; let b = 2; let mut r = &a; let mut f = move |x: bool| { let old = *r; if x { r = &b } old }; println!("{} {} {}", f(true), f(true), f(false)); }
+borrowed-too-short | fn main() { let a = 1; let b = 2; let mut r = &a; let mut f = move || { let old = *r; r = &b; old }; println!("{} {} {}", f(), f(), r); }
+ok | fn main() { let v = [1, 2, 3, 4]; let mut n = 10; let mut s = &v[..]; let mut f = move || { n += 1; let x = s[0]; s = &s[1..]; x + n }; println!("{} {} {}", f(), f(), f()); println!("{n} {}", s.len()); }
+ok | fn main() { let v = [1, 2, 3, 4]; let mut s = &v[..]; let mut n = 10; let mut f = move || { let x = s[0]; s = &s[1..]; n += 1; x + n }; let mut g = || f() * 2; println!("{} {} {}", g(), g(), g()); }
+ok | fn main() { let t = String::from("a b c"); let mut s = t.as_str(); let mut f = move || { let (a, b) = s.split_once(' ')?; s = b; Some(a) }; println!("{:?} {:?} {:?}", f(), f(), f()); }
+ok | fn main() { let mut v = vec![1, 2, 3]; let mut m = &mut v; let mut f = move || { m.push(4); m.len() }; println!("{} {}", f(), f()); println!("{v:?}"); }
+ok | fn main() { let mut a = vec![1]; let mut b = vec![2]; { let mut m = &mut a; let mut o = Some(&mut b); let mut f = move || { m.push(4); if let Some(x) = o.take() { m = x; } m.len() }; println!("{} {} {}", f(), f(), f()); } println!("{a:?} {b:?}"); }
+ok | fn main() { let mut v = [1, 2, 3, 4]; let mut m = &mut v[..]; let mut f = move |k: i32| { m[0] = k; let t = std::mem::take(&mut m); m = &mut t[1..]; m.len() }; println!("{} {}", f(7), f(8)); println!("{v:?}"); }
+ok | struct Node { v: i32, next: Option<Box<Node>> } fn walk(n: &Node) -> impl FnMut() -> Option<i32> + '_ { let mut at = Some(n); move || { let x = at?; at = x.next.as_deref(); Some(x.v) } } fn main() { let n = Node { v: 1, next: Some(Box::new(Node { v: 2, next: None })) }; let mut f = walk(&n); println!("{:?} {:?} {:?}", f(), f(), f()); }
+ok | struct Node { v: i32, next: Option<Box<Node>> } fn walk<'a>(n: &'a Node, end: &'a Node) -> impl FnMut() -> i32 + 'a { let mut at = n; move || { let x = at.v; at = at.next.as_deref().unwrap_or(end); x } } fn main() { let n = Node { v: 1, next: Some(Box::new(Node { v: 2, next: None })) }; let e = Node { v: 9, next: None }; let mut f = walk(&n, &e); println!("{:?} {:?} {:?} {:?}", f(), f(), f(), f()); }
+ok | fn main() { let a = 5; let b = 6; let mut r = &a; let q = &b; let mut f: Box<dyn FnMut() -> i32> = Box::new(move || { std::mem::swap(&mut r, &mut { q }); *r }); println!("{} {}", f(), f()); }
+ok | fn main() { let a = 5; let b = 6; let mut p = (&a, &b); let mut f = move || { std::mem::swap(&mut p.0, &mut p.1); *p.0 }; println!("{} {} {}", f(), f(), p.0); }
+ok | fn main() { let a = 5; let b = 6; let mut p = &a; let mut q = &b; let mut f = move || { std::mem::swap(&mut p, &mut q); *p }; println!("{} {} {} {q}", f(), f(), p); }
+ok | fn main() { let a = [1, 2]; let b = [3]; let mut p = &a[..]; let mut q = &b[..]; let mut f = move || { std::mem::swap(&mut p, &mut q); p.len() }; println!("{} {} {} {q:?}", f(), f(), p.len()); }
+ok | fn main() { let a = 5; let mut p = &a; let f = move || *p + 1; println!("{} {}", f(), f()); p = &7; println!("{p}"); }
+ok | fn main() { let a = 5; let mut p = &a; let mut f = move |x: &'static i32| { let o = *p; p = x; o }; let mut g = f; println!("{} {} {} {}", f(&8), f(&9), g(&1), g(&2)); }
+ok | fn main() { let a = 5; let mut p = &a; let mut f = move |x: &'static i32| { let o = *p; p = x; o }; f(&8); let mut g = f.clone(); println!("{} {}", f(&9), g(&1)); println!("{} {}", f(&9), g(&1)); }
+ok | fn main() { let v = vec![3, 1, 2]; let mut best = &v[0]; let mut f = move |i: usize| { if v.len() > i { 1 } else { 0 } }; println!("{}", f(1)); }
+ok | fn main() { let words = ["a", "bb", "ccc"]; let mut last = &words[0]; let r: Vec<usize> = words.iter().map(move |w| { let n = last.len() + w.len(); last = w; n }).collect(); println!("{r:?}"); }
+ok | fn main() { let words = ["a", "bb", "ccc"]; let mut last = &words[0]; let r: Vec<usize> = words.iter().map(move |w| { let n = last.len() + w.len(); match w { x if x.len() == 2 => last = x, _ => return n * 10 } n }).collect(); println!("{r:?}"); }
+ok | fn main() { let x = 3; let mut m = &x; let mut f = move || { let mut g = || { m = &4; }; g(); *m }; println!("{} {}", f(), f()); }
+ok | fn main() { let x = 3; let mut m = &x; let mut f = move || { let y = *m; let mut g = move || { m = &4; *m }; y + g() }; println!("{} {}", f(), f()); }
+ok | fn main() { let x = 3; let mut m = &x; let mut f = move || { let r = &mut m; let y = **r; *r = &10; y }; println!("{} {}", f(), f()); }
+ok | fn main() { let x = [3, 4]; let mut m = &x[..]; let mut f = move || { let r = &mut m; let y = r.len(); *r = &r[1..]; y }; println!("{} {}", f(), f()); }
+ok | fn main() { let mut n = 0; let mut m = &mut n; let mut k = 5; let mut f = move || { *m += 1; let r = &mut *m; *r += 1; *m }; println!("{} {}", f(), f()); println!("{n}"); }
+borrowed-too-short | trait T { fn n(&self) -> i32; } impl T for i32 { fn n(&self) -> i32 { *self } } impl T for u8 { fn n(&self) -> i32 { 100 } } fn main() { let a = 1i32; let b = 2u8; let mut d: &dyn T = &a; let mut f = move || { let r = d.n(); d = &b; r }; println!("{} {}", f(), f()); }
+ok | fn main() { let mut rest: &[u8] = b"ab,cd,e"; let mut f = move || -> Option<&[u8]> { if rest.is_empty() { return None } let n = rest.iter().position(|b| *b == b',').unwrap_or(rest.len()); let r = &rest[..n]; rest = rest.get(n + 1..).unwrap_or(&[]); Some(r) }; while let Some(x) = f() { println!("{}", std::str::from_utf8(x).unwrap()); } }
+borrowed-too-short | fn main() { let a = 1; let mut r = &a; let mut f = move || { let l = 5; r = &l; }; f(); f(); }
+wrong-lifetime | fn main() { let a = 1; let mut r = &a; let mut f = move |x: &i32| { r = x; }; f(&2); }
+borrow-conflict | fn main() { let mut v = vec![1]; let mut m = &mut v; let mut f = move || { m.push(4); m.len() }; f(); v.push(1); f(); }
+borrowed-too-short | fn main() { let mut b = 2; let a = 1; let mut r = &a; let mut f = move || { r = &b; }; f(); b = 3; f(); }
+wrong-lifetime | fn main() { let mut v = vec![1]; let mut m = &mut v; let mut f = move || { &mut *m }; f().push(1); }
+borrowed-too-short | fn main() { let a = 1; let mut r = &a; let mut f = { let c = 2; move || { r = &c; *r } }; f(); }
+wrong-lifetime | fn f<'a, 'b>(x: &'a i32, y: &'b i32) -> impl FnMut() -> &'a i32 { let mut r = x; move || { r = y; r } } fn main() { f(&1, &2)(); }
+wrong-lifetime | fn main() { let mut a = 1; let mut b = 1; let mut m = &mut a; let mut o = &mut b; let mut f = move || { m = o; }; f(); f(); }

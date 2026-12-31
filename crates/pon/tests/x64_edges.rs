@@ -469,3 +469,17 @@ fn main() {
 "#;
     run_compare("cross_block_temp", src, false);
 }
+
+/// 1e-323 and 2e-323 have the bits of the whole numbers 2 and 4: no reason to compute an address with them.
+#[test]
+fn tiny_decimals_are_no_steps_of_an_address() {
+    let src = r#"
+fn f(n: i64) -> f64 { if n <= 0 { return 255.0 } f(n - 1) * 1e-323 + 11.0 }
+#[inline(never)]
+fn g(n: i64) -> f64 { let mut r = 255.0; for _ in 0..n { r = r * 2e-323 + 11.0 } r }
+#[inline(never)]
+fn h(n: i64, y: f64) -> f64 { let mut r = 255.0; for _ in 0..n { r = y + 4e-323 * r } r }
+fn main() { println!("{} {} {}", f(3), g(3), h(3, 2.0)); }
+"#;
+    run_compare("tiny_decimals", src, false);
+}
