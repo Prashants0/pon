@@ -150,7 +150,7 @@ impl Heap {
             let import_at = words.len() * 4;
             for (_, to) in imports { words.extend([0x5800_0050, 0xD61F_0200, to as u32, (to as u64 >> 32) as u32]) } // ldr x16, .+8; br x16
             let text_at = words.len() * 4;
-            words.extend(b"TOVI_SYSTEM_MALLOC\0\0\0".chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())));
+            words.extend(b"TOVI_SYSTEM_MALLOC\0\0".chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())));
 
             for (k, r) in ROUTINES.iter().enumerate() {
                 for r in &all.iter().find(|x| x.0 == *r).unwrap().1.relocs {

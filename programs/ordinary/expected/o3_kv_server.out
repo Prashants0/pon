@@ -1,5 +1,5 @@
 listening on a local port: true
-SET name tovi                     -> OK new
+SET name tovi                    -> OK new
 GET name                         -> OK tovi
 SET name a language for agents   -> OK replaced
 get name                         -> OK a language for agents

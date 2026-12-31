@@ -27,7 +27,7 @@ impl Header {
         let mut b = [0; Self::SIZE];
         r.read_exact(&mut b)?;
         let magic: [u8; 4] = b[..4].try_into().unwrap();
-        if &magic != b"TOVI1" { return Err(io::Error::new(ErrorKind::InvalidData, format!("bad magic {:?}", magic.escape_ascii().to_string()))) }
+        if &magic != b"TOV1" { return Err(io::Error::new(ErrorKind::InvalidData, format!("bad magic {:?}", magic.escape_ascii().to_string()))) }
         Ok(Header { magic, version: u16::from_le_bytes([b[4], b[5]]), count: u32::from_be_bytes(b[6..].try_into().expect("4 bytes")) })
     }
 }
@@ -55,7 +55,7 @@ fn main() -> io::Result<()> {
     let mut rest = String::new(); f.read_to_string(&mut rest)?; println!("{rest:?} {:?} {}", fs::read(&log)?.iter().filter(|b| **b == b'\n').count(), f.stream_position()?);
     f.set_len(8)?; println!("{:?}", fs::read_to_string(&log)?);
     let bin = base.join("data.bin");
-    let h = Header { magic: *b"TOVI1", version: 3, count: 5 };
+    let h = Header { magic: *b"TOV1", version: 3, count: 5 };
     { let mut w = BufWriter::new(File::create(&bin)?); h.write(&mut w)?; for i in 0..h.count { w.write_all(&(i as f32 * 1.5).to_le_bytes())?; } }
     let mut r = BufReader::new(File::open(&bin)?); let got = Header::read(&mut r)?; let mut body = vec![]; let n = r.read_to_end(&mut body)?;
     println!("{} {n} {:?}", got == h, body.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>());

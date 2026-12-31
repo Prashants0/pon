@@ -562,7 +562,7 @@ pub fn prepare_limits(process: &mut [u8]) -> bool {
 /// Only in the single-threaded child. Installs `environ` and returns `(argc, argv)`.
 unsafe fn install_process(data: &[u8]) -> (c_int, *mut *mut c_char) {
     if data.is_empty() {
-        static EMPTY: [u8; 4] = *b"tovi\0";
+        static EMPTY: [u8; 5] = *b"tovi\0";
         let argv = vec![EMPTY.as_ptr().cast_mut().cast::<c_char>(), null_mut()];
         return (1, argv.leak().as_mut_ptr());
     }
