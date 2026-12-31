@@ -36,7 +36,7 @@ pub struct Dependency {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Package {
     pub name: String, pub version: Version, pub default_run: Option<String>,
-    pub lib: Option<Target>, pub bins: Vec<Target>, pub tests: Vec<Target>,
+    pub lib: Option<Target>, /** Does cargo run the examples in its doc comments? */ pub doctest: bool, pub bins: Vec<Target>, pub tests: Vec<Target>, pub examples: Vec<Target>,
     pub dependencies: Vec<Dependency>, pub dev_dependencies: Vec<Dependency>,
     pub features: Vec<(String, Vec<String>)>,
     /// The folder of its workspace, if it says that.
@@ -48,9 +48,9 @@ pub struct Package {
 pub struct Workspace { pub members: Vec<(String, At)>, pub exclude: Vec<String>, pub default_members: Option<Vec<(String, At)>>, package: Table, dependencies: Table, has_lints: bool }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Version { pub main: (u64, u64, u64), pub pre: String }
+pub struct Version { pub main: (u64, u64, u64), pub pre: String, /** What stands after `+`, which changes nothing in the order. */ pub build: String }
 impl std::fmt::Display for Version {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { let (a, b, c) = self.main; write!(f, "{a}.{b}.{c}{}{}", if self.pre.is_empty() { "" } else { "-" }, self.pre) }
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { let (a, b, c) = self.main; write!(f, "{a}.{b}.{c}{}{}{}{}", if self.pre.is_empty() { "" } else { "-" }, self.pre, if self.build.is_empty() { "" } else { "+" }, self.build) }
 }
 /// One number of a version: no sign, no zero before it.
 fn number(s: &str) -> Option<u64> { if s.is_empty() || s.len() > 1 && s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) { None } else { s.parse().ok() } }
@@ -62,7 +62,7 @@ impl Version {
         if build.is_some_and(|b| !marks(b, true)) || pre.is_some_and(|p| !marks(p, false)) { return None }
         let n: Vec<u64> = s.split('.').map(number).collect::<Option<_>>()?;
         let &[a, b, c] = &n[..] else { return None };
-        Some(Version { main: (a, b, c), pre: pre.unwrap_or("").into() })
+        Some(Version { main: (a, b, c), pre: pre.unwrap_or("").into(), build: build.unwrap_or("").into() })
     }
     fn order(&self, other: &Version) -> std::cmp::Ordering {
         let part = |a: &str, b: &str| match (number(a), number(b)) { (Some(a), Some(b)) => a.cmp(&b), (Some(_), None) => std::cmp::Ordering::Less, (None, Some(_)) => std::cmp::Ordering::Greater, _ => a.cmp(b) };
@@ -80,7 +80,7 @@ impl Wanted {
         let mut parts = vec![];
         for p in text.split(',') {
             let p = p.trim();
-            let all = Version { main: (0, 0, 0), pre: String::new() };
+            let all = Version { main: (0, 0, 0), pre: String::new(), build: String::new() };
             if matches!(p, "*" | "x" | "X") { parts.push((None, None, all)); continue }
             let op = ["<=", ">=", "<", ">", "=", "^", "~"].into_iter().find(|o| p.starts_with(o)).unwrap_or("");
             let rest = p[op.len()..].trim_start();
@@ -92,8 +92,8 @@ impl Wanted {
             let n: Vec<u64> = n.into_iter().map(number).collect::<Option<_>>()?;
             if n.len() > 3 || !pre.is_empty() && (n.len() < 3 || !marks(pre, false)) || rest.ends_with('-') { return None }
             let at = |i: usize| n.get(i).copied().unwrap_or(0);
-            let v = |main: (u64, u64, u64)| Version { main, pre: String::new() };
-            let low = Version { main: (at(0), at(1), at(2)), pre: pre.into() };
+            let v = |main: (u64, u64, u64)| Version { main, pre: String::new(), build: String::new() };
+            let low = Version { main: (at(0), at(1), at(2)), pre: pre.into(), build: String::new() };
             // The first version that has other numbers in the first `k` places.
             let after = |k: usize| v(match k { 1 => (at(0) + 1, 0, 0), 2 => (at(0), at(1) + 1, 0), _ => (at(0), at(1), at(2) + 1) });
             let given = n.len();
@@ -223,7 +223,7 @@ fn profile(i: &Item) -> Res<()> {
     }
     Ok(())
 }
-/// Are there the files of `[[example]]` and `[[bench]]`? Nothing else of them counts here.
+/// Are there the files of `[[bench]]`? Nothing else of them counts here.
 fn others(i: &Item, key: &str, folder: &str, files: &dyn Files) -> Res<()> {
     let Value::List(l) = &i.value else { return bad(i.at, format!("write `[[{key}]]`, once for each, not `[{key}]`")) };
     for i in l {
@@ -231,6 +231,7 @@ fn others(i: &Item, key: &str, folder: &str, files: &dyn Files) -> Res<()> {
         let Some(name) = t.get("name") else { return bad(i.at, format!("`[[{key}]]` needs a `name`")) };
         let n = text(name, "name")?;
         if t.get("path").is_none() && ![format!("{folder}/{n}.rs"), format!("{folder}/{n}/main.rs")].iter().any(|f| files.is_file(f)) { return bad(name.at, format!("there is no file `{folder}/{n}.rs` or `{folder}/{n}/main.rs`; say with `path` where it is")) }
+        if let Some(i) = t.get("test") && flag(i, "test")? { return no(i.at, format!("tests in a `[[{key}]]` are not supported")) }
     }
     Ok(())
 }
@@ -274,9 +275,8 @@ fn features(f: &Table, needs: &[Dependency], tests: &[Dependency]) -> Res<Vec<(S
 pub fn package(root: &Table, ws: Option<&Workspace>, files: &dyn Files) -> Res<Option<Package>> {
     for e in &root.entries {
         match &*e.key {
-            "package" | "workspace" | "lib" | "bin" | "test" | "dependencies" | "dev-dependencies" | "features" => {}
+            "package" | "workspace" | "lib" | "bin" | "test" | "example" | "dependencies" | "dev-dependencies" | "features" => {}
             // `pon` builds none of them.
-            "example" => others(&e.item, "example", "examples", files)?,
             "bench" => others(&e.item, "bench", "benches", files)?,
             "build-dependencies" => if let Err(f) = dependencies(Some(&e.item), &e.key, ws) && f.code == "wrong-manifest" { return Err(f) },
             "badges" => {}
@@ -309,8 +309,8 @@ pub fn package(root: &Table, ws: Option<&Workspace>, files: &dyn Files) -> Res<O
         ws.package.get(&e.key).map(|i| Item { at: e.item.at, value: i.value.clone() }).ok_or_else(|| Fault { code: "wrong-manifest", at: e.item.at, message: format!("the workspace says no `{}` in its `[workspace.package]`", e.key) })
     };
     let mut about = ["CARGO_PKG_AUTHORS", "CARGO_PKG_DESCRIPTION", "CARGO_PKG_HOMEPAGE", "CARGO_PKG_REPOSITORY", "CARGO_PKG_LICENSE", "CARGO_PKG_LICENSE_FILE", "CARGO_PKG_README", "CARGO_PKG_RUST_VERSION"].map(|n| (n, String::new()));
-    let (mut name, mut version, mut edition, mut default_run, mut auto, mut build, mut workspace) = (None, None, None, None, [true; 3], None, None);
-    let (mut readme, mut far) = (None, vec![]);
+    let (mut name, mut version, mut edition, mut default_run, mut auto, mut build, mut workspace) = (None, None, None, None, [true; 4], None, None);
+    let (mut readme, mut far, mut oldest) = (None, vec![], None);
     for e in &p.entries {
         let i = &shared(e)?;
         match &*e.key {
@@ -329,7 +329,7 @@ pub fn package(root: &Table, ws: Option<&Workspace>, files: &dyn Files) -> Res<O
                 let n: Option<Vec<u64>> = t.split('.').map(number).collect();
                 let Some(n) = n.filter(|n| (1..=3).contains(&n.len())) else { return bad(i.at, format!("`{t}` is no version of Rust, as `1.85` is one")) };
                 if (n[0], n.get(1).copied().unwrap_or(0), n.get(2).copied().unwrap_or(0)) > RUST { return no(i.at, format!("this package asks for Rust {t}, and Pon knows {}.{}", RUST.0, RUST.1)) }
-                if n[0] == 1 && n.get(1).copied().unwrap_or(0) < 85 { return bad(i.at, format!("there is the edition 2024 only since Rust 1.85, and this package says that Rust {t} is enough")) }
+                oldest = Some(((n[0], n.get(1).copied().unwrap_or(0)), i.at));
                 about[7].1 = t;
             }
             "authors" => about[0].1 = plain(texts(i, "authors")?).join(":"),
@@ -341,7 +341,8 @@ pub fn package(root: &Table, ws: Option<&Workspace>, files: &dyn Files) -> Res<O
             "documentation" => { text(i, "documentation")?; }
             "keywords" | "categories" | "exclude" | "include" => { texts(i, &e.key)?; }
             "publish" => if !matches!(i.value, Value::Bool(_)) { texts(i, "publish")?; },
-            "autoexamples" | "autobenches" => { flag(i, &e.key)?; }
+            "autoexamples" => auto[3] = flag(i, "autoexamples")?,
+            "autobenches" => { flag(i, "autobenches")?; }
             "metadata" => {}
             "resolver" => resolver(i)?,
             _ => return unknown(e, "[package]"),
@@ -354,49 +355,56 @@ pub fn package(root: &Table, ws: Option<&Workspace>, files: &dyn Files) -> Res<O
         Some((_, at)) => return no(at, "Pon only knows the edition \"2024\" of Rust"),
         None => return no(at, "`[package]` needs `edition = \"2024\"`, the only one that Pon knows"),
     }
+    if let Some((_, at)) = oldest.filter(|o| o.0 < (1, 85)) { return bad(at, format!("there is the edition 2024 only since Rust 1.85, and this package says that Rust {} is enough", about[7].1)) }
     if build.is_none() && files.is_file("build.rs") { return no(name_at, "there is a `build.rs`, and a program that runs before the build is not supported") }
 
     about[6].1 = readme.or_else(|| ["README.md", "README.txt", "README"].into_iter().find(|f| files.is_file(f)).map(|f| f.into())).unwrap_or_default();
     let about: Vec<_> = about.into_iter().filter(|a| !far.iter().any(|f| f == a.0)).collect();
-    let lib = lib(root.get("lib"), &name, name_at, auto[0], files)?;
+    let (lib, doctest) = lib(root.get("lib"), &name, name_at, auto[0], files)?;
     let main = ("src/main.rs", &*name);
     let bins = targets(root.get("bin"), "bin", "src/bin", Some(main), name_at, auto[1], files)?;
     let tests = targets(root.get("test"), "test", "tests", None, name_at, auto[2], files)?;
-    if lib.is_none() && bins.is_empty() && tests.is_empty() { return bad(at, "there is nothing to build: no `src/main.rs`, `src/lib.rs` or `src/bin/..`, and none is named here") }
+    let examples = targets(root.get("example"), "example", "examples", None, name_at, auto[3], files)?;
+    if lib.is_none() && bins.is_empty() && tests.is_empty() && examples.is_empty() { return bad(at, "there is nothing to build: no `src/main.rs`, `src/lib.rs` or `src/bin/..`, and none is named here") }
     if let Some((d, at)) = &default_run && !bins.iter().any(|b| b.name == *d) { return bad(*at, format!("there is no program `{d}` in this package")) }
     let list = |key: &str| dependencies(root.get(key), key, ws);
     let (dependencies, dev_dependencies) = (list("dependencies")?, list("dev-dependencies")?);
     if let Some(d) = dev_dependencies.iter().find(|d| d.optional) { return bad(d.at, "a dependency of the tests cannot be `optional`") }
     let features = match root.get("features") { None => vec![], Some(f) => features(table(f, "features")?, &dependencies, &dev_dependencies)? };
-    let version = version.unwrap_or(Version { main: (0, 0, 0), pre: String::new() });
-    Ok(Some(Package { name, version, default_run: default_run.map(|d| d.0), lib, bins, tests, dependencies, dev_dependencies, features, workspace, about }))
+    let version = version.unwrap_or(Version { main: (0, 0, 0), pre: String::new(), build: String::new() });
+    Ok(Some(Package { name, version, default_run: default_run.map(|d| d.0), lib, doctest, bins, tests, examples, dependencies, dev_dependencies, features, workspace, about }))
 }
 
-/// What `[lib]`, `[[bin]]` and `[[test]]` can say: the name, the path, whether its tests run, and the features that it needs.
-fn target(t: &Table, of: &str) -> Res<(Option<(String, At)>, Option<(String, At)>, bool, Vec<String>)> {
-    let (mut name, mut path, mut test, mut needs) = (None, None, true, vec![]);
+#[derive(Default)]
+struct Said { name: Option<(String, At)>, path: Option<(String, At)>, test: Option<bool>, doctest: Option<bool>, needs: Vec<String> }
+/// What `[lib]`, `[[bin]]`, `[[test]]` and `[[example]]` can say.
+fn target(t: &Table, of: &str) -> Res<Said> {
+    let mut s = Said::default();
     for e in &t.entries {
         let i = &e.item;
         match &*e.key {
-            "name" => name = Some((text(i, "name")?, i.at)),
-            "path" => path = Some((text(i, "path")?, i.at)),
-            "test" => test = flag(i, "test")?,
-            "bench" | "doc" | "doctest" | "doc-scrape-examples" => { flag(i, &e.key)?; }
+            "name" => s.name = Some((text(i, "name")?, i.at)),
+            "path" => s.path = Some((text(i, "path")?, i.at)),
+            "test" => s.test = Some(flag(i, "test")?),
+            "doctest" => s.doctest = Some(flag(i, "doctest")?),
+            "bench" | "doc" | "doc-scrape-examples" => { flag(i, &e.key)?; }
             "harness" => if !flag(i, "harness")? { return no(i.at, "tests without the usual program around them (`harness = false`) are not supported") },
             "proc-macro" | "proc_macro" => if flag(i, "proc-macro")? { return no(i.at, "procedural macros are not supported") },
+            "crate-type" | "crate_type" if of == "[[bin]]" => return bad(e.key_at, format!("a program cannot have a `{}`", e.key)),
+            "crate-type" | "crate_type" if of != "[lib]" => return no(e.key_at, format!("`{}` is only supported for the library", e.key)),
             "crate-type" | "crate_type" => if let Some(t) = texts(i, "crate-type")?.into_iter().find(|t| !matches!(&*t.0, "lib" | "rlib")) { return no(t.1, format!("a library of the kind `{}` is not supported, only `lib`", t.0)) },
             "edition" => if text(i, "edition")? != "2024" { return no(i.at, "Pon only knows the edition \"2024\" of Rust") },
-            "required-features" => needs = plain(texts(i, "required-features")?),
+            "required-features" => s.needs = plain(texts(i, "required-features")?),
             _ => return unknown(e, of),
         }
     }
-    Ok((name, path, test, needs))
+    Ok(s)
 }
-fn lib(given: Option<&Item>, package: &str, at: At, auto: bool, files: &dyn Files) -> Res<Option<Target>> {
+fn lib(given: Option<&Item>, package: &str, at: At, auto: bool, files: &dyn Files) -> Res<(Option<Target>, bool)> {
     let usual = package.replace('-', "_");
     let there = files.is_file("src/lib.rs");
-    let Some(l) = given else { return Ok((auto && there).then(|| Target { name: usual, path: "src/lib.rs".into(), test: true, needs: vec![], at })) };
-    let (name, path, test, _) = target(table(l, "lib")?, "[lib]")?;
+    let Some(l) = given else { return Ok(((auto && there).then(|| Target { name: usual, path: "src/lib.rs".into(), test: true, needs: vec![], at }), true)) };
+    let Said { name, path, test, doctest, .. } = target(table(l, "lib")?, "[lib]")?;
     if let Some((n, at)) = &name { check_name(n, *at, "library")?; if n.contains('-') { return bad(*at, format!("the name of a library cannot have `-` in it; write `{}`", n.replace('-', "_"))) } }
     if let n = name.as_ref().map_or(&usual, |n| &n.0) && matches!(&**n, "std" | "core" | "alloc" | "test" | "proc_macro") { return no(name.as_ref().map_or(at, |n| n.1), format!("a library called `{n}` would hide a crate of Rust")) }
     let path = match path {
@@ -404,10 +412,12 @@ fn lib(given: Option<&Item>, package: &str, at: At, auto: bool, files: &dyn File
         None if there => "src/lib.rs".into(),
         None => return bad(l.at, "there is a `[lib]` but no file `src/lib.rs`"),
     };
-    Ok(Some(Target { name: name.map_or(usual, |n| n.0), path, test, needs: vec![], at: l.at }))
+    Ok((Some(Target { name: name.map_or(usual, |n| n.0), path, test: test.unwrap_or(true), needs: vec![], at: l.at }), doctest.unwrap_or(true)))
 }
-/// The programs or the files of tests. `folder`: where they are looked for, as `x.rs` and `x/main.rs`.
+/// The programs, the files of tests or the examples. `folder`: where they are looked for, as `x.rs` and `x/main.rs`.
 fn targets(given: Option<&Item>, key: &str, folder: &str, main: Option<(&str, &str)>, at: At, auto: bool, files: &dyn Files) -> Res<Vec<Target>> {
+    // Of an example the tests only count if it says so.
+    let (what, usual) = match key { "bin" => ("program", true), "test" => ("file of tests", true), _ => ("example", false) };
     let mut found: Vec<(String, String)> = main.filter(|m| files.is_file(m.0)).map(|m| (m.1.to_string(), m.0.to_string())).into_iter().collect();
     for (n, is_folder) in files.list(folder) {
         if n.starts_with('.') { continue }
@@ -418,9 +428,9 @@ fn targets(given: Option<&Item>, key: &str, folder: &str, main: Option<(&str, &s
     if let Some(g) = given {
         let Value::List(l) = &g.value else { return bad(g.at, format!("write `[[{key}]]`, once for each, not `[{key}]`")) };
         for i in l {
-            let (name, path, test, needs) = target(table(i, key)?, &format!("[[{key}]]"))?;
+            let Said { name, path, test, needs, .. } = target(table(i, key)?, &format!("[[{key}]]"))?;
             let Some((name, name_at)) = name else { return bad(i.at, format!("`[[{key}]]` needs a `name`")) };
-            check_name(&name, name_at, if key == "bin" { "program" } else { "file of tests" })?;
+            check_name(&name, name_at, what)?;
             let path = match path {
                 Some((p, at)) => if files.is_file(&p) { p } else { return no(at, format!("there is no file `{p}`")) },
                 None => {
@@ -428,14 +438,14 @@ fn targets(given: Option<&Item>, key: &str, folder: &str, main: Option<(&str, &s
                     match (all.next(), all.next()) { (Some(f), None) => f.1.clone(), (Some(a), Some(b)) => return bad(name_at, format!("`{name}` can be `{}` or `{}`; say which with `path`", a.1, b.1)), _ => return bad(name_at, format!("there is no file `{folder}/{name}.rs` or `{folder}/{name}/main.rs`; say with `path` where it is")) }
                 }
             };
-            out.push(Target { name, path, test, needs, at: name_at });
+            out.push(Target { name, path, test: test.unwrap_or(usual), needs, at: name_at });
         }
     }
     let named = out.len();
-    if auto { for (name, path) in found { if !out[..named].iter().any(|t| t.name == name || t.path == path) { out.push(Target { name, path, test: true, needs: vec![], at }) } } }
+    if auto { for (name, path) in found { if !out[..named].iter().any(|t| t.name == name || t.path == path) { out.push(Target { name, path, test: usual, needs: vec![], at }) } } }
     for (i, t) in out.iter().enumerate() {
         if let Some(o) = out[..i].iter().find(|o| o.name == t.name) { return bad(t.at, format!("two have the name `{}`: `{}` and `{}`", t.name, o.path, t.path)) }
-        check_name(&t.name, t.at, if key == "bin" { "program" } else { "file of tests" })?;
+        check_name(&t.name, t.at, what)?;
         if key == "bin" && matches!(&*t.name, "build" | "deps" | "examples" | "incremental") { return bad(t.at, format!("a program cannot be called `{}`: cargo has a folder of this name", t.name)) }
     }
     out[named..].sort_by(|a, b| a.name.cmp(&b.name));

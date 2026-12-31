@@ -52,11 +52,15 @@ fn of_pon(out: &str) -> BTreeMap<(String, String), usize> {
     all
 }
 
+/// In two parts, which run at the same time.
 #[test]
-fn packages_agree_with_cargo() {
-    let e = Env::new("a");
+fn packages_agree_with_cargo() { agree("a", 0) }
+#[test]
+fn more_packages_agree_with_cargo() { agree("b", 1) }
+fn agree(name: &str, part: usize) {
+    let e = Env::new(name);
     let mut wrong = vec![];
-    for (n, case) in include_str!("packages.txt").split("//### ").skip(1).enumerate() {
+    for (n, case) in include_str!("packages.txt").split("//### ").skip(1).enumerate().filter(|c| c.0 % 2 == part) {
         let (files, commands) = case.split_at(case.find("\n//$ ").expect("a command"));
         let (title, files) = files.split_once('\n').unwrap();
         let root = e.root.join(n.to_string());
@@ -82,8 +86,15 @@ fn packages_agree_with_cargo() {
                 let same = match is {
                     // Of a program that did not start there is an error of ours.
                     "run" => if text(&theirs.stderr).contains("error: ") && theirs.stdout.is_empty() && theirs.status.code() != Some(0) { matches!(ours.status.code(), Some(1 | 2)) && text(&ours.stderr).contains("error[") } else { ours.stdout == theirs.stdout && ours.status.code() == theirs.status.code() },
-                    "test" => same_tests(&of_cargo(&text(&theirs.stdout)), &text(&ours.stdout)) && ours.status.success() == theirs.status.success(),
-                    "check" => ours.status.success() == theirs.status.success(),
+                    "test" => {
+                        let (docs, tests): (BTreeMap<_, _>, BTreeMap<_, _>) = of_cargo(&text(&theirs.stdout)).into_iter().partition(|t| t.0.0.contains(" (line "));
+                        let docs: usize = docs.iter().filter(|t| t.0.1 != "ignored").map(|t| t.1).sum();
+                        let said = text(&ours.stdout).lines().find_map(|l| l.strip_prefix("{\"type\":\"note\",\"message\":\"")?.split(' ').next()?.parse().ok()).unwrap_or(0);
+                        let failed = tests.keys().any(|t| t.1 == "failed");
+                        // If one of them cannot be compiled, cargo runs none at all.
+                        if tests.is_empty() && docs == 0 && !theirs.status.success() { matches!(ours.status.code(), Some(1 | 2)) } else { same_tests(&tests, &text(&ours.stdout)) && said == docs && ours.status.code() == Some(if failed { 101 } else { 0 }) }
+                    }
+                    "check" | "build" => ours.status.success() == theirs.status.success(),
                     "stricter" => theirs.status.success() && text(&ours.stderr).contains("error[unsupported]"),
                     _ => panic!("{is}?"),
                 };
@@ -138,7 +149,7 @@ fn manifests_agree_with_cargo() {
 /// Where `build` puts a program, what a change does, and that nothing else is written.
 #[test]
 fn build_and_changes() {
-    let e = Env::new("b");
+    let e = Env::new("c");
     let at = e.root.join("w");
     for (name, text) in [
         ("Cargo.toml", "[workspace]\nmembers = [\"app\", \"lib\"]\n"),

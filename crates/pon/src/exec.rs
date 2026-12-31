@@ -38,7 +38,7 @@ pub struct Request {
 
 /// A finished command: what the caller prints, writes and exits with.
 #[derive(Default, Debug)]
-pub struct Done { pub out: String, pub err: String, pub binary: Option<Vec<u8>>, pub code: i32 }
+pub struct Done { pub out: String, pub err: String, pub binary: Option<Vec<u8>>, pub code: i32, /** In doc comments, see `examples`. */ pub examples: usize }
 
 pub enum Step {
     /// This process cannot have all files. The one that asked may be allowed to read them, and knows better what to say.
@@ -156,12 +156,17 @@ pub fn execute(
     }
 
     let mut diags = engine.diags();
-    if matches!(req.cmd, Cmd::Run | Cmd::Build) { diags.extend(engine.missing_main()); }
+    // Of a package only the tests are asked for: what is there without them does not count.
+    let for_tests = !req.crates.is.shown.is_empty() && !req.crates.is.bare;
+    let wrong = for_tests && !diags.is_empty();
+    if wrong { diags.clear() }
+    if matches!(req.cmd, Cmd::Run | Cmd::Build) || req.crates.is.main { diags.extend(engine.missing_main()); }
+    if req.crates.is.main { for d in &mut diags { if d.code == "missing-main" { d.message = "this program has no `fn main() { .. }`".into() } } }
     if !diags.is_empty() {
         let (text, parts) = engine.source();
         return Step::Done(errors(req, &diags, &Text { names: &engine.shown().names, text, parts }, times));
     }
-    if req.cmd == Cmd::Test && engine.needs_another() || req.cmd == Cmd::Check && engine.is_apart() {
+    if wrong || (req.cmd == Cmd::Test || for_tests) && engine.needs_another() || req.cmd == Cmd::Check && engine.is_apart() {
         let apart = engine.is_apart();
         let (engine, Stats { total, redone, scan_ns, compile_ns, .. }) = engine.for_tests(place);
         if place.helps && engine.shown().lacks { return Step::Leave }
@@ -170,13 +175,14 @@ pub fn execute(
         let _ = write!(times.text, " ({redone} of {total} functions)");
         let mut diags = engine.diags();
         if !diags.is_empty() {
-            for d in &mut diags { d.message.push_str(if apart { " (this is so only for `test`)" } else { " (this is so only for `test`, where all code sees the traits and `impl` blocks with `#[cfg(test)]`)" }) }
+            if !wrong { for d in &mut diags { d.message.push_str(if apart { " (this is so only for `test`)" } else { " (this is so only for `test`, where all code sees the traits and `impl` blocks with `#[cfg(test)]`)" }) } }
             let (text, parts) = engine.source();
             return Step::Done(errors(req, &diags, &Text { names: &engine.shown().names, text, parts }, times));
         }
-        if req.cmd == Cmd::Check { return checked(req, total, times) }
+        let examples = examples(engine, req);
+        if req.cmd == Cmd::Check { return checked(req, total, times, examples) }
         optimize_tests(engine, req, &mut times);
-        return Step::Test(TestRun::new(engine, true, req, times));
+        return Step::Test(TestRun::new(engine, true, req, times, examples));
     }
 
     if req.cmd == Cmd::Test {
@@ -189,10 +195,11 @@ pub fn execute(
     } else if compile_debug {
         engine.ensure_debug_code();
     }
+    let examples = examples(engine, req);
     let t = Instant::now();
     match req.cmd {
-        Cmd::Check => checked(req, total, times),
-        Cmd::Test => Step::Test(TestRun::new(engine, false, req, times)),
+        Cmd::Check => checked(req, total, times, examples),
+        Cmd::Test => Step::Test(TestRun::new(engine, false, req, times, examples)),
         Cmd::Build => {
             let main = engine.main().expect("`main` was checked above");
             match engine.with_program(main, req.release, runtime(req.target), |p, nums| pon_link::link(p, Some(&engine.labels(nums)), req.target, &pon_codegen::shims_for(req.target))) {
@@ -258,14 +265,25 @@ fn optimize_tests(engine: &mut Engine<Real>, req: &Request, times: &mut Times) {
     let _ = write!(times.text, " ({n} functions)");
 }
 
-fn checked(req: &Request, total: usize, times: Times) -> Step {
+/// How many are in the doc comments of the first crate, if cargo would run them?
+fn examples(engine: &Engine<Real>, req: &Request) -> usize {
+    if !req.crates.is.examples { return 0 }
+    let (text, parts) = engine.source();
+    let names = &engine.shown().names;
+    // Who asks for a file is of the same crate, and comes before it.
+    let mut own = vec![true; names.len()];
+    for o in &parts.crates.others { own[o.1 as usize] = false }
+    for m in &parts.mods { own[m.1 as usize] = own[parts.file(m.0)] }
+    (0..names.len()).filter(|n| own[*n]).map(|n| crate::examples::count(&text[parts.range(n, text)])).sum()
+}
+fn checked(req: &Request, total: usize, times: Times, examples: usize) -> Step {
     let err = if req.json { String::new() } else { format!("ok: {total} function{} checked\n", plural(total)) };
-    Step::Done(Done { err: err + &times.finish(), ..Done::default() })
+    Step::Done(Done { err: err + &times.finish(), examples, ..Done::default() })
 }
 
 fn errors(req: &Request, diags: &[Diag], text: &Text, times: Times) -> Done {
     let (out, err) = if req.json { (report::json(diags, text), String::new()) } else { (String::new(), report::human(diags, text)) };
-    Done { out, err: err + &times.finish(), binary: None, code: 1 }
+    Done { out, err: err + &times.finish(), code: 1, ..Done::default() }
 }
 
 fn plural(n: usize) -> &'static str { if n == 1 { "" } else { "s" } }
@@ -443,10 +461,13 @@ pub struct TestRun {
     skipped: usize,
     began: Instant,
     null: Option<OwnedFd>,
+    examples: usize,
+    /// For tests that fail: that of cargo in a package.
+    code: i32,
 }
 
 impl TestRun {
-    fn new(engine: &mut Engine<Real>, another: bool, req: &Request, times: Times) -> TestRun {
+    fn new(engine: &mut Engine<Real>, another: bool, req: &Request, times: Times, examples: usize) -> TestRun {
         let given = Given { time: req.limit, limits: pon_link::limits_of(&req.process).to_vec(), release: req.release };
         let mut tests = engine.tests(&given);
         let all = tests.len();
@@ -459,7 +480,7 @@ impl TestRun {
             #[cfg(windows)]
             home: pon_link::Home::new(&req.process),
             outcomes: tests.iter().map(|_| None).collect(), skipped: all - tests.len(),
-            tests, next: 0, running: vec![], began: Instant::now(), null: None,
+            tests, next: 0, running: vec![], began: Instant::now(), null: None, examples, code: if req.crates.is.shown.is_empty() { 1 } else { 101 },
         }
     }
 
@@ -628,7 +649,7 @@ impl TestRun {
             if skipped > 0 { let _ = write!(out, ", {skipped} skipped (passed before, nothing they use changed)"); }
             out.push('\n');
         }
-        Done { out, err: self.times.finish(), binary: None, code: (bad > 0) as i32 }
+        Done { out, err: self.times.finish(), binary: None, code: if bad > 0 { self.code } else { 0 }, examples: self.examples }
     }
 }
 

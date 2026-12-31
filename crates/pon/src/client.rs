@@ -55,19 +55,32 @@ fn tell(process: &mut Vec<u8>, about: &[(Box<str>, Box<str>)]) {
 /// What was asked for, for one file or for all that a package has.
 pub fn run(mut o: Options, began: Instant) -> i32 {
     let goals = std::mem::take(&mut o.goals);
-    if goals.is_empty() && !o.req.file.is_empty() { return one(&o, None, began, &mut |t| t) }
+    if goals.is_empty() && !o.req.file.is_empty() { return one(&o, None, began, &mut |t| t).0 }
     let start = std::env::current_dir();
-    let (mut code, mut told, mut made) = (0, std::collections::HashSet::new(), std::collections::HashMap::new());
+    let (asked, json) = (o.req.cmd, o.req.json);
+    let (mut code, mut examples, mut told, mut made) = (0, 0, std::collections::HashSet::new(), std::collections::HashMap::new());
+    // What is wrong in a library is wrong for all that use it, but is said once.
+    let mut once = |t: String| {
+        let mut out = String::new();
+        let mut parts: Vec<&str> = vec![];
+        let mut from = 0;
+        for (i, _) in t.match_indices(if json { "{\"type\":" } else { "error[" }) { if i > from && t.as_bytes()[i - 1] == b'\n' { parts.push(&t[from..i]); from = i } }
+        parts.push(&t[from..]);
+        for p in parts { if !(p.starts_with("error[") || p.starts_with("{\"type\":\"error\"")) || told.insert(p.to_string()) { out.push_str(p) } }
+        out
+    };
+    if goals.is_empty() && !json { print(2, format!("nothing to {} here\n", match asked { Cmd::Check => "check", Cmd::Test => "test", _ => "build" }).as_bytes()) }
+    let many = goals.iter().filter(|g| !g.only_check).count() > 1;
     for g in &goals {
-        // The programs that these tests start.
+        // The programs that these tests start. To look at the tests, their names are enough.
         let mut bins = vec![];
         for b in &g.bins {
             let to = usual_output(b, o.req.release, o.req.target);
-            let done = *made.entry(to.clone()).or_insert_with(|| {
+            let done = if asked == Cmd::Check { 0 } else { *made.entry(to.clone()).or_insert_with(|| {
                 if let Ok(s) = &start { let _ = std::env::set_current_dir(s); }
                 let req = Request { cmd: Cmd::Build, file: shown(&b.file), crates: b.crates.clone(), ..o.req.clone() };
-                one(&Options { req, out: None, no_daemon: o.no_daemon, goals: vec![], quiet: true }, Some(b), began, &mut |t| t)
-            });
+                one(&Options { req, out: None, no_daemon: o.no_daemon, goals: vec![], quiet: true }, Some(b), began, &mut once).0
+            }) };
             code = code.max(done);
             if done == 0 { bins.push((format!("CARGO_BIN_EXE_{}", b.name).into_boxed_str(), start.as_ref().map_or(to.clone(), |s| s.join(&to)).to_string_lossy().into())) }
         }
@@ -75,33 +88,35 @@ pub fn run(mut o: Options, began: Instant) -> i32 {
         let mut g = g.clone();
         if !bins.is_empty() { g.crates.is.variables = g.crates.is.variables.iter().cloned().chain(bins).collect() }
         let g = &g;
+        o.req.cmd = if g.only_check { Cmd::Check } else { asked };
+        o.quiet = g.only_check;
         (o.req.file, o.req.crates) = (shown(&g.file), g.crates.clone());
         // As in cargo, tests run in the folder of their package.
+        let mut folder = Path::new("");
         if o.req.cmd == Cmd::Test {
             let (file, crates) = g.moved();
             (o.req.file, o.req.crates) = (shown(&file), crates);
-            if let Err(e) = start.as_ref().map_or_else(|e| Err(io::Error::from(e.kind())), |s| std::env::set_current_dir(s.join(&g.folder))) {
-                return fail(o.req.json, "cannot-read", &format!("cannot enter {}: {e}", g.folder.display()), None);
-            }
+            folder = &g.folder;
+        }
+        if asked == Cmd::Test && let Err(e) = start.as_ref().map_or_else(|e| Err(io::Error::from(e.kind())), |s| std::env::set_current_dir(s.join(folder))) {
+            return fail(json, "cannot-read", &format!("cannot enter {}: {e}", folder.display()), None);
         }
         if matches!(o.req.cmd, Cmd::Run | Cmd::Test) { tell(&mut o.req.process, &g.crates.is.variables) }
-        if o.req.cmd == Cmd::Test && !o.req.json && goals.len() > 1 { print(1, format!("tests of {} ({})\n", o.req.crates.shown(&o.req.file), g.package).as_bytes()) }
-        // What is wrong in a library is wrong for all that use it, but is said once.
-        let mut once = |t: String| {
-            let mut out = String::new();
-            let mut parts: Vec<&str> = vec![];
-            let mut from = 0;
-            for (i, _) in t.match_indices(if o.req.json { "{\"type\":" } else { "error[" }) { if i > from && t.as_bytes()[i - 1] == b'\n' { parts.push(&t[from..i]); from = i } }
-            parts.push(&t[from..]);
-            for p in parts { if !(p.starts_with("error[") || p.starts_with("{\"type\":\"error\"")) || told.insert(p.to_string()) { out.push_str(p) } }
-            out
-        };
-        code = code.max(one(&o, Some(g), began, &mut once));
+        if o.req.cmd == Cmd::Test && !json && many { print(1, format!("tests of {} ({})\n", o.req.crates.shown(&o.req.file), g.package).as_bytes()) }
+        let done = one(&o, Some(g), began, &mut once);
+        code = code.max(done.0);
+        examples += done.1;
+        if asked == Cmd::Build && g.only_check && done.0 == 0 && !json { print(2, format!("checked {}: a library makes no program\n", g.name).as_bytes()) }
+    }
+    if asked == Cmd::Test && examples > 0 {
+        let m = format!("{examples} example{} in doc comments {} not run; Pon does not support them yet", if examples == 1 { "" } else { "s" }, if examples == 1 { "was" } else { "were" });
+        if json { print(1, format!("{{\"type\":\"note\",\"message\":{}}}\n", report::json_str(&m)).as_bytes()) } else { print(2, format!("{m}\n").as_bytes()) }
     }
     code
 }
 
-fn one(o: &Options, goal: Option<&Goal>, began: Instant, once: &mut dyn FnMut(String) -> String) -> i32 {
+/// Its exit code, and how many examples there are in doc comments.
+fn one(o: &Options, goal: Option<&Goal>, began: Instant, once: &mut dyn FnMut(String) -> String) -> (i32, usize) {
     let req = &o.req;
     let opened = File::open(&req.file).and_then(|f| {
         let m = f.metadata()?;
@@ -110,11 +125,11 @@ fn one(o: &Options, goal: Option<&Goal>, began: Instant, once: &mut dyn FnMut(St
     });
     let (mut file, meta) = match opened {
         Ok(f) => f,
-        Err(e) => return fail(req.json, "cannot-read", &format!("cannot read {}: {e}", req.file), Some(&req.file)),
+        Err(e) => return (fail(req.json, "cannot-read", &format!("cannot read {}: {e}", req.file), Some(&req.file)), 0),
     };
     let target = match (req.cmd, output_path(o, goal, &meta)) {
         (Cmd::Build, Ok(p)) => Some(p),
-        (Cmd::Build, Err(e)) => return fail(req.json, "bad-output", &e, Some(&req.file)),
+        (Cmd::Build, Err(e)) => return (fail(req.json, "bad-output", &e, Some(&req.file)), 0),
         _ => None,
     };
 
@@ -139,20 +154,22 @@ fn one(o: &Options, goal: Option<&Goal>, began: Instant, once: &mut dyn FnMut(St
             };
             let source = match read {
                 Ok(bytes) => bytes,
-                Err(e) => return fail(req.json, "cannot-read", &format!("cannot read {}: {e}", req.file), Some(&req.file)),
+                Err(e) => return (fail(req.json, "cannot-read", &format!("cannot read {}: {e}", req.file), Some(&req.file)), 0),
             };
             exec::direct(req, source, t.elapsed())
         }
     };
-    if goal.is_some() && matches!(req.cmd, Cmd::Check | Cmd::Test) && done.code == 1 {
+    if goal.is_some() && req.cmd != Cmd::Run && done.code == 1 {
         let of = if req.json { &mut done.out } else { &mut done.err };
         *of = once(std::mem::take(of));
     }
+    // Only what is wrong is said of something that nobody asked for.
+    if o.quiet && req.cmd == Cmd::Check && done.code == 0 && !req.time { done.err.clear() }
     print(1, done.out.as_bytes());
     if let (Some(binary), Some(target)) = (&done.binary, &target) {
         let made = if goal.is_some() && o.out.is_none() { target.parent().map_or(Ok(()), std::fs::create_dir_all) } else { Ok(()) };
         if let Err(e) = made.and_then(|_| write_program(target, binary)) {
-            return fail(req.json, "cannot-write", &format!("cannot write {}: {e}", target.display()), Some(&req.file));
+            return (fail(req.json, "cannot-write", &format!("cannot write {}: {e}", target.display()), Some(&req.file)), 0);
         }
         if !req.json && !o.quiet { print(2, format!("built {}\n", target.display()).as_bytes()); }
     }
@@ -164,7 +181,7 @@ fn one(o: &Options, goal: Option<&Goal>, began: Instant, once: &mut dyn FnMut(St
     }
     print(2, done.err.as_bytes());
     if req.time { print(2, format!("time: total {:.2} ms ({mode})\n", began.elapsed().as_secs_f64() * 1e3).as_bytes()); }
-    done.code
+    (done.code, done.examples)
 }
 
 pub fn fail(json: bool, code: &str, message: &str, file: Option<&str>) -> i32 {

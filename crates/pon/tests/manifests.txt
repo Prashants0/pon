@@ -76,3 +76,18 @@ wrong w [workspace] ;; members = ["a", "l"] ;; default-members = ["gone"]
 wrong w [workspace] ;; members = ["a", "l"] ;; [workspace.dependencies] ;; l = { path = "l", optional = true }
 wrong w [workspace] ;; members = ["a", "l"] ;; [workspace.dependencies] ;; l = 1
 wrong w [workspace] ;; members = ["a", "l", "same"]
+wrong a rust-version = "0.1"
+wrong a rust-version = "0.99.9"
+ok a rust-version = "1.85.0"
+ok a [package.metadata] ;; a = { b = 1, }
+ok a [package.metadata] ;; a = { ;; b = 1 # x ;; , c = "\x41\e" }
+wrong a [package.metadata] ;; a = { b = 1,, }
+wrong a [package.metadata] ;; a = "\x4"
+wrong a [[example]] ;; name = "b" ;; path = "src/main.rs" ;; test = 1
+stricter a [[bench]] ;; name = "b" ;; path = "src/main.rs" ;; test = true
+wrong a [[bin]] ;; name = "a" ;; path = "src/main.rs" ;; crate-type = ["lib"]
+wrong a [dependencies] ;; l = { path = "l" } ;; [dev-dependencies] ;; l = { path = "nowhere" }
+ok a [dependencies] ;; l = { path = "l" } ;; [dev-dependencies] ;; l = { path = "./l/../l", features = ["x"] }
+wrong w [workspace] ;; members = ["a", "l"] ;; default-members = ["miss*"]
+wrong w [workspace] ;; members = ["a", "l"] ;; default-members = []
+stricter w [package] ;; name = "w" ;; version = "0.1.0" ;; edition = "2021" ;; rust-version = "1.60" ;; [workspace]

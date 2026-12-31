@@ -7,6 +7,7 @@ mod client;
 #[cfg_attr(windows, path = "daemon_windows.rs")]
 mod daemon;
 mod engine;
+mod examples;
 mod exec;
 mod files;
 mod manifest;
@@ -52,7 +53,8 @@ OPTIONS
   --no-daemon        do everything in this process; same results, slower
 
 EXIT CODES
-  0 success   1 compile errors or failed tests   2 bad usage or internal error
+  0 success   1 compile errors or failed tests   2 bad usage, a wrong Cargo.toml or an internal error
+  `test` without FILE returns 101 for failed tests, as cargo does.
   `run` returns the program's own code: 101 after a panic, 128+N if killed by signal N
   (on Windows, the number of the exception).
 
@@ -81,11 +83,12 @@ TESTS
 
 PACKAGES
   Without FILE, the package around the current folder is meant, as its Cargo.toml and the usual places of
-  files say: src/lib.rs, src/main.rs, src/bin/*.rs, tests/*.rs. `check` looks at its library and programs,
-  `test` runs the tests in them and in tests/ (each of them with a summary of its own), `run` and `build` take
-  one program. `build` writes target/pon/debug/NAME, or target/pon/release/NAME. Workspaces, features and
-  dependencies with a `path` work as in cargo; Pon does not download packages. A key that is not supported is
-  an error.
+  files say: src/lib.rs, src/main.rs, src/bin/*.rs, tests/*.rs, examples/*.rs. `check` looks at its library
+  and programs. `test` runs the tests in them and in tests/ (each with a summary of its own), and looks
+  whether the examples are right. `run` takes one program. `build` makes all, as target/pon/debug/NAME or
+  target/pon/release/NAME. Examples in doc comments are not run; `test` says how many there are, with --json
+  as {"type":"note","message":STR}. Workspaces, features and dependencies with a `path` work as in cargo;
+  Pon does not download packages. A key that is not supported is an error.
 
 LANGUAGE
   Every Pon program is a valid Rust program (edition 2024) with the same meaning.
@@ -261,7 +264,7 @@ fn parse(args: &[OsString]) -> Parsed {
     let file = match file {
         Some(file) => file,
         None => {
-            let found = match cmd { Cmd::Check if !tests => package::everything(&choice), Cmd::Check | Cmd::Test => package::tests(&choice), _ => package::program(&choice).map(|g| vec![g]) };
+            let found = match cmd { Cmd::Check if !tests => package::everything(&choice), Cmd::Check | Cmd::Test => package::tests(&choice, tests), Cmd::Build => package::builds(&choice, out.is_some()), Cmd::Run => package::program(&choice).map(|g| vec![g]) };
             match found { Ok(g) => goals = g, Err(e) => return Parsed { json, own, options: Err(e.into()) } }
             // The first argument of a program is its own path, and this is what `build` would make.
             if cmd == Cmd::Run { client::usual_output(&goals[0], release, target).to_string_lossy().into_owned() } else { String::new() }

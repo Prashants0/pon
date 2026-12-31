@@ -20,12 +20,14 @@ appear after a fix. A program is a file and those that it names with `mod name;`
 
 ## Packages
 
-A `Cargo.toml` means what it means to cargo: `src/lib.rs`, `src/main.rs`, `src/bin/*.rs`, `tests/*.rs`, `[lib]`, `[[bin]]`, `[[test]]`,
+A `Cargo.toml` means what it means to cargo: `src/lib.rs`, `src/main.rs`, `src/bin/*.rs`, `tests/*.rs`, `examples/*.rs`, `[lib]`, `[[bin]]`, `[[test]]`, `[[example]]`,
 workspaces with inherited keys, `[features]`, `[dev-dependencies]`, and `[dependencies]` with a `path`. `-p NAME` picks a package
-of the workspace, `--bin NAME` a program. `pon build` writes `target/pon/debug/NAME` or `target/pon/release/NAME`; nothing else is written.
+of the workspace, `--bin NAME` a program. `pon build` makes all programs (a library is only checked) and writes `target/pon/debug/NAME` or `target/pon/release/NAME`; nothing else is written. `pon run` takes one, that of `default-run` if there are several.
 `env!` knows `CARGO_PKG_NAME`, `CARGO_PKG_VERSION`, `CARGO_MANIFEST_DIR`, `CARGO_CRATE_NAME` and the like. If a file in `tests` names `CARGO_BIN_EXE_NAME`, `pon test`
 builds the programs of the package first. A program finds the same variables as with `cargo run` and `cargo test`, except `CARGO`. Files are called in errors and `file!()` as in cargo: from the folder of the workspace on.
-As in cargo, `check` does not look at `tests/*.rs` and what is only for tests; `check --tests` and `test` do.
+As in cargo, `check` does not look at `tests/*.rs` and what is only for tests; `check --tests` and `test` do. `test` also reports errors in `examples/*.rs`, and in the
+programs if there are files in `tests`. If tests fail, its exit code is 101 as with cargo (with a FILE it is 1). Examples in doc comments are not run: at the end `test` says how many
+there are ("3 examples in doc comments were not run"), and they change nothing in the exit code.
 Refused with a clear error: packages from crates.io or git, `build.rs`, procedural macros, `[patch]`, `[target.'..']`, an edition other than 2024,
 profile keys that change what a program does, keys that Pon does not know, a `[[bin]]` without its file, `extern crate`. Features
 are those that the manifests ask for (`default` and `features = [..]`); there is no `--features`. A `Cargo.lock` is neither read nor written.
@@ -122,4 +124,4 @@ or that a `use` is missing.
 | `Cow` | `String`, `Vec<T>` |
 | `ne`, `lt`, `max` or `nth`, `count` in an `impl` of `PartialEq`, `PartialOrd`, `Ord`, `Iterator` | only `eq`, `partial_cmp`, `cmp`, `next` and `size_hint` |
 | a function whose parameters need more than 8 registers (a `&str`, slice, `i128` or `u128` needs 2) | a struct for some of them |
-| `capacity()`, `LowerExp`/`UpperExp` bounds or impls | nothing like it; leave it out |
+| `capacity()` of a `String`, of a map or of a list of single bytes, of maps or of a type with its own `Drop`, `LowerExp`/`UpperExp` bounds or impls | nothing like it; leave it out |

@@ -50,9 +50,9 @@ pub type Made = [pon_front::macros::Expanded; 2];
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Crates { pub names: Vec<(Box<str>, u16)>, pub others: Vec<Crate>, pub is: About }
 /// What a package says about itself: its features that are wanted, and the variables that cargo has for `env!` in it.
-/// `shown`: the name of its first file for `file!` and in errors, if it is not the path that leads there.
+/// `shown`: the name of its first file for `file!` and in errors, if it is not the path that leads there. `examples`: would cargo run those in its doc comments? `main`: must it have a `main`, also for `check`?
 #[derive(Clone, PartialEq, Debug, Default)]
-pub struct About { /** Is what is only for tests taken out? */ pub bare: bool, pub shown: Box<str>, pub features: Vec<Box<str>>, pub variables: std::sync::Arc<[(Box<str>, Box<str>)]> }
+pub struct About { /** Is what is only for tests taken out? */ pub bare: bool, pub examples: bool, pub main: bool, pub shown: Box<str>, pub features: Vec<Box<str>>, pub variables: std::sync::Arc<[(Box<str>, Box<str>)]> }
 impl Crates {
     /// Of a file without a package.
     #[cfg(test)]
@@ -66,7 +66,7 @@ impl Crates {
         fn text(out: &mut Vec<u8>, s: &str) { number(out, s.len()); out.extend_from_slice(s.as_bytes()) }
         fn number(out: &mut Vec<u8>, n: usize) { out.extend_from_slice(&(n as u32).to_le_bytes()) }
         fn names(out: &mut Vec<u8>, of: &[(Box<str>, u16)]) { number(out, of.len()); for (n, k) in of { text(out, n); number(out, *k as usize) } }
-        fn about(out: &mut Vec<u8>, a: &About) { number(out, a.bare as usize); text(out, &a.shown); number(out, a.features.len()); for f in &a.features { text(out, f) } number(out, a.variables.len()); for (n, v) in &*a.variables { text(out, n); text(out, v) } }
+        fn about(out: &mut Vec<u8>, a: &About) { number(out, a.bare as usize + 2 * a.examples as usize + 4 * a.main as usize); text(out, &a.shown); number(out, a.features.len()); for f in &a.features { text(out, f) } number(out, a.variables.len()); for (n, v) in &*a.variables { text(out, n); text(out, v) } }
         names(out, &self.names);
         about(out, &self.is);
         number(out, self.others.len());
@@ -78,9 +78,9 @@ impl Crates {
         fn text(b: &mut &[u8]) -> Option<String> { let n = number(b)?; let (s, rest) = b.split_at_checked(n)?; *b = rest; String::from_utf8(s.to_vec()).ok() }
         fn names(b: &mut &[u8]) -> Option<Vec<(Box<str>, u16)>> { (0..number(b)?).map(|_| Some((text(b)?.into(), number(b)?.try_into().ok()?))).collect() }
         fn about(b: &mut &[u8]) -> Option<About> {
-            let (bare, shown) = (number(b)? != 0, text(b)?.into());
+            let (flags, shown) = (number(b)?, text(b)?.into());
             let features = (0..number(b)?).map(|_| Some(text(b)?.into())).collect::<Option<_>>()?;
-            Some(About { bare, shown, features, variables: (0..number(b)?).map(|_| Some((text(b)?.into(), text(b)?.into()))).collect::<Option<Vec<_>>>()?.into() })
+            Some(About { bare: flags & 1 != 0, examples: flags & 2 != 0, main: flags & 4 != 0, shown, features, variables: (0..number(b)?).map(|_| Some((text(b)?.into(), text(b)?.into()))).collect::<Option<Vec<_>>>()?.into() })
         }
         let (first, is) = (names(&mut b)?, about(&mut b)?);
         let others = (0..number(&mut b)?).map(|_| Some(Crate { path: text(&mut b)?.into(), file: text(&mut b)?.into(), names: names(&mut b)?, is: about(&mut b)? })).collect::<Option<Vec<_>>>()?;

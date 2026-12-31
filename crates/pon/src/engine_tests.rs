@@ -1040,6 +1040,29 @@ fn there_and_back(base: &str, edits: &[(&str, &str)]) {
     }
 }
 
+/// A body may keep its callees, change a type argument, stop calling
+/// a function, or call it from a closure. A changed signature also matters.
+#[test]
+fn provided_graph_after_an_edit() {
+    let base = r#"fn id<T>(x: T) -> T { x }
+fn value() -> i32 { 3 }
+fn main() { println!("{} {}", id(7i32), value()); }"#;
+    let mut e = Engine::new(Real::HOST);
+    closure_step(&mut e, base);
+    for (before, after) in [
+        ("7i32", "8i32"),
+        ("7i32", "7u64"),
+        ("id(7i32)", "7i32"),
+        ("id(7i32)", "(|| id(7i32))()"),
+        ("-> i32", "-> u64"),
+    ] {
+        for text in [&*base.replace(before, after), base] {
+            closure_step(&mut e, text);
+            assert_eq!(e.diags(), [], "{text}");
+        }
+    }
+}
+
 /// With many types a function does not look at all that it reaches, but what it is made of may still depend on them.
 #[test]
 fn far_types_in_a_large_program() {

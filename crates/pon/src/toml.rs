@@ -1,4 +1,4 @@
-//! Reads TOML 1.0, as far as `Cargo.toml` and `Cargo.lock` need it: everything but the values of dates, which stay text.
+//! Reads TOML 1.1, as far as `Cargo.toml` and `Cargo.lock` need it: everything but the values of dates, which stay text.
 //! Each key and value knows where it stands, so an error can show it.
 use std::fmt;
 
@@ -204,20 +204,18 @@ impl Reader<'_> {
             Some(b'{') => {
                 self.at += 1;
                 let mut t = Table { how: How::Inline, ..Table::default() };
-                self.space();
-                if !self.eat(b'}') {
-                    loop {
-                        if matches!(self.peek(), Some(b'\n' | b'\r' | b'#')) { return wrong(self.here(), "a table in braces stands in one line") }
-                        let key = self.key()?;
-                        if !self.eat(b'=') { return wrong(self.here(), "`=` is missing after the key") }
-                        self.space();
-                        let item = self.value(deep + 1)?;
-                        set(&mut t, key, item)?;
-                        self.space();
-                        if self.eat(b',') { self.space(); continue }
-                        if self.eat(b'}') { break }
-                        return wrong(self.here(), "`,` or `}` is missing");
-                    }
+                loop {
+                    self.blank()?;
+                    if self.eat(b'}') { break }
+                    let key = self.key()?;
+                    if !self.eat(b'=') { return wrong(self.here(), "`=` is missing after the key") }
+                    self.space();
+                    let item = self.value(deep + 1)?;
+                    set(&mut t, key, item)?;
+                    self.blank()?;
+                    if self.eat(b',') { continue }
+                    if self.eat(b'}') { break }
+                    return wrong(self.here(), "`,` or `}` is missing");
                 }
                 Value::Table(t)
             }
@@ -308,15 +306,15 @@ impl Reader<'_> {
         let kind = self.src.as_bytes().get(from + 1).copied();
         self.at += 2;
         out.push(match kind {
-            Some(b'b') => '\u{8}', Some(b't') => '\t', Some(b'n') => '\n', Some(b'f') => '\u{c}', Some(b'r') => '\r', Some(b'"') => '"', Some(b'\\') => '\\',
-            Some(k @ (b'u' | b'U')) => {
-                let n = if k == b'u' { 4 } else { 8 };
+            Some(b'b') => '\u{8}', Some(b't') => '\t', Some(b'n') => '\n', Some(b'f') => '\u{c}', Some(b'r') => '\r', Some(b'e') => '\u{1b}', Some(b'"') => '"', Some(b'\\') => '\\',
+            Some(k @ (b'x' | b'u' | b'U')) => {
+                let n = match k { b'x' => 2, b'u' => 4, _ => 8 };
                 let c = self.src.get(self.at..self.at + n).filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit())).and_then(|h| char::from_u32(u32::from_str_radix(h, 16).ok()?));
                 let Some(c) = c else { return wrong((from as u32, self.at as u32), "this is no character") };
                 self.at += n;
                 c
             }
-            _ => return wrong((from as u32, from as u32 + 1), "after `\\` stands one of `b t n f r \" \\ u U`"),
+            _ => return wrong((from as u32, from as u32 + 1), "after `\\` stands one of `b t n f r e \" \\ x u U`"),
         });
         Ok(())
     }
@@ -345,6 +343,7 @@ mod tests {
             ("a = \"\"\"\none\n  two \\\n   three\"\"\"\"\nb = '''x\\n'''", r#"{a="one\n  two three\"",b="x\\n"}"#),
             ("a = +1_000\nb = -0\nc = 0xff\nd = 1.5e3\ne = -0.25\nf = 1e-2\ng = 0b101\nh = 0o17", "{a=1000,b=0,c=255,d=1500.0,e=-0.25,f=0.01,g=5,h=15}"),
             ("a = 2024-01-02\nb = 2024-01-02 03:04:05Z\nc = 03:04:05\nd = true", "{a=<2024-01-02>,b=<2024-01-02 03:04:05Z>,c=<03:04:05>,d=true}"),
+            ("a = { b = 1, # x\n c = 2,\n}\nd = {\n}\ne = \"\\x41\\xe9\\e\"", r#"{a={b=1,c=2},d={},e="Aé\u{1b}"}"#),
             ("\u{feff}[package]\nname = \"x\"", r#"{package={name="x"}}"#), ("", "{}"), ("3.14 = 1\n1e5 = 2", "{3={14=1},1e5=2}"),
         ] { assert_eq!(read(src).map(|t| show(&Value::Table(t))), Ok(want.to_string()), "{src}") }
     }
@@ -357,8 +356,8 @@ mod tests {
             ("a = x", (4, 5), "`x` is no value; a text needs quotes"), ("a = 01", (4, 6), "`01` is no value; a text needs quotes"), ("a = 1__0", (4, 8), "`1__0` is no value; a text needs quotes"),
             ("a = 1.", (4, 6), "`1.` is no value; a text needs quotes"), ("a =", (3, 3), "here should be a value"), ("a = 'x", (4, 6), "this text has no end"), ("a = \"\"\"x", (4, 7), "this text has no end"),
             ("a = 1 b = 2", (6, 7), "the line should end here"), ("[a", (2, 2), "`]` is missing"), ("[[a]", (4, 4), "`]]` is missing"), ("a", (1, 1), "`=` is missing after the key"), ("= 1", (0, 1), "here should be a key"),
-            ("a = [1 2]", (7, 8), "`,` or `]` is missing"), ("a = {b = 1,\n}", (11, 11), "a table in braces stands in one line"), ("a = {b = 1,}", (11, 12), "here should be a key"),
-            ("a = \"\\x\"", (5, 6), "after `\\` stands one of `b t n f r \" \\ u U`"), ("a = \"\\ud800\"", (5, 7), "this is no character"), ("a = 99999999999999999999", (4, 24), "this number is too large"), ("a = \"\u{1}\"", (5, 6), "a control character is not allowed in a text; write it as `\\u....`"),
+            ("a = [1 2]", (7, 8), "`,` or `]` is missing"), ("a = {b = 1,,}", (11, 12), "here should be a key"), ("a = {b = 1 c = 2}", (11, 12), "`,` or `}` is missing"),
+            ("a = \"\\y\"", (5, 6), "after `\\` stands one of `b t n f r e \" \\ x u U`"), ("a = \"\\x4\"", (5, 7), "this is no character"), ("a = \"\\ud800\"", (5, 7), "this is no character"), ("a = 99999999999999999999", (4, 24), "this number is too large"), ("a = \"\u{1}\"", (5, 6), "a control character is not allowed in a text; write it as `\\u....`"),
         ] { assert_eq!(read(src), Err(Wrong { at, message: message.into() }), "{src}") }
     }
 }

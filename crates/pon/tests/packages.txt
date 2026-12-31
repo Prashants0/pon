@@ -1,5 +1,5 @@
 // Packages as files, and commands that cargo and pon are both given in a folder of them. After `$`: the folder, and what they are told.
-// `run`: both print the same and end alike, or both refuse. `test`: the same tests pass, fail and are ignored. `check`: both find it right or wrong.
+// `run`: both print the same and end alike, or both refuse. `test`: the same tests pass, fail and are ignored, and as many examples in doc comments are not run. `check`, `build`: both find it right or wrong.
 // `stricter`: cargo takes it, and pon calls it unsupported.
 //### a program and its library, with modules in files
 //## Cargo.toml
@@ -498,3 +498,596 @@ fn main() { x }
 //## tests/t.rs
 #[test] fn t() { assert!(env!("CARGO_BIN_EXE_tool").contains("tool")); }
 //$ . test
+//### pk01: no package is meant if nobody names one
+//## Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[workspace]
+default-members = []
+//## src/main.rs
+fn main() { println!("ok"); }
+//$ . run
+//$ . check
+//$ . test
+//$ . build
+//### pk02: a feature of a dependency that may be left out brings the feature with its name
+//## Cargo.toml
+[workspace]
+members = ["a", "b", "c", "d", "leaf"]
+resolver = "3"
+//## a/Cargo.toml
+[package]
+name = "a"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+leaf = { path = "../leaf", optional = true, default-features = false }
+[features]
+default = ["leaf/a"]
+//## b/Cargo.toml
+[package]
+name = "b"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+leaf = { path = "../leaf", optional = true, default-features = false }
+[features]
+default = ["leaf/a", "z"]
+z = []
+more = ["dep:leaf"]
+//## c/Cargo.toml
+[package]
+name = "c"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+leaf = { path = "../leaf", optional = true, default-features = false }
+[features]
+default = ["leaf?/a"]
+//## d/Cargo.toml
+[package]
+name = "d"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+leaf = { path = "../leaf", optional = true, default-features = false }
+[features]
+default = ["leaf?/a", "more"]
+more = ["dep:leaf"]
+//## a/src/main.rs
+fn main() { println!("{} {}", cfg!(feature = "leaf"), leaf::A); }
+//## b/src/main.rs
+fn main() { println!("{} {}", cfg!(feature = "leaf"), leaf::A); }
+//## c/src/main.rs
+fn main() { println!("{}", cfg!(feature = "leaf")); }
+//## d/src/main.rs
+fn main() { println!("{} {}", cfg!(feature = "leaf"), leaf::A); }
+//## leaf/Cargo.toml
+[package]
+name = "leaf"
+version = "0.1.0"
+edition = "2024"
+[features]
+a = []
+//## leaf/src/lib.rs
+pub const A: bool = cfg!(feature = "a");
+//$ a run
+//$ b run
+//$ c run
+//$ d run
+//### pk03: what stands after `+` in a version
+//## Cargo.toml
+[package]
+name = "app"
+version = "0.1.0-a.1+foo.09"
+edition = "2024"
+[dependencies]
+l = { path = "l", version = "1.2" }
+//## src/main.rs
+fn main() { println!("{} {} {}", env!("CARGO_PKG_VERSION"), env!("CARGO_PKG_VERSION_PRE"), l::V); }
+//## l/Cargo.toml
+[package]
+name = "l"
+version = "1.2.0+x"
+edition = "2024"
+//## l/src/lib.rs
+pub const V: &str = env!("CARGO_PKG_VERSION");
+//$ . run
+//### pk04: another package for the tests under the same name
+//## Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+leaf = { path = "left" }
+[dev-dependencies]
+leaf = { path = "right" }
+//## src/main.rs
+fn main() { println!("ok"); }
+//## left/Cargo.toml
+[package]
+name = "leaf"
+version = "0.1.0"
+edition = "2024"
+//## left/src/lib.rs
+pub fn f() {}
+//## right/Cargo.toml
+[package]
+name = "leaf"
+version = "0.1.0"
+edition = "2024"
+//## right/src/lib.rs
+pub fn f() {}
+//$ . run
+//$ . test
+//$ . check
+//### pk05: what is missing for something that is left out
+//## Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+leaf = { path = "leaf", optional = true }
+//## src/main.rs
+fn main() { println!("ok"); }
+//## leaf/Cargo.toml
+[package]
+name = "leaf"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+missing = { path = "missing" }
+//## leaf/src/lib.rs
+
+//$ . run
+//$ . check
+//### pk05: what is missing behind that, outside of the folder
+//## app/Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+leaf = { path = "../leaf", optional = true }
+//## app/src/main.rs
+fn main() { println!("ok"); }
+//## leaf/Cargo.toml
+[package]
+name = "leaf"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+missing = { path = "missing" }
+//## leaf/src/lib.rs
+
+//$ app run
+//$ app check
+//### pk05: what is missing for something that no feature can want
+//## app/Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+leaf = { path = "../leaf" }
+//## app/src/main.rs
+fn main() { println!("ok"); }
+//## leaf/Cargo.toml
+[package]
+name = "leaf"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+missing = { path = "missing", optional = true }
+//## leaf/src/lib.rs
+
+//$ app run
+//$ app check
+//### pk05: a circle through something that is left out
+//## Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+leaf = { path = "leaf", optional = true }
+//## src/lib.rs
+
+//## leaf/Cargo.toml
+[package]
+name = "leaf"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+app = { path = ".." }
+//## leaf/src/lib.rs
+
+//$ . check
+//### pk07, pk11: programs by name
+//## Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[features]
+f = []
+[[bin]]
+name = "app"
+path = "src/main.rs"
+test = false
+[[bin]]
+name = "more"
+required-features = ["f"]
+//## src/main.rs
+fn main() { println!("ok"); }
+#[test] fn t() { assert_eq!(1, 2); }
+//## src/bin/more.rs
+fn main() { println!("ok"); }
+//## src/lib.rs
+#[test] fn in_lib() {}
+//$ . check --bin nope
+//$ . test --bin nope
+//$ . build --bin nope
+//$ . run --bin nope
+//$ . check --bin app
+//$ . test --bin app
+//$ . test
+//$ . check --bin more
+//$ . test --bin more
+//$ . build --bin more
+//$ . run --bin more
+//$ . build
+//$ . check
+//### pk08: `build` makes all programs
+//## Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+default-run = "app"
+//## src/main.rs
+fn main() { println!("ok"); }
+//## src/bin/bad.rs
+fn main() { missing(); }
+//$ . build
+//$ . run
+//$ . build --bin app
+//$ . build --bin bad
+//$ . check
+//### pk08: `build` looks at a library too
+//## Cargo.toml
+[workspace]
+members = ["a", "l"]
+resolver = "3"
+//## a/Cargo.toml
+[package]
+name = "a"
+version = "0.1.0"
+edition = "2024"
+//## a/src/main.rs
+fn main() { println!("ok"); }
+//## l/Cargo.toml
+[package]
+name = "l"
+version = "0.1.0"
+edition = "2024"
+//## l/src/lib.rs
+pub fn f() -> i32 { "" }
+//$ a build
+//$ l build
+//$ . build
+//### pk09: programs without a test beside files of tests
+//## Cargo.toml
+[workspace]
+members = ["a", "b", "c"]
+resolver = "3"
+//## a/Cargo.toml
+[package]
+name = "a"
+version = "0.1.0"
+edition = "2024"
+//## a/src/main.rs
+fn f() {}
+//## a/tests/x.rs
+#[test] fn t() {}
+//## b/Cargo.toml
+[package]
+name = "b"
+version = "0.1.0"
+edition = "2024"
+[[bin]]
+name = "b"
+path = "src/main.rs"
+test = false
+//## b/src/main.rs
+fn main() { x }
+//## b/tests/x.rs
+#[test] fn t() {}
+//## c/Cargo.toml
+[package]
+name = "c"
+version = "0.1.0"
+edition = "2024"
+//## c/src/main.rs
+fn f() {}
+#[test] fn t() {}
+//$ a test
+//$ b test
+//$ c test
+//$ a check --tests
+//$ b check --tests
+//$ a check
+//$ c check
+//### examples must be right for `test`
+//## Cargo.toml
+[workspace]
+members = ["a", "b", "c", "d", "l"]
+resolver = "3"
+//## a/Cargo.toml
+[package]
+name = "a"
+version = "0.1.0"
+edition = "2024"
+//## a/src/lib.rs
+#[test] fn t() {}
+//## a/examples/e.rs
+fn main() { x }
+//## b/Cargo.toml
+[package]
+name = "b"
+version = "0.1.0"
+edition = "2024"
+[dev-dependencies]
+l = { path = "../l" }
+[[example]]
+name = "tested"
+test = true
+//## b/src/lib.rs
+pub fn f() {}
+//## b/examples/e.rs
+fn main() { b::f(); l::g(); }
+#[test] fn not_run() {}
+//## b/examples/tested/main.rs
+fn main() {}
+#[test] fn in_example() { l::g(); }
+//## c/Cargo.toml
+[package]
+name = "c"
+version = "0.1.0"
+edition = "2024"
+autoexamples = false
+//## c/src/lib.rs
+#[test] fn t() {}
+//## c/examples/e.rs
+fn main() { x }
+//## d/Cargo.toml
+[package]
+name = "d"
+version = "0.1.0"
+edition = "2024"
+//## d/examples/e.rs
+fn main() {}
+//## l/Cargo.toml
+[package]
+name = "l"
+version = "0.1.0"
+edition = "2024"
+//## l/src/lib.rs
+pub fn g() {}
+//$ a test
+//$ a check
+//$ a check --tests
+//$ a build
+//$ b test
+//$ b check --tests
+//$ c test
+//$ d test
+//$ d check
+//### pk10: examples in doc comments
+//## Cargo.toml
+[workspace]
+members = ["a", "b", "c"]
+resolver = "3"
+//## a/Cargo.toml
+[package]
+name = "a"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+c = { path = "../c" }
+//## a/src/main.rs
+/// ```
+/// assert!(false);
+/// ```
+fn main() {}
+//## a/src/lib.rs
+//! ```
+//! a::f();
+//! ```
+//!
+//!     a::f();
+pub mod m;
+/// ```
+/// assert!(false);
+/// ```
+pub fn f() {}
+/// ```no_run
+/// a::f();
+/// ```
+/// ```ignore
+/// x
+/// ```
+/// ```text
+/// x
+/// ```
+/// ```should_panic
+/// panic!();
+/// ```
+pub struct S {
+    /// ```compile_fail
+    /// x
+    /// ```
+    pub x: i32,
+}
+#[test] fn t() {}
+//## a/src/m.rs
+/**
+ * ```
+ * a::f();
+ * ```
+ */
+pub fn g() {}
+//## b/Cargo.toml
+[package]
+name = "b"
+version = "0.1.0"
+edition = "2024"
+[lib]
+doctest = false
+//## b/src/lib.rs
+/// ```
+/// x
+/// ```
+pub fn f() {}
+//## c/Cargo.toml
+[package]
+name = "c"
+version = "0.1.0"
+edition = "2024"
+[lib]
+test = false
+//## c/src/lib.rs
+/// ```
+/// c::f();
+/// ```
+pub fn f() {}
+#[test] fn t() {}
+//$ a test
+//$ a test --bin a
+//$ b test
+//$ c test
+//$ . test
+//### pk12, pk13, pk14: TOML as cargo reads it
+//## Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+description = "a\x41\e[0m\xe9"
+[package.metadata]
+foo = { a = 1, }
+bar = {
+  b = 2, # x
+  c = [1, 2,],
+}
+//## src/main.rs
+fn main() { println!("{:?}", env!("CARGO_PKG_DESCRIPTION")); }
+//$ . run
+//### pk15: `check --tests` only looks at the tests
+//## Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+[workspace]
+members = ["l", "m"]
+//## m/Cargo.toml
+[package]
+name = "m"
+version = "0.1.0"
+edition = "2024"
+[lib]
+doctest = false
+//## m/src/lib.rs
+#[cfg(not(test))] fn f() { missing(); }
+#[test] fn t() {}
+//## l/Cargo.toml
+[package]
+name = "l"
+version = "0.1.0"
+edition = "2024"
+//## l/src/lib.rs
+#[cfg(test)] fn helper() -> i32 { 1 }
+#[cfg(not(test))] fn f() { missing(); }
+pub fn g() -> i32 { helper() }
+#[test] fn t() { assert_eq!(g(), 1); }
+//## src/main.rs
+#[cfg(not(test))] fn main() { missing(); }
+//## tests/t.rs
+#[test] fn ok() { assert!(env!("CARGO_BIN_EXE_app").contains("app")); }
+//$ . check --tests
+//$ . check
+//$ . test
+//$ l test
+//$ l check --tests
+//$ l check
+//$ m test
+//### pk16: members that there are not
+//## Cargo.toml
+[workspace]
+resolver = "3"
+members = ["app"]
+default-members = ["miss*"]
+//## app/Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+//## app/src/main.rs
+fn main() { println!("ok"); }
+//$ . run
+//$ . check
+//$ . test
+//$ app run
+//$ . run -p app
+//### a member that there is not, by its name
+//## Cargo.toml
+[workspace]
+resolver = "3"
+members = ["app"]
+default-members = ["nope"]
+//## app/Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+//## app/src/main.rs
+fn main() { println!("ok"); }
+//$ . run
+//$ . run -p app
+//$ app run
+//### members of which one is left out
+//## Cargo.toml
+[workspace]
+resolver = "3"
+members = ["app", "x*"]
+exclude = ["x1"]
+default-members = ["app", "x*"]
+//## app/Cargo.toml
+[package]
+name = "app"
+version = "0.1.0"
+edition = "2024"
+//## app/src/main.rs
+fn main() { println!("ok"); }
+//## x1/Cargo.toml
+[package]
+name = "x1"
+version = "0.1.0"
+edition = "2024"
+//## x1/src/main.rs
+fn main() { println!("ok"); }
+//## x2/Cargo.toml
+[package]
+name = "x2"
+version = "0.1.0"
+edition = "2024"
+//## x2/src/lib.rs
+
+//$ . run
+//$ . check
+//$ x2 check

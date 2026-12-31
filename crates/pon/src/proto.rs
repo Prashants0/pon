@@ -26,6 +26,8 @@ pub const STARTED: u8 = b'S';
 pub const TESTING: u8 = b'T';
 /// Last frame: the program asks for variables of the environment with `env!`, which the command has to send. Nothing was done.
 pub const ASKING: u8 = b'V';
+/// How many examples are in the doc comments of a library.
+pub const EXAMPLES: u8 = b'D';
 /// Last frame; carries the exit code.
 pub const EXIT: u8 = b'X';
 
@@ -98,6 +100,7 @@ pub fn answer(out: &mut Vec<u8>, d: &Done) {
         if !text.is_empty() { frame(out, tag, text); }
     }
     if let Some(b) = &d.binary { frame(out, BINARY, b); }
+    if d.examples > 0 { frame(out, EXAMPLES, &(d.examples as i32).to_le_bytes()) }
     frame(out, EXIT, &d.code.to_le_bytes());
 }
 
@@ -119,6 +122,7 @@ pub fn read_answer(mut read: impl FnMut(&mut [u8]) -> io::Result<usize>) -> Resu
                 OUT => done.out.push_str(&String::from_utf8_lossy(b)),
                 ERR => done.err.push_str(&String::from_utf8_lossy(b)),
                 BINARY => done.binary = Some(b.to_vec()),
+                EXAMPLES => done.examples = number() as usize,
                 STARTED => so_far = Cut::Running(number()),
                 TESTING => so_far = Cut::Testing,
                 ASKING => return Err(Cut::Asking),
@@ -150,7 +154,7 @@ mod tests {
     #[test]
     fn round_trip() {
         let r = Request { process: vec![0, 255], variables: None, cmd: Cmd::Test, json: true, time: false, release: true, target: pon_ir::Platform::host(), limit: Duration::from_millis(1500), file: "a é.pon".into(),
-            crates: crate::files::Crates { is: crate::files::About { bare: true, shown: "a/é.rs".into(), features: vec!["f".into()], variables: [("A".into(), "".into())].into() }, names: vec![("é".into(), 1)], others: ["a¹", "b¹2"].map(|p| crate::files::Crate { path: p.into(), file: format!("../{p}/src/lib.rs").into(), names: vec![("x".into(), 0)], is: Default::default() }).into() } };
+            crates: crate::files::Crates { is: crate::files::About { bare: true, examples: true, main: false, shown: "a/é.rs".into(), features: vec!["f".into()], variables: [("A".into(), "".into())].into() }, names: vec![("é".into(), 1)], others: ["a¹", "b¹2"].map(|p| crate::files::Crate { path: p.into(), file: format!("../{p}/src/lib.rs").into(), names: vec![("x".into(), 0)], is: Default::default() }).into() } };
         let b = encode(7, &r);
         assert_eq!(u32::from_le_bytes(b[..4].try_into().unwrap()) as usize, b.len() - 4);
         assert_eq!(decode(7, &b[4..]), Some(r.clone()));
