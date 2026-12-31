@@ -1292,6 +1292,7 @@ pub fn psubd(out: &mut Vec<u8>, dst: u8, src: u8) { sse_rr(out, 0x66, false, 0xF
 pub fn psubq(out: &mut Vec<u8>, dst: u8, src: u8) { sse_rr(out, 0x66, false, 0xFB, dst, src); }
 
 #[inline]
+pub fn pmaddwd(out: &mut Vec<u8>, dst: u8, src: u8) { sse_rr(out, 0x66, false, 0xF5, dst, src); }
 pub fn psadbw(out: &mut Vec<u8>, dst: u8, src: u8) { sse_rr(out, 0x66, false, 0xF6, dst, src); }
 
 #[inline]
@@ -1857,6 +1858,7 @@ mod tests {
         c.add("psubd xmm1, xmm10".into(), |o| psubd(o, XMM1, XMM10));
         c.add("psubq xmm11, xmm12".into(), |o| psubq(o, XMM11, XMM12));
         c.add("psadbw xmm14, xmm15".into(), |o| psadbw(o, XMM14, XMM15));
+        c.add("pmaddwd xmm14, xmm3".into(), |o| pmaddwd(o, XMM14, XMM3));
         c.add("pcmpeqb xmm1, xmm9".into(), |o| pcmpeqb(o, XMM1, XMM9));
         c.add("pcmpeqw xmm10, xmm2".into(), |o| pcmpeqw(o, XMM10, XMM2));
         c.add("pcmpeqd xmm11, xmm12".into(), |o| pcmpeqd(o, XMM11, XMM12));

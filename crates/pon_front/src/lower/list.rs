@@ -410,9 +410,9 @@ impl Lower<'_, '_, '_> {
                 self.finish(v, to)
             }
             method::CLONE => {
-                // One that is written in the program may do anything.
+                // One that is written in the program may do anything, and a list has no more room than it needs afterwards.
                 let written = self.tt.custom(&self.c.vars, t, Known::Clone);
-                if t < STRUCT || !written && !self.is_place(n.a) && !self.tt.is_ref(self.c.ty(n.a)) { return self.expr(n.a, to) }
+                if t < STRUCT || !written && !self.is_place(n.a) && !self.tt.is_ref(self.c.ty(n.a)) && !self.tt.shows_room(&self.c.vars, t) { return self.expr(n.a, to) }
                 let from = self.place(n.a, false);
                 if to == To::Nowhere && !written { return NO_VALUE }
                 if self.copies(t) { return self.deliver(from, t, to, false) }
@@ -894,7 +894,7 @@ impl Lower<'_, '_, '_> {
     // -------------------------------------------- Operations of the library
 
     pub(super) fn raw(&mut self, id: u32, n: Node, to: To) -> Value {
-        if (special::SIZE_OF..special::ATOMIC).contains(&n.op) { return self.own_raw(id, n, to) }
+        if (special::SURE_ROOM..special::ATOMIC).contains(&n.op) { return self.own_raw(id, n, to) }
         let mut args = Vec::with_capacity(n.c as usize);
         let mut later = 0;
         for i in (0..n.c).rev() {

@@ -517,6 +517,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
                 promises.push(Promise { param: self.locals.len() as u32, size: self.layout(d.elem).size as u32, unique: d.kind == Kind::RefMut, out: false });
             }
             let p = self.param(t, whole >> i & 1 != 0);
+            if t >= STRUCT && matches!(p, Place::Locals(_)) { self.lent_in(p, t, &mut promises) }
             if i == 0 { first = p }
             if d != NONE { self.homes[d as usize] = p }
         }
@@ -537,6 +538,25 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
         }
         if self.outcome.is_some() { self.ret_to = self.new_place(ret, false) }
         (count, promises, first)
+    }
+    /// What a closure keeps by `&` stays as it is for as long as there is the closure, or an iterator that calls it. That is
+    /// not so for all references in structs: the one in a `Ref` may end before the function does.
+    fn lent_in(&self, p: Place, t: Tv, promises: &mut Vec<Promise>) {
+        let Some(s) = self.tt.as_struct(t) else { return };
+        let closure = s.closure.is_some() && !s.object;
+        if !closure && !(is_std(s.sym) && matches!(self.tt.sigs.name(s.sym), "Map" | "Filter" | "FilterMap" | "Inspect" | "TakeWhile" | "SkipWhile" | "MapWhile" | "Enumerate" | "Zip" | "Rev" | "Take" | "Skip" | "StepBy" | "Copied" | "Cloned")) { return }
+        for i in 0..s.count {
+            let (at, t) = self.field(p, t, i);
+            let Place::Locals(n) = at else { continue };
+            match self.tt.get(t) {
+                Some(d) if closure && d.kind == Kind::Ref && !self.is_wide(t) && !self.tt.holds_cell(&self.c.vars, d.elem) => {
+                    let size = self.layout(d.elem).size as u32;
+                    if size > 0 { promises.push(Promise { param: n, size, unique: false, out: false }) }
+                }
+                _ if t >= STRUCT => self.lent_in(at, t, promises),
+                _ => {}
+            }
+        }
     }
     /// A parameter, or what a closure keeps, becomes a variable, which has a value of type `t` already.
     fn settle_in(&mut self, d: u32, t: Tv, owned: bool) {

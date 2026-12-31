@@ -65,9 +65,7 @@ pub fn verify(f: &Func) -> Result<(), String> {
             node.op.operands(&f.pool, |u| if let Err(e) = usable(u, b, i) { bad.get_or_insert(e); });
             if let Some(e) = bad { return Err(e); }
             let mut vectors = node.ty.is_vector();
-            let mut apart = false;
-            node.op.operands(&f.pool, |u| if f.ty(u).is_vector() { vectors = true; apart |= def[u.0 as usize].is_some_and(|d| d.0 != b) });
-            if apart { return Err(format!("b{b}: {v:?} uses a vector of another block")); }
+            node.op.operands(&f.pool, |u| vectors |= f.ty(u).is_vector());
             if vectors && !matches!(node.op, Op::Join { .. } | Op::Half { .. } | Op::Load { .. } | Op::Store { .. } | Op::Neg { .. } | Op::Float { op: FloatOp::Sqrt, .. }
                 | Op::Bin { op: BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div, .. }) { return Err(format!("b{b}: {v:?} cannot work on vectors: {node:?}")); }
             let t = |u| f.ty(u);
@@ -120,9 +118,9 @@ pub fn verify(f: &Func) -> Result<(), String> {
                     let (b, ptr) = (b.map(t), Some(Ty::Usize));
                     let out = node.ty;
                     let byte_count = lane.is_int() && lane.bits() == 8 && matches!(kind, Packet::Count(_));
-                    t(a) == Ty::Usize && (lane.bits() >= 32 || byte_count) && match kind {
-                        Packet::Sum => lane.is_int() && b.is_none() &&
-                            (lane == out || lane == Ty::U32 && matches!(out, Ty::U64 | Ty::Usize)),
+                    let widens = kind == Packet::Sum && crate::widens(lane, out);
+                    t(a) == Ty::Usize && (lane.bits() >= 32 || byte_count || widens) && match kind {
+                        Packet::Sum => lane.is_int() && b.is_none() && (lane == out || widens),
                         Packet::Min | Packet::Max => lane.is_int() && lane.bits() == 32 && out == lane && b.is_none(),
                         Packet::Count(_) => lane.is_int() && lane.bits() <= 64 && out.is_int() && out.bits() >= 32 && b == Some(lane),
                         Packet::Fill => out == Ty::Unit && b == Some(lane),
@@ -143,7 +141,6 @@ pub fn verify(f: &Func) -> Result<(), String> {
         let end = bl.params.len() + bl.nodes.len();
         for e in bl.term.edges() {
             for (&a, &p) in e.args.iter().zip(&f.blocks[e.to.0 as usize].params) {
-                if f.ty(p).is_vector() { return Err(format!("b{b}: the vector {a:?} leaves its block")); }
                 if usable(a, b, end)? != f.ty(p) { return Err(format!("b{b}: argument {a:?} has the wrong type")); }
             }
         }
@@ -155,5 +152,6 @@ pub fn verify(f: &Func) -> Result<(), String> {
             _ => {}
         }
     }
+    if let Some(p) = f.blocks[0].params.iter().find(|p| f.ty(**p).is_vector()) { return Err(format!("the parameter {p:?} is a vector")) }
     Ok(())
 }

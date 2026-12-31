@@ -15,6 +15,11 @@ pub fn lane_op(op: pon_ssa::Lane, log: u32, float: bool, d: u32, n: u32, m: u32)
     };
     bits | m << 16 | n << 5 | d
 }
+/// Shift each lane by a constant.
+pub fn shift_lane(left: bool, signed: bool, log: u32, by: u32, d: u32, n: u32) -> u32 {
+    let bits = 8 << log;
+    (if left { 0x4f00_5400 | (bits + by) << 16 } else { 0x4f00_0400 | (!signed as u32) << 29 | (2 * bits - by) << 16 }) | n << 5 | d
+}
 pub fn dup_lane(log: u32, float: bool, d: u32, n: u32) -> u32 {
     (if float { 0x4e000400 } else { 0x4e000c00 }) | 1 << (16 + log) | n << 5 | d
 }
@@ -273,6 +278,13 @@ mod tests {
                 if log < 3 {
                     let lane = shape.chars().last().unwrap();
                     add(sum_lanes(log, false, 1, 2), format!("addv {lane}1, v2.{shape}"));
+                }
+            }
+            for (log, shape) in [(1, "8h"), (2, "4s"), (3, "2d")] {
+                for by in [1, 7, (8 << log) - 1] {
+                    add(shift_lane(true, false, log, by, 1, 2), format!("shl v1.{shape}, v2.{shape}, #{by}"));
+                    add(shift_lane(false, false, log, by, 1, 2), format!("ushr v1.{shape}, v2.{shape}, #{by}"));
+                    add(shift_lane(false, true, log, by, 1, 2), format!("sshr v1.{shape}, v2.{shape}, #{by}"));
                 }
             }
             for (log, shape) in [(2, "4s"), (3, "2d")] {

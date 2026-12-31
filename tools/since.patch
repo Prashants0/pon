@@ -1,0 +1,1317 @@
+diff --git a/crates/pon_codegen/src/x64/enc.rs b/crates/pon_codegen/src/x64/enc.rs
+index 18f0134a8..07bd2abda 100644
+--- a/crates/pon_codegen/src/x64/enc.rs
++++ b/crates/pon_codegen/src/x64/enc.rs
+@@ -1292,6 +1292,7 @@ pub fn psubd(out: &mut Vec<u8>, dst: u8, src: u8) { sse_rr(out, 0x66, false, 0xF
+ pub fn psubq(out: &mut Vec<u8>, dst: u8, src: u8) { sse_rr(out, 0x66, false, 0xFB, dst, src); }
+ 
+ #[inline]
++pub fn pmaddwd(out: &mut Vec<u8>, dst: u8, src: u8) { sse_rr(out, 0x66, false, 0xF5, dst, src); }
+ pub fn psadbw(out: &mut Vec<u8>, dst: u8, src: u8) { sse_rr(out, 0x66, false, 0xF6, dst, src); }
+ 
+ #[inline]
+@@ -1857,6 +1858,7 @@ mod tests {
+         c.add("psubd xmm1, xmm10".into(), |o| psubd(o, XMM1, XMM10));
+         c.add("psubq xmm11, xmm12".into(), |o| psubq(o, XMM11, XMM12));
+         c.add("psadbw xmm14, xmm15".into(), |o| psadbw(o, XMM14, XMM15));
++        c.add("pmaddwd xmm14, xmm3".into(), |o| pmaddwd(o, XMM14, XMM3));
+         c.add("pcmpeqb xmm1, xmm9".into(), |o| pcmpeqb(o, XMM1, XMM9));
+         c.add("pcmpeqw xmm10, xmm2".into(), |o| pcmpeqw(o, XMM10, XMM2));
+         c.add("pcmpeqd xmm11, xmm12".into(), |o| pcmpeqd(o, XMM11, XMM12));
+diff --git a/crates/pon_emit/src/enc.rs b/crates/pon_emit/src/enc.rs
+index 590b40c2c..f8d085341 100644
+--- a/crates/pon_emit/src/enc.rs
++++ b/crates/pon_emit/src/enc.rs
+@@ -15,6 +15,11 @@ pub fn lane_op(op: pon_ssa::Lane, log: u32, float: bool, d: u32, n: u32, m: u32)
+     };
+     bits | m << 16 | n << 5 | d
+ }
++/// Shift each lane by a constant.
++pub fn shift_lane(left: bool, signed: bool, log: u32, by: u32, d: u32, n: u32) -> u32 {
++    let bits = 8 << log;
++    (if left { 0x4f00_5400 | (bits + by) << 16 } else { 0x4f00_0400 | (!signed as u32) << 29 | (2 * bits - by) << 16 }) | n << 5 | d
++}
+ pub fn dup_lane(log: u32, float: bool, d: u32, n: u32) -> u32 {
+     (if float { 0x4e000400 } else { 0x4e000c00 }) | 1 << (16 + log) | n << 5 | d
+ }
+@@ -275,6 +280,13 @@ mod tests {
+                     add(sum_lanes(log, false, 1, 2), format!("addv {lane}1, v2.{shape}"));
+                 }
+             }
++            for (log, shape) in [(1, "8h"), (2, "4s"), (3, "2d")] {
++                for by in [1, 7, (8 << log) - 1] {
++                    add(shift_lane(true, false, log, by, 1, 2), format!("shl v1.{shape}, v2.{shape}, #{by}"));
++                    add(shift_lane(false, false, log, by, 1, 2), format!("ushr v1.{shape}, v2.{shape}, #{by}"));
++                    add(shift_lane(false, true, log, by, 1, 2), format!("sshr v1.{shape}, v2.{shape}, #{by}"));
++                }
++            }
+             for (log, shape) in [(2, "4s"), (3, "2d")] {
+                 for (token, name) in [(Add, "fadd"), (Sub, "fsub"), (Mul, "fmul"), (Div, "fdiv")] {
+                     add(lane_op(token, log, true, 1, 2, 3), format!("{name} v1.{shape}, v2.{shape}, v3.{shape}"));
+diff --git a/crates/pon_emit/src/isel.rs b/crates/pon_emit/src/isel.rs
+index baf39eea0..c7ef5df3e 100644
+--- a/crates/pon_emit/src/isel.rs
++++ b/crates/pon_emit/src/isel.rs
+@@ -997,7 +997,7 @@ impl Isel {
+         let nodes = &f.blocks[self.cur as usize].nodes;
+         let Op::Packet { kind, lane, b: than, .. } = f.node(last).op else { return None };
+         let n = match kind {
+-            pon_ssa::Packet::Sum if lane == Ty::U32 && f.ty(last).bits() == 64 => 8,
++            pon_ssa::Packet::Sum if pon_ssa::widens(lane, f.ty(last)) => pon_ssa::packets(lane),
+             pon_ssa::Packet::Count(_) if lane.size() == 1 => 4,
+             _ => return None,
+         };
+@@ -1112,12 +1112,11 @@ impl Isel {
+                 };
+                 self.access(f, op, addr, off, NONE, value);
+             }
+-            Op::Vector { a, b, c, .. } => {
++            Op::Vector { e, a, b, c, .. } => {
+                 self.expressions = true;
+                 let d = if ty == Ty::Unit { NONE } else { self.vreg(f, v) };
+                 let a = self.reg(f, true, a);
+-                let b = self.reg(f, f.ty(b).bits() == 64, b);
+-                let c = self.reg(f, f.ty(c).bits() == 64, c);
++                let [b, c] = [(b, pon_ssa::Lane::ScalarB), (c, pon_ssa::Lane::ScalarC)].map(|(v, scalar)| if e.only_far(scalar) { a } else { self.reg(f, f.ty(v).bits() == 64, v) });
+                 self.t.push(Mi { k: K::Packet, a, b, c, d, n: v.0, ..Mi::default() });
+             }
+             Op::Packet { a, b, .. } => {
+diff --git a/crates/pon_emit/src/out.rs b/crates/pon_emit/src/out.rs
+index 67b2dbdcd..673d3bb16 100644
+--- a/crates/pon_emit/src/out.rs
++++ b/crates/pon_emit/src/out.rs
+@@ -706,12 +706,12 @@ impl Out {
+     // Larger groups amortize the horizontal sum and loop control.
+     // v23 holds a repeated load, v24..27 are the expression stack, v28 the running sum, v29..31
+     // broadcast operands or the increasing index vector and its step.
+-    fn expression(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, lane: Ty, store: bool, bytes: u8, e: pon_ssa::Expr) {
++    fn expression(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, lane: Ty, store: bool, bytes: u8, e: pon_ssa::Expr, far: [u32; 2]) {
+         use pon_ssa::Lane::*;
+         let log = lane.size().ilog2();
+         let float = lane.is_float();
+         for (token, v, d) in [(ScalarB, m.b, 29), (ScalarC, m.c, 30)] {
+-            if !e.0.contains(&token) { continue }
++            if !e.spreads(token) { continue }
+             let r = self.read(is, ra, v, i, if float { FLOAT + d } else { X16 });
+             self.push(dup_lane(log, float, d, r));
+         }
+@@ -736,7 +736,7 @@ impl Out {
+             }
+             let mut stack = [0; 4];
+             let mut top = 0;
+-            for token in e.0 {
++            for (at, token) in e.0.into_iter().enumerate() {
+                 let r = match token {
+                     End => break,
+                     ScalarB => 29, ScalarC | Index => 30,
+@@ -753,7 +753,10 @@ impl Out {
+                     _ => {
+                         top -= 2;
+                         let d = 24 + top as u32;
+-                        self.push(lane_op(token, log, float, d, stack[top], stack[top + 1]));
++                        self.push(match token {
++                            Shl | Shr => shift_lane(token == Shl, lane.is_signed(), log, far[(e.0[at - 1] == ScalarC) as usize], d, stack[top]),
++                            _ => lane_op(token, log, float, d, stack[top], stack[top + 1]),
++                        });
+                         d
+                     }
+                 };
+@@ -784,28 +787,22 @@ impl Out {
+     fn packet(&mut self, f: &Func, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
+         use pon_ssa::Packet::*;
+         let node = f.nodes[m.n as usize];
+-        if let pon_ssa::Op::Vector { bytes, e, lane, store, .. } = node.op { return self.expression(is, ra, m, i, lane, store, bytes, e) }
++        if let pon_ssa::Op::Vector { bytes, e, lane, store, b, c, .. } = node.op { return self.expression(is, ra, m, i, lane, store, bytes, e, [b, c].map(|v| match f.node(v).op { pon_ssa::Op::Const(k) => k as u32, _ => 0 })) }
+         let pon_ssa::Op::Packet { kind, lane, .. } = node.op else { unreachable!() };
+         let float = lane.is_float();
+         let wide = lane.bits() == 64;
+         if let Count(op) = kind && lane.size() == 1 { return self.count_bytes(is, ra, m, i, op, lane.is_signed()) }
++        if kind == Sum && pon_ssa::widens(lane, node.ty) { return self.widening_sum(is, ra, m, i, lane, node.ty) }
+         if kind == Fill {
+             let r = self.read(is, ra, m.b, i, if float { D31 } else { X16 });
+             self.push(dup_lane(lane.size().ilog2(), float, V30, r));
+         } else {
+             let r = self.read(is, ra, if kind.stores() { m.b } else { m.a }, i, X16);
+             self.push(0x3dc0001e | r << 5); // ldr q30
+-            if m.enc != 0 {
+-                self.push(0x6ea02bde); // uaddlp v30.2d, v30.4s
+-                for k in 1..m.enc {
+-                    self.push(0x3dc0001f | r << 5 | k << 10);
+-                    self.push(0x6ea06bfe); // uadalp v30.2d, v31.4s
+-                }
+-            }
+         }
+         match kind {
+             Fill | Copy => {}
+-            Sum => self.push(if wide || m.enc != 0 { 0x5ef1bbde } else if node.ty.bits() == 64 { 0x6eb03bde } else { 0x4eb1bbde }),
++            Sum => self.push(if wide { 0x5ef1bbde } else { 0x4eb1bbde }),
+             Min | Max => self.push(0x4eb0abde | ((kind == Min) as u32) << 16 | (!lane.is_signed() as u32) << 29),
+             Count(op) => {
+                 let r = self.read(is, ra, m.b, i, X16);
+@@ -833,6 +830,33 @@ impl Out {
+         }
+     }
+ 
++    /// The sum of the numbers in 16 bytes, or in `enc` times 16, in a wider type. A run is added up in lanes of twice the size,
++    /// which 8 packets cannot fill.
++    fn widening_sum(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, lane: Ty, out: Ty) {
++        let unsigned = (!lane.is_signed() as u32) << 29;
++        let mut log = lane.size().ilog2();
++        let r = self.read(is, ra, m.a, i, X16);
++        self.push(0x3dc0_001e | r << 5); // ldr q30
++        if m.enc != 0 {
++            self.push(0x4e20_2bde | unsigned | log << 22); // uaddlp v30, v30
++            for k in 1..m.enc {
++                self.push(0x3dc0_001f | r << 5 | k << 10); // ldr q31
++                self.push(0x4e20_6bfe | unsigned | log << 22); // uadalp v30, v31
++            }
++            log += 1;
++        }
++        // Now in one lane of twice the size, but two of 64 bits stay so.
++        self.push(if log == 3 { 0x5ef1_bbde } else { 0x4e30_3bde | unsigned | log << 22 }); // addp d30, v30.2d or uaddlv v30, v30
++        let (l, r) = self.target(is, ra, m.d, i);
++        let x = (out.bits() == 64) as u32;
++        self.push(match log {
++            0 if lane.is_signed() => 0x0e02_2fc0 | x << 30, // smov r, v30.h[0]
++            1 if lane.is_signed() && x == 1 => 0x4e04_2fc0, // smov x, v30.s[0]
++            _ => if x == 1 { FMOV_XD | 30 << 5 } else { FMOV_WS | 30 << 5 },
++        } | r);
++        self.finish(m.d, l, r);
++    }
++
+     /// How many of 16 bytes, or of `enc` times 16, are `op` to a number. For more than 16 also v24, v28 and v29 are free.
+     fn count_bytes(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, op: CmpOp, signed: bool) {
+         let (than, sum, mask) = if m.enc == 0 { (V31, V30, V30) } else { (29, 28, 24) };
+diff --git a/crates/pon_emit/src/x64/isel.rs b/crates/pon_emit/src/x64/isel.rs
+index 5db2d1b27..706db308a 100644
+--- a/crates/pon_emit/src/x64/isel.rs
++++ b/crates/pon_emit/src/x64/isel.rs
+@@ -558,7 +558,7 @@ pub fn run(is: &mut Isel, f: &Func, cfg: &Cfg) {
+                 }
+                 Op::Vector { e, a, b: vb, .. } if !e.0.contains(&pon_ssa::Lane::C) => {
+                     let uses_b_ptr = e.0.contains(&pon_ssa::Lane::B);
+-                    let uses_c_scalar = e.0.contains(&pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index);
++                    let uses_c_scalar = e.spreads(pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index);
+                     let (pa, abs_a) = match_addr(f, a, 0);
+                     if uses_b_ptr {
+                         let (pb, abs_b) = match_addr(f, vb, 0);
+@@ -791,14 +791,14 @@ pub fn run(is: &mut Isel, f: &Func, cfg: &Cfg) {
+     }
+ }
+ 
+-/// The run of widening sums that ends at `nodes[at]`: a sum of 16 bytes, then seven times an address,
++/// The run of widening sums that ends at `nodes[at]`: a sum of 16 bytes, then three or seven times an address,
+ /// a sum of 16 bytes there, and the add. (The ARM64 backend looks for the same run.) Or a run of two that
+ /// count numbers of 32 bits, or of four that count bytes.
+ fn sums_at<'a>(f: &Func, nodes: &'a [Value], at: usize, raw_uses: &[u32]) -> Option<&'a [Value]> {
+     let Op::Bin { op: BinOp::Add, b: last, .. } = f.node(nodes[at]).op else { return None };
+     let Op::Packet { kind, lane, b: than, .. } = f.node(last).op else { return None };
+     let n = match kind {
+-        pon_ssa::Packet::Sum if lane == Ty::U32 && f.ty(last).bits() == 64 => 8,
++        pon_ssa::Packet::Sum if pon_ssa::widens(lane, f.ty(last)) => pon_ssa::packets(lane),
+         pon_ssa::Packet::Count(_) if lane.bits() == 32 => 2,
+         pon_ssa::Packet::Count(_) if lane.size() == 1 => 4,
+         _ => return None,
+@@ -1140,22 +1140,22 @@ fn mark_live_and_regs(
+         Op::Vector { e, a, b, c, .. } => match pkt_p {
+             Some(PktPlan::VecSlotIdx { idx, .. }) => {
+                 use_reg(idx);
+-                if e.0.contains(&pon_ssa::Lane::ScalarB) { use_reg(b); }
+-                if e.0.contains(&pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index) { use_reg(c); }
++                if e.spreads(pon_ssa::Lane::ScalarB) { use_reg(b); }
++                if e.spreads(pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index) { use_reg(c); }
+             }
+             Some(PktPlan::VecBaseIdx { base_a, base_b, idx, .. }) => {
+                 use_reg(base_a);
+                 use_reg(idx);
+                 if let Some(bb) = base_b {
+                     use_reg(bb);
+-                } else if e.0.contains(&pon_ssa::Lane::ScalarB) {
++                } else if e.spreads(pon_ssa::Lane::ScalarB) {
+                     use_reg(b);
+                 }
+             }
+             None => {
+                 use_reg(a);
+-                if b != a { use_reg(b); }
+-                if c != a { use_reg(c); }
++                if b != a && !e.only_far(pon_ssa::Lane::ScalarB) { use_reg(b); }
++                if c != a && !e.only_far(pon_ssa::Lane::ScalarC) { use_reg(c); }
+             }
+             _ => unreachable!(),
+         },
+@@ -2175,8 +2175,8 @@ impl<'a> XSel<'a> {
+                         self.is.slot_used[slot_a as usize] = true;
+                         if slot_b != NONE { self.is.slot_used[slot_b as usize] = true; }
+                         let ri = self.vreg(idx);
+-                        let rb = if e.0.contains(&pon_ssa::Lane::ScalarB) { self.vreg(b) } else { NONE };
+-                        let rc = if e.0.contains(&pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index) {
++                        let rb = if e.spreads(pon_ssa::Lane::ScalarB) { self.vreg(b) } else { NONE };
++                        let rc = if e.spreads(pon_ssa::Lane::ScalarC) || e.0.contains(&pon_ssa::Lane::Index) {
+                             self.vreg(c)
+                         } else {
+                             NONE
+@@ -2191,7 +2191,7 @@ impl<'a> XSel<'a> {
+                         let ra = self.vreg(base_a);
+                         let (rb, b_is_ptr) = if let Some(bb) = base_b {
+                             (self.vreg(bb), true)
+-                        } else if e.0.contains(&pon_ssa::Lane::ScalarB) {
++                        } else if e.spreads(pon_ssa::Lane::ScalarB) {
+                             (self.vreg(b), false)
+                         } else {
+                             (NONE, false)
+@@ -2205,8 +2205,8 @@ impl<'a> XSel<'a> {
+                     }
+                     None => {
+                         let ra = self.vreg(a);
+-                        let rb = if b != a { self.vreg(b) } else { ra };
+-                        let rc = if c != a { self.vreg(c) } else { ra };
++                        let rb = if b != a && !e.only_far(pon_ssa::Lane::ScalarB) { self.vreg(b) } else { ra };
++                        let rc = if c != a && !e.only_far(pon_ssa::Lane::ScalarC) { self.vreg(c) } else { ra };
+                         self.is.code.push(Mi { k: K::Packet, fl: 0, enc: NONE, d, a: ra, b: rb, c: rc, n: v.0 });
+                     }
+                     _ => unreachable!(),
+diff --git a/crates/pon_emit/src/x64/out.rs b/crates/pon_emit/src/x64/out.rs
+index 7fa1437a9..74cad13f8 100644
+--- a/crates/pon_emit/src/x64/out.rs
++++ b/crates/pon_emit/src/x64/out.rs
+@@ -3052,6 +3052,66 @@ impl X64Out {
+         self.finish_gpr(m.d, dl, rd);
+     }
+ 
++    /// The sum of the numbers of 8, 16 or 32 bits in 64 bytes, in a wider type. What is the wrong way for the operation, signed or
++    /// not, is moved by half of its range first, and the sum back afterwards.
++    fn emit_narrow_sums(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, at: PacketAddr, lane: Ty, ret_ty: Ty) {
++        // The operations add up bytes and halves of 64 bits without a sign, and 16 bits with one.
++        let moved = lane.is_signed() == (lane.size() != 2);
++        if moved { self.vec_sign_bias(V_REUSE, lane.size()); }
++        match lane.size() {
++            1 => pxor(&mut self.code, V_SC, V_SC),
++            // 16 times 1
++            2 => { pcmpeqw(&mut self.code, V_SC, V_SC); psrlw_imm(&mut self.code, V_SC, 15); }
++            _ => {}
++        }
++        for k in 0..4 {
++            self.held = 0;
++            let mem = self.pkt_mem(is, ra, m, i, at, 16 * k);
++            let new = if k == 0 { V_ACC } else { V_TMP };
++            movdqu_rm(&mut self.code, new, mem);
++            if moved { pxor(&mut self.code, new, V_REUSE); }
++            match lane.size() {
++                1 => psadbw(&mut self.code, new, V_SC),
++                2 => pmaddwd(&mut self.code, new, V_SC),
++                // `low + high * 2^32` in one register and the high numbers alone in another one
++                _ => {
++                    let high = if k == 0 { V_SB } else { V_SC };
++                    movdqa_rr(&mut self.code, high, new);
++                    psrlq_imm(&mut self.code, high, 32);
++                    if k != 0 { paddq(&mut self.code, V_SB, V_SC); }
++                }
++            }
++            if k != 0 { if lane.size() == 4 { paddq(&mut self.code, V_ACC, V_TMP) } else { paddd(&mut self.code, V_ACC, V_TMP) } }
++        }
++        self.held = 0;
++        let (dl, rd) = if lane.size() == 4 {
++            movdqa_rr(&mut self.code, V_TMP, V_SB);
++            psllq_imm(&mut self.code, V_TMP, 32);
++            psubq(&mut self.code, V_ACC, V_TMP);
++            paddq(&mut self.code, V_ACC, V_SB);
++            // Eight times 2^31 in each lane
++            psrlq_imm(&mut self.code, V_REUSE, 32);
++            psllq_imm(&mut self.code, V_REUSE, 3);
++            psubq(&mut self.code, V_ACC, V_REUSE);
++            self.vec_hsum_same(V_ACC, V_TMP, Ty::U64, false);
++            let (dl, rd) = self.target_gpr(ra, m.d, i);
++            mov_gx(&mut self.code, true, rd, V_ACC);
++            (dl, rd)
++        } else {
++            if lane.size() == 1 { pshufd(&mut self.code, V_TMP, V_ACC, 0x4E); paddd(&mut self.code, V_ACC, V_TMP); } else { self.vec_hsum_same(V_ACC, V_TMP, Ty::U32, false); }
++            let (dl, rd) = self.target_gpr(ra, m.d, i);
++            mov_gx(&mut self.code, false, rd, V_ACC);
++            match lane {
++                Ty::I8 => alu_ri(&mut self.code, Alu::Sub, false, rd, 64 << 7),
++                Ty::U16 => alu_ri(&mut self.code, Alu::Add, false, rd, 32 << 15),
++                _ => {}
++            }
++            if lane.is_signed() && ret_ty.bits() == 64 { movsxd_rr(&mut self.code, rd, rd); }
++            (dl, rd)
++        };
++        self.finish_gpr(m.d, dl, rd);
++    }
++
+     /// How many of eight numbers of 32 bits are so: the masks of -1 are added up before the lanes are.
+     fn emit_counts(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, at: PacketAddr, op: CmpOp, lane: Ty, ret_ty: Ty) {
+         let than = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
+@@ -3107,7 +3167,9 @@ impl X64Out {
+             let node = f.nodes[m.n as usize];
+             return match node.op {
+                 pon_ssa::Op::Packet { kind: pon_ssa::Packet::Count(op), lane, .. } => self.emit_counts(is, ra, m, i, at, op, lane, node.ty),
+-                _ => self.emit_sums(is, ra, m, i, at),
++                pon_ssa::Op::Packet { lane: Ty::U32, .. } => self.emit_sums(is, ra, m, i, at),
++                pon_ssa::Op::Packet { lane, .. } => self.emit_narrow_sums(is, ra, m, i, at, lane, node.ty),
++                _ => unreachable!(),
+             };
+         } else if let XOp::Packet(p) = is.x64_ops[m.enc as usize] {
+             p
+@@ -3119,8 +3181,9 @@ impl X64Out {
+             pon_ssa::Op::Packet { kind, lane, .. } => {
+                 self.emit_packet_sse2(is, ra, m, i, addr, kind, lane, node.ty);
+             }
+-            pon_ssa::Op::Vector { bytes, e, store, lane, .. } => {
+-                self.emit_vector_sse2(is, ra, m, i, addr, bytes, e, store, lane, node.ty);
++            pon_ssa::Op::Vector { bytes, e, store, lane, b, c, .. } => {
++                let far = [b, c].map(|v| match f.node(v).op { pon_ssa::Op::Const(k) => k as u8, _ => 0 });
++                self.emit_vector_sse2(is, ra, m, i, addr, bytes, e, store, lane, node.ty, far);
+             }
+             _ => unreachable!(),
+         }
+@@ -3636,6 +3699,7 @@ impl X64Out {
+         store: bool,
+         lane: Ty,
+         ret_ty: Ty,
++        far: [u8; 2],
+     ) {
+         let float = lane.is_float();
+         let sz = lane.size() as i32;
+@@ -3644,7 +3708,7 @@ impl X64Out {
+ 
+         // Pre-broadcast scalar inputs once before the packet loop.
+         for (tok, v, dst) in [(Lane::ScalarB, m.b, V_SB), (Lane::ScalarC, m.c, V_SC)] {
+-            if !e.0.contains(&tok) {
++            if !e.spreads(tok) {
+                 continue;
+             }
+             if float {
+@@ -3677,7 +3741,7 @@ impl X64Out {
+             }
+             let mut stack = [0u8; 4];
+             let mut top = 0usize;
+-            for tok in e.0 {
++            for (at, tok) in e.0.into_iter().enumerate() {
+                 let r = match tok {
+                     Lane::End => break,
+                     Lane::ScalarB => V_SB,
+@@ -3707,7 +3771,18 @@ impl X64Out {
+                         if lhs != dst {
+                             movdqa_rr(&mut self.code, dst, lhs);
+                         }
+-                        self.vec_lane_bin(tok, lane, dst, rhs, V_STK[top + 1]);
++                        if matches!(tok, Lane::Shl | Lane::Shr) {
++                            let by = far[(e.0[at - 1] == Lane::ScalarC) as usize];
++                            let shift = match (tok, lane.size(), lane.is_signed()) {
++                                (Lane::Shl, 2, _) => psllw_imm, (Lane::Shl, 4, _) => pslld_imm, (Lane::Shl, 8, _) => psllq_imm,
++                                (_, 2, false) => psrlw_imm, (_, 4, false) => psrld_imm, (_, 8, false) => psrlq_imm,
++                                (_, 2, true) => psraw_imm, (_, 4, true) => psrad_imm,
++                                _ => unreachable!("rejected by Expr::valid"),
++                            };
++                            shift(&mut self.code, dst, by);
++                        } else {
++                            self.vec_lane_bin(tok, lane, dst, rhs, V_STK[top + 1]);
++                        }
+                         dst
+                     }
+                 };
+diff --git a/crates/pon_emit/tests/pipeline.rs b/crates/pon_emit/tests/pipeline.rs
+index 0a14faad2..a816865db 100644
+--- a/crates/pon_emit/tests/pipeline.rs
++++ b/crates/pon_emit/tests/pipeline.rs
+@@ -207,12 +207,16 @@ fn packets_and_tails() {
+ #[test]
+ fn widening_sums() {
+     let mut rng = shapes::Rng(148093);
+-    for out in ["u64", "usize"] {
++    // The instruction that adds two packets up in lanes of twice the size
++    let pairs = |small: &str| 0x4e206bfe | ((small.starts_with('u') as u32) << 29) | (small[1..].parse::<u32>().unwrap().ilog2() - 3) << 22;
++    let small = [("u8", 211), ("i8", 211), ("u16", 111), ("i16", 111), ("u32", 193), ("i32", 97)];
++    for (lane, len, out) in small.iter().flat_map(|&(l, n)| ["u64", "usize", "i64", "u32", "i32"].map(|o| (l, n, o))).filter(|&(l, _, o)| !(l.ends_with("32") && o.ends_with("32"))) {
++        // Many of the largest and smallest numbers: added up they need all bits of the lanes in between.
+         let s = common::source::lower(&format!("fn f(seed: u64, n: usize) -> {out} {{
+-            let mut a = [0u32; 193];
+-            for i in 0..193 {{ a[i] = (seed.wrapping_mul(i as u64 + 1) >> 17) as u32; }}
++            let mut a = [0{lane}; {len}];
++            for i in 0..{len} {{ a[i] = (seed.wrapping_mul(i as u64 + 1) >> 17) as {lane}; if seed % 4 == 1 {{ a[i] = {lane}::MAX; }} if seed % 4 == 2 {{ a[i] = {lane}::MIN; }} }}
+             let mut sum = seed as {out};
+-            for i in 0..n {{ sum += a[i] as {out}; }}
++            for i in 0..n {{ sum = sum.wrapping_add(a[i] as {out}); }}
+             sum
+         }}"));
+         let fs = s.optimized(false);
+@@ -220,7 +224,7 @@ fn widening_sums() {
+         let code = common::compile(f);
+         let image = Image::new(&[(f.sym, code.clone())], false);
+         let all = common::with_helpers(&fs);
+-        for n in (30..=66).chain((0..64).map(|_| rng.next() % 198).collect::<Vec<_>>()) {
++        for n in (0..=20).chain(30..=68).chain([len - 1, len, len + 1]).chain((0..24).map(|_| rng.next() % (len + 5)).collect::<Vec<_>>()) {
+             let args = [rng.next(), n];
+             let mut ir = Interp::new(&s.ir, false, 50_000);
+             let want = match ir.call(f.sym, &args) {
+@@ -228,10 +232,10 @@ fn widening_sums() {
+                 Err(Stop::Panic(message, loc)) => Ran::Panic { message, line: fn_line(loc.func) + loc.pos.line, col: loc.pos.col },
+                 e => panic!("{e:?}"),
+             };
+-            assert_eq!(common::expected(&all, f.sym, &args, 50_000).unwrap().0, want, "{args:?}");
+-            assert_eq!(common::native(&image, f, &args).0, want, "{args:?}");
++            assert_eq!(common::expected(&all, f.sym, &args, 50_000).unwrap().0, want, "{lane} {out} {args:?}");
++            assert_eq!(common::native(&image, f, &args).0, want, "{lane} {out} {args:?}");
+         }
+-        assert!(code.code.arm64().contains(&0x6ea06bfe));
++        assert!(code.code.arm64().contains(&pairs(lane)), "{lane} {out}");
+     }
+ }
+ 
+diff --git a/crates/pon_front/src/lower.rs b/crates/pon_front/src/lower.rs
+index 0ca0a7add..c69b5aec7 100644
+--- a/crates/pon_front/src/lower.rs
++++ b/crates/pon_front/src/lower.rs
+@@ -517,6 +517,7 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
+                 promises.push(Promise { param: self.locals.len() as u32, size: self.layout(d.elem).size as u32, unique: d.kind == Kind::RefMut, out: false });
+             }
+             let p = self.param(t, whole >> i & 1 != 0);
++            if t >= STRUCT && matches!(p, Place::Locals(_)) { self.lent_in(p, t, &mut promises) }
+             if i == 0 { first = p }
+             if d != NONE { self.homes[d as usize] = p }
+         }
+@@ -538,6 +539,25 @@ impl<'l, 'a, 's> Lower<'l, 'a, 's> {
+         if self.outcome.is_some() { self.ret_to = self.new_place(ret, false) }
+         (count, promises, first)
+     }
++    /// What a closure keeps by `&` stays as it is for as long as there is the closure, or an iterator that calls it. That is
++    /// not so for all references in structs: the one in a `Ref` may end before the function does.
++    fn lent_in(&self, p: Place, t: Tv, promises: &mut Vec<Promise>) {
++        let Some(s) = self.tt.as_struct(t) else { return };
++        let closure = s.closure.is_some() && !s.object;
++        if !closure && !(is_std(s.sym) && matches!(self.tt.sigs.name(s.sym), "Map" | "Filter" | "FilterMap" | "Inspect" | "TakeWhile" | "SkipWhile" | "MapWhile" | "Enumerate" | "Zip" | "Rev" | "Take" | "Skip" | "StepBy" | "Copied" | "Cloned")) { return }
++        for i in 0..s.count {
++            let (at, t) = self.field(p, t, i);
++            let Place::Locals(n) = at else { continue };
++            match self.tt.get(t) {
++                Some(d) if closure && d.kind == Kind::Ref && !self.is_wide(t) && !self.tt.holds_cell(&self.c.vars, d.elem) => {
++                    let size = self.layout(d.elem).size as u32;
++                    if size > 0 { promises.push(Promise { param: n, size, unique: false, out: false }) }
++                }
++                _ if t >= STRUCT => self.lent_in(at, t, promises),
++                _ => {}
++            }
++        }
++    }
+     /// A parameter, or what a closure keeps, becomes a variable, which has a value of type `t` already.
+     fn settle_in(&mut self, d: u32, t: Tv, owned: bool) {
+         let info = self.c.decls[d as usize];
+diff --git a/crates/pon_front/src/std.pon b/crates/pon_front/src/std.pon
+index 6ebec1ffb..33d251ec5 100644
+--- a/crates/pon_front/src/std.pon
++++ b/crates/pon_front/src/std.pon
+@@ -3387,7 +3387,7 @@ impl<A: Step> Iterator for Range<A> {
+     fn size_hint(&self) -> (usize, Option<usize>) { let n = if self.start < self.end { self.start.steps_to(&self.end) } else { 0 }; (n, Some(n)) }
+     fn fold<B, F: FnMut(B, A) -> B>(self, first: B, mut f: F) -> B {
+         let (mut all, mut i) = (first, self.start);
+-        while i < self.end { let x = i; i = x.up(); all = f(all, x) }
++        while i < self.end { all = f(all, i.clone()); i = i.up() }
+         all
+     }
+ }
+@@ -3422,7 +3422,7 @@ impl<A: Step> Iterator for RangeInclusive<A> {
+     fn fold<B, F: FnMut(B, A) -> B>(self, first: B, mut f: F) -> B {
+         let (mut all, mut i) = (first, self.start);
+         if self.done || !(i <= self.end) { return all }
+-        while i < self.end { let x = i; i = x.up(); all = f(all, x) }
++        while i < self.end { all = f(all, i.clone()); i = i.up() }
+         f(all, i)
+     }
+ }
+@@ -4692,31 +4692,55 @@ impl<T, const N: usize> [T; N] {
+     pub fn each_ref(&self) -> [&T; N] { let at = address(self); from_fn_array(|i| refer(at + i * step::<T>())) }
+     pub fn each_mut(&mut self) -> [&mut T; N] { let at = address(self); from_fn_array(|i| refer(at + i * step::<T>())) }
+ }
++// Items for which there is room: `size_hint` was right about how many there are. These two are apart from who asks for them
++// because closures, and the variables that they keep, are numbered as they are met: what is left out in a copy because of
++// `kind_of` may have neither if a closure comes after it. And it is left out only if the condition asks for nothing else.
++fn write_items<T, I: Iterator<Item = T>>(to: &mut Vec<T>, items: I) {
++    let had = to.len();
++    let at = address(&to[..]) + had * step::<T>();
++    let n = items.fold(0, |n, x| { write(at + n * step::<T>(), x); n + 1 });
++    store_usize(address(to) + 16, had + n)
++}
++fn list_of_items<T, I: Iterator<Item = T>>(items: I) -> Vec<T> {
++    let mut all = Vec::with_capacity(items.size_hint().0);
++    write_items(&mut all, items);
++    all
++}
+ // As in Rust: `size_hint` counts only when there is no room, for what comes after the item that needs it.
+ impl<T> FromIterator<T> for Vec<T> {
+     fn from_iter<I: IntoIterator<Item = T>>(from: I) -> Vec<T> {
+         let mut from = from.into_iter();
+         if kind_of::<(I::IntoIter, T)>() & 1048576 != 0 { lib::room_unsure() }
+-        if kind_of::<I::IntoIter>() & 16 != 0 && (kind_of::<I::IntoIter>() & 1 != 0 && kind_of::<(I::IntoIter, T)>() & 64 == 0 || kind_of::<(I::IntoIter, T)>() & 128 != 0) {
++        if kind_of::<I::IntoIter>() & 4194320 != 0 && kind_of::<I::IntoIter>() & 2097152 != 0 && kind_of::<(I::IntoIter, T)>() & 192 == 0 && kind_of::<T>() & 8 == 0 {
++            list_of_items(from)
++        } else if kind_of::<I::IntoIter>() & 16 != 0 && (kind_of::<I::IntoIter>() & 1 != 0 && kind_of::<(I::IntoIter, T)>() & 64 == 0 || kind_of::<(I::IntoIter, T)>() & 128 != 0) {
+             let mut all = Vec::with_capacity(if kind_of::<(I::IntoIter, T)>() & 128 != 0 { from.pon_source(true) / room_of::<T>() } else { from.size_hint().0 });
+             from.for_each(|x| all.push(x));
+-            return all
+-        }
+-        if kind_of::<(I::IntoIter, T)>() & 192 != 0 {
++            all
++        } else if kind_of::<I::IntoIter>() & 2097152 != 0 && kind_of::<(I::IntoIter, T)>() & 192 == 0 && kind_of::<T>() & 8 == 0 {
++            // The `fold` that such an iterator has is a function apart, with the iterator in memory.
++            let mut all = Vec::with_capacity(from.size_hint().0);
++            let at = address(&all[..]);
++            let mut n = 0;
++            while let Some(x) = from.next() { write(at + n * step::<T>(), x); n += 1 }
++            store_usize(address(&all) + 16, n);
++            all
++        } else if kind_of::<(I::IntoIter, T)>() & 192 != 0 {
+             let mut all = Vec::with_capacity(from.pon_source(true) / room_of::<T>());
+             while let Some(x) = from.next() { all.push(x) }
+-            return all
+-        }
+-        let Some(first) = from.next() else { return Vec::new() };
+-        let n = from.size_hint().0.saturating_add(1);
+-        let few = if room_of::<T>() == 1 { 8 } else if room_of::<T>() <= 1024 { 4 } else { 1 };
+-        let mut all = Vec::with_capacity(if kind_of::<I::IntoIter>() & 1 != 0 || n > few { n } else { few });
+-        all.push(first);
+-        while let Some(x) = from.next() {
+-            if kind_of::<I::IntoIter>() & 1 == 0 && all.is_full() { all.reserve(from.size_hint().0.saturating_add(1)) }
+-            all.push(x)
++            all
++        } else {
++            let Some(first) = from.next() else { return Vec::new() };
++            let n = from.size_hint().0.saturating_add(1);
++            let few = if room_of::<T>() == 1 { 8 } else if room_of::<T>() <= 1024 { 4 } else { 1 };
++            let mut all = Vec::with_capacity(if kind_of::<I::IntoIter>() & 1 != 0 || n > few { n } else { few });
++            all.push(first);
++            while let Some(x) = from.next() {
++                if kind_of::<I::IntoIter>() & 1 == 0 && all.is_full() { all.reserve(from.size_hint().0.saturating_add(1)) }
++                all.push(x)
++            }
++            all
+         }
+-        all
+     }
+ }
+ impl<T> Extend<T> for Vec<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, more: I) { self.take_in(more.into_iter()) } fn pon_room(&mut self, n: usize) { self.reserve(n) } }
+@@ -4745,10 +4769,21 @@ fn tighten(list: usize, least: usize, size: usize) {
+ impl<T> Vec<T> {
+     fn take_in<I: Iterator<Item = T>>(&mut self, mut more: I) {
+         if kind_of::<I>() & 1 != 0 { self.reserve(more.size_hint().0) }
+-        if kind_of::<I>() & 17 == 17 { return more.for_each(|x| self.push(x)) }
+-        while let Some(x) = more.next() {
+-            if kind_of::<I>() & 1 == 0 && self.is_full() { self.reserve(more.size_hint().0.saturating_add(1)) }
+-            self.push(x)
++        if kind_of::<I>() & 4194320 != 0 && kind_of::<I>() & 2097152 != 0 && kind_of::<T>() & 8 == 0 {
++            write_items(self, more)
++        } else if kind_of::<I>() & 17 == 17 {
++            more.for_each(|x| self.push(x))
++        } else if kind_of::<I>() & 2097152 != 0 && kind_of::<T>() & 8 == 0 {
++            let had = self.len();
++            let at = address(&self[..]) + had * step::<T>();
++            let mut n = 0;
++            while let Some(x) = more.next() { write(at + n * step::<T>(), x); n += 1 }
++            store_usize(address(self) + 16, had + n)
++        } else {
++            while let Some(x) = more.next() {
++                if kind_of::<I>() & 1 == 0 && self.is_full() { self.reserve(more.size_hint().0.saturating_add(1)) }
++                self.push(x)
++            }
+         }
+     }
+     fn is_full(&self) -> bool { weight::<T>() > 0 && self.len() == load_usize(address(self) + 8) }
+diff --git a/crates/pon_front/src/types.rs b/crates/pon_front/src/types.rs
+index f7c14d6c0..4dce2731e 100644
+--- a/crates/pon_front/src/types.rs
++++ b/crates/pon_front/src/types.rs
+@@ -950,6 +950,8 @@ impl<'s> Types<'s> {
+     /// 131072: the hasher that a map has if the program chooses none. 262144: it has no size of its own.
+     /// 1048576, for an iterator and its items: they come from a list of which it is not known how much room it has in Rust.
+     /// 524288, which `fused` tells: a `Fuse` of an iterator that stays at its end by itself.
++    /// 2097152: besides 1, it is so plain that one may write its items without a look at the room.
++    /// 4194304: it has a `fold` of its own, down to what the items come from.
+     pub fn kind_of(&self, vars: &Vars, t: Tv) -> u64 {
+         let t = vars.settle(t);
+         // The bits from 1024 up encode the integer used by Discriminant::hash.
+@@ -962,11 +964,12 @@ impl<'s> Types<'s> {
+             _ => 0,
+         };
+         let place = if let [of, item] = self.parts(t, Kind::Tuple) { self.in_place(vars, *of, *item) } else { 0 };
+-        place | self.iterator_kind(t) | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.is_counted(vars, t) { 128 } else { 0 } | if self.tells(vars, t, false) { 16 } else { 0 } | if self.tells(vars, t, true) { 32 } else { 0 } | if self.holds_cell(vars, t) { 256 } else { 0 }
++        let how = self.iterator_kind(t);
++        place | how | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.is_counted(vars, t) { 128 } else { 0 } | if self.tells(vars, t, false) { 16 } else { 0 } | if self.tells(vars, t, true) { 32 } else { 0 } | if self.holds_cell(vars, t) { 256 } else { 0 }
+             | if self.needs_drop(vars, t) { 512 } else { 0 } | repr << 10
+             | if self.is_loud(vars, t) { 16384 } else { 0 } | if self.custom(vars, t, Known::Ord) { 32768 } else { 0 }
+             | if self.is_trivial(vars, t) { 65536 } else { 0 } | if self.is_unsized(t) { 262144 } else { 0 }
+-            | if self.is_usual_hasher(t) { 131072 } else { 0 }
++            | if self.is_usual_hasher(t) { 131072 } else { 0 } | if how & 1 != 0 && self.is_sure(vars, t) { 2097152 } else { 0 } | if self.folds(vars, t) { 4194304 } else { 0 }
+     }
+     /// Is it the hasher of a map for which the program chose none?
+     pub fn is_usual_hasher(&self, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| is_std(s.sym) && self.sigs.name(s.sym) == "RandomState") }
+@@ -1075,6 +1078,29 @@ impl<'s> Types<'s> {
+         }
+     }
+     fn is_counted(&self, vars: &Vars, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.sigs.name(s.sym) == "Zip") && (self.iterator_kind(t) & 1 != 0 || self.by_number(vars, t)) }
++    /// Does it give exactly as many items as its `size_hint` says, whatever was taken from it before? No code of the program
++    /// has a say in that: closures only make items of items.
++    fn is_sure(&self, vars: &Vars, t: Tv) -> bool {
++        let t = vars.settle(t);
++        self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| match self.sigs.name(s.sym) {
++            "Iter" | "IterMut" | "Windows" | "Chunks" | "ChunksMut" | "RChunks" | "Bytes" | "DequeIter" | "DequeIterMut" | "IntoIter" | "ArrayIter" | "RepeatN" => true,
++            "Range" | "RangeInclusive" => !matches!(vars.settle(s.args[0]), CHAR | I128 | U128) && vars.settle(s.args[0]) < PRIMS,
++            // Not `Take`: its loop has two ways out, and is faster with a look at the room.
++            "Map" | "Copied" | "Cloned" | "Enumerate" | "Rev" | "Skip" => self.is_sure(vars, s.args[0]),
++            "Zip" | "Chain" => s.args.iter().all(|a| self.is_sure(vars, *a)),
++            _ => false,
++        })
++    }
++    fn folds(&self, vars: &Vars, t: Tv) -> bool {
++        let t = vars.settle(t);
++        self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| match self.sigs.name(s.sym) {
++            "Iter" | "IterMut" | "Bytes" | "Range" | "RangeInclusive" => true,
++            // Not `Enumerate`: in large programs its number stays in memory, where the closures of a `fold` have it.
++            "Map" | "Copied" | "Cloned" | "Skip" => self.folds(vars, s.args[0]),
++            "Chain" => s.args.iter().all(|a| self.folds(vars, *a)),
++            _ => false,
++        })
++    }
+     /// Can one iterate in place with it by number? That is more than bit 2 of `kind_of`: lists of what can be copied, too.
+     fn by_number(&self, vars: &Vars, t: Tv) -> bool {
+         let t = vars.settle(t);
+diff --git a/crates/pon_opt/src/group.rs b/crates/pon_opt/src/group.rs
+index 346173792..738be6627 100644
+--- a/crates/pon_opt/src/group.rs
++++ b/crates/pon_opt/src/group.rs
+@@ -95,6 +95,16 @@ fn reduction(f: &Func, b: &Block, c: &Count) -> bool {
+     true
+ }
+ 
++/// Two results of all items, as in a checksum, each of which takes so few steps that counting the turns takes as long.
++fn two_results(f: &Func, b: &Block) -> bool {
++    use BinOp::*;
++    b.nodes.len() <= 10 && b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::Load { .. })) && b.nodes.iter().all(|&v| match f.node(v).op {
++        Op::Load { .. } | Op::Cast(_) | Op::Cmp { .. } | Op::Select { .. } => true,
++        Op::Bin { op: Add | Sub | And | Or | Xor | Shl | Shr, trap: false, .. } => f.ty(v).is_int(),
++        _ => false,
++    })
++}
++
+ fn local(b: &Block, v: Value) -> bool { b.params.contains(&v) || b.nodes.contains(&v) }
+ 
+ struct Build<'a> { f: &'a mut Func, at: usize, loc: Loc }
+@@ -106,12 +116,13 @@ impl Build<'_> {
+         if op == Op::Param { b.params.push(v) } else { b.nodes.push(v) }
+         v
+     }
+-    fn constant(&mut self, n: u64) -> Value {
++    fn constant(&mut self, n: u64) -> Value { self.constant_of(Ty::Usize, n) }
++    fn constant_of(&mut self, ty: Ty, n: u64) -> Value {
+         let entry = &self.f.blocks[0];
+-        if let Some(&v) = entry.nodes.iter().find(|&&v| self.f.ty(v) == Ty::Usize && self.f.node(v).op == Op::Const(n)) { return v }
++        if let Some(&v) = entry.nodes.iter().find(|&&v| self.f.ty(v) == ty && self.f.node(v).op == Op::Const(n)) { return v }
+         let at = self.at;
+         self.at = 0;
+-        let v = self.put(Ty::Usize, Op::Const(n));
++        let v = self.put(ty, Op::Const(n));
+         self.at = at;
+         v
+     }
+@@ -158,10 +169,10 @@ fn unroll(g: &mut Build, b: &Block, c: &Count, mut args: Vec<Value>, width: usiz
+             if covered(b, c, op).is_some() { continue }
+             let old = op;
+             map_operands(&mut op, &mut [], |x| lookup(&map, x));
+-            if lane != 0 && let Op::Load { addr, off } = old
++            if lane != 0 && let Op::Load { addr, off } | Op::Store { addr, off, .. } = old
+                 && let Some(&(_, d)) = stride.iter().find(|p| p.0 == addr)
+-                && let Ok(off) = i32::try_from(off as i128 + d as i128 * lane as i128) {
+-                op = Op::Load { addr: lookup(&first, addr), off };
++                && let Ok(to) = i32::try_from(off as i128 + d as i128 * lane as i128) {
++                if let Op::Load { addr: a, off } | Op::Store { addr: a, off, .. } = &mut op { (*a, *off) = (lookup(&first, addr), to) }
+             }
+             if sum && v == c.next[1 - c.slot] {
+                 let Op::Bin { a, b: rhs, .. } = op else { unreachable!() };
+@@ -169,8 +180,8 @@ fn unroll(g: &mut Build, b: &Block, c: &Count, mut args: Vec<Value>, width: usiz
+                 map.push((v, map[1 - c.slot].1));
+                 continue;
+             }
+-            // No stores in an unrolled body. Neighbouring windows often
+-            // read the same element at different offsets.
++            // Neighbouring windows often read the same element at different offsets.
++            if let Op::Store { .. } = op { loads.clear() }
+             if let Op::Load { .. } = op {
+                 if let Some(&(_, _, prev)) = loads.iter().find(|&&(t, o, _)| t == ty && o == op) {
+                     map.push((v, prev));
+@@ -199,8 +210,179 @@ fn unroll(g: &mut Build, b: &Block, c: &Count, mut args: Vec<Value>, width: usiz
+     args
+ }
+ 
++/// Is `from` less than `end` whenever edge `entry` is taken, as the last branch before it says?
++fn begins(f: &Func, preds: &Preds, entry: u32, from: Value, end: Value) -> bool {
++    if let (Op::Const(a), Op::Const(b)) = (f.node(from).op, f.node(end).op) { return a < b && b <= i32::MAX as u64 }
++    let mut sure = entry;
++    while let (Term::Jump(_), &[e]) = (&f.blocks[sure as usize / 2].term, preds.of(sure as usize / 2)) { sure = e }
++    let Term::Branch { cond, then: yes, els: no } = &f.blocks[sure as usize / 2].term else { return false };
++    let Op::Cmp { op, a: left, b: right } = f.node(*cond).op else { return false };
++    let less = match (op, sure & 1) {
++        (CmpOp::Lt, 0) | (CmpOp::Ge, 1) => (left, right), (CmpOp::Gt, 0) | (CmpOp::Le, 1) => (right, left),
++        _ => return false,
++    };
++    less == (from, end) && yes.to != no.to
++}
++
++/// `(0..n)` with an `n` of another type than `usize` fills a list, and the length of the list counts too. Let only that one
++/// count, from zero to the number of turns: the other one is a sum with it, or with its lower half.
++fn halves(f: &mut Func) -> bool {
++    let (n, mut preds) = (f.blocks.len(), None);
++    for h in 1..n {
++        let b = &f.blocks[h];
++        let Term::Branch { cond, then, .. } = &b.term else { continue };
++        if then.to.0 as usize != h || b.params.len() < 2 || b.params.len() > 3 { continue }
++        let Op::Cmp { op: CmpOp::Lt, a: last, b: end } = f.node(*cond).op else { continue };
++        if !matches!(f.ty(end), Ty::U32 | Ty::I32 | Ty::U64 | Ty::I64) || local(b, end) || !local(b, *cond) { continue }
++        let by_one = |slot: usize| {
++            let Op::Bin { op: BinOp::Add, a, b: one, trap: false, .. } = f.node(then.args[slot]).op else { return false };
++            a == b.params[slot] && f.node(one).op == Op::Const(1)
++        };
++        let Some(short) = then.args.iter().position(|&v| v == last).filter(|&k| by_one(k)) else { continue };
++        let Some(long) = (0..b.params.len()).find(|&k| f.ty(b.params[k]) == Ty::Usize && by_one(k)) else { continue };
++        let around = preds.get_or_insert_with(|| Preds::new(f));
++        let &[x, y] = around.of(h) else { continue };
++        let entry = if x as usize / 2 == h { y } else { x };
++        let first = &edge(f, entry).args;
++        let (from, test, next, count) = (first[short], *cond, then.args[long], b.params[long]);
++        if f.node(first[long]).op != Op::Const(0) || !begins(f, around, entry, from, end) { continue }
++        let mut seen = false;
++        for &v in &b.nodes { f.node(v).op.operands(&f.pool, |x| seen |= x == test); }
++        if seen || then.args.contains(&test) { continue }
++
++        let (ty, now) = (f.ty(end), b.params[short]);
++        let Op::Bin { loc, .. } = f.node(last).op else { unreachable!() };
++        let (mut args, at) = (first.clone(), f.blocks.len());
++        args.remove(short);
++        *edges_mut(&mut f.blocks[entry as usize / 2].term).nth(entry as usize % 2).unwrap() = Edge { to: BlockId(at as u32), args: vec![] };
++        f.blocks.push(Block { params: vec![], nodes: vec![], term: Term::Jump(Edge { to: BlockId(h as u32), args }), loop_depth: 0 });
++        let mut g = Build { f, at, loc };
++        let zero = g.f.node(from).op == Op::Const(0);
++        let mut turns = if zero { end } else { g.bin(BinOp::Sub, end, from) };
++        if ty == Ty::I32 { turns = g.put(Ty::U32, Op::Cast(turns)) } // not with a sign
++        let turns = g.put(Ty::Usize, Op::Cast(turns));
++        let Func { blocks, nodes, .. } = &mut *f;
++        let b = &mut blocks[h];
++        if let Term::Branch { then, .. } = &mut b.term { then.args.remove(short); }
++        b.params.remove(short);
++        let half = if zero { now } else { nodes.push(Node { ty, op: Op::Cast(count) }); Value(nodes.len() as u32 - 1) };
++        if !zero { nodes[now.0 as usize].op = Op::Bin { op: BinOp::Add, a: from, b: half, trap: false, loc }; b.nodes.insert(0, now); }
++        else { nodes[now.0 as usize].op = Op::Cast(count) }
++        b.nodes.insert(0, half);
++        nodes[test.0 as usize].op = Op::Cmp { op: CmpOp::Lt, a: next, b: turns };
++        b.nodes.retain(|&v| v != test);
++        b.nodes.push(test);
++        preds = None;
++    }
++    if f.blocks.len() == n { return false }
++    reorder(f);
++    crate::clean::dead(f);
++    true
++}
++
++/// A loop that reads from one place on and writes from another one on has a counter for each: where an iterator is, and
++/// the length of the list that takes its items. Give it one counter that begins at zero, and the addresses of the first
++/// items. What the counters are after the loop is known before it.
++fn align(f: &mut Func) -> bool {
++    struct Counter { slot: usize, now: Value, from: Value, next: Value }
++    let (n, mut preds) = (f.blocks.len(), None);
++    for h in 1..n {
++        let b = &f.blocks[h];
++        let Term::Branch { cond: test, then, .. } = &b.term else { continue };
++        if then.to.0 as usize != h || b.nodes.len() > 20 || b.params.len() > 3 { continue }
++        let Op::Cmp { op: CmpOp::Lt, a: last, b: end } = f.node(*test).op else { continue };
++        if f.ty(end) != Ty::Usize || local(b, end) || !local(b, *test) { continue }
++        let around = preds.get_or_insert_with(|| Preds::new(f));
++        let &[x, y] = around.of(h) else { continue };
++        let entry = if x as usize / 2 == h { y } else { x };
++        let first = &edge(f, entry).args;
++        let counters: Vec<_> = (0..b.params.len()).filter_map(|slot| {
++            let (now, next) = (b.params[slot], then.args[slot]);
++            let Op::Bin { op: BinOp::Add, a, b: one, trap: false, .. } = f.node(next).op else { return None };
++            (f.ty(now) == Ty::Usize && a == now && f.node(one).op == Op::Const(1)).then_some(Counter { slot, now, from: first[slot], next })
++        }).collect();
++        let Some(main) = counters.iter().position(|c| c.next == last) else { continue };
++        let from = counters[main].from;
++        if counters.len() < 2 && matches!(f.node(from).op, Op::Const(_)) { continue }
++        // There is a turn to do.
++        if !begins(f, around, entry, from, end) { continue }
++        // All that the counters are for is to lead to items.
++        let counter = |v| counters.iter().find(|c| c.now == v);
++        let offset = |v: Value| match f.node(v).op {
++            Op::Bin { op: BinOp::Shl, a, b: by, trap: false, .. } if local(b, v) => match f.node(by).op { Op::Const(by) => Some((counter(a)?.from, by)), _ => None },
++            _ => Some((counter(v)?.from, 0)),
++        };
++        let mut places = vec![];
++        let mut items = false;
++        let fits = b.nodes.iter().all(|&v| {
++            let op = f.node(v).op;
++            if v == *test || counters.iter().any(|c| c.next == v) || offset(v).is_some() { return true }
++            if let Op::Bin { op: BinOp::Add, a, b: to, trap: false, loc } = op {
++                for (to, from) in [(a, to), (to, a)] {
++                    if !local(b, to) && let Some((from, by)) = offset(from) { places.push((v, to, from, by, loc)); return true }
++                }
++            }
++            items |= matches!(op, Op::Load { .. } | Op::Store { .. });
++            let mut other = false;
++            op.operands(&f.pool, |x| other |= offset(x).is_some() || counters.iter().any(|c| c.next == x));
++            !other && (matches!(op, Op::Load { .. } | Op::Store { .. } | Op::Cast(_) | Op::Cmp { .. } | Op::Select { .. })
++                || matches!(op, Op::Bin { trap: false, .. }) && !op.has_effect(f.ty(v)))
++        });
++        let mut later = false;
++        for (k, o) in f.blocks.iter().enumerate() {
++            let mut see = |v| later |= offset(v).is_some();
++            if k != h { for &v in &o.nodes { f.node(v).op.operands(&f.pool, &mut see) } }
++            for_term(&o.term, see);
++        }
++        // Nor does another value keep one for the next turn.
++        later |= then.args.iter().enumerate().any(|(k, &v)| counters.iter().any(|c| c.next == v && c.slot != k));
++        if !fits || later || !items { continue }
++
++        let Op::Bin { loc, .. } = f.node(last).op else { unreachable!() };
++        let (test, i) = (*test, counters[main].now);
++        let (mut args, at) = (first.clone(), f.blocks.len());
++        *edges_mut(&mut f.blocks[entry as usize / 2].term).nth(entry as usize % 2).unwrap() = Edge { to: BlockId(at as u32), args: vec![] };
++        f.blocks.push(Block { params: vec![], nodes: vec![], term: Term::Unreachable, loop_depth: 0 });
++        let mut g = Build { f, at, loc };
++        let is_zero = |g: &Build, v: Value| g.f.node(v).op == Op::Const(0);
++        let turns = if is_zero(&g, from) { end } else { g.bin(BinOp::Sub, end, from) };
++        let mut offsets: Vec<(u64, Value)> = vec![(0, i)];
++        for (v, to, from, by, loc) in places {
++            let shift = g.constant_of(Ty::U64, by);
++            let start = if by == 0 || is_zero(&g, from) { from } else { g.bin(BinOp::Shl, from, shift) };
++            let base = if is_zero(&g, from) { to } else { g.bin(BinOp::Add, to, start) };
++            let k = offsets.iter().position(|o| o.0 == by).unwrap_or_else(|| {
++                g.at = h;
++                offsets.push((by, g.bin(BinOp::Shl, i, shift)));
++                g.f.blocks[h].nodes.rotate_right(1);
++                g.at = at;
++                offsets.len() - 1
++            });
++            g.f.nodes[v.0 as usize].op = Op::Bin { op: BinOp::Add, a: base, b: offsets[k].1, trap: false, loc };
++        }
++        let after: Vec<_> = counters.iter().enumerate().map(|(k, c)| (c.next, if k == main { end } else if is_zero(&g, c.from) { turns } else { g.bin(BinOp::Add, c.from, turns) })).collect();
++        args[counters[main].slot] = g.constant(0);
++        let new = |v| after.iter().find(|a| a.0 == v).map_or(v, |a| a.1);
++        let Func { blocks, nodes, pool, .. } = &mut *g.f;
++        for (k, o) in blocks.iter_mut().enumerate() {
++            if k != h { for &v in &o.nodes { map_operands(&mut nodes[v.0 as usize].op, pool, new) } map_term(&mut o.term, new) }
++            else if let Term::Branch { els, .. } = &mut o.term { els.args.iter_mut().for_each(|v| *v = new(*v)) }
++        }
++        nodes[test.0 as usize].op = Op::Cmp { op: CmpOp::Lt, a: last, b: turns };
++        let Block { params, term: Term::Branch { then, .. }, .. } = &mut blocks[h] else { unreachable!() };
++        for c in counters.iter().enumerate().rev().filter(|&(k, _)| k != main).map(|(_, c)| c.slot) { args.remove(c); then.args.remove(c); params.remove(c); }
++        blocks[at].term = Term::Jump(Edge { to: BlockId(h as u32), args });
++        preds = None;
++    }
++    if f.blocks.len() == n { return false }
++    reorder(f);
++    crate::clean::dead(f);
++    true
++}
++
+ /// `pairs`: numbers are counted in two packets at once.
+ pub fn group(f: &mut Func, pairs: bool) -> bool {
++    let aligned = halves(f) | align(f);
+     let n = f.blocks.len();
+     let mut preds = None;
+     let mut budget = 256;
+@@ -213,7 +395,6 @@ pub fn group(f: &mut Func, pairs: bool) -> bool {
+         }
+         if b.nodes.len() > 20 || b.params.len() > 3 { continue }
+         let iterator_loop = then.to.0 as usize != h;
+-        if !iterator_loop && b.params.len() > 2 { continue }
+         let pair;
+         let (b, c, vector) = if !iterator_loop {
+             let Some(c) = counted(f, h, preds.get_or_insert_with(|| Preds::new(f))) else { continue };
+@@ -229,10 +410,15 @@ pub fn group(f: &mut Func, pairs: bool) -> bool {
+         if c.zip.is_some() && vector.is_none() { continue }
+         let sum = vector.is_none() && reduction(f, b, &c);
+         if iterator_loop && vector.is_none() && !sum { continue }
+-        if vector.is_none() && (!sum && !b.nodes.iter().any(|&v| f.ty(v).is_float() && matches!(f.node(v).op, Op::Bin { op: BinOp::Add, .. }))
++        let two = !iterator_loop && b.params.len() == 3 && two_results(f, b);
++        // One item of a list after the other
++        let fills = vector.is_none() && !iterator_loop && b.params.len() == 1 && b.nodes.iter().filter(|&&v| matches!(f.node(v).op, Op::Store { .. })).count() == 1;
++        if !iterator_loop && b.params.len() > 2 && !two { continue }
++        if vector.is_none() && !two && !fills && (!sum && !b.nodes.iter().any(|&v| f.ty(v).is_float() && matches!(f.node(v).op, Op::Bin { op: BinOp::Add, .. }))
+             || !b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::Load { .. }))
+             || !b.nodes.iter().all(|&v| matches!(f.node(v).op, Op::Load { .. } | Op::Bin { trap: false, .. } | Op::Bounds { .. } | Op::Cmp { .. } | Op::Select { .. }))) { continue }
+-        let width = if let Some(p) = &vector { p.width(f, b, &c, pairs) } else if b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::Bounds { .. })) { 4 } else { 8 };
++        if fills && !b.nodes.iter().all(|&v| { let op = f.node(v).op; matches!(op, Op::Load { .. } | Op::Store { .. } | Op::Cast(_) | Op::Cmp { .. } | Op::Select { .. }) || matches!(op, Op::Bin { trap: false, .. }) && !op.has_effect(f.ty(v)) }) { continue }
++        let width = if let Some(p) = &vector { p.width(f, b, &c, pairs) } else if fills { 2 } else if two || b.nodes.iter().any(|&v| matches!(f.node(v).op, Op::Bounds { .. })) { 4 } else { 8 };
+         // Forming the increasing index vector takes several instructions.
+         // Use twice as many lanes after the first group if enough remain.
+         // A peeled first iteration leaves a counter starting at one.
+@@ -241,8 +427,9 @@ pub fn group(f: &mut Func, pairs: bool) -> bool {
+         let wide = start == 0 && vector.as_ref().is_some_and(|p| !p.kind.stores()
+             && p.expr.is_some_and(|e| e.0.contains(&pon_ssa::Lane::Index)))
+             && !matches!(f.node(c.end).op, Op::Const(n) if n <= 24);
+-        let bytes = vector.as_ref().is_some_and(|p| matches!(p.kind, Packet::Count(_)) && p.lane.size() == 1) && !matches!(f.node(c.end).op, Op::Const(n) if n <= 80);
+-        let cost = if wide { 96 } else if bytes { 64 } else if vector.is_some() { 32 } else { width * b.nodes.len() + 16 };
++        // Runs of four packets, and then single ones
++        let runs = vector.as_ref().is_some_and(|p| p.runs && !matches!(f.node(c.end).op, Op::Const(n) if n <= 80 / p.lane.size() as u64));
++        let cost = if wide { 96 } else if runs { 64 } else if vector.is_some() { 32 } else { width * b.nodes.len() + 16 };
+         let short = |end| matches!(f.node(end).op, Op::Const(x) if x <= width as u64 + start);
+         if cost > budget || short(c.end) || c.zip.as_ref().is_some_and(|z| short(z.end)) { continue }
+         budget -= cost;
+@@ -252,7 +439,9 @@ pub fn group(f: &mut Func, pairs: bool) -> bool {
+         let entry = edges_mut(&mut f.blocks[c.entry as usize / 2].term).nth(c.entry as usize % 2).unwrap();
+         entry.to = BlockId(guard as u32);
+         entry.args.clear();
+-        let blocks = if wide { 6 } else if bytes { 5 } else { 2 };
++        // A short loop goes to its own turns after one test, before it is asked if the two places overlap.
++        let apart = !wide && !runs && vector.as_ref().is_some_and(Plan::overlaps) && !matches!(f.node(c.end).op, Op::Const(_));
++        let blocks = if wide { 6 } else if runs { 5 } else { 2 + apart as usize };
+         for _ in 0..blocks { f.blocks.push(Block { params: vec![], nodes: vec![], term: Term::Unreachable, loop_depth: 0 }) }
+         let mut g = Build { f, at: guard, loc: c.loc };
+         let mut end = c.end;
+@@ -274,18 +463,22 @@ pub fn group(f: &mut Func, pairs: bool) -> bool {
+             vector.as_ref().unwrap().indexed_sum(&mut g, &b, &c, end, tail_edge);
+             continue
+         }
+-        if bytes {
+-            vector.as_ref().unwrap().counted_bytes(&mut g, &b, &c, end, start, tail_edge);
++        if runs {
++            vector.as_ref().unwrap().in_runs(&mut g, &b, &c, end, start, tail_edge);
+             continue
+         }
+-        let body = BlockId(guard as u32 + 1);
++        let body = BlockId((guard + 1 + apart as usize) as u32);
+         let step = g.constant(width as u64);
+         // A group and a turn for the tail, in the form that `pon_emit` expects.
+         let least = g.constant(start + width as u64 + 1);
+         let cond = g.put(Ty::Bool, Op::Cmp { op: CmpOp::Ge, a: end, b: least });
+-        let cond = if let Some(p) = &vector { p.guard(&mut g, cond) } else { cond };
++        if apart {
++            g.f.blocks[guard].term = Term::Branch { cond, then: Edge { to: BlockId(guard as u32 + 1), args: vec![] }, els: tail_edge(c.initial.clone()) };
++            g.at += 1;
++        }
++        let cond = if let Some(p) = &vector { p.guard(&mut g, (!apart).then_some(cond)).unwrap_or(cond) } else { cond };
+         let stop = g.bin(BinOp::Sub, end, step);
+-        g.f.blocks[guard].term = Term::Branch { cond, then: Edge { to: body, args: c.initial.clone() }, els: tail_edge(c.initial.clone()) };
++        g.f.blocks[g.at].term = Term::Branch { cond, then: Edge { to: body, args: c.initial.clone() }, els: tail_edge(c.initial.clone()) };
+         g.at += 1;
+         let args: Vec<_> = b.params.iter().map(|&v| g.put(g.f.ty(v), Op::Param)).collect();
+         let i = args[c.slot];
+@@ -295,7 +488,7 @@ pub fn group(f: &mut Func, pairs: bool) -> bool {
+         let cond = g.lt(next, stop);
+         g.f.blocks[g.at].term = Term::Branch { cond, then: Edge { to: body, args: args.clone() }, els: tail_edge(args) };
+     }
+-    if f.blocks.len() == n { return false }
++    if f.blocks.len() == n { return aligned }
+     reorder(f);
+     crate::clean::dead(f);
+     true
+@@ -303,7 +496,7 @@ pub fn group(f: &mut Func, pairs: bool) -> bool {
+ 
+ // A map has one store and no carried value. A reduction has one carried
+ // integer and no store. Accept only addresses base + index * sizeof(lane).
+-struct Plan { expr: Option<pon_ssa::Expr>, kind: Packet, lane: Ty, base: Value, other: Option<Value>, right: Option<Value> }
++struct Plan { expr: Option<pon_ssa::Expr>, kind: Packet, lane: Ty, base: Value, other: Option<Value>, right: Option<Value>, /** The back ends make one thing of four packets. */ runs: bool }
+ 
+ // Keep one expression inside a packet. A is the destination or first
+ // source. B and C can each hold another address or a loop invariant.
+@@ -325,7 +518,10 @@ fn expression(f: &Func, block: &Block, c: &Count, store: Option<(Value, Value)>,
+     let mut todo = vec![(root, false)];
+     let mut n = 0;
+     while let Some((v, visited)) = todo.pop() {
+-        if n == code.len() || f.ty(v) != lane { return None }
++        // How far one shifts
++        let far = !visited && !local(block, v) && todo.last().is_some_and(|&(x, done)| done && matches!(f.node(x).op, Op::Bin { op: BinOp::Shl | BinOp::Shr, b, .. } if b == v));
++        if n == code.len() || f.ty(v) != if far { Ty::U64 } else { lane } { return None }
++        if far && !matches!(f.node(v).op, Op::Const(k) if k < lane.bits() as u64) { return None }
+         let mut input = |x, scalar| {
+             let item = Some((x, scalar));
+             let i = inputs.iter().position(|&p| p == item).or_else(|| inputs.iter().position(Option::is_none))?;
+@@ -357,7 +553,7 @@ fn expression(f: &Func, block: &Block, c: &Count, store: Option<(Value, Value)>,
+                     }
+                     match op {
+                         BinOp::Add => Add, BinOp::Sub => Sub, BinOp::Mul => Mul, BinOp::Div => Div,
+-                        BinOp::And => And, BinOp::Or => Or, BinOp::Xor => Xor, _ => return None,
++                        BinOp::And => And, BinOp::Or => Or, BinOp::Xor => Xor, BinOp::Shl => Shl, BinOp::Shr => Shr, _ => return None,
+                     }
+                 }
+                 _ => return None,
+@@ -369,7 +565,7 @@ fn expression(f: &Func, block: &Block, c: &Count, store: Option<(Value, Value)>,
+     let [other, right] = inputs.map(|p| p.map(|(v, _)| v));
+     if !e.valid(lane, store.is_some(), other.map(|v| f.ty(v)), right.map(|v| f.ty(v))) { return None }
+     let kind = if store.is_some() { Packet::Copy } else { Packet::Sum };
+-    Some(Plan { expr: Some(e), kind, lane, base: first?, other, right })
++    Some(Plan { expr: Some(e), kind, lane, base: first?, other, right, runs: false })
+ }
+ 
+ fn plan(f: &Func, b: &Block, c: &Count) -> Option<Plan> {
+@@ -407,7 +603,7 @@ fn plan(f: &Func, b: &Block, c: &Count) -> Option<Plan> {
+         let lane = f.ty(x);
+         if lane.bits() < 32 { return None }
+         let (kind, other) = if local(b, x) { (Copy, source(x)?) } else { (Fill, x) };
+-        return Some(Plan { expr: None, kind, lane, base: base(addr, lane)?, other: Some(other), right: None })
++        return Some(Plan { expr: None, kind, lane, base: base(addr, lane)?, other: Some(other), right: None, runs: false })
+     }
+     if b.params.len() != 2 { return None }
+     let acc = b.params[1 - c.slot];
+@@ -428,7 +624,7 @@ fn plan(f: &Func, b: &Block, c: &Count) -> Option<Plan> {
+         Op::Bin { op: BinOp::Add, a, b: rhs, trap: false, .. } => {
+             let x = other(a, rhs)?;
+             match f.node(x).op {
+-                Op::Cast(y) if f.ty(y) == Ty::U32 && matches!(out, Ty::U64 | Ty::Usize) => (Sum, y, None),
++                Op::Cast(y) if pon_ssa::widens(f.ty(y), out) => (Sum, y, None),
+                 Op::Cast(y) if f.ty(y) == Ty::Bool => count(y)?,
+                 _ => (Sum, x, None),
+             }
+@@ -443,7 +639,9 @@ fn plan(f: &Func, b: &Block, c: &Count) -> Option<Plan> {
+         }
+         _ => return None,
+     };
+-    Some(Plan { expr: None, kind, lane: f.ty(x), base: source(x)?, other: scalar, right: None })
++    let lane = f.ty(x);
++    let runs = if kind == Sum { pon_ssa::widens(lane, out) && pon_ssa::packets(lane) == 4 } else { matches!(kind, Count(_)) && lane.size() == 1 };
++    Some(Plan { expr: None, kind, lane, base: source(x)?, other: scalar, right: None, runs })
+ }
+ 
+ impl Plan {
+@@ -464,18 +662,21 @@ impl Plan {
+         else if pairs && matches!(self.kind, Packet::Count(_)) && self.lane.bits() == 32 { two } else { lanes }
+     }
+ 
+-    fn guard(&self, g: &mut Build, mut cond: Value) -> Value {
++    /// The places that are read, other than the one that is written
++    fn sources(&self) -> impl Iterator<Item = Value> {
++        let (base, e) = (self.base, self.expr);
++        [(pon_ssa::Lane::B, self.other), (pon_ssa::Lane::C, self.right)].into_iter().filter(move |(token, _)| e.is_none_or(|e| e.0.contains(token))).filter_map(|s| s.1).filter(move |&s| s != base)
++    }
++    fn overlaps(&self) -> bool { self.kind == Packet::Copy && self.sources().next().is_some() }
++    fn guard(&self, g: &mut Build, mut cond: Option<Value>) -> Option<Value> {
+         // Only a write reaching a later read in this group can change the
+         // result. Unsigned subtraction also accepts a destination below the source.
+         if self.kind == Packet::Copy {
+             let bytes = g.constant(16);
+-            for (token, src) in [(pon_ssa::Lane::B, self.other), (pon_ssa::Lane::C, self.right)] {
+-                let Some(src) = src else { continue };
+-                if let Some(e) = self.expr && !e.0.contains(&token) { continue }
+-                if src == self.base { continue }
++            for src in self.sources() {
+                 let delta = g.bin(BinOp::Sub, self.base, src);
+                 let ok = g.put(Ty::Bool, Op::Cmp { op: CmpOp::Ge, a: delta, b: bytes });
+-                cond = g.bin(BinOp::And, cond, ok);
++                cond = Some(if let Some(cond) = cond { g.bin(BinOp::And, cond, ok) } else { ok });
+             }
+         }
+         cond
+@@ -526,7 +727,7 @@ impl Plan {
+ 
+     /// 64 bytes in each turn: what they are compared with is made a vector once for all of them, and one sum is moved
+     /// back to an integer register. Then 16 in each turn, and at least one turn for the loop of the source.
+-    fn counted_bytes(&self, g: &mut Build, b: &Block, c: &Count, end: Value, start: u64, tail: impl Fn(Vec<Value>) -> Edge) {
++    fn in_runs(&self, g: &mut Build, b: &Block, c: &Count, end: Value, start: u64, tail: impl Fn(Vec<Value>) -> Edge) {
+         let first = g.at as u32;
+         let edge = |n, args| Edge { to: BlockId(first + n), args };
+         let params = |g: &mut Build| b.params.iter().map(|&v| g.put(g.f.ty(v), Op::Param)).collect::<Vec<_>>();
+@@ -542,21 +743,22 @@ impl Plan {
+             let cond = g.lt(args[c.slot], stop);
+             g.f.blocks[g.at].term = Term::Branch { cond, then: edge(n, args.clone()), els: after(args) };
+         };
++        let lanes = 16 / self.lane.size() as u64;
+         // Most texts are short: they take one step to the loop of the source.
+-        let cond = enough(g, end, start + 17);
++        let cond = enough(g, end, start + lanes + 1);
+         g.f.blocks[g.at].term = Term::Branch { cond, then: edge(1, vec![]), els: tail(c.initial.clone()) };
+         g.at += 1;
+-        let cond = enough(g, end, start + 65);
+-        let stops = [64, 16].map(|n| { let step = g.constant(n); g.bin(BinOp::Sub, end, step) });
++        let cond = enough(g, end, start + 4 * lanes + 1);
++        let stops = [4 * lanes, lanes].map(|n| { let step = g.constant(n); g.bin(BinOp::Sub, end, step) });
+         g.f.blocks[g.at].term = Term::Branch { cond, then: edge(2, c.initial.clone()), els: edge(4, c.initial.clone()) };
+-        turns(g, 2, stops[0], 64, &|args| edge(3, args));
++        turns(g, 2, stops[0], 4 * lanes as usize, &|args| edge(3, args));
+ 
+         g.at += 1;
+         let args = params(g);
+         let left = g.bin(BinOp::Sub, end, args[c.slot]);
+-        let cond = enough(g, left, 17);
++        let cond = enough(g, left, lanes + 1);
+         g.f.blocks[g.at].term = Term::Branch { cond, then: edge(4, args.clone()), els: tail(args) };
+-        turns(g, 4, stops[1], 16, &|args| tail(args));
++        turns(g, 4, stops[1], lanes as usize, &|args| tail(args));
+     }
+ 
+     fn emit(&self, g: &mut Build, c: &Count, mut args: Vec<Value>, width: usize) -> Vec<Value> {
+diff --git a/crates/pon_opt/tests/states.rs b/crates/pon_opt/tests/states.rs
+index 73c7de610..b93892170 100644
+--- a/crates/pon_opt/tests/states.rs
++++ b/crates/pon_opt/tests/states.rs
+@@ -482,6 +482,86 @@ fn zipped_slices_stop_at_the_shorter_input() {
+     }
+ }
+ 
++#[test]
++fn two_results_of_one_loop() {
++    let opts = Options { overflow_checks: false, ..Options::default() };
++    let inputs = (0..=11).chain([15, 16, 17, 40]).flat_map(|n| [1, u64::MAX / 7].map(|m| vec![n, m])).collect::<Vec<_>>();
++    for body in ["x += *b as u32; y += x;", "x ^= *b as u32; y = y.wrapping_add(x >> 3);", "x += *b as u32; if *b as u32 > y { y = *b as u32; }"] {
++        let fs = front(&format!("fn f(n: usize, m: u64) -> u64 {{
++            let mut a = [0u8; 40];
++            for i in 0..40 {{ a[i] = (m >> (i % 50)) as u8; }}
++            let mut x = 1u32; let mut y = m as u32 & 255;
++            for b in &a[..n] {{ {body} }}
++            x as u64 * 5 + y as u64
++        }}"));
++        compare(&fs, fs[0].sym, &inputs, opts, 30_000).unwrap();
++        assert!(stages(&fs[0], &fs, opts).unwrap().iter().any(|s| s.0 == "group"), "{body}");
++    }
++}
++
++/// A list grows by the items from one place on: where they are read and where they are written, two counters say.
++#[test]
++fn lists_filled_from_anywhere() {
++    let opts = Options { overflow_checks: false, ..Options::default() };
++    let inputs = (0..20u64).chain([26, 33, 40]).map(|n| vec![n / 3, n, n * 5 % 7]).collect::<Vec<_>>();
++    let mut rng = Rng(5521);
++    for t in ["u8", "i16", "u32", "u64"] {
++        for (items, vector) in [("a[p..n].iter().map(|x| (x << 3) + (x >> 1))", t != "u8"),("a[p..n].iter().map(|x| x ^ k)", true), ("a[p..n].iter().zip(&a[p / 2..]).map(|(x, y)| (x + y) ^ k)", false),
++            ("a[p..n].iter().rev().map(|x| x ^ k)", false), ("(p..n).map(|x| x as T ^ k)", false), ("a[p..n].iter().take(9).copied()", false)] {
++            let fs = front(&format!("fn f(p: usize, n: usize, had: usize) -> u64 {{
++                let k = {} as T;
++                let mut a = [0 as T; 40];
++                for i in 0..40 {{ a[i] = (i * 13) as T; }}
++                let mut list: Vec<T> = (0..had).map(|x| x as T).collect();
++                list.extend({items});
++                let all: Vec<T> = list[had / 2..].iter().map(|x| x + k).collect();
++                let mut s = (list.len() * 1000 + all.len()) as u64;
++                for x in list {{ s = s * 31 + x as u64; }}
++                for x in all {{ s = s * 31 + x as u64; }}
++                s
++            }}", 1 + rng.below(99)).replace('T', t));
++            for passes in [u32::MAX, !pass::INLINE] { compare(&fs, fs[0].sym, &inputs, Options { passes, ..opts }, 90_000).unwrap_or_else(|e| panic!("{t} {items} {passes:#x}: {e}")); }
++            let get = |s| fs.iter().find(|f| f.sym == s);
++            let packets = fs.iter().any(|f| optimize(f, &get, opts).func.nodes.iter().any(|n| matches!(n.op, Op::Vector { store: true, .. } | Op::Packet { kind: pon_ssa::Packet::Copy, .. })));
++            assert!(packets || !vector, "{t} {items}");
++        }
++    }
++}
++
++/// What no vector can do is written two items at a time, and a range needs no counter next to that of the list.
++#[test]
++fn lists_filled_two_at_a_time() {
++    let opts = Options { overflow_checks: false, ..Options::default() };
++    let starts = [0, 5, (1 << 31) - 9, (1 << 32) - 21, (1 << 63) - 9, u64::MAX - 20];
++    let inputs: Vec<_> = starts.iter().flat_map(|&from| [0, 1, 2, 3, 4, 7, 20].map(|n| vec![from, n])).collect();
++    for t in ["u32", "i32", "u64", "i64"] {
++        for item in ["(x ^ 5).wrapping_mul(97) >> 3", "if x & 3 == 1 { x } else { 7 }", "x / 3"] {
++            let fs = front(&format!("fn f(p: u64, n: u64) -> u64 {{
++                let from = p as {t};
++                let mut out = [0u16; 24];
++                let mut at = 0;
++                let mut x = from;
++                while x < from.wrapping_add(n as {t}) {{ out[at] = ({item}) as u16; at += 1; x = x.wrapping_add(1); }}
++                let mut s = at as u64;
++                for y in out {{ s = s * 31 + y as u64; }}
++                s
++            }}"));
++            compare(&fs, fs[0].sym, &inputs, opts, 30_000).unwrap_or_else(|e| panic!("{t} {item}: {e}"));
++            let fs = front(&format!("fn f(p: usize, n: usize) -> usize {{
++                let from = p as {t};
++                let list: Vec<u16> = (from..from.wrapping_add(n as {t})).map(|x| ({item}) as u16).collect();
++                let mut s = list.len();
++                for y in list {{ s = s * 31 + y as usize; }}
++                s
++            }}"));
++            for passes in [u32::MAX, !pass::INLINE] { compare(&fs, fs[0].sym, &inputs, Options { passes, ..opts }, 30_000).unwrap_or_else(|e| panic!("{t} {item} {passes:#x}: {e}")); }
++            let (get, most) = (|s| fs.iter().find(|f| f.sym == s), |f: &Func| f.blocks.iter().filter(|b| b.loop_depth > 0).map(|b| b.nodes.iter().filter(|&&v| matches!(f.node(v).op, Op::Store { .. })).count()).max());
++            // The division of 64 bits is no work for two in a turn.
++            assert!(fs.iter().any(|f| most(&optimize(f, &get, opts).func) == Some(2)) || t.ends_with("64") && item == "x / 3", "{t} {item}");
++        }
++    }
++}
++
+ #[test]
+ fn indexed_sums_use_full_and_half_groups() {
+     let opts = Options { overflow_checks: false, ..Options::default() };
+diff --git a/crates/pon_ssa/src/lib.rs b/crates/pon_ssa/src/lib.rs
+index 76c383082..e1f7a18ab 100644
+--- a/crates/pon_ssa/src/lib.rs
++++ b/crates/pon_ssa/src/lib.rs
+@@ -19,16 +19,16 @@ pub struct Loc { pub func: SymId, pub pos: Pos }
+ 
+ /// Postfix lane expression. A, B and C read consecutive lanes from the
+ /// corresponding operand. Next and Skip read A shifted by one or two lanes.
+-/// Index starts at C. Each operation covers up to four 16-byte packets, or eight for indexed sums.
++/// Index starts at C. What a shift takes from the scalar before it is a constant. Each operation covers up to four 16-byte packets, or eight for indexed sums.
+ #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+-pub enum Lane { End, A, B, C, Next, Skip, ScalarB, ScalarC, Index, Add, Sub, Mul, Div, And, Or, Xor }
++pub enum Lane { End, A, B, C, Next, Skip, ScalarB, ScalarC, Index, Add, Sub, Mul, Div, And, Or, Xor, Shl, Shr }
+ 
+ impl Lane {
+     pub fn binary(self) -> Option<BinOp> {
+         use Lane::*;
+         Some(match self {
+             Add => BinOp::Add, Sub => BinOp::Sub, Mul => BinOp::Mul, Div => BinOp::Div,
+-            And => BinOp::And, Or => BinOp::Or, Xor => BinOp::Xor, _ => return None,
++            And => BinOp::And, Or => BinOp::Or, Xor => BinOp::Xor, Shl => BinOp::Shl, Shr => BinOp::Shr, _ => return None,
+         })
+     }
+ }
+@@ -37,11 +37,17 @@ impl Lane {
+ pub struct Expr(pub [Lane; 7]);
+ 
+ impl Expr {
++    /// Is this scalar an operand of each lane, and not only how far one shifts?
++    pub fn spreads(self, scalar: Lane) -> bool { self.0.iter().enumerate().any(|(i, x)| *x == scalar && !self.shifts(i + 1)) }
++    /// Or is it only that?
++    pub fn only_far(self, scalar: Lane) -> bool { self.0.contains(&scalar) && !self.spreads(scalar) }
++    fn shifts(self, i: usize) -> bool { matches!(self.0.get(i), Some(Lane::Shl | Lane::Shr)) }
+     pub fn valid(self, lane: Ty, store: bool, b: Option<Ty>, c: Option<Ty>) -> bool {
+         use Lane::*;
+         let mut depth = 0;
+         let mut ended = false;
+-        for x in self.0 {
++        for (i, x) in self.0.into_iter().enumerate() {
++            let far = self.shifts(i + 1);
+             if x == End { ended = true; continue }
+             if ended { return false }
+             if x.binary().is_some() {
+@@ -52,11 +58,13 @@ impl Expr {
+             }
+             let ok = match x {
+                 B => b == Some(Ty::Usize), C => c == Some(Ty::Usize),
+-                ScalarB => b == Some(lane), ScalarC => c == Some(lane),
++                ScalarB => b == Some(if far { Ty::U64 } else { lane }), ScalarC => c == Some(if far { Ty::U64 } else { lane }),
+                 Index => lane == Ty::Usize && c == Some(lane) && !self.0.contains(&ScalarC),
+                 Next | Skip => !store,
+                 Div => lane.is_float(), Mul => lane.bits() <= 32 || lane == Ty::F64,
+                 And | Or | Xor => lane.is_int(),
++                // x86-64 has none for lanes of 8 bits, nor one that keeps the sign of 64.
++                Shl | Shr => lane.is_int() && lane.bits() >= 16 && (x == Shl || lane != Ty::I64) && i > 0 && matches!(self.0[i - 1], ScalarB | ScalarC),
+                 _ => true,
+             };
+             if !ok { return false }
+@@ -68,6 +76,11 @@ impl Expr {
+ #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+ pub enum Packet { Sum, Count(CmpOp), Min, Max, Copy, Fill }
+ 
++/// Can `Packet::Sum` add up numbers of type `lane` as numbers of the wider type `out`?
++pub fn widens(lane: Ty, out: Ty) -> bool { lane.is_int() && out.is_int() && matches!(lane.bits(), 8 | 16 | 32) && matches!(out.bits(), 32 | 64) && lane.bits() < out.bits() }
++/// How many packets one after the other the back ends add up at once then
++pub fn packets(lane: Ty) -> usize { if lane == Ty::U32 { 8 } else { 4 } }
++
+ impl Packet {
+     pub fn stores(self) -> bool { matches!(self, Self::Copy | Self::Fill) }
+ }
+diff --git a/crates/pon_ssa/src/verify.rs b/crates/pon_ssa/src/verify.rs
+index d3413a9ee..e026df8e0 100644
+--- a/crates/pon_ssa/src/verify.rs
++++ b/crates/pon_ssa/src/verify.rs
+@@ -118,9 +118,9 @@ pub fn verify(f: &Func) -> Result<(), String> {
+                     let (b, ptr) = (b.map(t), Some(Ty::Usize));
+                     let out = node.ty;
+                     let byte_count = lane.is_int() && lane.bits() == 8 && matches!(kind, Packet::Count(_));
+-                    t(a) == Ty::Usize && (lane.bits() >= 32 || byte_count) && match kind {
+-                        Packet::Sum => lane.is_int() && b.is_none() &&
+-                            (lane == out || lane == Ty::U32 && matches!(out, Ty::U64 | Ty::Usize)),
++                    let widens = kind == Packet::Sum && crate::widens(lane, out);
++                    t(a) == Ty::Usize && (lane.bits() >= 32 || byte_count || widens) && match kind {
++                        Packet::Sum => lane.is_int() && b.is_none() && (lane == out || widens),
+                         Packet::Min | Packet::Max => lane.is_int() && lane.bits() == 32 && out == lane && b.is_none(),
+                         Packet::Count(_) => lane.is_int() && lane.bits() <= 64 && out.is_int() && out.bits() >= 32 && b == Some(lane),
+                         Packet::Fill => out == Ty::Unit && b == Some(lane),

@@ -925,6 +925,17 @@ impl<'s> Types<'s> {
             _ => u64::MAX,
         }
     }
+    /// Does this iterator give one item at most, by its type? Then it is known how many a `flat_map` of such ones gives at most.
+    pub fn gives_one(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        if let Some(d) = self.get(t) { return d.kind == Kind::RefMut && self.gives_one(vars, d.elem) }
+        self.as_struct(t).filter(|s| is_std(s.sym)).is_some_and(|s| match self.sigs.name(s.sym) {
+            "Once" | "OnceWith" | "Empty" | "OptionIter" | "OptionIterMut" | "OptionIntoIter" | "ResultIter" | "ResultIterMut" | "ResultIntoIter" => true,
+            "ArrayIter" => self.number_of(vars.settle(s.args[1])).is_some_and(|n| n < 2),
+            "Map" | "Filter" | "FilterMap" | "Copied" | "Cloned" => self.gives_one(vars, s.args[0]),
+            _ => false,
+        })
+    }
     /// What Rust's library knows of its own iterators. That decides when `size_hint` is called and what `zip` runs,
     /// which programs can see. 1: `size_hint` is right, so there is room for all from the start. 2: `zip` takes the
     /// items by number, so it knows of the end of one before it takes from the other. 4: the program makes the items.
@@ -937,6 +948,10 @@ impl<'s> Types<'s> {
     /// away. The four bits after that: the number type that says which variant of an enum it is. 16384: the program can see
     /// when it goes away. 32768: the program says how its order is. 65536: Rust's library copies it instead of calling `clone`.
     /// 131072: the hasher that a map has if the program chooses none. 262144: it has no size of its own.
+    /// 1048576, for an iterator and its items: they come from a list of which it is not known how much room it has in Rust.
+    /// 524288, which `fused` tells: a `Fuse` of an iterator that stays at its end by itself.
+    /// 2097152: besides 1, it is so plain that one may write its items without a look at the room.
+    /// 4194304: it has a `fold` of its own, down to what the items come from.
     pub fn kind_of(&self, vars: &Vars, t: Tv) -> u64 {
         let t = vars.settle(t);
         // The bits from 1024 up encode the integer used by Discriminant::hash.
@@ -949,11 +964,12 @@ impl<'s> Types<'s> {
             _ => 0,
         };
         let place = if let [of, item] = self.parts(t, Kind::Tuple) { self.in_place(vars, *of, *item) } else { 0 };
-        place | self.iterator_kind(t) | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.is_counted(vars, t) { 128 } else { 0 } | if self.tells(vars, t, false) { 16 } else { 0 } | if self.tells(vars, t, true) { 32 } else { 0 } | if self.holds_cell(vars, t) { 256 } else { 0 }
+        let how = self.iterator_kind(t);
+        place | how | if self.is_weightless(vars, t) { 8 } else { 0 } | if self.is_counted(vars, t) { 128 } else { 0 } | if self.tells(vars, t, false) { 16 } else { 0 } | if self.tells(vars, t, true) { 32 } else { 0 } | if self.holds_cell(vars, t) { 256 } else { 0 }
             | if self.needs_drop(vars, t) { 512 } else { 0 } | repr << 10
             | if self.is_loud(vars, t) { 16384 } else { 0 } | if self.custom(vars, t, Known::Ord) { 32768 } else { 0 }
             | if self.is_trivial(vars, t) { 65536 } else { 0 } | if self.is_unsized(t) { 262144 } else { 0 }
-            | if self.is_usual_hasher(t) { 131072 } else { 0 }
+            | if self.is_usual_hasher(t) { 131072 } else { 0 } | if how & 1 != 0 && self.is_sure(vars, t) { 2097152 } else { 0 } | if self.folds(vars, t) { 4194304 } else { 0 }
     }
     /// Is it the hasher of a map for which the program chose none?
     pub fn is_usual_hasher(&self, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| is_std(s.sym) && self.sigs.name(s.sym) == "RandomState") }
@@ -1027,19 +1043,64 @@ impl<'s> Types<'s> {
             match name {
                 "IntoIter" | "HeapIntoIter" => {
                     counted &= name == "IntoIter";
-                    let [has, gives] = [s.args[0], item].map(|t| self.layout(vars, t));
-                    let fits = has.align == gives.align && has.size >= gives.size && gives.size > 0;
-                    return if !fits { 0 } else if counted && self.has(vars, s.args[0], Known::Copy) { 128 } else { 64 };
+                    let here = [s.args[0], item].map(|t| { let l = self.layout(vars, t); (l.size, l.align as u64) });
+                    let known = [s.args[0], item].map(|t| self.exact(vars, t).ok().map(|e| (e.size, e.align)));
+                    // The first room of a list goes by the size of its elements, too: larger ones have less.
+                    let unsure = if known[0].is_none_or(|k| (k.0 > 1024) != (here[0].0 > 1024)) { 1 << 20 } else { 0 };
+                    let [has, gives] = [0, 1].map(|i| known[i].unwrap_or(here[i]));
+                    let fits = has.1 == gives.1 && has.0 >= gives.0 && gives.0 > 0;
+                    return unsure | if !fits { 0 } else if counted && self.has(vars, s.args[0], Known::Copy) { 128 } else { 64 };
                 }
                 "Zip" => counted &= self.by_number(vars, s.args[1]),
                 "Map" | "Enumerate" | "Copied" | "Cloned" | "Skip" => {}
-                "Filter" | "FilterMap" | "Inspect" | "Take" | "TakeWhile" | "SkipWhile" | "MapWhile" | "Scan" => counted = false,
+                "Filter" | "FilterMap" | "Inspect" | "Take" | "TakeWhile" | "SkipWhile" | "MapWhile" | "Scan" | "Shunt" => counted = false,
                 _ => return 0,
             }
             from = vars.settle(s.args[0]);
         }
     }
+    /// Has it a list of which `capacity` can be asked, behind no reference?
+    pub fn shows_room(&self, vars: &Vars, t: Tv) -> bool { self.shows_room_in(vars, t, &mut vec![]) }
+    fn shows_room_in(&self, vars: &Vars, t: Tv, seen: &mut Vec<Tv>) -> bool {
+        let t = vars.settle(t);
+        if t < STRUCT || seen.contains(&t) { return false }
+        seen.push(t);
+        let told = |t: Tv| self.layout(vars, t).size != 1;
+        if let Some(s) = self.as_struct(t) {
+            if !is_std(s.sym) { return self.fields_of(s).iter().any(|f| self.shows_room_in(vars, f.ty, seen)) }
+            return matches!(self.sigs.name(s.sym), "VecDeque" | "BinaryHeap") && told(s.args[0]) || s.args.iter().any(|a| self.shows_room_in(vars, *a, seen))
+        }
+        let Some(d) = self.get(t) else { return false };
+        match d.kind {
+            Kind::Vec => told(d.elem) || self.shows_room_in(vars, d.elem, seen),
+            Kind::Array => self.shows_room_in(vars, d.elem, seen),
+            k => k.is_compound() && self.parts_of(d).iter().any(|p| self.shows_room_in(vars, *p, seen)),
+        }
+    }
     fn is_counted(&self, vars: &Vars, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.sigs.name(s.sym) == "Zip") && (self.iterator_kind(t) & 1 != 0 || self.by_number(vars, t)) }
+    /// Does it give exactly as many items as its `size_hint` says, whatever was taken from it before? No code of the program
+    /// has a say in that: closures only make items of items.
+    fn is_sure(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| match self.sigs.name(s.sym) {
+            "Iter" | "IterMut" | "Windows" | "Chunks" | "ChunksMut" | "RChunks" | "Bytes" | "DequeIter" | "DequeIterMut" | "IntoIter" | "ArrayIter" | "RepeatN" => true,
+            "Range" | "RangeInclusive" => !matches!(vars.settle(s.args[0]), CHAR | I128 | U128) && vars.settle(s.args[0]) < PRIMS,
+            // Not `Take`: its loop has two ways out, and is faster with a look at the room.
+            "Map" | "Copied" | "Cloned" | "Enumerate" | "Rev" | "Skip" => self.is_sure(vars, s.args[0]),
+            "Zip" | "Chain" => s.args.iter().all(|a| self.is_sure(vars, *a)),
+            _ => false,
+        })
+    }
+    fn folds(&self, vars: &Vars, t: Tv) -> bool {
+        let t = vars.settle(t);
+        self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| match self.sigs.name(s.sym) {
+            "Iter" | "IterMut" | "Bytes" | "Range" | "RangeInclusive" => true,
+            // Not `Enumerate`: in large programs its number stays in memory, where the closures of a `fold` have it.
+            "Map" | "Copied" | "Cloned" | "Skip" => self.folds(vars, s.args[0]),
+            "Chain" => s.args.iter().all(|a| self.folds(vars, *a)),
+            _ => false,
+        })
+    }
     /// Can one iterate in place with it by number? That is more than bit 2 of `kind_of`: lists of what can be copied, too.
     fn by_number(&self, vars: &Vars, t: Tv) -> bool {
         let t = vars.settle(t);
@@ -1063,6 +1124,14 @@ impl<'s> Types<'s> {
             | "Peekable" | "Fuse" | "Copied" | "Cloned" | "Cycle" | "Box" => self.asks_program(vars, s.args[0]),
             _ => false,
         }
+    }
+    /// Is this iterator of a kind that stays at its end, runs nothing there and says then that there are no more? Not all that do so are known here.
+    pub fn ends_plainly(&self, vars: &Vars, t: Tv) -> bool {
+        self.as_struct(vars.settle(t)).filter(|s| is_std(s.sym)).is_some_and(|s| match self.sigs.name(s.sym) {
+            "Range" | "RangeInclusive" | "Iter" | "IterMut" | "IntoIter" | "ArrayIter" | "Chars" | "Bytes" | "Once" | "OptionIter" | "OptionIterMut" | "OptionIntoIter" => true,
+            "Map" | "Filter" | "FilterMap" | "Inspect" | "Enumerate" | "Rev" | "Copied" | "Cloned" => self.ends_plainly(vars, s.args[0]),
+            _ => false,
+        })
     }
     /// Can there be more after `next` has given None once? Most iterators of the library stay at their end.
     fn resumes(&self, vars: &Vars, t: Tv) -> bool {
@@ -1192,6 +1261,8 @@ impl<'s> Types<'s> {
     /// Can it be seen when a value of this type goes away? There is a `drop` of the program in it, or there may be, or
     /// something of the library that others count or wait for.
     pub fn is_loud(&self, vars: &Vars, t: Tv) -> bool { (self.customs || self.unmet) && self.loud_in(vars, t, &mut vec![]) }
+    /// The same, also of an `Rc` in a program without any `drop` of its own, where only the number of those that share it tells it.
+    pub fn may_be_seen(&self, vars: &Vars, t: Tv) -> bool { self.loud_in(vars, t, &mut vec![]) }
     fn loud_in(&self, vars: &Vars, t: Tv, seen: &mut Vec<Tv>) -> bool {
         let t = vars.settle(t);
         if t < STRUCT || seen.contains(&t) { return false }
