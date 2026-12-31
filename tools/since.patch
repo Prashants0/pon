@@ -498,7 +498,7 @@ index 0ca0a7add..c69b5aec7 100644
      fn settle_in(&mut self, d: u32, t: Tv, owned: bool) {
          let info = self.c.decls[d as usize];
 diff --git a/crates/pon_front/src/std.pon b/crates/pon_front/src/std.pon
-index 6ebec1ffb..aa65f8306 100644
+index 6ebec1ffb..33d251ec5 100644
 --- a/crates/pon_front/src/std.pon
 +++ b/crates/pon_front/src/std.pon
 @@ -3387,7 +3387,7 @@ impl<A: Step> Iterator for Range<A> {
@@ -519,7 +519,7 @@ index 6ebec1ffb..aa65f8306 100644
          f(all, i)
      }
  }
-@@ -4692,31 +4692,54 @@ impl<T, const N: usize> [T; N] {
+@@ -4692,31 +4692,55 @@ impl<T, const N: usize> [T; N] {
      pub fn each_ref(&self) -> [&T; N] { let at = address(self); from_fn_array(|i| refer(at + i * step::<T>())) }
      pub fn each_mut(&mut self) -> [&mut T; N] { let at = address(self); from_fn_array(|i| refer(at + i * step::<T>())) }
  }
@@ -527,9 +527,10 @@ index 6ebec1ffb..aa65f8306 100644
 +// because closures, and the variables that they keep, are numbered as they are met: what is left out in a copy because of
 +// `kind_of` may have neither if a closure comes after it. And it is left out only if the condition asks for nothing else.
 +fn write_items<T, I: Iterator<Item = T>>(to: &mut Vec<T>, items: I) {
-+    let at = address(&to[..]);
-+    let n = items.fold(to.len(), |n, x| { write(at + n * step::<T>(), x); n + 1 });
-+    store_usize(address(to) + 16, n)
++    let had = to.len();
++    let at = address(&to[..]) + had * step::<T>();
++    let n = items.fold(0, |n, x| { write(at + n * step::<T>(), x); n + 1 });
++    store_usize(address(to) + 16, had + n)
 +}
 +fn list_of_items<T, I: Iterator<Item = T>>(items: I) -> Vec<T> {
 +    let mut all = Vec::with_capacity(items.size_hint().0);
@@ -589,7 +590,7 @@ index 6ebec1ffb..aa65f8306 100644
      }
  }
  impl<T> Extend<T> for Vec<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, more: I) { self.take_in(more.into_iter()) } fn pon_room(&mut self, n: usize) { self.reserve(n) } }
-@@ -4745,10 +4768,20 @@ fn tighten(list: usize, least: usize, size: usize) {
+@@ -4745,10 +4769,21 @@ fn tighten(list: usize, least: usize, size: usize) {
  impl<T> Vec<T> {
      fn take_in<I: Iterator<Item = T>>(&mut self, mut more: I) {
          if kind_of::<I>() & 1 != 0 { self.reserve(more.size_hint().0) }
@@ -602,10 +603,11 @@ index 6ebec1ffb..aa65f8306 100644
 +        } else if kind_of::<I>() & 17 == 17 {
 +            more.for_each(|x| self.push(x))
 +        } else if kind_of::<I>() & 2097152 != 0 && kind_of::<T>() & 8 == 0 {
-+            let at = address(&self[..]);
-+            let mut n = self.len();
++            let had = self.len();
++            let at = address(&self[..]) + had * step::<T>();
++            let mut n = 0;
 +            while let Some(x) = more.next() { write(at + n * step::<T>(), x); n += 1 }
-+            store_usize(address(self) + 16, n)
++            store_usize(address(self) + 16, had + n)
 +        } else {
 +            while let Some(x) = more.next() {
 +                if kind_of::<I>() & 1 == 0 && self.is_full() { self.reserve(more.size_hint().0.saturating_add(1)) }
@@ -615,7 +617,7 @@ index 6ebec1ffb..aa65f8306 100644
      }
      fn is_full(&self) -> bool { weight::<T>() > 0 && self.len() == load_usize(address(self) + 8) }
 diff --git a/crates/pon_front/src/types.rs b/crates/pon_front/src/types.rs
-index f7c14d6c0..388d975e4 100644
+index f7c14d6c0..4dce2731e 100644
 --- a/crates/pon_front/src/types.rs
 +++ b/crates/pon_front/src/types.rs
 @@ -950,6 +950,8 @@ impl<'s> Types<'s> {
@@ -642,7 +644,7 @@ index f7c14d6c0..388d975e4 100644
      }
      /// Is it the hasher of a map for which the program chose none?
      pub fn is_usual_hasher(&self, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| is_std(s.sym) && self.sigs.name(s.sym) == "RandomState") }
-@@ -1075,6 +1078,27 @@ impl<'s> Types<'s> {
+@@ -1075,6 +1078,29 @@ impl<'s> Types<'s> {
          }
      }
      fn is_counted(&self, vars: &Vars, t: Tv) -> bool { self.as_struct(t).is_some_and(|s| crate::is_std(s.sym) && self.sigs.name(s.sym) == "Zip") && (self.iterator_kind(t) & 1 != 0 || self.by_number(vars, t)) }
@@ -653,7 +655,8 @@ index f7c14d6c0..388d975e4 100644
 +        self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| match self.sigs.name(s.sym) {
 +            "Iter" | "IterMut" | "Windows" | "Chunks" | "ChunksMut" | "RChunks" | "Bytes" | "DequeIter" | "DequeIterMut" | "IntoIter" | "ArrayIter" | "RepeatN" => true,
 +            "Range" | "RangeInclusive" => !matches!(vars.settle(s.args[0]), CHAR | I128 | U128) && vars.settle(s.args[0]) < PRIMS,
-+            "Map" | "Copied" | "Cloned" | "Enumerate" | "Rev" | "Skip" | "Take" => self.is_sure(vars, s.args[0]),
++            // Not `Take`: its loop has two ways out, and is faster with a look at the room.
++            "Map" | "Copied" | "Cloned" | "Enumerate" | "Rev" | "Skip" => self.is_sure(vars, s.args[0]),
 +            "Zip" | "Chain" => s.args.iter().all(|a| self.is_sure(vars, *a)),
 +            _ => false,
 +        })
@@ -662,7 +665,8 @@ index f7c14d6c0..388d975e4 100644
 +        let t = vars.settle(t);
 +        self.as_struct(t).filter(|s| crate::is_std(s.sym)).is_some_and(|s| match self.sigs.name(s.sym) {
 +            "Iter" | "IterMut" | "Bytes" | "Range" | "RangeInclusive" => true,
-+            "Map" | "Copied" | "Cloned" | "Enumerate" | "Skip" => self.folds(vars, s.args[0]),
++            // Not `Enumerate`: in large programs its number stays in memory, where the closures of a `fold` have it.
++            "Map" | "Copied" | "Cloned" | "Skip" => self.folds(vars, s.args[0]),
 +            "Chain" => s.args.iter().all(|a| self.folds(vars, *a)),
 +            _ => false,
 +        })
@@ -1134,10 +1138,10 @@ index 346173792..738be6627 100644
  
      fn emit(&self, g: &mut Build, c: &Count, mut args: Vec<Value>, width: usize) -> Vec<Value> {
 diff --git a/crates/pon_opt/tests/states.rs b/crates/pon_opt/tests/states.rs
-index 73c7de610..b04524f33 100644
+index 73c7de610..b93892170 100644
 --- a/crates/pon_opt/tests/states.rs
 +++ b/crates/pon_opt/tests/states.rs
-@@ -482,6 +482,52 @@ fn zipped_slices_stop_at_the_shorter_input() {
+@@ -482,6 +482,86 @@ fn zipped_slices_stop_at_the_shorter_input() {
      }
  }
  
@@ -1183,6 +1187,40 @@ index 73c7de610..b04524f33 100644
 +            let get = |s| fs.iter().find(|f| f.sym == s);
 +            let packets = fs.iter().any(|f| optimize(f, &get, opts).func.nodes.iter().any(|n| matches!(n.op, Op::Vector { store: true, .. } | Op::Packet { kind: pon_ssa::Packet::Copy, .. })));
 +            assert!(packets || !vector, "{t} {items}");
++        }
++    }
++}
++
++/// What no vector can do is written two items at a time, and a range needs no counter next to that of the list.
++#[test]
++fn lists_filled_two_at_a_time() {
++    let opts = Options { overflow_checks: false, ..Options::default() };
++    let starts = [0, 5, (1 << 31) - 9, (1 << 32) - 21, (1 << 63) - 9, u64::MAX - 20];
++    let inputs: Vec<_> = starts.iter().flat_map(|&from| [0, 1, 2, 3, 4, 7, 20].map(|n| vec![from, n])).collect();
++    for t in ["u32", "i32", "u64", "i64"] {
++        for item in ["(x ^ 5).wrapping_mul(97) >> 3", "if x & 3 == 1 { x } else { 7 }", "x / 3"] {
++            let fs = front(&format!("fn f(p: u64, n: u64) -> u64 {{
++                let from = p as {t};
++                let mut out = [0u16; 24];
++                let mut at = 0;
++                let mut x = from;
++                while x < from.wrapping_add(n as {t}) {{ out[at] = ({item}) as u16; at += 1; x = x.wrapping_add(1); }}
++                let mut s = at as u64;
++                for y in out {{ s = s * 31 + y as u64; }}
++                s
++            }}"));
++            compare(&fs, fs[0].sym, &inputs, opts, 30_000).unwrap_or_else(|e| panic!("{t} {item}: {e}"));
++            let fs = front(&format!("fn f(p: usize, n: usize) -> usize {{
++                let from = p as {t};
++                let list: Vec<u16> = (from..from.wrapping_add(n as {t})).map(|x| ({item}) as u16).collect();
++                let mut s = list.len();
++                for y in list {{ s = s * 31 + y as usize; }}
++                s
++            }}"));
++            for passes in [u32::MAX, !pass::INLINE] { compare(&fs, fs[0].sym, &inputs, Options { passes, ..opts }, 30_000).unwrap_or_else(|e| panic!("{t} {item} {passes:#x}: {e}")); }
++            let (get, most) = (|s| fs.iter().find(|f| f.sym == s), |f: &Func| f.blocks.iter().filter(|b| b.loop_depth > 0).map(|b| b.nodes.iter().filter(|&&v| matches!(f.node(v).op, Op::Store { .. })).count()).max());
++            // The division of 64 bits is no work for two in a turn.
++            assert!(fs.iter().any(|f| most(&optimize(f, &get, opts).func) == Some(2)) || t.ends_with("64") && item == "x / 3", "{t} {item}");
 +        }
 +    }
 +}

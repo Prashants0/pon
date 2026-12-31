@@ -4696,9 +4696,10 @@ impl<T, const N: usize> [T; N] {
 // because closures, and the variables that they keep, are numbered as they are met: what is left out in a copy because of
 // `kind_of` may have neither if a closure comes after it. And it is left out only if the condition asks for nothing else.
 fn write_items<T, I: Iterator<Item = T>>(to: &mut Vec<T>, items: I) {
-    let at = address(&to[..]);
-    let n = items.fold(to.len(), |n, x| { write(at + n * step::<T>(), x); n + 1 });
-    store_usize(address(to) + 16, n)
+    let had = to.len();
+    let at = address(&to[..]) + had * step::<T>();
+    let n = items.fold(0, |n, x| { write(at + n * step::<T>(), x); n + 1 });
+    store_usize(address(to) + 16, had + n)
 }
 fn list_of_items<T, I: Iterator<Item = T>>(items: I) -> Vec<T> {
     let mut all = Vec::with_capacity(items.size_hint().0);
@@ -4773,10 +4774,11 @@ impl<T> Vec<T> {
         } else if kind_of::<I>() & 17 == 17 {
             more.for_each(|x| self.push(x))
         } else if kind_of::<I>() & 2097152 != 0 && kind_of::<T>() & 8 == 0 {
-            let at = address(&self[..]);
-            let mut n = self.len();
+            let had = self.len();
+            let at = address(&self[..]) + had * step::<T>();
+            let mut n = 0;
             while let Some(x) = more.next() { write(at + n * step::<T>(), x); n += 1 }
-            store_usize(address(self) + 16, n)
+            store_usize(address(self) + 16, had + n)
         } else {
             while let Some(x) = more.next() {
                 if kind_of::<I>() & 1 == 0 && self.is_full() { self.reserve(more.size_hint().0.saturating_add(1)) }

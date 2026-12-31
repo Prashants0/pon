@@ -528,6 +528,40 @@ fn lists_filled_from_anywhere() {
     }
 }
 
+/// What no vector can do is written two items at a time, and a range needs no counter next to that of the list.
+#[test]
+fn lists_filled_two_at_a_time() {
+    let opts = Options { overflow_checks: false, ..Options::default() };
+    let starts = [0, 5, (1 << 31) - 9, (1 << 32) - 21, (1 << 63) - 9, u64::MAX - 20];
+    let inputs: Vec<_> = starts.iter().flat_map(|&from| [0, 1, 2, 3, 4, 7, 20].map(|n| vec![from, n])).collect();
+    for t in ["u32", "i32", "u64", "i64"] {
+        for item in ["(x ^ 5).wrapping_mul(97) >> 3", "if x & 3 == 1 { x } else { 7 }", "x / 3"] {
+            let fs = front(&format!("fn f(p: u64, n: u64) -> u64 {{
+                let from = p as {t};
+                let mut out = [0u16; 24];
+                let mut at = 0;
+                let mut x = from;
+                while x < from.wrapping_add(n as {t}) {{ out[at] = ({item}) as u16; at += 1; x = x.wrapping_add(1); }}
+                let mut s = at as u64;
+                for y in out {{ s = s * 31 + y as u64; }}
+                s
+            }}"));
+            compare(&fs, fs[0].sym, &inputs, opts, 30_000).unwrap_or_else(|e| panic!("{t} {item}: {e}"));
+            let fs = front(&format!("fn f(p: usize, n: usize) -> usize {{
+                let from = p as {t};
+                let list: Vec<u16> = (from..from.wrapping_add(n as {t})).map(|x| ({item}) as u16).collect();
+                let mut s = list.len();
+                for y in list {{ s = s * 31 + y as usize; }}
+                s
+            }}"));
+            for passes in [u32::MAX, !pass::INLINE] { compare(&fs, fs[0].sym, &inputs, Options { passes, ..opts }, 30_000).unwrap_or_else(|e| panic!("{t} {item} {passes:#x}: {e}")); }
+            let (get, most) = (|s| fs.iter().find(|f| f.sym == s), |f: &Func| f.blocks.iter().filter(|b| b.loop_depth > 0).map(|b| b.nodes.iter().filter(|&&v| matches!(f.node(v).op, Op::Store { .. })).count()).max());
+            // The division of 64 bits is no work for two in a turn.
+            assert!(fs.iter().any(|f| most(&optimize(f, &get, opts).func) == Some(2)) || t.ends_with("64") && item == "x / 3", "{t} {item}");
+        }
+    }
+}
+
 #[test]
 fn indexed_sums_use_full_and_half_groups() {
     let opts = Options { overflow_checks: false, ..Options::default() };
