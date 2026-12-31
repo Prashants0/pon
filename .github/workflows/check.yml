@@ -16,10 +16,11 @@ jobs:
   time:
     needs: build
     runs-on: ubuntu-24.04
-    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6] } }
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4, 5, 6, 7, 8] } }
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v4
         with: { name: pos }
+      - run: sudo apt-get install -y -q linux-tools-$(uname -r) >/dev/null 2>&1 || true; sudo sysctl -q kernel.perf_event_paranoid=-1
       - run: tar xf pos.tar && lscpu | grep 'Model name' && python3 tools/pos.py time
