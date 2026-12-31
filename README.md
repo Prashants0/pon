@@ -1,4 +1,4 @@
-![Tovi — Rust in milliseconds. On an Apple M4, a 3,000-function build took 6.9 ms and an edit took about 3.1 ms.](assets/launch.png)
+![Tovi — Rust in milliseconds. Pip the swift flies above the benchmark results.](assets/launch.png)
 
 # Tovi
 
@@ -124,8 +124,7 @@ Everything on the right is planned. A few things differ from Rust on purpose, fo
 
 ## Speed
 
-On 28 December 2026, the project benchmark measured a generated program with 3,000 functions
-on an Apple M4. These are timings for one workload. They do not predict the build time of a Cargo project.
+On 28 December 2026, we benchmarked a generated program with 3,000 functions. These are timings for one workload. They do not predict the build time of a Cargo project.
 
 | Operation | Elapsed time |
 |---|---:|
@@ -178,5 +177,7 @@ run one differently. If you find one, a small example in an issue helps most.
 
 [Apache License 2.0](LICENSE): you may use, change and share Tovi, also in products that you sell, as long as the license and
 the notices stay with it.
+
+Meet [Pip the swift](docs/LAUNCH.md#pip-the-swift), Tovi’s mascot.
 
 [Launch copy and logo guide](docs/LAUNCH.md) · Made with [T3 Code](https://t3.codes).

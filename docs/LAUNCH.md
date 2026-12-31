@@ -2,7 +2,7 @@
 
 ## Short announcement
 
-Meet Tovi, an experimental compiler for a subset of Rust. On an Apple M4, it built
+Meet Tovi, an experimental compiler for a subset of Rust. In our benchmark, it built
 3,000 generated functions in 6.9 ms. After an edit, the next result took about 3.1 ms.
 
 Try the examples, break something, and send us the smallest program where Tovi and rustc disagree.
@@ -18,8 +18,18 @@ Start in the repo after [installation](../README.md#start). Keep the terminal an
 3. Correct the expected value to 111 and repeat the test. Show the passing result.
 4. Undo the demo edit. End with the [repository link](https://github.com/Prashants0/tovi).
 
-Keep the hardware and workload visible whenever quoting the [recorded timings](../README.md#speed).
+When quoting [recorded timings](../README.md#speed), name the workload and link to the [measurement notes](DESIGN.md).
 The demo is a separate, much smaller program.
+
+## Pip the swift
+
+<img src="../assets/pip.png" width="260" alt="Pip flying with wings spread and the Tovi mark on an ivory bib">
+
+Pip is Tovi’s mascot. A swift can turn in a tight space, just as Tovi can respond to a small edit.
+Use the [transparent PNG](../assets/pip.png) for posts or the [vector artwork](../assets/pip.svg) for new poses.
+
+Keep the forked tail, two swept crest feathers, ivory face and small T on the chest.
+Use Pip on launch cards, stickers and tutorials. Keep the simpler T icon for tiny spaces.
 
 ## Logo and artwork
 

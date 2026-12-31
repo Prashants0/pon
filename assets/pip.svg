@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 400" role="img" aria-labelledby="pip-title">
+  <title id="pip-title">Pip, Tovi’s orange swift, gliding with wings spread</title>
+  <g id="pip" stroke="#161728" stroke-width="9" stroke-linejoin="round" stroke-linecap="round">
+    <!-- Forked tail and far wing -->
+    <path fill="#ed4028" d="M289 245Q377 242 472 307L382 299L441 355Q324 341 265 298Z"/>
+    <path fill="#ff5b38" d="M168 185C107 172 59 122 18 80Q14 143 49 182L24 172Q29 209 77 232L52 230Q85 276 153 256Z"/>
+    <path fill="#ffb247" stroke="none" d="M39 125Q72 165 119 187Q81 184 39 125"/>
+    <!-- Crown and body -->
+    <path fill="#ff5b38" d="M88 217C71 153 117 92 190 84Q199 57 247 36L235 72Q274 46 317 56L274 93C314 106 342 143 356 188C404 273 339 351 244 355C149 359 94 298 88 217Z"/>
+    <path fill="#e63e2a" stroke="none" d="M315 149Q380 289 224 346Q401 345 350 191Z"/>
+    <!-- Ivory face and bib -->
+    <path fill="#fff8e9" stroke="none" d="M105 218C93 143 160 124 189 173C229 106 309 129 308 208C308 236 293 254 275 265Q311 299 285 334C201 372 117 310 105 218Z"/>
+    <!-- Near wing -->
+    <path fill="#ff5b38" d="M314 210Q408 162 501 47Q506 121 456 182L490 163Q483 215 425 246L458 242Q418 293 336 277"/>
+    <path fill="#ffb247" stroke="none" d="M365 203Q434 156 477 99Q449 169 365 203"/>
+    <path fill="none" stroke="#d93e28" stroke-width="7" d="M391 224Q417 215 438 197M379 249L405 242"/>
+    <!-- Eyes, beak and cheeks -->
+    <g fill="#161728" stroke="none">
+      <ellipse cx="151" cy="201" rx="16" ry="24"/>
+      <ellipse cx="241" cy="195" rx="19" ry="27"/>
+      <g fill="white"><circle cx="146" cy="191" r="6"/><circle cx="235" cy="184" r="7"/></g>
+      <g fill="#ff9878"><ellipse cx="135" cy="233" rx="14" ry="7"/><ellipse cx="265" cy="228" rx="17" ry="8"/></g>
+    </g>
+    <path fill="#ffb641" stroke-width="7" d="M170 226Q191 206 217 224Q198 263 170 226Z"/>
+    <path fill="#161728" stroke="none" d="M175 228L211 225Q193 240 175 228"/>
+    <!-- Tovi mark -->
+    <path fill="#ff5b38" stroke="none" d="M189 278H249L238 293H226L213 327H195L208 293H184Z"/>
+    <path fill="#161728" stroke="none" d="M230 300H243L225 323H221Z"/>
+  </g>
+</svg>
