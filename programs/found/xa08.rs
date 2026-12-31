@@ -1,5 +1,5 @@
-// Valid Rust refused: fs.pon implements Deref<Target = Path> for PathBuf and Deref<Target = OsStr>
-// for OsString, yet Pon rejects `&PathBuf -> &Path` and `&OsString -> &OsStr` deref coercions
+// Valid Rust refused: fs.tovi implements Deref<Target = Path> for PathBuf and Deref<Target = OsStr>
+// for OsString, yet Tovi rejects `&PathBuf -> &Path` and `&OsString -> &OsStr` deref coercions
 // with error[type-mismatch] (while `&String -> &str` and `&Vec<T> -> &[T]` work).
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};

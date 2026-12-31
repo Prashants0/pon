@@ -1,4 +1,4 @@
-// MEDIUM (needless refusal): inner `fn S()` in apart==true block shadows outer `struct S` in type position (error[unknown-type]: S is a function, not a type); rustc prints "6 2". crates/pon_front/src/modules.rs:135
+// MEDIUM (needless refusal): inner `fn S()` in apart==true block shadows outer `struct S` in type position (error[unknown-type]: S is a function, not a type); rustc prints "6 2". crates/tovi_front/src/modules.rs:135
 struct S {
     x: i32,
 }

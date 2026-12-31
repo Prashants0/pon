@@ -1,6 +1,6 @@
 listening on a local port: true
-SET name pon                     -> OK new
-GET name                         -> OK pon
+SET name tovi                     -> OK new
+GET name                         -> OK tovi
 SET name a language for agents   -> OK replaced
 get name                         -> OK a language for agents
 GET nothing                      -> NONE

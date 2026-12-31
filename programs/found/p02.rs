@@ -1,6 +1,6 @@
 // BIGGER for nothing (output right): __text 620 -> 848 bytes. All four loops have a known length that is too short
 // for 64 bytes and one more element, so the added code can never run; its test still runs at every call.
-// See: size -m of the results of pon26 and pon27, --release
+// See: size -m of the results of tovi26 and tovi27, --release
 // Repair: in `group`, refuse `Op::Const(x) if x <= width` instead of the fixed `x < 16`.
 struct St { b: [u8; 32], c: [u8; 64], d: [u16; 32], e: [u32; 16] }
 impl St {

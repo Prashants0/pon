@@ -1,5 +1,5 @@
 // WRONG: f6080dc in both modes panics "unexpected hint" (101).
-// rustc --edition 2024 -O and pon31 --release print [7] (0).
+// rustc --edition 2024 -O and tovi31 --release print [7] (0).
 // Vec::extend asks before next even with spare room. Rust consults the
 // lower bound after obtaining an item when it needs more room.
 // The precise call count is a library detail, observable here.

@@ -1,4 +1,4 @@
-// CRITICAL (wrong result): block-scoped `use m::Inner;` leaks out of its block to the whole enclosing fn; rustc prints 1, pon prints 2 (debug & --release). crates/pon_front/src/check/call.rs:584,589
+// CRITICAL (wrong result): block-scoped `use m::Inner;` leaks out of its block to the whole enclosing fn; rustc prints 1, tovi prints 2 (debug & --release). crates/tovi_front/src/check/call.rs:584,589
 mod m {
     pub trait Inner {
         fn ping(self) -> i32;

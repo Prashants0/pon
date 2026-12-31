@@ -171,7 +171,7 @@ fn main() -> io::Result<()> {
 
     let mut client = Client::connect(address)?;
     let script = [
-        "SET name pon",
+        "SET name tovi",
         "GET name",
         "SET name a language for agents",
         "get name",

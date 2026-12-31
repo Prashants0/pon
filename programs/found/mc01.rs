@@ -1,4 +1,4 @@
-// WRONG PLACE of a panic, no macro in it: rustc says 5:19 (the call), Pon 3:9.
+// WRONG PLACE of a panic, no macro in it: rustc says 5:19 (the call), Tovi 3:9.
 fn main() {
     let c = std::cell::RefCell::new(1);
     let a = c.borrow();

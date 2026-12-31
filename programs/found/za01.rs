@@ -1,8 +1,8 @@
 // CRITICAL: Silent wrong result in --release (debug matches rustc).
-// pon_opt's mem.rs (`word: Some(ty == Ty::Usize)` at mem.rs:133, 327) assumes a Usize store cannot alias
+// tovi_opt's mem.rs (`word: Some(ty == Ty::Usize)` at mem.rs:133, 327) assumes a Usize store cannot alias
 // a non-Usize load (u64, f64, u8, etc.) and vice versa, miscompiling walk/hoist/carry when raw pointers
 // alias across usize and u64/u8/f64 (or *mut T vs u64).
-// Run: S/tmpq/at/cmp.sh PON za01.rs
+// Run: S/tmpq/at/cmp.sh TOVI za01.rs
 fn pun_load(p: *mut u64, q: *mut usize) -> (u64, u64) {
     let a = unsafe { *p };
     unsafe { *q = 0x123456789abcdef0; }

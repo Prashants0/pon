@@ -1,6 +1,6 @@
 // rustc --edition=2024 (debug and -O): prints `true`.
-// Pon (debug and --release): exit 1, `error[borrowed-too-short]: this is borrowed from \`self\`, but a \`'static\` reference must last for ever`.
-// Place: crates/pon_front/src/written.rs:502 and flow/regions.rs:160 (`Self` in `impl .. for dyn Key` keeps `LINK`,
+// Tovi (debug and --release): exit 1, `error[borrowed-too-short]: this is borrowed from \`self\`, but a \`'static\` reference must last for ever`.
+// Place: crates/tovi_front/src/written.rs:502 and flow/regions.rs:160 (`Self` in `impl .. for dyn Key` keeps `LINK`,
 // so `&self` binds `dyn Key` to `&self`'s lifetime instead of `'static`).
 use std::cmp::Ordering;
 trait Key { fn k(&self) -> i32; }

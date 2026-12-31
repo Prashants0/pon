@@ -1,6 +1,6 @@
-// Silent wrong result & hidden error: BufWriter does not override Write::write_all (io.pon).
+// Silent wrong result & hidden error: BufWriter does not override Write::write_all (io.tovi).
 // When buf.len() >= capacity and inner.write returns short counts, rustc calls inner.write_all directly
-// (returning Err(BrokenPipe) with buf=[]), while Pon loops BufWriter::write and buffers the tail, returning Ok(()).
+// (returning Err(BrokenPipe) with buf=[]), while Tovi loops BufWriter::write and buffers the tail, returning Ok(()).
 use std::io::{self, Write, BufWriter, ErrorKind};
 struct FailAt3 { out: Vec<u8>, left: usize }
 impl Write for FailAt3 {

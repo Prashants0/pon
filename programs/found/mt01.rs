@@ -1,4 +1,4 @@
-// Low: rustc accepts this and prints 3 times `any`; Pon refuses it with `borrow-conflict`: the binding of an arm that is
+// Low: rustc accepts this and prints 3 times `any`; Tovi refuses it with `borrow-conflict`: the binding of an arm that is
 // never reached behind `ref mut m` counts as a borrow of the same value. Found by random programs (seed 246589, --release).
 enum State { Add(Vec<i32>), B { b: Vec<i32> } }
 fn f(s: &mut State) {

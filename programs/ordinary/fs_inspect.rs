@@ -65,7 +65,7 @@ fn main() {
     );
 
     // 5. Real filesystem ops in a clean temp directory
-    let root = env::temp_dir().join(format!("pon_fs_inspect_{}", std::process::id()));
+    let root = env::temp_dir().join(format!("tovi_fs_inspect_{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let mut db = DirBuilder::new();
     println!("db={db:?}");
@@ -82,7 +82,7 @@ fn main() {
     let file_a = nested.join("data.txt");
     {
         let mut f = File::create(&file_a).unwrap();
-        f.write_all(b"hello pon").unwrap();
+        f.write_all(b"hello tovi").unwrap();
     }
     let file_b = nested.join("hard.txt");
     fs::hard_link(&file_a, &file_b).unwrap();

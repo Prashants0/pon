@@ -1,6 +1,6 @@
 // a: `a[i] += v` with a type parameter evaluates the right side first.
 // rustc 1.100.1: prints `left right`
-// Pon: prints `right left`
+// Tovi: prints `right left`
 // Place: lower.rs K::AssignOp takes the order of plain numbers for an instance of a generic function; Rust calls add_assign, left side first.
 use std::ops::AddAssign;
 fn t(s: &str) -> usize { print!("{s} "); 0 }

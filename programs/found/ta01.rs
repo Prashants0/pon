@@ -1,8 +1,8 @@
 // WRONG RESULT (debug and --release, const and runtime): `#[repr(u64)]` / `#[repr(usize)]` enum discriminants with bit 63 set
 // sign-extend when cast to `u128` or `i128` (`u128::MAX` / `-1` instead of `18446744073709551615`).
 // rustc: 18446744073709551615 18446744073709551615 18446744073709551615 18446744073709551615
-// pon36: 340282366920938463463374607431768211455 -1 340282366920938463463374607431768211455 -1
-// See: pon build --no-daemon ta01.rs -o p && ./p   vs   rustc --edition 2024 ta01.rs -o r && ./r
+// tovi36: 340282366920938463463374607431768211455 -1 340282366920938463463374607431768211455 -1
+// See: tovi build --no-daemon ta01.rs -o p && ./p   vs   rustc --edition 2024 ta01.rs -o r && ./r
 #[repr(u64)]
 #[derive(Clone, Copy)]
 enum E {

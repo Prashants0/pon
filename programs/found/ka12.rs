@@ -1,4 +1,4 @@
-// Both debug and release: rustc prints 1, Pon reports unknown-constant.
+// Both debug and release: rustc prints 1, Tovi reports unknown-constant.
 trait A { const N: i32; }
 trait B { type T: A; const K: i32 = Self::T::N; }
 impl A for u8 { const N: i32 = 1; }

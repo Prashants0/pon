@@ -1,4 +1,4 @@
-// rustc: accepted (prints 2). Pon refuses (`unknown-variable` without modules; `unsupported` with modules):
+// rustc: accepted (prints 2). Tovi refuses (`unknown-variable` without modules; `unsupported` with modules):
 // `Scope::number` (`written.rs:456`) uses `text.split_inclusive("Self")` and checks only the character before `Self`,
 // not the character after `Self`, so `Selfish` inside an `impl S` array length is rewritten to `Sish` / `crate::m::Sish`.
 mod m {

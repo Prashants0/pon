@@ -1,5 +1,5 @@
 // rustc (edition 2024, debug & -O): prints 7
-// pon65 (debug & --release): error[too-deep]: this is built from too many levels of other declarations (MAX_CHAIN = 64 in types.rs:155 refuses legal 64..250-deep direct struct chains)
+// tovi65 (debug & --release): error[too-deep]: this is built from too many levels of other declarations (MAX_CHAIN = 64 in types.rs:155 refuses legal 64..250-deep direct struct chains)
 struct S0(i32);
 struct S1(S0); struct S2(S1); struct S3(S2); struct S4(S3); struct S5(S4); struct S6(S5); struct S7(S6); struct S8(S7);
 struct S9(S8); struct S10(S9); struct S11(S10); struct S12(S11); struct S13(S12); struct S14(S13); struct S15(S14); struct S16(S15);

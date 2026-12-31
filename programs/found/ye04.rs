@@ -3,7 +3,7 @@
 // review (15532cb0 too), not a fault of Seek.
 // Place: the library's `read_to_end` for a `Take`: beyond 32 bytes it reads all of the rest in one large read, which goes
 // around the buffer; Rust reads in pieces of 32 bytes at first (exact place not looked for).
-// How to see it: pon run --no-daemon ye04.rs
+// How to see it: tovi run --no-daemon ye04.rs
 // expected (rustc): 36 12 48      got: 36 0 36
 use std::io::{BufReader, Cursor, Read};
 fn main() {

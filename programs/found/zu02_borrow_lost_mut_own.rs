@@ -1,5 +1,5 @@
 // rustc 1.100.1 refuses this (error[E0499]: cannot borrow `v` as mutable more than once at a time).
-// Pon accepted it: what follows from `for<'a> &'a mut C` was taken for something that borrows nothing,
+// Tovi accepted it: what follows from `for<'a> &'a mut C` was taken for something that borrows nothing,
 // so its owner could go away while it was still used.
 trait Tr { type N; fn go(self) -> Self::N; }
 impl<'a> Tr for &'a mut Vec<i32> { type N = std::slice::IterMut<'a, i32>; fn go(self) -> Self::N { self.iter_mut() } }

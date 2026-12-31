@@ -1,4 +1,4 @@
-// Valid Rust refused: IntoInnerError<W> does not implement std::error::Error (io.pon),
+// Valid Rust refused: IntoInnerError<W> does not implement std::error::Error (io.tovi),
 // so `bw.into_inner()?` in a function returning Result<_, Box<dyn std::error::Error>> fails to compile.
 use std::io::{self, Write, BufWriter, ErrorKind};
 #[derive(Debug)]

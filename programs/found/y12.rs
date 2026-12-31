@@ -1,6 +1,6 @@
 // rustc --edition=2024 (debug and -O): prints `ok`.
-// Pon (debug and --release): exit 1, `error[not-in-trait]: the trait \`Hash\` has no function \`hash_slice\`; put it in an \`impl\` block of its own, without a trait`.
-// Place: crates/pon_front/src/std.pon (`Hash` omits `hash_slice`), so block.rs:163 fires `not-in-trait` before block.rs:171 (`"Hash"` unsupported branch).
+// Tovi (debug and --release): exit 1, `error[not-in-trait]: the trait \`Hash\` has no function \`hash_slice\`; put it in an \`impl\` block of its own, without a trait`.
+// Place: crates/tovi_front/src/std.tovi (`Hash` omits `hash_slice`), so block.rs:163 fires `not-in-trait` before block.rs:171 (`"Hash"` unsupported branch).
 use std::hash::{Hash, Hasher};
 struct S(i32);
 impl Hash for S {

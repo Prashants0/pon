@@ -1,5 +1,5 @@
 // WRONG RESULT (silent). The guard "could capture a caller local" does not see caller names bound deeper than one
-// level in a pattern, so $e means the macro's own x. rustc prints "11" five times, Pon "20" five times.
+// level in a pattern, so $e means the macro's own x. rustc prints "11" five times, Tovi "20" five times.
 // Place: macros.rs, Expander::walk collects caller names only at depth 0 of a pattern.
 macro_rules! add { ($e:expr) => { match 10 { x => $e + x } } }
 struct P { a: Option<i32> }

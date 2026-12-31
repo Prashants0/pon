@@ -1,4 +1,4 @@
-// rustc (debug & -O): error[E0310] parameter type `T` may not live long enough; Pon (debug & --release): accepts.
+// rustc (debug & -O): error[E0310] parameter type `T` may not live long enough; Tovi (debug & --release): accepts.
 type StaticRef<T> = &'static T;
 struct S<T>(T);
 impl<T> S<T> {

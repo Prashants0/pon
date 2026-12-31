@@ -1,4 +1,4 @@
-// Both debug and release: rustc prints ab, Pon rejects borrowed-too-short even though the closure captures nothing.
+// Both debug and release: rustc prints ab, Tovi rejects borrowed-too-short even though the closure captures nothing.
 fn apply<'a, F: Fn() -> &'a str + 'static>(s: &'a str, f: F) {
     println!("{}{}", s, f());
 }

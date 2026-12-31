@@ -57,8 +57,8 @@ fn parse_positive_stride(text: &str) -> Result<NonZeroUsize, IntErrorKind> {
 
 fn main() {
     // 1. Wrapping arithmetic + black_box
-    let h1 = hash_bytes(b"pon-std");
-    let h2 = hash_bytes(b"pon-std!");
+    let h1 = hash_bytes(b"tovi-std");
+    let h2 = hash_bytes(b"tovi-std!");
     println!("hashes={h1:x} {h2:x}");
 
     // 2. Saturating arithmetic

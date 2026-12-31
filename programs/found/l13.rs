@@ -1,4 +1,4 @@
-// c: the compiler panics: "internal compiler error: panicked at crates/pon_front/src/check/choice.rs:47:47: index out of bounds: the len is 0 but the index is 1".
+// c: the compiler panics: "internal compiler error: panicked at crates/tovi_front/src/check/choice.rs:47:47: index out of bounds: the len is 0 but the index is 1".
 // An unknown method (a typing error, or after a rename), then `.take()`, then a pattern `Some(..)`; the only message, exit 2, no line.
 // rustc 1.100.1: refuses: error[E0599]: no method named `other` found for struct `S`
 struct S { w: u16 }

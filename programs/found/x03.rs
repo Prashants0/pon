@@ -3,11 +3,11 @@
 // leaking 800 extra budget to subsequent calls (including non-loop calls). Combined with
 // pre-existing `slot_arg` (`i.weight - i.memory`), one caller calling an unpromotable
 // 64-element loop helper 300 times expands `__text` to 170,412 B (42,603 insns),
-// up from 162,012 B (40,503 insns) on baseline S/multi/pon.
-// Place: crates/pon_opt/src/inline.rs:247-253.
+// up from 162,012 B (40,503 insns) on baseline S/multi/tovi.
+// Place: crates/tovi_opt/src/inline.rs:247-253.
 //
 // How to see it:
-//   pon build --release --no-daemon x03.rs -o x03 && otool -l x03 | grep -A3 'sectname __text'
+//   tovi build --release --no-daemon x03.rs -o x03 && otool -l x03 | grep -A3 'sectname __text'
 
 fn bb(x: u32) -> u32 {
     if x == 999999 { bb(x - 1) + bb(x - 2) } else { x }

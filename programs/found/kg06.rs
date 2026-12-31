@@ -1,4 +1,4 @@
-// Both debug and release: rustc rejects E0597 (`str::trim` passed to `Fn(&'a str) -> &'b str` when 'a != 'b), Pon accepts; pon55 does it too.
+// Both debug and release: rustc rejects E0597 (`str::trim` passed to `Fn(&'a str) -> &'b str` when 'a != 'b), Tovi accepts; tovi55 does it too.
 fn apply<'a, 'b, F: Fn(&'a str) -> &'b str>(a: &mut &'a str, b: &mut &'b str, f: F) { *b = f(*a); }
 fn main() {
     let s1 = String::from("a");

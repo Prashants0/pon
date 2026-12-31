@@ -1,4 +1,4 @@
-// Wrong accept: Pon accepts unsized std::path::Path and std::ffi::OsStr in value positions
+// Wrong accept: Tovi accepts unsized std::path::Path and std::ffi::OsStr in value positions
 // (parameters, struct fields, Option, Vec, tuples, arrays, closures) in both debug and --release,
 // while properly rejecting str, [u8], and dyn Trait. Types::resolve (types.rs) resolves Type::Named
 // without checking is_unsized. rustc --edition 2024 refuses with E0277.

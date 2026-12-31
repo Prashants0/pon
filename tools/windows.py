@@ -1,36 +1,36 @@
-"""windows.py build PON FOLDER [PART/OF]    ordinary programs and bench as .exe for Windows, on any computer
+"""windows.py build TOVI FOLDER [PART/OF]    ordinary programs and bench as .exe for Windows, on any computer
 windows.py run FOLDER                  on Windows: each of them against rustc there, output and exit code
-windows.py native PON FOLDER           on Windows: Pon there writes the same programs, byte for byte, and `pon run` does the same
+windows.py native TOVI FOLDER           on Windows: Tovi there writes the same programs, byte for byte, and `tovi run` does the same
 windows.py edges FOLDER                on Windows: arguments, variables, console, closed pipes; the first part of `build` has them
 
-usage/, trial/, large/, ordinary/ of programs/ and the programs of crates/pon_fuzz/bench, in both modes.
-Pon may refuse a program that needs a part of the library which does not exist for Windows yet, nothing else."""
+usage/, trial/, large/, ordinary/ of programs/ and the programs of crates/tovi_fuzz/bench, in both modes.
+Tovi may refuse a program that needs a part of the library which does not exist for Windows yet, nothing else."""
 import collections, glob, json, os, re, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 
 sys.stdout.reconfigure(encoding='utf8', errors='replace')
 MODES = [('debug', [], []), ('release', ['--release'], ['-O'])]
 MISSING = 'does not exist for Windows yet'
-# Which Windows the programs are written for: PON_WINDOWS=aarch64 for Windows on ARM64.
-TARGET = os.environ.get('PON_WINDOWS', 'x86_64') + '-pc-windows-msvc'
+# Which Windows the programs are written for: TOVI_WINDOWS=aarch64 for Windows on ARM64.
+TARGET = os.environ.get('TOVI_WINDOWS', 'x86_64') + '-pc-windows-msvc'
 # What is known to be different, with the reason.
 KNOWN = {}
 
-def build(pon, folder, part='1/1'):
+def build(tovi, folder, part='1/1'):
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     inputs = json.load(open(root + '/programs/usage/inputs.json'))
     files = [f for k in ('usage', 'trial', 'large', 'ordinary') for f in sorted(glob.glob(f'{root}/programs/{k}/*.rs'))]
-    # What Pon refuses on every computer is known already.
+    # What Tovi refuses on every computer is known already.
     refused = {l.split()[0] for l in open(root + '/programs/known.txt') if l.split()[1:2] == ['refused:']}
     files = [f for f in files if '/'.join(f.split('/')[-2:]).removesuffix('.rs') not in refused]
-    files += sorted(glob.glob(root + '/crates/pon_fuzz/bench/*.pon'))
+    files += sorted(glob.glob(root + '/crates/tovi_fuzz/bench/*.tovi'))
     part, of = map(int, part.split('/'))
     os.makedirs(folder, exist_ok=True)
     if part == 1:
         for name, text in EDGES.items():
             at = f'{folder}/edge_{name}'
             open(at + '.rs', 'w', encoding='utf8').write(text)
-            for mode, ours, _ in MODES: subprocess.run([os.path.abspath(pon), 'build', '--no-daemon', *ours, '--target', TARGET, at + '.rs', '-o', f'{at}.{mode}.exe'])
+            for mode, ours, _ in MODES: subprocess.run([os.path.abspath(tovi), 'build', '--no-daemon', *ours, '--target', TARGET, at + '.rs', '-o', f'{at}.{mode}.exe'])
     def one(f):
         kind, name = f.split('/')[-2:]
         i, name = inputs.get(name, {}) if kind == 'usage' else {}, f'{kind}_{name.rsplit(".", 1)[0]}'
@@ -39,7 +39,7 @@ def build(pon, folder, part='1/1'):
         open(at + '.rs', 'w', encoding='utf8').write(open(f, encoding='utf8').read())
         json.dump([i.get('args', []), i.get('stdin') or ''], open(at + '.json', 'w'))
         for mode, ours, _ in MODES:
-            p = subprocess.run([os.path.abspath(pon), 'build', '--no-daemon', *ours, '--target', TARGET, at + '.rs', '-o', f'{at}.{mode}.exe'], capture_output=True, text=True)
+            p = subprocess.run([os.path.abspath(tovi), 'build', '--no-daemon', *ours, '--target', TARGET, at + '.rs', '-o', f'{at}.{mode}.exe'], capture_output=True, text=True)
             says = p.stdout + p.stderr
             if p.returncode and MISSING in says: return name, 'refused', ''
             if p.returncode: return name, 'WRONG', next((l for l in says.split('\n') if l), '')[:200]
@@ -51,39 +51,39 @@ def go(*command, stdin='', seconds=60):
     except subprocess.TimeoutExpired: return 'no end', b'', ''
     return p.returncode & 0xffffffff, p.stdout, p.stderr.decode('utf8', 'replace')
 
-def native(pon, folder):
-    pon = os.path.abspath(pon)
+def native(tovi, folder):
+    tovi = os.path.abspath(tovi)
     def one(name):
         args, stdin = json.load(open(f'{folder}/{name}.json'))
         for mode, ours, _ in MODES:
             there, here = f'{folder}/{name}.{mode}.exe', f'{folder}/{name}.{mode}.n.exe'
             if not os.path.exists(there): return name, 'refused', ''
-            p = go(pon, 'build', *ours, f'{folder}/{name}.rs', '-o', here)
+            p = go(tovi, 'build', *ours, f'{folder}/{name}.rs', '-o', here)
             if p[0]: return name, 'WRONG', f'{mode}: {p[2][:300]}'
             if open(there, 'rb').read() != open(here, 'rb').read(): return name, 'WRONG', f'{mode}: another program than the one from Linux'
-            want, got = go(os.path.abspath(there), *args, stdin=stdin), go(pon, 'run', *ours, f'{folder}/{name}.rs', '--', *args, stdin=stdin)
-            if want != got: return name, 'WRONG', f'{mode}: alone {want[0]} {want[1][-100:]} {want[2][-200:]!r}, `pon run` {got[0]} {got[1][-100:]} {got[2][-200:]!r}'
+            want, got = go(os.path.abspath(there), *args, stdin=stdin), go(tovi, 'run', *ours, f'{folder}/{name}.rs', '--', *args, stdin=stdin)
+            if want != got: return name, 'WRONG', f'{mode}: alone {want[0]} {want[1][-100:]} {want[2][-200:]!r}, `tovi run` {got[0]} {got[1][-100:]} {got[2][-200:]!r}'
         return name, 'same', ''
     return one, sorted(os.path.basename(f)[:-5] for f in glob.glob(folder + '/*.json'))
 
 def run(folder):
     def panic(err):
         m = re.search(r'panicked at ([^\n]*?):(\d+:\d+):\r?\n(.*)', err, re.S)
-        # Where in its library a program stops is not the same line in rustc's and in Pon's.
+        # Where in its library a program stops is not the same line in rustc's and in Tovi's.
         return m and ('library' if re.search(r'(^|[/\\])library[/\\]', m[1]) else m[2], re.sub(r'(?m)^note: .*$', '', m[3]).strip())
     def one(name):
         args, stdin = json.load(open(f'{folder}/{name}.json'))
         for mode, _, theirs in MODES:
             ours = f'{folder}/{name}.{mode}.exe'
             if not os.path.exists(ours): return name, 'refused', ''
-            # The stack as large as that of Pon's programs: some of rustc's need more than the usual 1 MiB without -O.
+            # The stack as large as that of Tovi's programs: some of rustc's need more than the usual 1 MiB without -O.
             code, _, err = go('rustc', '--edition', '2024', '-Awarnings', *theirs, '-Clink-arg=/STACK:8388608', f'{folder}/{name}.rs', '-o', f'{folder}/{name}.r.exe', seconds=300)
             if code: return name, 'WRONG', 'rustc: ' + err[:200]
             want, got = go(f'{folder}/{name}.r.exe', *args, stdin=stdin), go(ours, *args, stdin=stdin)
             if want[:2] != got[:2] or panic(want[2]) != panic(got[2]):
                 a, b = want[1].split(b'\n'), got[1].split(b'\n')
                 line = next(((x[:80], y[:80]) for x, y in zip(a, b) if x != y), (len(a), len(b)))
-                return name, 'WRONG', f'{mode}: rustc {want[0]}, Pon {got[0]}, {line} {want[2][-150:]!r} {got[2][-150:]!r}'
+                return name, 'WRONG', f'{mode}: rustc {want[0]}, Tovi {got[0]}, {line} {want[2][-150:]!r} {got[2][-150:]!r}'
         return name, 'same', ''
     return one, sorted(os.path.basename(f)[:-5] for f in glob.glob(folder + '/*.json'))
 
@@ -167,7 +167,7 @@ def edges(folder):
                 good = want == got
                 bad += not good
                 if not good: want, got = parts(repr(want), repr(got))
-                print('same    ' if good else 'WRONG   ', name, mode, way.__name__, '' if good else f'\n   rustc {want}\n   Pon   {got}')
+                print('same    ' if good else 'WRONG   ', name, mode, way.__name__, '' if good else f'\n   rustc {want}\n   Tovi   {got}')
     return bad
 
 if sys.argv[1] == 'edges': sys.exit(edges(sys.argv[2]) > 0)

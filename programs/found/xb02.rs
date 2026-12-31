@@ -1,7 +1,7 @@
-// Silent wrong result: `impl Error for IoError {}` (io.pon) does not override `source(&self)`
+// Silent wrong result: `impl Error for IoError {}` (io.tovi) does not override `source(&self)`
 // to delegate to the wrapped custom error (`self.custom`). For `io::Error::new` wrapping an
 // error with a `source()`, rustc --edition 2024 (debug and -O) returns `Some("inner")`, while
-// Pon returns `None`.
+// Tovi returns `None`.
 use std::error::Error as StdError;
 use std::fmt;
 use std::io::{Error, ErrorKind};

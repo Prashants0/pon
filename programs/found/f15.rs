@@ -1,5 +1,5 @@
 // SLOW, quadratic: a list as $($x:expr),*. 8000 numbers: 0.97 s CPU, 12000: 2.2 s; the same vec![..] without the
-// macro 0.01 s. rustc stays under 0.6 s for 16000. See it: time pon check --no-daemon f15.rs
+// macro 0.01 s. rustc stays under 0.6 s for 16000. See it: time tovi check --no-daemon f15.rs
 // Place: macros.rs, fragment() prints all remaining tokens again for every element.
 macro_rules! v { ($($x:expr),*) => { vec![$($x),*] } }
 fn main() {

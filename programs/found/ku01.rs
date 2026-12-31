@@ -1,4 +1,4 @@
-// CRITICAL (wrong result): block-scoped trait leaks out of its block when apart==false; rustc prints 1, pon prints 2 (debug & --release). crates/pon_front/src/check/call.rs:582 & crates/pon_front/src/lib.rs:226-231
+// CRITICAL (wrong result): block-scoped trait leaks out of its block when apart==false; rustc prints 1, tovi prints 2 (debug & --release). crates/tovi_front/src/check/call.rs:582 & crates/tovi_front/src/lib.rs:226-231
 trait Outer {
     fn ping(self) -> i32;
 }

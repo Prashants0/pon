@@ -1,5 +1,5 @@
 // Fault (Low): `append` leaves `head` of the emptied deque where it was; Rust sets it to 0. To be seen in `as_slices`.
-// Debug and release. Place: crates/pon_front/src/collections.pon, `VecDeque::append`: after the loop, `other.head = 0` is missing.
+// Debug and release. Place: crates/tovi_front/src/collections.tovi, `VecDeque::append`: after the loop, `other.head = 0` is missing.
 // expected (rustc): ([4, 5], []) [1, 2, 3]      got: ([4], [5]) or another cut
 use std::collections::VecDeque;
 fn main() {

@@ -3,71 +3,71 @@
 version = 4
 
 [[package]]
-name = "pon"
+name = "tovi"
 version = "0.1.0"
 dependencies = [
- "pon_codegen",
- "pon_emit",
- "pon_front",
- "pon_ir",
- "pon_link",
- "pon_opt",
+ "tovi_codegen",
+ "tovi_emit",
+ "tovi_front",
+ "tovi_ir",
+ "tovi_link",
+ "tovi_opt",
 ]
 
 [[package]]
-name = "pon_codegen"
+name = "tovi_codegen"
 version = "0.1.0"
 dependencies = [
- "pon_ir",
- "pon_ssa",
+ "tovi_ir",
+ "tovi_ssa",
 ]
 
 [[package]]
-name = "pon_emit"
+name = "tovi_emit"
 version = "0.1.0"
 dependencies = [
- "pon_codegen",
- "pon_front",
- "pon_ir",
- "pon_opt",
- "pon_ssa",
+ "tovi_codegen",
+ "tovi_front",
+ "tovi_ir",
+ "tovi_opt",
+ "tovi_ssa",
 ]
 
 [[package]]
-name = "pon_front"
+name = "tovi_front"
 version = "0.1.0"
 dependencies = [
- "pon_ir",
- "pon_ssa",
+ "tovi_ir",
+ "tovi_ssa",
 ]
 
 [[package]]
-name = "pon_fuzz"
+name = "tovi_fuzz"
 version = "0.1.0"
 
 [[package]]
-name = "pon_ir"
+name = "tovi_ir"
 version = "0.1.0"
 
 [[package]]
-name = "pon_link"
+name = "tovi_link"
 version = "0.1.0"
 dependencies = [
- "pon_ir",
+ "tovi_ir",
 ]
 
 [[package]]
-name = "pon_opt"
+name = "tovi_opt"
 version = "0.1.0"
 dependencies = [
- "pon_front",
- "pon_ir",
- "pon_ssa",
+ "tovi_front",
+ "tovi_ir",
+ "tovi_ssa",
 ]
 
 [[package]]
-name = "pon_ssa"
+name = "tovi_ssa"
 version = "0.1.0"
 dependencies = [
- "pon_ir",
+ "tovi_ir",
 ]

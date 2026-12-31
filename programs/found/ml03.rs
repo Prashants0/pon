@@ -1,4 +1,4 @@
-// MEDIUM (needless refusal): `macros/inner.rs` renames struct pattern field inside `if let Some(s { x })` when `s` is lowercase and a macro-local `const x` is renamed; rustc accepts and prints "0 0", pon refuses with `error[unknown-field]: in m!: s has no field x`. crates/pon_front/src/macros/inner.rs:99-113
+// MEDIUM (needless refusal): `macros/inner.rs` renames struct pattern field inside `if let Some(s { x })` when `s` is lowercase and a macro-local `const x` is renamed; rustc accepts and prints "0 0", tovi refuses with `error[unknown-field]: in m!: s has no field x`. crates/tovi_front/src/macros/inner.rs:99-113
 #[allow(non_camel_case_types)]
 struct s {
     x: i32,

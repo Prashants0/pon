@@ -1,4 +1,4 @@
-// pon build --release: internal compiler error, index 4294967295 (crates/pon_emit/src/isel.rs:373, x64/isel.rs:377)
+// tovi build --release: internal compiler error, index 4294967295 (crates/tovi_emit/src/isel.rs:373, x64/isel.rs:377)
 fn run(p: f64, q: f64, n: usize) -> f64 {
     let (mut a, mut b, mut c, mut d) = (p * 2.0, p * 3.0, p * 4.0, p * 5.0);
     for _ in 0..n {

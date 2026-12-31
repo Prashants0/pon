@@ -1,7 +1,7 @@
-// Fault (Medium, old: pon68 too; same class as yl03): `BufRead::read_line` (and `lines()`, `Box<dyn BufRead>`) calls the reader's own `read_until`; Rust never does.
-// Place: crates/pon_front/src/io.pon:369 (`self.read_until(10, &mut bytes)`).
+// Fault (Medium, old: tovi68 too; same class as yl03): `BufRead::read_line` (and `lines()`, `Box<dyn BufRead>`) calls the reader's own `read_until`; Rust never does.
+// Place: crates/tovi_front/src/io.tovi:369 (`self.read_until(10, &mut bytes)`).
 // Cure: put the body of the trait's `read_until` into a free function (like `read_all`) and call that from both.
-// How to see it: rustc `Ok(9) "abline one\n"` and `Ok(2) "x\n"`; Pon 826e0cff9 `[own] Ok(5) "abX"` and `[own] Ok(5) "X"`.
+// How to see it: rustc `Ok(9) "abline one\n"` and `Ok(2) "x\n"`; Tovi 826e0cff9 `[own] Ok(5) "abX"` and `[own] Ok(5) "X"`.
 use std::io::{self, BufRead, Read};
 struct R(&'static [u8]);
 impl Read for R { fn read(&mut self, b: &mut [u8]) -> io::Result<usize> { self.0.read(b) } }

@@ -1,4 +1,4 @@
-// Daemon: 70 constants in a row. rustc and pon --no-daemon accept this ("70") and kt03.edit.rs ("71"); after the edit the daemon says error[too-deep] and stays with it (new since 3dfa2a72; f5c7a651 refuses both, always).
+// Daemon: 70 constants in a row. rustc and tovi --no-daemon accept this ("70") and kt03.edit.rs ("71"); after the edit the daemon says error[too-deep] and stays with it (new since 3dfa2a72; f5c7a651 refuses both, always).
 const A0: i32 = 1;
 const A1: i32 = A0 + 1;
 const A2: i32 = A1 + 1;

@@ -1,15 +1,15 @@
 // Silent wrong result & destructive deletion: fs::remove_dir_all on paths ending in `.` or `..`
-// deletes the resolved directory and returns Ok(()) in Pon (sys_darwin.pon sys_remove_tree calls
+// deletes the resolved directory and returns Ok(()) in Tovi (sys_darwin.tovi sys_remove_tree calls
 // Darwin removefile(..., REMOVEFILE_RECURSIVE)), whereas rustc --edition 2024 (debug and -O)
 // returns Err(InvalidInput, Some(22)) for `a/.` and preserves `a` (and preserves `sandbox` for
-// `sandbox/inner/..`). Calling remove_dir_all(".") in Pon deletes the current working directory.
+// `sandbox/inner/..`). Calling remove_dir_all(".") in Tovi deletes the current working directory.
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 fn main() {
     let base = PathBuf::from(env::var("TMPDIR").unwrap_or_else(|_| "/tmp".to_string()))
-        .join("pon_found_xa01_rm_dots");
+        .join("tovi_found_xa01_rm_dots");
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(&base).unwrap();
 

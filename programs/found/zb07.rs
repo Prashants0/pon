@@ -2,8 +2,8 @@
 // Severity: high (accepts invalid Rust violating `T: 'static` on impl/trait associated constants)
 // rustc --edition 2024: refuses both `A::<&'a str>::N` and `<S as Tr<&'a str>>::N` with
 // `error: lifetime may not live long enough` (requires `'a: 'static`).
-// pon55: accepts and prints `1 1`.
-// Source: crates/pon_front/src/check.rs (`constant_of` only pushes to `self.c.named` when
+// tovi55: accepts and prints `1 1`.
+// Source: crates/tovi_front/src/check.rs (`constant_of` only pushes to `self.c.named` when
 // `self.tt.holds(&self.tt.vars, t)` is true; when the constant's own type `t` is `usize`, no
 // lifetime bounds on the enclosing `impl<T: 'static>` or `trait Tr<T: 'static>` are checked in flow).
 struct A<T>(T);

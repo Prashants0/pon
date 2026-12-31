@@ -1,0 +1,1089 @@
+// Portable `std::net` implementation, loaded lazily only when a program names `std::net`.
+// All OS-specific constants, struct layouts, and syscalls live in `sys_*_net.tovi`.
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum AddrKind { Ip, Ipv4, Ipv6, Socket, SocketV4, SocketV6 }
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct AddrParseError(AddrKind);
+impl Display for AddrParseError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.pad(match self.0 {
+            AddrKind::Ip => "invalid IP address syntax",
+            AddrKind::Ipv4 => "invalid IPv4 address syntax",
+            AddrKind::Ipv6 => "invalid IPv6 address syntax",
+            AddrKind::Socket => "invalid socket address syntax",
+            AddrKind::SocketV4 => "invalid IPv4 socket address syntax",
+            AddrKind::SocketV6 => "invalid IPv6 socket address syntax",
+        })
+    }
+}
+impl Error for AddrParseError {}
+
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Ipv4Addr { octets: [u8; 4] }
+
+impl Hash for Ipv4Addr {
+    fn hash<H: Hasher>(&self, state: &mut H) { u32::from_ne_bytes(self.octets).hash(state) }
+}
+impl Ipv4Addr {
+    pub const fn from_octets(octets: [u8; 4]) -> Self { Ipv4Addr { octets } }
+    pub const LOCALHOST: Ipv4Addr = Ipv4Addr { octets: [127, 0, 0, 1] };
+    pub const UNSPECIFIED: Ipv4Addr = Ipv4Addr { octets: [0, 0, 0, 0] };
+    pub const BROADCAST: Ipv4Addr = Ipv4Addr { octets: [255, 255, 255, 255] };
+    pub const BITS: u32 = 32;
+
+    pub const fn new(a: u8, b: u8, c: u8, d: u8) -> Ipv4Addr { Ipv4Addr { octets: [a, b, c, d] } }
+    pub const fn from_bits(bits: u32) -> Ipv4Addr {
+        Ipv4Addr { octets: [(bits >> 24) as u8, (bits >> 16) as u8, (bits >> 8) as u8, bits as u8] }
+    }
+    pub const fn to_bits(self) -> u32 {
+        ((self.octets[0] as u32) << 24)
+            | ((self.octets[1] as u32) << 16)
+            | ((self.octets[2] as u32) << 8)
+            | (self.octets[3] as u32)
+    }
+    pub const fn octets(&self) -> [u8; 4] { self.octets }
+    pub const fn is_unspecified(&self) -> bool { self.to_bits() == 0 }
+    pub const fn is_loopback(&self) -> bool { self.octets[0] == 127 }
+    pub const fn is_private(&self) -> bool {
+        let o = self.octets;
+        o[0] == 10
+            || (o[0] == 172 && o[1] >= 16 && o[1] <= 31)
+            || (o[0] == 192 && o[1] == 168)
+    }
+    pub const fn is_link_local(&self) -> bool { self.octets[0] == 169 && self.octets[1] == 254 }
+    pub const fn is_multicast(&self) -> bool { self.octets[0] >= 224 && self.octets[0] <= 239 }
+    pub const fn is_broadcast(&self) -> bool { self.to_bits() == u32::MAX }
+    pub const fn is_documentation(&self) -> bool {
+        let o = self.octets;
+        (o[0] == 192 && o[1] == 0 && o[2] == 2)
+            || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+            || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+    }
+    pub const fn to_ipv6_compatible(&self) -> Ipv6Addr {
+        let o = self.octets;
+        Ipv6Addr { octets: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, o[0], o[1], o[2], o[3]] }
+    }
+    pub const fn to_ipv6_mapped(&self) -> Ipv6Addr {
+        let o = self.octets;
+        Ipv6Addr { octets: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, o[0], o[1], o[2], o[3]] }
+    }
+}
+impl Display for Ipv4Addr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        let o = self.octets;
+        let s = format!("{}.{}.{}.{}", o[0], o[1], o[2], o[3]);
+        f.pad(&s)
+    }
+}
+impl Debug for Ipv4Addr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Display::fmt(self, f) }
+}
+impl From<u32> for Ipv4Addr { fn from(ip: u32) -> Ipv4Addr { Ipv4Addr::from_bits(ip) } }
+impl From<Ipv4Addr> for u32 { fn from(ip: Ipv4Addr) -> u32 { ip.to_bits() } }
+impl From<[u8; 4]> for Ipv4Addr { fn from(octets: [u8; 4]) -> Ipv4Addr { Ipv4Addr { octets } } }
+
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Ipv6Addr { octets: [u8; 16] }
+
+impl Hash for Ipv6Addr {
+    fn hash<H: Hasher>(&self, state: &mut H) { u128::from_ne_bytes(self.octets).hash(state) }
+}
+impl Ipv6Addr {
+    pub const fn from_octets(octets: [u8; 16]) -> Self { Ipv6Addr { octets } }
+    pub const LOCALHOST: Ipv6Addr = Ipv6Addr { octets: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1] };
+    pub const UNSPECIFIED: Ipv6Addr = Ipv6Addr { octets: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+    pub const BITS: u32 = 128;
+
+    // The checker groups the eight arguments to leave a register for the result.
+    pub const fn new(s: [u16; 8]) -> Ipv6Addr {
+        Ipv6Addr::from_segments(s)
+    }
+    pub const fn from_segments(s: [u16; 8]) -> Self {
+        let [a,b,c,d,e,f,g,h] = s;
+        Ipv6Addr {
+            octets: [
+                (a >> 8) as u8, a as u8, (b >> 8) as u8, b as u8,
+                (c >> 8) as u8, c as u8, (d >> 8) as u8, d as u8,
+                (e >> 8) as u8, e as u8, (f >> 8) as u8, f as u8,
+                (g >> 8) as u8, g as u8, (h >> 8) as u8, h as u8,
+            ],
+        }
+    }
+    pub const fn from_bits(bits: u128) -> Ipv6Addr {
+        Ipv6Addr {
+            octets: [
+                (bits >> 120) as u8, (bits >> 112) as u8, (bits >> 104) as u8, (bits >> 96) as u8,
+                (bits >> 88) as u8, (bits >> 80) as u8, (bits >> 72) as u8, (bits >> 64) as u8,
+                (bits >> 56) as u8, (bits >> 48) as u8, (bits >> 40) as u8, (bits >> 32) as u8,
+                (bits >> 24) as u8, (bits >> 16) as u8, (bits >> 8) as u8, bits as u8,
+            ],
+        }
+    }
+    pub const fn to_bits(self) -> u128 {
+        let o = self.octets;
+        ((o[0] as u128) << 120) | ((o[1] as u128) << 112) | ((o[2] as u128) << 104) | ((o[3] as u128) << 96)
+            | ((o[4] as u128) << 88) | ((o[5] as u128) << 80) | ((o[6] as u128) << 72) | ((o[7] as u128) << 64)
+            | ((o[8] as u128) << 56) | ((o[9] as u128) << 48) | ((o[10] as u128) << 40) | ((o[11] as u128) << 32)
+            | ((o[12] as u128) << 24) | ((o[13] as u128) << 16) | ((o[14] as u128) << 8) | (o[15] as u128)
+    }
+    pub const fn octets(&self) -> [u8; 16] { self.octets }
+    pub const fn segments(&self) -> [u16; 8] {
+        let o = self.octets;
+        [
+            ((o[0] as u16) << 8) | (o[1] as u16),
+            ((o[2] as u16) << 8) | (o[3] as u16),
+            ((o[4] as u16) << 8) | (o[5] as u16),
+            ((o[6] as u16) << 8) | (o[7] as u16),
+            ((o[8] as u16) << 8) | (o[9] as u16),
+            ((o[10] as u16) << 8) | (o[11] as u16),
+            ((o[12] as u16) << 8) | (o[13] as u16),
+            ((o[14] as u16) << 8) | (o[15] as u16),
+        ]
+    }
+    pub const fn is_unspecified(&self) -> bool { self.to_bits() == 0 }
+    pub const fn is_loopback(&self) -> bool { self.to_bits() == 1 }
+    pub const fn is_multicast(&self) -> bool { self.octets[0] == 255 }
+    pub const fn is_unique_local(&self) -> bool { (self.octets[0] & 254) == 252 }
+    pub const fn is_unicast_link_local(&self) -> bool { self.octets[0] == 254 && (self.octets[1] & 192) == 128 }
+    pub const fn to_canonical(&self) -> IpAddr {
+        match self.to_ipv4_mapped() { Some(v4) => IpAddr::V4(v4), None => IpAddr::V6(*self) }
+    }
+    pub const fn to_ipv4_mapped(&self) -> Option<Ipv4Addr> {
+        let s = self.segments();
+        if s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 65535 {
+            let o = self.octets;
+            Some(Ipv4Addr::new(o[12], o[13], o[14], o[15]))
+        } else {
+            None
+        }
+    }
+    pub const fn to_ipv4(&self) -> Option<Ipv4Addr> {
+        let s = self.segments();
+        if s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && (s[5] == 0 || s[5] == 65535) {
+            let o = self.octets;
+            Some(Ipv4Addr::new(o[12], o[13], o[14], o[15]))
+        } else {
+            None
+        }
+    }
+}
+fn format_ipv6(addr: &Ipv6Addr) -> String {
+    if let Some(v4) = addr.to_ipv4_mapped() {
+        return format!("::ffff:{}", v4);
+    }
+    let s = addr.segments();
+    let mut best_start = 8usize;
+    let mut best_len = 0usize;
+    let mut cur_start = 0usize;
+    let mut cur_len = 0usize;
+    let mut i = 0usize;
+    while i < 8 {
+        if s[i] == 0 {
+            if cur_len == 0 { cur_start = i; }
+            cur_len += 1;
+            if cur_len > best_len {
+                best_start = cur_start;
+                best_len = cur_len;
+            }
+        } else {
+            cur_len = 0;
+        }
+        i += 1;
+    }
+    if best_len < 2 {
+        return format!("{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}:{:x}", s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]);
+    }
+    let mut out = String::new();
+    let mut j = 0usize;
+    while j < best_start {
+        if j > 0 { out.push(':'); }
+        let _ = write!(&mut out, "{:x}", s[j]);
+        j += 1;
+    }
+    out.push_str("::");
+    let mut k = best_start + best_len;
+    while k < 8 {
+        if k > best_start + best_len { out.push(':'); }
+        let _ = write!(&mut out, "{:x}", s[k]);
+        k += 1;
+    }
+    out
+}
+impl Display for Ipv6Addr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        let s = format_ipv6(self);
+        f.pad(&s)
+    }
+}
+impl Debug for Ipv6Addr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Display::fmt(self, f) }
+}
+impl From<u128> for Ipv6Addr { fn from(ip: u128) -> Ipv6Addr { Ipv6Addr::from_bits(ip) } }
+impl From<Ipv6Addr> for u128 { fn from(ip: Ipv6Addr) -> u128 { ip.to_bits() } }
+impl From<[u8; 16]> for Ipv6Addr { fn from(octets: [u8; 16]) -> Ipv6Addr { Ipv6Addr { octets } } }
+impl From<[u16; 8]> for Ipv6Addr {
+    fn from(s: [u16; 8]) -> Ipv6Addr { Ipv6Addr::from_segments(s) }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum IpAddr {
+    V4(Ipv4Addr),
+    V6(Ipv6Addr),
+}
+impl IpAddr {
+    pub const fn is_unspecified(&self) -> bool {
+        match *self { IpAddr::V4(a) => a.is_unspecified(), IpAddr::V6(a) => a.is_unspecified() }
+    }
+    pub const fn is_loopback(&self) -> bool {
+        match *self { IpAddr::V4(a) => a.is_loopback(), IpAddr::V6(a) => a.is_loopback() }
+    }
+    pub const fn is_multicast(&self) -> bool {
+        match *self { IpAddr::V4(a) => a.is_multicast(), IpAddr::V6(a) => a.is_multicast() }
+    }
+    pub const fn is_ipv4(&self) -> bool { matches!(*self, IpAddr::V4(_)) }
+    pub const fn is_ipv6(&self) -> bool { matches!(*self, IpAddr::V6(_)) }
+    pub const fn to_canonical(&self) -> IpAddr {
+        match *self {
+            IpAddr::V4(a) => IpAddr::V4(a),
+            IpAddr::V6(a) => match a.to_ipv4_mapped() {
+                Some(v4) => IpAddr::V4(v4),
+                None => IpAddr::V6(a),
+            },
+        }
+    }
+}
+impl PartialEq<Ipv4Addr> for IpAddr {
+    fn eq(&self, other: &Ipv4Addr) -> bool { *self == IpAddr::V4(*other) }
+}
+impl PartialEq<IpAddr> for Ipv4Addr {
+    fn eq(&self, other: &IpAddr) -> bool { IpAddr::V4(*self) == *other }
+}
+impl PartialOrd<Ipv4Addr> for IpAddr {
+    fn partial_cmp(&self, other: &Ipv4Addr) -> Option<Ordering> { Some(self.cmp(&IpAddr::V4(*other))) }
+}
+impl PartialOrd<IpAddr> for Ipv4Addr {
+    fn partial_cmp(&self, other: &IpAddr) -> Option<Ordering> { Some(IpAddr::V4(*self).cmp(other)) }
+}
+impl PartialEq<Ipv6Addr> for IpAddr {
+    fn eq(&self, other: &Ipv6Addr) -> bool { *self == IpAddr::V6(*other) }
+}
+impl PartialEq<IpAddr> for Ipv6Addr {
+    fn eq(&self, other: &IpAddr) -> bool { IpAddr::V6(*self) == *other }
+}
+impl PartialOrd<Ipv6Addr> for IpAddr {
+    fn partial_cmp(&self, other: &Ipv6Addr) -> Option<Ordering> { Some(self.cmp(&IpAddr::V6(*other))) }
+}
+impl PartialOrd<IpAddr> for Ipv6Addr {
+    fn partial_cmp(&self, other: &IpAddr) -> Option<Ordering> { Some(IpAddr::V6(*self).cmp(other)) }
+}
+impl Display for IpAddr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match *self { IpAddr::V4(a) => Display::fmt(&a, f), IpAddr::V6(a) => Display::fmt(&a, f) }
+    }
+}
+impl Debug for IpAddr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Display::fmt(self, f) }
+}
+impl From<Ipv4Addr> for IpAddr { fn from(ip: Ipv4Addr) -> IpAddr { IpAddr::V4(ip) } }
+impl From<Ipv6Addr> for IpAddr { fn from(ip: Ipv6Addr) -> IpAddr { IpAddr::V6(ip) } }
+impl From<[u8; 4]> for IpAddr { fn from(o: [u8; 4]) -> IpAddr { IpAddr::V4(Ipv4Addr::from(o)) } }
+impl From<[u8; 16]> for IpAddr { fn from(o: [u8; 16]) -> IpAddr { IpAddr::V6(Ipv6Addr::from(o)) } }
+impl From<[u16; 8]> for IpAddr { fn from(s: [u16; 8]) -> IpAddr { IpAddr::V6(Ipv6Addr::from(s)) } }
+
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SocketAddrV4 { ip: Ipv4Addr, port: u16 }
+
+impl SocketAddrV4 {
+    pub const fn new(ip: Ipv4Addr, port: u16) -> SocketAddrV4 { SocketAddrV4 { ip, port } }
+    pub const fn ip(&self) -> &Ipv4Addr { &self.ip }
+    pub const fn set_ip(&mut self, new_ip: Ipv4Addr) { self.ip = new_ip; }
+    pub const fn port(&self) -> u16 { self.port }
+    pub const fn set_port(&mut self, new_port: u16) { self.port = new_port; }
+}
+impl Display for SocketAddrV4 {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        let s = format!("{}:{}", self.ip, self.port);
+        f.pad(&s)
+    }
+}
+impl Debug for SocketAddrV4 {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Display::fmt(self, f) }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SocketAddrV6 { ip: Ipv6Addr, port: u16, flowinfo: u32, scope_id: u32 }
+
+impl SocketAddrV6 {
+    pub const fn new(ip: Ipv6Addr, port: u16, flowinfo: u32, scope_id: u32) -> SocketAddrV6 {
+        SocketAddrV6 { ip, port, flowinfo, scope_id }
+    }
+    pub const fn ip(&self) -> &Ipv6Addr { &self.ip }
+    pub const fn set_ip(&mut self, new_ip: Ipv6Addr) { self.ip = new_ip; }
+    pub const fn port(&self) -> u16 { self.port }
+    pub const fn set_port(&mut self, new_port: u16) { self.port = new_port; }
+    pub const fn flowinfo(&self) -> u32 { self.flowinfo }
+    pub const fn set_flowinfo(&mut self, new_flowinfo: u32) { self.flowinfo = new_flowinfo; }
+    pub const fn scope_id(&self) -> u32 { self.scope_id }
+    pub const fn set_scope_id(&mut self, new_scope_id: u32) { self.scope_id = new_scope_id; }
+}
+impl Display for SocketAddrV6 {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        let s = if self.scope_id == 0 {
+            format!("[{}]:{}", self.ip, self.port)
+        } else {
+            format!("[{}%{}]:{}", self.ip, self.scope_id, self.port)
+        };
+        f.pad(&s)
+    }
+}
+impl Debug for SocketAddrV6 {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Display::fmt(self, f) }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SocketAddr {
+    V4(SocketAddrV4),
+    V6(SocketAddrV6),
+}
+impl SocketAddr {
+    pub const fn new(ip: IpAddr, port: u16) -> SocketAddr {
+        match ip {
+            IpAddr::V4(a) => SocketAddr::V4(SocketAddrV4::new(a, port)),
+            IpAddr::V6(a) => SocketAddr::V6(SocketAddrV6::new(a, port, 0, 0)),
+        }
+    }
+    pub const fn ip(&self) -> IpAddr {
+        match *self { SocketAddr::V4(a) => IpAddr::V4(*a.ip()), SocketAddr::V6(a) => IpAddr::V6(*a.ip()) }
+    }
+    pub const fn set_ip(&mut self, new_ip: IpAddr) {
+        match (*self, new_ip) {
+            (SocketAddr::V6(mut a), IpAddr::V6(ip)) => {
+                a.set_ip(ip);
+                *self = SocketAddr::V6(a);
+            }
+            _ => *self = SocketAddr::new(new_ip, self.port()),
+        }
+    }
+    pub const fn port(&self) -> u16 {
+        match *self { SocketAddr::V4(a) => a.port(), SocketAddr::V6(a) => a.port() }
+    }
+    pub const fn set_port(&mut self, new_port: u16) {
+        match *self { SocketAddr::V4(ref mut a) => a.set_port(new_port), SocketAddr::V6(ref mut a) => a.set_port(new_port) }
+    }
+    pub const fn is_ipv4(&self) -> bool { matches!(*self, SocketAddr::V4(_)) }
+    pub const fn is_ipv6(&self) -> bool { matches!(*self, SocketAddr::V6(_)) }
+}
+impl Display for SocketAddr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        match *self { SocketAddr::V4(a) => Display::fmt(&a, f), SocketAddr::V6(a) => Display::fmt(&a, f) }
+    }
+}
+impl Debug for SocketAddr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult { Display::fmt(self, f) }
+}
+impl From<SocketAddrV4> for SocketAddr { fn from(s: SocketAddrV4) -> SocketAddr { SocketAddr::V4(s) } }
+impl From<SocketAddrV6> for SocketAddr { fn from(s: SocketAddrV6) -> SocketAddr { SocketAddr::V6(s) } }
+impl<I: Into<IpAddr>> From<(I, u16)> for SocketAddr {
+    fn from(pair: (I, u16)) -> SocketAddr { SocketAddr::new(pair.0.into(), pair.1) }
+}
+
+// Strict RFC/Rust parsers for IPv4, IPv6, and SocketAddr.
+fn parse_u8_strict(b: &[u8]) -> Option<u8> {
+    if b.is_empty() || b.len() > 3 { return None; }
+    if b.len() > 1 && b[0] == b'0' { return None; }
+    let mut val = 0u16;
+    for &c in b {
+        if c < b'0' || c > b'9' { return None; }
+        val = val * 10 + (c - b'0') as u16;
+    }
+    if val > 255 { None } else { Some(val as u8) }
+}
+fn parse_u16_digits(b: &[u8]) -> Option<u16> {
+    if b.is_empty() { return None; }
+    let mut val = 0u32;
+    for &c in b {
+        if c < b'0' || c > b'9' { return None; }
+        val = val * 10 + (c - b'0') as u32;
+        if val > 65535 { return None; }
+    }
+    Some(val as u16)
+}
+fn parse_u32_digits(b: &[u8]) -> Option<u32> {
+    if b.is_empty() { return None; }
+    let mut val = 0u64;
+    for &c in b {
+        if c < b'0' || c > b'9' { return None; }
+        val = val * 10 + (c - b'0') as u64;
+        if val > 4294967295 { return None; }
+    }
+    Some(val as u32)
+}
+fn parse_hex_u16(b: &[u8]) -> Option<u16> {
+    if b.is_empty() || b.len() > 4 { return None; }
+    let mut val = 0u16;
+    for &c in b {
+        let d = if c >= b'0' && c <= b'9' { c - b'0' }
+            else if c >= b'a' && c <= b'f' { c - b'a' + 10 }
+            else if c >= b'A' && c <= b'F' { c - b'A' + 10 }
+            else { return None; };
+        val = (val << 4) | (d as u16);
+    }
+    Some(val)
+}
+fn parse_ipv4_bytes(b: &[u8]) -> Option<Ipv4Addr> {
+    let mut octets = [0u8; 4];
+    let mut count = 0usize;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i <= b.len() {
+        if i == b.len() || b[i] == b'.' {
+            if count >= 4 { return None; }
+            octets[count] = parse_u8_strict(&b[start..i])?;
+            count += 1;
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if count == 4 { Some(Ipv4Addr { octets }) } else { None }
+}
+fn parse_ipv6_bytes(b: &[u8]) -> Option<Ipv6Addr> {
+    if b.len() < 2 { return None; }
+    let mut head = [0u16; 8];
+    let mut head_len = 0usize;
+    let mut tail = [0u16; 8];
+    let mut tail_len = 0usize;
+    let mut seen_elision = false;
+    let mut i = 0usize;
+    if b[0] == b':' {
+        if b[1] != b':' { return None; }
+        seen_elision = true;
+        i = 2;
+        if i == b.len() { return Some(Ipv6Addr::UNSPECIFIED); }
+    }
+    while i < b.len() {
+        let start = i;
+        let mut has_dot = false;
+        while i < b.len() && b[i] != b':' {
+            if b[i] == b'.' { has_dot = true; }
+            i += 1;
+        }
+        let seg = &b[start..i];
+        if has_dot {
+            if i != b.len() { return None; }
+            let v4 = parse_ipv4_bytes(seg)?;
+            let o = v4.octets();
+            let hi = ((o[0] as u16) << 8) | (o[1] as u16);
+            let lo = ((o[2] as u16) << 8) | (o[3] as u16);
+            if seen_elision {
+                if head_len + tail_len + 2 >= 8 { return None; }
+                tail[tail_len] = hi;
+                tail[tail_len + 1] = lo;
+                tail_len += 2;
+            } else {
+                if head_len + 2 != 8 { return None; }
+                head[head_len] = hi;
+                head[head_len + 1] = lo;
+                head_len += 2;
+            }
+            break;
+        }
+        let val = parse_hex_u16(seg)?;
+        if seen_elision {
+            if head_len + tail_len + 1 >= 8 { return None; }
+            tail[tail_len] = val;
+            tail_len += 1;
+        } else {
+            if head_len >= 8 { return None; }
+            head[head_len] = val;
+            head_len += 1;
+        }
+        if i == b.len() { break; }
+        // b[i] == b':'
+        i += 1;
+        if i == b.len() { return None; }
+        if b[i] == b':' {
+            if seen_elision { return None; }
+            seen_elision = true;
+            i += 1;
+            if i == b.len() { break; }
+        }
+    }
+    if seen_elision {
+        if head_len + tail_len >= 8 { return None; }
+        let mut segs = [0u16; 8];
+        let mut j = 0usize;
+        while j < head_len { segs[j] = head[j]; j += 1; }
+        let zeros = 8 - head_len - tail_len;
+        let mut k = 0usize;
+        while k < tail_len { segs[head_len + zeros + k] = tail[k]; k += 1; }
+        Some(Ipv6Addr::from(segs))
+    } else if head_len == 8 {
+        Some(Ipv6Addr::from(head))
+    } else {
+        None
+    }
+}
+fn parse_socket_v4_bytes(b: &[u8]) -> Option<SocketAddrV4> {
+    let mut colon = b.len();
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] == b':' { colon = i; break; }
+        i += 1;
+    }
+    if colon == b.len() { return None; }
+    let ip = parse_ipv4_bytes(&b[..colon])?;
+    let port = parse_u16_digits(&b[colon + 1..])?;
+    Some(SocketAddrV4::new(ip, port))
+}
+fn parse_socket_v6_bytes(b: &[u8]) -> Option<SocketAddrV6> {
+    if b.len() < 5 || b[0] != b'[' { return None; }
+    let mut close = b.len();
+    let mut i = 1usize;
+    while i < b.len() {
+        if b[i] == b']' { close = i; break; }
+        i += 1;
+    }
+    if close >= b.len() - 2 || b[close + 1] != b':' { return None; }
+    let inner = &b[1..close];
+    let port = parse_u16_digits(&b[close + 2..])?;
+    let mut pct = inner.len();
+    let mut j = 0usize;
+    while j < inner.len() {
+        if inner[j] == b'%' { pct = j; break; }
+        j += 1;
+    }
+    let ip = parse_ipv6_bytes(&inner[..pct])?;
+    let scope_id = if pct < inner.len() {
+        parse_u32_digits(&inner[pct + 1..])?
+    } else {
+        0
+    };
+    Some(SocketAddrV6::new(ip, port, 0, scope_id))
+}
+
+impl FromStr for Ipv4Addr {
+    type Err = AddrParseError;
+    fn from_str(s: &str) -> Result<Ipv4Addr, AddrParseError> {
+        parse_ipv4_bytes(s.as_bytes()).ok_or(AddrParseError(AddrKind::Ipv4))
+    }
+}
+impl FromStr for Ipv6Addr {
+    type Err = AddrParseError;
+    fn from_str(s: &str) -> Result<Ipv6Addr, AddrParseError> {
+        parse_ipv6_bytes(s.as_bytes()).ok_or(AddrParseError(AddrKind::Ipv6))
+    }
+}
+impl FromStr for IpAddr {
+    type Err = AddrParseError;
+    fn from_str(s: &str) -> Result<IpAddr, AddrParseError> {
+        let b = s.as_bytes();
+        if let Some(v4) = parse_ipv4_bytes(b) { return Ok(IpAddr::V4(v4)); }
+        if let Some(v6) = parse_ipv6_bytes(b) { return Ok(IpAddr::V6(v6)); }
+        Err(AddrParseError(AddrKind::Ip))
+    }
+}
+impl FromStr for SocketAddrV4 {
+    type Err = AddrParseError;
+    fn from_str(s: &str) -> Result<SocketAddrV4, AddrParseError> {
+        parse_socket_v4_bytes(s.as_bytes()).ok_or(AddrParseError(AddrKind::SocketV4))
+    }
+}
+impl FromStr for SocketAddrV6 {
+    type Err = AddrParseError;
+    fn from_str(s: &str) -> Result<SocketAddrV6, AddrParseError> {
+        parse_socket_v6_bytes(s.as_bytes()).ok_or(AddrParseError(AddrKind::SocketV6))
+    }
+}
+impl FromStr for SocketAddr {
+    type Err = AddrParseError;
+    fn from_str(s: &str) -> Result<SocketAddr, AddrParseError> {
+        let b = s.as_bytes();
+        if let Some(v4) = parse_socket_v4_bytes(b) { return Ok(SocketAddr::V4(v4)); }
+        if let Some(v6) = parse_socket_v6_bytes(b) { return Ok(SocketAddr::V6(v6)); }
+        Err(AddrParseError(AddrKind::Socket))
+    }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Shutdown { Read, Write, Both }
+
+pub trait ToSocketAddrs {
+    type Iter: Iterator<Item = SocketAddr>;
+    fn to_socket_addrs(&self) -> IoResult<Self::Iter>;
+}
+fn resolve_host_port(host: &str, port: u16) -> IoResult<IntoIter<SocketAddr>> {
+    let b = host.as_bytes();
+    if let Some(v4) = parse_ipv4_bytes(b) {
+        return Ok(vec![SocketAddr::V4(SocketAddrV4::new(v4, port))].into_iter());
+    }
+    if let Some(v6) = parse_ipv6_bytes(b) {
+        return Ok(vec![SocketAddr::V6(SocketAddrV6::new(v6, port, 0, 0))].into_iter());
+    }
+    Ok(sys_net_resolve(host, port)?.into_iter())
+}
+// Single addresses resolve without allocating. Keep this type distinct from Vec::IntoIter.
+#[derive(Clone)]
+pub struct OneSocketAddr(Option<SocketAddr>);
+struct SocketAddrItem(Option<SocketAddr>);
+impl Debug for SocketAddrItem {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.debug_struct("Item").field("opt", &self.0).finish()
+    }
+}
+impl Debug for OneSocketAddr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.debug_struct("IntoIter").field("inner", &SocketAddrItem(self.0)).finish()
+    }
+}
+impl Iterator for OneSocketAddr {
+    type Item = SocketAddr;
+    fn next(&mut self) -> Option<SocketAddr> { self.0.take() }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = if self.0.is_some() { 1 } else { 0 };
+        (n, Some(n))
+    }
+}
+impl DoubleEndedIterator for OneSocketAddr {
+    fn next_back(&mut self) -> Option<SocketAddr> { self.0.take() }
+}
+impl ExactSizeIterator for OneSocketAddr {}
+impl ToSocketAddrs for SocketAddr {
+    type Iter = OneSocketAddr;
+    fn to_socket_addrs(&self) -> IoResult<OneSocketAddr> { Ok(OneSocketAddr(Some(*self))) }
+}
+impl ToSocketAddrs for SocketAddrV4 {
+    type Iter = OneSocketAddr;
+    fn to_socket_addrs(&self) -> IoResult<OneSocketAddr> { Ok(OneSocketAddr(Some(SocketAddr::V4(*self)))) }
+}
+impl ToSocketAddrs for SocketAddrV6 {
+    type Iter = OneSocketAddr;
+    fn to_socket_addrs(&self) -> IoResult<OneSocketAddr> { Ok(OneSocketAddr(Some(SocketAddr::V6(*self)))) }
+}
+impl ToSocketAddrs for (IpAddr, u16) {
+    type Iter = OneSocketAddr;
+    fn to_socket_addrs(&self) -> IoResult<OneSocketAddr> { Ok(OneSocketAddr(Some(SocketAddr::new(self.0, self.1)))) }
+}
+impl ToSocketAddrs for (Ipv4Addr, u16) {
+    type Iter = OneSocketAddr;
+    fn to_socket_addrs(&self) -> IoResult<OneSocketAddr> { Ok(OneSocketAddr(Some(SocketAddr::V4(SocketAddrV4::new(self.0, self.1))))) }
+}
+impl ToSocketAddrs for (Ipv6Addr, u16) {
+    type Iter = OneSocketAddr;
+    fn to_socket_addrs(&self) -> IoResult<OneSocketAddr> { Ok(OneSocketAddr(Some(SocketAddr::V6(SocketAddrV6::new(self.0, self.1, 0, 0))))) }
+}
+impl ToSocketAddrs for (&str, u16) {
+    type Iter = IntoIter<SocketAddr>;
+    fn to_socket_addrs(&self) -> IoResult<IntoIter<SocketAddr>> { resolve_host_port(self.0, self.1) }
+}
+impl ToSocketAddrs for (String, u16) {
+    type Iter = IntoIter<SocketAddr>;
+    fn to_socket_addrs(&self) -> IoResult<IntoIter<SocketAddr>> { resolve_host_port(&self.0, self.1) }
+}
+impl ToSocketAddrs for str {
+    type Iter = IntoIter<SocketAddr>;
+    fn to_socket_addrs(&self) -> IoResult<IntoIter<SocketAddr>> {
+        let b = self.as_bytes();
+        if let Some(v4) = parse_socket_v4_bytes(b) {
+            return Ok(vec![SocketAddr::V4(v4)].into_iter());
+        }
+        if let Some(v6) = parse_socket_v6_bytes(b) {
+            return Ok(vec![SocketAddr::V6(v6)].into_iter());
+        }
+        let mut colon = b.len();
+        let mut i = b.len();
+        while i > 0 {
+            i -= 1;
+            if b[i] == b':' { colon = i; break; }
+        }
+        if colon == b.len() {
+            return Err(io_message(ErrorKind::InvalidInput, "invalid socket address"));
+        }
+        // The resolver fallback parses a Rust integer, including an optional leading +.
+        let port = match self[colon + 1..].parse::<u16>() {
+            Ok(p) => p,
+            Err(_) => return Err(io_message(ErrorKind::InvalidInput, "invalid port value")),
+        };
+        let host = &self[..colon];
+        resolve_host_port(host, port)
+    }
+}
+impl ToSocketAddrs for String {
+    type Iter = IntoIter<SocketAddr>;
+    fn to_socket_addrs(&self) -> IoResult<IntoIter<SocketAddr>> { self.as_str().to_socket_addrs() }
+}
+impl<'a> ToSocketAddrs for &'a [SocketAddr] {
+    type Iter = Cloned<Iter<'a, SocketAddr>>;
+    fn to_socket_addrs(&self) -> IoResult<Self::Iter> { Ok((*self).iter().cloned()) }
+}
+impl<T: ToSocketAddrs + ?Sized> ToSocketAddrs for &T {
+    type Iter = T::Iter;
+    fn to_socket_addrs(&self) -> IoResult<T::Iter> { (**self).to_socket_addrs() }
+}
+
+pub struct TcpStream { live: usize, fd: SysSocket }
+impl Drop for TcpStream {
+    fn drop(&mut self) { if self.live != 0 { self.live = 0; sys_net_close(self.fd); } }
+}
+impl TcpStream {
+    pub fn connect<A: ToSocketAddrs>(addr: A) -> IoResult<TcpStream> {
+        let mut last = None;
+        for a in addr.to_socket_addrs()? {
+            match sys_net_open(a.is_ipv6(), false) {
+                Ok(fd) => match sys_net_connect(fd, a) {
+                    Ok(()) => return Ok(TcpStream { live: 1, fd }),
+                    Err(e) => { sys_net_close(fd); last = Some(e); }
+                },
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| io_message(ErrorKind::InvalidInput, "could not resolve to any addresses")))
+    }
+    pub fn connect_timeout(addr: &SocketAddr, timeout: Duration) -> IoResult<TcpStream> {
+        let fd = sys_net_open(addr.is_ipv6(), false)?;
+        match sys_net_connect_timeout(fd, *addr, timeout) {
+            Ok(()) => Ok(TcpStream { live: 1, fd }),
+            Err(e) => { sys_net_close(fd); Err(e) }
+        }
+    }
+    pub fn peer_addr(&self) -> IoResult<SocketAddr> { sys_net_peer_addr(self.fd) }
+    pub fn local_addr(&self) -> IoResult<SocketAddr> { sys_net_local_addr(self.fd) }
+    pub fn shutdown(&self, how: Shutdown) -> IoResult<()> { sys_net_shutdown(self.fd, how) }
+    pub fn try_clone(&self) -> IoResult<TcpStream> { Ok(TcpStream { live: 1, fd: sys_net_clone(self.fd)? }) }
+    pub fn set_read_timeout(&self, dur: Option<Duration>) -> IoResult<()> { sys_net_set_timeout(self.fd, true, dur) }
+    pub fn set_write_timeout(&self, dur: Option<Duration>) -> IoResult<()> { sys_net_set_timeout(self.fd, false, dur) }
+    pub fn read_timeout(&self) -> IoResult<Option<Duration>> { sys_net_get_timeout(self.fd, true) }
+    pub fn write_timeout(&self) -> IoResult<Option<Duration>> { sys_net_get_timeout(self.fd, false) }
+    pub fn peek(&self, buf: &mut [u8]) -> IoResult<usize> { sys_net_recv(self.fd, buf, true) }
+    pub fn set_nodelay(&self, nodelay: bool) -> IoResult<()> { sys_net_set_nodelay(self.fd, nodelay) }
+    pub fn nodelay(&self) -> IoResult<bool> { sys_net_get_nodelay(self.fd) }
+    pub fn set_ttl(&self, ttl: u32) -> IoResult<()> { sys_net_set_ttl(self.fd, ttl) }
+    pub fn ttl(&self) -> IoResult<u32> { sys_net_get_ttl(self.fd) }
+    pub fn take_error(&self) -> IoResult<Option<IoError>> { sys_net_take_error(self.fd) }
+    pub fn set_nonblocking(&self, nonblocking: bool) -> IoResult<()> { sys_net_set_nonblocking(self.fd, nonblocking) }
+}
+impl Read for TcpStream {
+    fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> { sys_net_recv(self.fd, buf, false) }
+}
+impl Read for &TcpStream {
+    fn read(&mut self, buf: &mut [u8]) -> IoResult<usize> { sys_net_recv(self.fd, buf, false) }
+}
+impl IoWrite for TcpStream {
+    fn write(&mut self, buf: &[u8]) -> IoResult<usize> { sys_net_send(self.fd, buf) }
+    fn flush(&mut self) -> IoResult<()> { Ok(()) }
+}
+impl IoWrite for &TcpStream {
+    fn write(&mut self, buf: &[u8]) -> IoResult<usize> { sys_net_send(self.fd, buf) }
+    fn flush(&mut self) -> IoResult<()> { Ok(()) }
+}
+impl Debug for TcpStream {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        let mut s = f.debug_struct("TcpStream");
+        if let Ok(a) = self.local_addr() { s.field("addr", &a); }
+        if let Ok(p) = self.peer_addr() { s.field("peer", &p); }
+        s.field(sys_socket_name(), &self.fd).finish()
+    }
+}
+
+pub struct TcpListener { live: usize, fd: SysSocket }
+impl Drop for TcpListener {
+    fn drop(&mut self) { if self.live != 0 { self.live = 0; sys_net_close(self.fd); } }
+}
+impl TcpListener {
+    pub fn bind<A: ToSocketAddrs>(addr: A) -> IoResult<TcpListener> {
+        let mut last = None;
+        for a in addr.to_socket_addrs()? {
+            match sys_net_open(a.is_ipv6(), false) {
+                Ok(fd) => {
+                    let bound = match sys_net_bind(fd, a, true) {
+                        Ok(()) => sys_net_listen(fd, 128),
+                        Err(e) => Err(e),
+                    };
+                    match bound {
+                        Ok(()) => return Ok(TcpListener { live: 1, fd }),
+                        Err(e) => { sys_net_close(fd); last = Some(e); }
+                    }
+                }
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| io_message(ErrorKind::InvalidInput, "could not resolve to any addresses")))
+    }
+    pub fn local_addr(&self) -> IoResult<SocketAddr> { sys_net_local_addr(self.fd) }
+    pub fn try_clone(&self) -> IoResult<TcpListener> { Ok(TcpListener { live: 1, fd: sys_net_clone(self.fd)? }) }
+    pub fn accept(&self) -> IoResult<(TcpStream, SocketAddr)> {
+        let (fd, addr) = sys_net_accept(self.fd)?;
+        Ok((TcpStream { live: 1, fd }, addr))
+    }
+    pub fn incoming(&self) -> Incoming<'_> { Incoming { listener: self } }
+    pub fn set_ttl(&self, ttl: u32) -> IoResult<()> { sys_net_set_ttl(self.fd, ttl) }
+    pub fn ttl(&self) -> IoResult<u32> { sys_net_get_ttl(self.fd) }
+    pub fn take_error(&self) -> IoResult<Option<IoError>> { sys_net_take_error(self.fd) }
+    pub fn set_nonblocking(&self, nonblocking: bool) -> IoResult<()> { sys_net_set_nonblocking(self.fd, nonblocking) }
+}
+impl Debug for TcpListener {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        let mut s = f.debug_struct("TcpListener");
+        if let Ok(a) = self.local_addr() { s.field("addr", &a); }
+        s.field(sys_socket_name(), &self.fd).finish()
+    }
+}
+
+pub struct Incoming<'a> { listener: &'a TcpListener }
+impl FusedIterator for Incoming<'_> {}
+impl Iterator for Incoming<'_> {
+    type Item = IoResult<TcpStream>;
+    fn next(&mut self) -> Option<IoResult<TcpStream>> {
+        Some(self.listener.accept().map(|p| p.0))
+    }
+}
+impl Debug for Incoming<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.debug_struct("Incoming").field("listener", &self.listener).finish()
+    }
+}
+
+pub struct UdpSocket { live: usize, fd: SysSocket }
+impl Drop for UdpSocket {
+    fn drop(&mut self) { if self.live != 0 { self.live = 0; sys_net_close(self.fd); } }
+}
+impl UdpSocket {
+    pub fn bind<A: ToSocketAddrs>(addr: A) -> IoResult<UdpSocket> {
+        let mut last = None;
+        for a in addr.to_socket_addrs()? {
+            match sys_net_open(a.is_ipv6(), true) {
+                Ok(fd) => match sys_net_bind(fd, a, false) {
+                    Ok(()) => return Ok(UdpSocket { live: 1, fd }),
+                    Err(e) => { sys_net_close(fd); last = Some(e); }
+                },
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| io_message(ErrorKind::InvalidInput, "could not resolve to any addresses")))
+    }
+    pub fn recv_from(&self, buf: &mut [u8]) -> IoResult<(usize, SocketAddr)> { sys_net_recv_from(self.fd, buf, false) }
+    pub fn peek_from(&self, buf: &mut [u8]) -> IoResult<(usize, SocketAddr)> { sys_net_recv_from(self.fd, buf, true) }
+    pub fn send_to<A: ToSocketAddrs>(&self, buf: &[u8], addr: A) -> IoResult<usize> {
+        match addr.to_socket_addrs()?.next() {
+            Some(a) => sys_net_send_to(self.fd, buf, a),
+            None => Err(io_message(ErrorKind::InvalidInput, "no addresses to send data to")),
+        }
+    }
+    pub fn peer_addr(&self) -> IoResult<SocketAddr> { sys_net_peer_addr(self.fd) }
+    pub fn local_addr(&self) -> IoResult<SocketAddr> { sys_net_local_addr(self.fd) }
+    pub fn try_clone(&self) -> IoResult<UdpSocket> { Ok(UdpSocket { live: 1, fd: sys_net_clone(self.fd)? }) }
+    pub fn set_read_timeout(&self, dur: Option<Duration>) -> IoResult<()> { sys_net_set_timeout(self.fd, true, dur) }
+    pub fn set_write_timeout(&self, dur: Option<Duration>) -> IoResult<()> { sys_net_set_timeout(self.fd, false, dur) }
+    pub fn read_timeout(&self) -> IoResult<Option<Duration>> { sys_net_get_timeout(self.fd, true) }
+    pub fn write_timeout(&self) -> IoResult<Option<Duration>> { sys_net_get_timeout(self.fd, false) }
+    pub fn set_broadcast(&self, broadcast: bool) -> IoResult<()> { sys_net_set_broadcast(self.fd, broadcast) }
+    pub fn broadcast(&self) -> IoResult<bool> { sys_net_get_broadcast(self.fd) }
+    pub fn set_ttl(&self, ttl: u32) -> IoResult<()> { sys_net_set_ttl(self.fd, ttl) }
+    pub fn ttl(&self) -> IoResult<u32> { sys_net_get_ttl(self.fd) }
+    pub fn take_error(&self) -> IoResult<Option<IoError>> { sys_net_take_error(self.fd) }
+    pub fn connect<A: ToSocketAddrs>(&self, addr: A) -> IoResult<()> {
+        let mut last = None;
+        for a in addr.to_socket_addrs()? {
+            match sys_net_connect(self.fd, a) {
+                Ok(()) => return Ok(()),
+                Err(e) => last = Some(e),
+            }
+        }
+        Err(last.unwrap_or_else(|| io_message(ErrorKind::InvalidInput, "could not resolve to any addresses")))
+    }
+    pub fn send(&self, buf: &[u8]) -> IoResult<usize> { sys_net_send(self.fd, buf) }
+    pub fn recv(&self, buf: &mut [u8]) -> IoResult<usize> { sys_net_recv(self.fd, buf, false) }
+    pub fn peek(&self, buf: &mut [u8]) -> IoResult<usize> { sys_net_recv(self.fd, buf, true) }
+    pub fn set_nonblocking(&self, nonblocking: bool) -> IoResult<()> { sys_net_set_nonblocking(self.fd, nonblocking) }
+}
+impl Debug for UdpSocket {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        let mut s = f.debug_struct("UdpSocket");
+        if let Ok(a) = self.local_addr() { s.field("addr", &a); }
+        s.field(sys_socket_name(), &self.fd).finish()
+    }
+}
+
+impl TcpListener {
+    pub fn set_only_v6(&self, flag: bool) -> IoResult<()> { sys_net_set_ip_option(self.fd, true, sys_net_only_v6(), flag as u32) }
+    pub fn only_v6(&self) -> IoResult<bool> { Ok(sys_net_ip_option(self.fd, true, sys_net_only_v6())? != 0) }
+}
+impl UdpSocket {
+    pub fn set_multicast_loop_v4(&self, flag: bool) -> IoResult<()> { sys_net_set_ip_option(self.fd, false, sys_net_loop_v4(), flag as u32) }
+    pub fn multicast_loop_v4(&self) -> IoResult<bool> { Ok(sys_net_ip_option(self.fd, false, sys_net_loop_v4())? != 0) }
+    pub fn set_multicast_ttl_v4(&self, ttl: u32) -> IoResult<()> {
+        if ttl > 255 { return Err(IoError::from(ErrorKind::InvalidInput)); }
+        sys_net_set_ip_option(self.fd, false, sys_net_ttl_v4(), ttl)
+    }
+    pub fn multicast_ttl_v4(&self) -> IoResult<u32> { sys_net_ip_option(self.fd, false, sys_net_ttl_v4()) }
+    pub fn set_multicast_loop_v6(&self, flag: bool) -> IoResult<()> { sys_net_set_ip_option(self.fd, true, sys_net_loop_v6(), flag as u32) }
+    pub fn multicast_loop_v6(&self) -> IoResult<bool> { Ok(sys_net_ip_option(self.fd, true, sys_net_loop_v6())? != 0) }
+    pub fn join_multicast_v4(&self, group: &Ipv4Addr, interface: &Ipv4Addr) -> IoResult<()> { sys_net_membership_v4(self.fd, true, group, interface) }
+    pub fn leave_multicast_v4(&self, group: &Ipv4Addr, interface: &Ipv4Addr) -> IoResult<()> { sys_net_membership_v4(self.fd, false, group, interface) }
+    pub fn join_multicast_v6(&self, group: &Ipv6Addr, interface: u32) -> IoResult<()> { sys_net_membership_v6(self.fd, true, group, interface) }
+    pub fn leave_multicast_v6(&self, group: &Ipv6Addr, interface: u32) -> IoResult<()> { sys_net_membership_v6(self.fd, false, group, interface) }
+}
+
+impl BitAnd<Ipv4Addr> for Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn bitand(self, rhs: Ipv4Addr) -> Ipv4Addr { Ipv4Addr::from_bits(self.to_bits() & rhs.to_bits()) }
+}
+impl BitAnd<Ipv4Addr> for &Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn bitand(self, rhs: Ipv4Addr) -> Ipv4Addr { Ipv4Addr::from_bits(self.to_bits() & rhs.to_bits()) }
+}
+impl BitAndAssign<Ipv4Addr> for Ipv4Addr {
+    fn bitand_assign(&mut self, rhs: Ipv4Addr) { *self = *self & rhs; }
+}
+impl BitAnd<&Ipv4Addr> for Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn bitand(self, rhs: &Ipv4Addr) -> Ipv4Addr { Ipv4Addr::from_bits(self.to_bits() & rhs.to_bits()) }
+}
+impl BitAnd<&Ipv4Addr> for &Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn bitand(self, rhs: &Ipv4Addr) -> Ipv4Addr { Ipv4Addr::from_bits(self.to_bits() & rhs.to_bits()) }
+}
+impl BitAndAssign<&Ipv4Addr> for Ipv4Addr {
+    fn bitand_assign(&mut self, rhs: &Ipv4Addr) { *self = *self & rhs; }
+}
+impl BitOr<Ipv4Addr> for Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn bitor(self, rhs: Ipv4Addr) -> Ipv4Addr { Ipv4Addr::from_bits(self.to_bits() | rhs.to_bits()) }
+}
+impl BitOr<Ipv4Addr> for &Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn bitor(self, rhs: Ipv4Addr) -> Ipv4Addr { Ipv4Addr::from_bits(self.to_bits() | rhs.to_bits()) }
+}
+impl BitOrAssign<Ipv4Addr> for Ipv4Addr {
+    fn bitor_assign(&mut self, rhs: Ipv4Addr) { *self = *self | rhs; }
+}
+impl BitOr<&Ipv4Addr> for Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn bitor(self, rhs: &Ipv4Addr) -> Ipv4Addr { Ipv4Addr::from_bits(self.to_bits() | rhs.to_bits()) }
+}
+impl BitOr<&Ipv4Addr> for &Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn bitor(self, rhs: &Ipv4Addr) -> Ipv4Addr { Ipv4Addr::from_bits(self.to_bits() | rhs.to_bits()) }
+}
+impl BitOrAssign<&Ipv4Addr> for Ipv4Addr {
+    fn bitor_assign(&mut self, rhs: &Ipv4Addr) { *self = *self | rhs; }
+}
+impl Not for Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn not(self) -> Ipv4Addr { Ipv4Addr::from_bits(!self.to_bits()) }
+}
+impl Not for &Ipv4Addr {
+    type Output = Ipv4Addr;
+    fn not(self) -> Ipv4Addr { Ipv4Addr::from_bits(!self.to_bits()) }
+}
+
+impl BitAnd<Ipv6Addr> for Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn bitand(self, rhs: Ipv6Addr) -> Ipv6Addr { Ipv6Addr::from_bits(self.to_bits() & rhs.to_bits()) }
+}
+impl BitAnd<Ipv6Addr> for &Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn bitand(self, rhs: Ipv6Addr) -> Ipv6Addr { Ipv6Addr::from_bits(self.to_bits() & rhs.to_bits()) }
+}
+impl BitAndAssign<Ipv6Addr> for Ipv6Addr {
+    fn bitand_assign(&mut self, rhs: Ipv6Addr) { *self = *self & rhs; }
+}
+impl BitAnd<&Ipv6Addr> for Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn bitand(self, rhs: &Ipv6Addr) -> Ipv6Addr { Ipv6Addr::from_bits(self.to_bits() & rhs.to_bits()) }
+}
+impl BitAnd<&Ipv6Addr> for &Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn bitand(self, rhs: &Ipv6Addr) -> Ipv6Addr { Ipv6Addr::from_bits(self.to_bits() & rhs.to_bits()) }
+}
+impl BitAndAssign<&Ipv6Addr> for Ipv6Addr {
+    fn bitand_assign(&mut self, rhs: &Ipv6Addr) { *self = *self & rhs; }
+}
+impl BitOr<Ipv6Addr> for Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn bitor(self, rhs: Ipv6Addr) -> Ipv6Addr { Ipv6Addr::from_bits(self.to_bits() | rhs.to_bits()) }
+}
+impl BitOr<Ipv6Addr> for &Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn bitor(self, rhs: Ipv6Addr) -> Ipv6Addr { Ipv6Addr::from_bits(self.to_bits() | rhs.to_bits()) }
+}
+impl BitOrAssign<Ipv6Addr> for Ipv6Addr {
+    fn bitor_assign(&mut self, rhs: Ipv6Addr) { *self = *self | rhs; }
+}
+impl BitOr<&Ipv6Addr> for Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn bitor(self, rhs: &Ipv6Addr) -> Ipv6Addr { Ipv6Addr::from_bits(self.to_bits() | rhs.to_bits()) }
+}
+impl BitOr<&Ipv6Addr> for &Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn bitor(self, rhs: &Ipv6Addr) -> Ipv6Addr { Ipv6Addr::from_bits(self.to_bits() | rhs.to_bits()) }
+}
+impl BitOrAssign<&Ipv6Addr> for Ipv6Addr {
+    fn bitor_assign(&mut self, rhs: &Ipv6Addr) { *self = *self | rhs; }
+}
+impl Not for Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn not(self) -> Ipv6Addr { Ipv6Addr::from_bits(!self.to_bits()) }
+}
+impl Not for &Ipv6Addr {
+    type Output = Ipv6Addr;
+    fn not(self) -> Ipv6Addr { Ipv6Addr::from_bits(!self.to_bits()) }
+}
+
+// Addresses as the systems have them.
+fn sys_pack_addr(addr: SocketAddr, buf: &mut [u8; 128]) -> u32 {
+    let at = address(&mut buf[..]);
+    match addr {
+        SocketAddr::V4(v4) => {
+            sys_net_header(at, false);
+            let p = v4.port();
+            buf[2] = (p >> 8) as u8;
+            buf[3] = p as u8;
+            let o = v4.ip().octets();
+            buf[4] = o[0];
+            buf[5] = o[1];
+            buf[6] = o[2];
+            buf[7] = o[3];
+            16
+        }
+        SocketAddr::V6(v6) => {
+            sys_net_header(at, true);
+            let p = v6.port();
+            buf[2] = (p >> 8) as u8;
+            buf[3] = p as u8;
+            store_u32(at + 4, v6.flowinfo());
+            let o = v6.ip().octets();
+            let mut i = 0usize;
+            while i < 16 {
+                buf[8 + i] = o[i];
+                i += 1;
+            }
+            store_u32(at + 24, v6.scope_id());
+            28
+        }
+    }
+}
+
+fn sys_unpack_addr(at: usize, len: u32) -> IoResult<SocketAddr> {
+    if len < 2 { return Err(io_message(ErrorKind::InvalidInput, "invalid argument")); }
+    let fam = sys_net_family(at);
+    if fam == 2 && len >= 16 {
+        let port = ((load_u8(at + 2) as u16) << 8) | (load_u8(at + 3) as u16);
+        let ip = Ipv4Addr::new(load_u8(at + 4), load_u8(at + 5), load_u8(at + 6), load_u8(at + 7));
+        return Ok(SocketAddr::V4(SocketAddrV4::new(ip, port)));
+    }
+    if fam == sys_net_inet6() && len >= 28 {
+        let port = ((load_u8(at + 2) as u16) << 8) | (load_u8(at + 3) as u16);
+        let flowinfo = load_u32(at + 4);
+        let mut o = [0u8; 16];
+        let mut i = 0usize;
+        while i < 16 {
+            o[i] = load_u8(at + 8 + i);
+            i += 1;
+        }
+        let scope_id = load_u32(at + 24);
+        return Ok(SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::from(o), port, flowinfo, scope_id)));
+    }
+    Err(io_message(ErrorKind::InvalidInput, "invalid argument"))
+}

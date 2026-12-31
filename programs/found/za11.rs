@@ -1,11 +1,11 @@
 // MEDIUM: Valid Rust refused on raw-pointer / usize `as` casts when the target pointee holds lifetimes.
-// crates/pon_front/src/flow.rs:881-884 calls `self.relate(source, r, t, false, at)` even when `!self.is_ref(a)`:
+// crates/tovi_front/src/flow.rs:881-884 calls `self.relate(source, r, t, false, at)` even when `!self.is_ref(a)`:
 // 1. Casting `usize` or `*const u8` or `*const (&str, &str)` to `*const &str` hits regions.rs:115
 //    (`error[unsupported]: the lifetimes in these types are too involved`) because region counts differ.
 // 2. Casting `*const &'a str as *const &'static str` (or `*mut &'a str as *const &'static str`) fails with
 //    `error[wrong-lifetime]`, whereas rustc allows changing pointee lifetimes in raw-to-raw `as` casts
 //    (just as `.cast::<&'static str>()` already does).
-// Run: S/tmpq/at/cmp.sh PON za11.rs
+// Run: S/tmpq/at/cmp.sh TOVI za11.rs
 fn widen_const<'a>(p: *const &'a str) -> *const &'static str { p as *const &'static str }
 fn widen_mut<'a>(p: *mut &'a str) -> *const &'static str { p as *const &'static str }
 fn main() {

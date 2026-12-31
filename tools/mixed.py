@@ -1,9 +1,9 @@
-"""mixed.py PON SEED COUNT JOBS: small enums that have lengths, addresses and small numbers at the same bytes, changed through `&mut` in
-loops, by halves, while other pointers write. Pon must do what rustc does, in both modes. What differs stays in the folder that is
+"""mixed.py TOVI SEED COUNT JOBS: small enums that have lengths, addresses and small numbers at the same bytes, changed through `&mut` in
+loops, by halves, while other pointers write. Tovi must do what rustc does, in both modes. What differs stays in the folder that is
 printed at the end."""
 import sys, os, random, subprocess as sp, tempfile, collections
 from concurrent.futures import ThreadPoolExecutor
-PON = os.path.abspath(sys.argv[1]); seed, count, jobs = map(int, sys.argv[2:5]); D = tempfile.mkdtemp(prefix='mix'); tally = collections.Counter()
+TOVI = os.path.abspath(sys.argv[1]); seed, count, jobs = map(int, sys.argv[2:5]); D = tempfile.mkdtemp(prefix='mix'); tally = collections.Counter()
 W = ['usize'] * 5 + ["&'static str"] * 2 + ["&'static u32", "&'static [u8]"]
 N = ['bool'] * 4 + ['u8', 'i8', 'u16', 'i16', 'u32', 'i32', 'u64', 'i64', 'isize', 'f32', 'f64', 'char', 'u128', 'K', '()', '(u32, bool)', '(bool, u8)', '[u16; 2]', '[bool; 3]', 'Option<bool>', 'Option<u32>', 'Option<usize>', "Option<&'static u32>", 'Option<char>', 'Result<u8, bool>']
 class G:
@@ -79,8 +79,8 @@ def one(i):
     if r[0]: tally['rustc refuses'] += 1; return [f'RUSTC {f} {r[2][:300]}'] if tally['rustc refuses'] < 3 else []
     want = run([f + '.r'])[:2]; os.remove(f + '.r'); bad = False
     for mode in ('--release',) if want[0] else ('', '--release'):
-        b = run([PON, 'build', '--no-daemon', *filter(None, [mode]), f + '.rs', '-o', f + '.p'])
-        if b[0]: tally['Pon refuses' if b[0] == 1 and b'internal' not in b[2] else 'CRASH'] += 1; out.append(f'REFUSED {f} {b[2][:200]}'); bad = b[0] != 1 or b'internal' in b[2]; continue
+        b = run([TOVI, 'build', '--no-daemon', *filter(None, [mode]), f + '.rs', '-o', f + '.p'])
+        if b[0]: tally['Tovi refuses' if b[0] == 1 and b'internal' not in b[2] else 'CRASH'] += 1; out.append(f'REFUSED {f} {b[2][:200]}'); bad = b[0] != 1 or b'internal' in b[2]; continue
         got = run([f + '.p'])[:2]
         if got == want: tally['same'] += 1; continue
         bad = True; tally['DIFFERENT'] += 1; a, c = want[1].split(b'\n'), got[1].split(b'\n'); k = next((k for k, (x, y) in enumerate(zip(a, c)) if x != y), 0)

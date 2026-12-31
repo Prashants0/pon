@@ -1,4 +1,4 @@
-// WRONG TEXT. stringify! with a fragment or a repeated token beside punctuation. rustc prints, Pon prints:
+// WRONG TEXT. stringify! with a fragment or a repeated token beside punctuation. rustc prints, Tovi prints:
 //   x : u8        x: u8            (`:` before $t; same for < $t > :: b, x : & $t)
 //   a, ., b       a, . , b         ($($a),* over a.b; every operator in the input)
 //   x.y (x)       x.y(x)           ($a.$b($a))

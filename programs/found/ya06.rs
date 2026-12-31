@@ -1,7 +1,7 @@
-// pon-layout e4fd65e28. `pon check` ends with an internal error (exit 2) after 3.3 s; the version before the branch (80f274413) says ok in 0.04 s.
-// Expected (rustc): prints "Err(5) Ok(Ok(..(1, 2)..))". Got (Pon): "internal compiler error: panicked at crates/pon_front/src/lower/text.rs:1164:48:
+// tovi-layout e4fd65e28. `tovi check` ends with an internal error (exit 2) after 3.3 s; the version before the branch (80f274413) says ok in 0.04 s.
+// Expected (rustc): prints "Err(5) Ok(Ok(..(1, 2)..))". Got (Tovi): "internal compiler error: panicked at crates/tovi_front/src/lower/text.rs:1164:48:
 // index out of bounds: the len is 0 but the index is 0". (Linux ARM64.)
-// Cause: crates/pon_front/src/layout.rs. The shape of a Result, Option or tuple is not kept, and `shape` asks for each part several times: `piece`,
+// Cause: crates/tovi_front/src/layout.rs. The shape of a Result, Option or tuple is not kept, and `shape` asks for each part several times: `piece`,
 // `alike` (`layout`, `scalars`) and `is_odd` (`scalars`), each of which makes the shapes of everything inside again. So the time is
 // multiplied by about 2.6 with each level (10 levels: 4 ms before, 83 ms now). When MAX_STEPS is reached, `arrange` gives None, and
 // `Lower::shape` takes an empty shape for it, whose `ways` `show_way` then indexes. Each shape should be made once.

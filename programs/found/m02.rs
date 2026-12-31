@@ -1,11 +1,11 @@
 // Release allocator leaks 8 KB/call and orphans the entire 16-byte free list on malloc(0),
-// reachable from valid Pon via Vec<Z>::extend_from_slice on a zero-sized type with manual Clone.
+// reachable from valid Tovi via Vec<Z>::extend_from_slice on a zero-sized type with manual Clone.
 // Cause: heap.rs::malloc computes (0 - 1) >> 4 >= 128 and calls Refill(0), which overwrites
 // STATE[1] with a fresh unit; list.rs:544 also omits `if e.size > 0` before `self.ensure`.
-// Repro: `pon build --release --no-daemon m02.rs -o m02 && /usr/bin/time -l ./m02` (~80 MB RSS)
-// vs `PON_SYSTEM_MALLOC=1 /usr/bin/time -l ./m02` (~1.6 MB) and `rustc --edition 2024 -O m02.rs` (~1.7 MB).
+// Repro: `tovi build --release --no-daemon m02.rs -o m02 && /usr/bin/time -l ./m02` (~80 MB RSS)
+// vs `TOVI_SYSTEM_MALLOC=1 /usr/bin/time -l ./m02` (~1.6 MB) and `rustc --edition 2024 -O m02.rs` (~1.7 MB).
 // Repair: normalize 0 in heap.rs::malloc (`subs_imm(true, A, 0, 1); csel(true, A, ZR, A, LO)`)
-// and guard `if e.size > 0` before `self.ensure` in crates/pon_front/src/lower/list.rs:544.
+// and guard `if e.size > 0` before `self.ensure` in crates/tovi_front/src/lower/list.rs:544.
 
 struct Z;
 impl Clone for Z {

@@ -1,6 +1,6 @@
 // CRITICAL (use-after-free; also yields two &mut with &'a mut i32): Flow::proven silently skips
 // self.outlive and g.bounds when depth == MAX_DEPTH (12) and returns Some(...) instead of failing.
-// rustc --edition 2024 refuses (E0597). pon36 accepts (debug and --release) and prints clobbered freed heap ("UUUU...").
+// rustc --edition 2024 refuses (E0597). tovi36 accepts (debug and --release) and prints clobbered freed heap ("UUUU...").
 trait Esc { fn esc(self) -> &'static str; }
 struct W<T>(T);
 struct Leaf<'a>(&'a str);

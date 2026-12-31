@@ -1,6 +1,6 @@
-// REFUSED, valid Rust: LowerExp / UpperExp as bounds and own impls: error[unsupported] Pon has no `std::fmt::LowerExp`.
+// REFUSED, valid Rust: LowerExp / UpperExp as bounds and own impls: error[unsupported] Tovi has no `std::fmt::LowerExp`.
 // The message is clear, no wrong code. Display and Debug can be bounds and own impls already.
-// See: pon check b02.pon
+// See: tovi check b02.tovi
 use std::fmt::{self, LowerExp};
 struct P(f64);
 impl LowerExp for P {

@@ -6,11 +6,11 @@
 // 5. `leak`: "leave it out": it gives a `&'static mut`, which what stands before it does not (E0308).
 // 6. `x.push(1)` through DerefMut: "call `.deref().push(..)`": it must be `.deref_mut()` (E0596), and both need `use std::ops::..`.
 // 7. `try_reserve`: "use `.reserve(..)`": that gives no Result and panics where `try_reserve` gives an Err.
-// 8. enum without variants: "use `Infallible`": Pon then refuses `match e {}` and `let Ok(x) = r;`, which such an enum is for.
+// 8. enum without variants: "use `Infallible`": Tovi then refuses `match e {}` and `let Ok(x) = r;`, which such an enum is for.
 // 9. `T: LowerHex`: "use Display / Debug instead": prints another number.
-// 10. `seek`, `std::io::Seek`: "seeking is not supported": wrong as soon as this is merged with pon-std-files.
-// Place: crates/pon_front/src/rust_names.rs `lacking_help` and `method_help`, parse.rs, item.rs, check.rs:2783.
-// How to see it: pon check yi06.rs
+// 10. `seek`, `std::io::Seek`: "seeking is not supported": wrong as soon as this is merged with tovi-std-files.
+// Place: crates/tovi_front/src/rust_names.rs `lacking_help` and `method_help`, parse.rs, item.rs, check.rs:2783.
+// How to see it: tovi check yi06.rs
 fn main() {
     let mut n = 0;
     debug_assert!({ n += 1; n > 0 });

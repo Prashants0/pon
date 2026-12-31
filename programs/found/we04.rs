@@ -1,10 +1,10 @@
-// Fault (Medium, only the order, NEW with pon-boxes2: 4126ab8c was right): an array is taken apart by a pattern that does NOT fit.
+// Fault (Medium, only the order, NEW with tovi-boxes2: 4126ab8c was right): an array is taken apart by a pattern that does NOT fit.
 // When the test of a variant fails, rustc counts what the pattern would have moved out of that variant as gone,
 // so the array goes away in pieces on that way too, the last first, although nothing was moved.
-// Place: crates/pon_front/src/lower/choose.rs choose: split_choice only for the row that fits (4126ab8c did it before the test).
+// Place: crates/tovi_front/src/lower/choose.rs choose: split_choice only for the row that fits (4126ab8c did it before the test).
 // Cure: also cut where a test of a variant fails, for the names of the rows with that test.
 // Every simple form has it: let-else with return, continue, break, `None?`; `if let` and `match` whose other way ends; also in a tuple or parameter.
-// rustc and 4126ab8c: "3 1 | 3 1 | 0 6 5 | ".  Pon: "1 3 | 1 3 | 0 5 6 | ".
+// rustc and 4126ab8c: "3 1 | 3 1 | 0 6 5 | ".  Tovi: "1 3 | 1 3 | 0 5 6 | ".
 struct D(i32);
 impl Drop for D { fn drop(&mut self) { print!("{} ", self.0); } }
 fn a3() -> [Option<D>; 3] { [Some(D(1)), None, Some(D(3))] }

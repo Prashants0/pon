@@ -1,6 +1,6 @@
-// pon-layout e4fd65e28. `None` turns into `Some`, debug and --release, Linux x64 seen.
-// Expected (rustc): "None None 0". Got (Pon): "None Some(A(P { x: 0, b: true })) 1".
-// Cause: crates/pon_front/src/lower/tag.rs, `uncover`. E is mixed (u32 and f32 at byte 0) but not `kept`, so Option<E> is in
+// tovi-layout e4fd65e28. `None` turns into `Some`, debug and --release, Linux x64 seen.
+// Expected (rustc): "None None 0". Got (Tovi): "None Some(A(P { x: 0, b: true })) 1".
+// Cause: crates/tovi_front/src/lower/tag.rs, `uncover`. E is mixed (u32 and f32 at byte 0) but not `kept`, so Option<E> is in
 // locals. None of the Option is the number 4 in the byte of `P::b`. `uncover(Option<E>)` has only one variant with scalars, so
 // `several` is false and it calls `uncover(E)` with `cond` None. There `is_way(A)` is "none of the numbers of B and C", which
 // the 4 of the outer None fulfils too. Then `store_if` loads all scalars of P with P's own types: the bool comes out of the wider

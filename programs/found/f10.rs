@@ -1,5 +1,5 @@
 // VALID PROGRAM REFUSED, unclear message. `let` in a macro renames x everywhere in the expansion: also in its own
-// initialiser, as a field name and as a function name. Pon: "there is no variable `(renamed x)`" (and for the lines
+// initialiser, as a field name and as a function name. Tovi: "there is no variable `(renamed x)`" (and for the lines
 // below: "`P` has no field `(renamed name)`", "no function `(renamed name)`"). rustc prints "6 3 10".
 struct P { x: i32 }
 fn total(a: i32) -> i32 { a * 2 }

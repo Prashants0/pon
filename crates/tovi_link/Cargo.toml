@@ -1,0 +1,14 @@
+[package]
+name = "tovi_link"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tovi_ir = { path = "../tovi_ir" }
+
+# These tests fork, so they need a process with a single thread, which the
+# standard test runner does not give them.
+[[test]]
+name = "programs"
+harness = false

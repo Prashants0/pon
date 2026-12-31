@@ -1,6 +1,6 @@
 // rustc --edition=2024 (debug and -O): exits 0, prints "1 0".
-// Pon (debug and --release): exits 0, prints "4 1" (leaks Rc, Cell::replace result, Weak, Box).
-// Discarded 1-scalar owned returns skip self.own in crates/pon_front/src/lower.rs:1757.
+// Tovi (debug and --release): exits 0, prints "4 1" (leaks Rc, Cell::replace result, Weak, Box).
+// Discarded 1-scalar owned returns skip self.own in crates/tovi_front/src/lower.rs:1757.
 use std::cell::Cell;
 use std::rc::Rc;
 fn main() {

@@ -1,4 +1,4 @@
-// Both debug and release: rustc rejects E0276 (impl has `where T: 'static` for trait `where T: 'a`), Pon accepts; pon55 does it too.
+// Both debug and release: rustc rejects E0276 (impl has `where T: 'static` for trait `where T: 'a`), Tovi accepts; tovi55 does it too.
 trait Tr { fn f<'a, T>(&self, x: &'a str, t: T) where 'a: 'a, T: 'a; }
 struct S;
 fn ever<T: 'static>(_: T) {}

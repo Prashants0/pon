@@ -1,0 +1,14 @@
+[package]
+name = "tovi_emit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tovi_ir = { path = "../tovi_ir" }
+tovi_ssa = { path = "../tovi_ssa" }
+tovi_codegen = { path = "../tovi_codegen" }
+
+[dev-dependencies]
+tovi_front = { path = "../tovi_front" }
+tovi_opt = { path = "../tovi_opt" }

@@ -1,4 +1,4 @@
-// Silent wrong error representation: File::set_len(len) for len > i64::MAX (sys_darwin.pon sys_truncate)
+// Silent wrong error representation: File::set_len(len) for len > i64::MAX (sys_darwin.tovi sys_truncate)
 // casts len as i64 and passes a negative off_t to ftruncate(2), yielding raw_os_error() == Some(22)
 // instead of None as in rustc --edition 2024 (debug and -O), which rejects overflow before the syscall.
 use std::env;
@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 fn main() {
     let base = PathBuf::from(env::var("TMPDIR").unwrap_or_else(|_| "/tmp".to_string()))
-        .join("pon_found_xa06_set_len");
+        .join("tovi_found_xa06_set_len");
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(&base).unwrap();
     let f = File::create(base.join("f.bin")).unwrap();

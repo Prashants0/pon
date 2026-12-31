@@ -27,7 +27,7 @@ impl Header {
         let mut b = [0; Self::SIZE];
         r.read_exact(&mut b)?;
         let magic: [u8; 4] = b[..4].try_into().unwrap();
-        if &magic != b"PON1" { return Err(io::Error::new(ErrorKind::InvalidData, format!("bad magic {:?}", magic.escape_ascii().to_string()))) }
+        if &magic != b"TOVI1" { return Err(io::Error::new(ErrorKind::InvalidData, format!("bad magic {:?}", magic.escape_ascii().to_string()))) }
         Ok(Header { magic, version: u16::from_le_bytes([b[4], b[5]]), count: u32::from_be_bytes(b[6..].try_into().expect("4 bytes")) })
     }
 }
@@ -41,7 +41,7 @@ fn copy_upper(from: &Path, to: &Path) -> io::Result<u64> {
 fn rel<'p>(p: &'p Path, base: &Path) -> String { p.strip_prefix(base).unwrap_or(p).components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/") }
 
 fn main() -> io::Result<()> {
-    let tmp = TempDir::new("pon-files")?;
+    let tmp = TempDir::new("tovi-files")?;
     let base = tmp.path();
     for (name, text) in [("a.txt", "one\ntwo\nthree"), ("sub/b.txt", "x"), ("sub/deep/c.md", "# title\n\ntext ü\n"), ("sub/.hidden", "")] { let p = base.join(name); fs::create_dir_all(p.parent().unwrap())?; fs::write(&p, text)?; }
     let mut by: BTreeMap<String, (usize, u64)> = BTreeMap::new();
@@ -55,7 +55,7 @@ fn main() -> io::Result<()> {
     let mut rest = String::new(); f.read_to_string(&mut rest)?; println!("{rest:?} {:?} {}", fs::read(&log)?.iter().filter(|b| **b == b'\n').count(), f.stream_position()?);
     f.set_len(8)?; println!("{:?}", fs::read_to_string(&log)?);
     let bin = base.join("data.bin");
-    let h = Header { magic: *b"PON1", version: 3, count: 5 };
+    let h = Header { magic: *b"TOVI1", version: 3, count: 5 };
     { let mut w = BufWriter::new(File::create(&bin)?); h.write(&mut w)?; for i in 0..h.count { w.write_all(&(i as f32 * 1.5).to_le_bytes())?; } }
     let mut r = BufReader::new(File::open(&bin)?); let got = Header::read(&mut r)?; let mut body = vec![]; let n = r.read_to_end(&mut body)?;
     println!("{} {n} {:?}", got == h, body.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>());
@@ -70,6 +70,6 @@ fn main() -> io::Result<()> {
     let mut q = PathBuf::from("a/b"); q.push("c.txt"); q.set_file_name("d.rs"); print!("{} ", q.display()); println!("{} {:?}", q.pop(), q.as_path()); println!("{:?}", ["x", "y.z"].iter().collect::<PathBuf>().join("/abs"));
     println!("{}", q.starts_with("a") && !q.ends_with("a") && Path::new("a//b/.").components().eq(q.components()));
     println!("{:?}", BufReader::new(File::open(base.join("a.txt"))?).split(b'\n').map(|l| l.map(|l| l.len())).collect::<io::Result<Vec<_>>>()?);
-    let mut two = File::open(base.join("a.txt"))?.take(3).chain(&b"-end"[..]); let mut s = String::new(); two.read_to_string(&mut s)?; println!("{s} {:?}", env::var_os("PON_SURELY_UNSET").as_deref().map(OsStr::len));
+    let mut two = File::open(base.join("a.txt"))?.take(3).chain(&b"-end"[..]); let mut s = String::new(); two.read_to_string(&mut s)?; println!("{s} {:?}", env::var_os("TOVI_SURELY_UNSET").as_deref().map(OsStr::len));
     Ok(())
 }

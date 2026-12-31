@@ -1,15 +1,15 @@
-# Pon design, version 0.4
+# Tovi design, version 0.4
 
-Pon is a language for AI agents. It looks like Rust, and gives an answer almost
+Tovi is a language for AI agents. It looks like Rust, and gives an answer almost
 instantly after an edit.
 
 ## Rules that decide everything else
 
-1. **Every accepted Pon program is a valid Rust program with the same meaning.**
-   Pon behaves like a rustc debug build: same stdout, exit code 101 on a panic.
+1. **Every accepted Tovi program is a valid Rust program with the same meaning.**
+   Tovi behaves like a rustc debug build: same stdout, exit code 101 on a panic.
    With `--release` it behaves like `rustc -O`: arithmetic wraps instead of
    panicking on overflow, and nothing else changes.
-   Pon may reject Rust it does not support, with a clear message, but must never
+   Tovi may reject Rust it does not support, with a clear message, but must never
    run it differently.
    As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lose buffered output.
    One order is not the same: where an iterator passes over several items at once (`skip`, `nth`, `step_by`, also from the
@@ -77,9 +77,9 @@ instantly after an edit.
 - Left out: modules in files of their own, `static mut`, `unsafe`, `f16`/`f128`, const generics of 128-bit
   integers, `LowerExp`/`UpperExp` as bounds or own impls, and the library beyond
   text, collections, iterators, numbers, formatting and `std::mem`. Unsupported syntax gets the code `unsupported` and names the feature.
-- `rust_names.txt` lists what the library of Rust has. A name that is there but not in Pon gives `unsupported`, and never a similar
+- `rust_names.txt` lists what the library of Rust has. A name that is there but not in Tovi gives `unsupported`, and never a similar
   name as its fix: `rchunks` is no misspelling of `chunks`. `unknown-..` is for what Rust does not have either.
-- Checks Rust makes that Pon must make too: types, mutability, use of undeclared or
+- Checks Rust makes that Tovi must make too: types, mutability, use of undeclared or
   uninitialised or moved names, borrow conflicts, private or missing fields, missing return values, `break` outside a loop, literals out of
   range. Constant expressions rustc denies by default (such as `255u32 / 0`) may be
   accepted and panic at run time.
@@ -103,7 +103,7 @@ instantly after an edit.
   - While a loan is active its place may only be read, or for `&mut` not be used at all; also not moved, overwritten, or
     left behind at the end of its scope. A temporary value ends with its statement, except where Rust extends it
     (`let r = &String::new();`).
-  - Where rustc is subtler (two-phase borrows, loans that end by assignment), Pon may refuse, never accept, what rustc refuses.
+  - Where rustc is subtler (two-phase borrows, loans that end by assignment), Tovi may refuse, never accept, what rustc refuses.
 - **Results.** A result with a reference borrows from the parameter Rust's elision rules name: `self` if it is a reference,
   otherwise the only parameter with a reference. Functions may also name lifetimes, `fn f<'a>(a: &'a str, b: &'a str) -> &'a str`,
   with bounds (`'a: 'b`). The caller sees only the signature, for which each call has regions of its own: what an argument has flows
@@ -121,7 +121,7 @@ instantly after an edit.
   `for (i, x) in v.iter().enumerate()`, `for c in s.chars()`, `for (i, c) in s.char_indices()`,
   `for b in s.bytes()`, `for w in s.split(..)`, `split_whitespace()`, `lines()`. There `x` is a reference with the type rustc gives it, and is used
   like a reference parameter. In the body the borrowed variable may only be read, or with `&mut` not be used at
-  all. (rustc allows more when the loop ends right after; Pon refuses.) `for x in v` takes the vector.
+  all. (rustc allows more when the loop ends right after; Tovi refuses.) `for x in v` takes the vector.
   Ranges take `.rev()` and `.step_by(n)`.
 
 ## Choices
@@ -161,17 +161,17 @@ instantly after an edit.
   - Parts of different variants share scalars if they begin at the same byte and are made of the same ones. If other scalars overlap,
     the type is `mixed`: in memory it is copied by its bytes, and in locals each scalar has its own. When such locals go to memory, all are
     written and then those of the actual variant again, without a branch (`uncover`). A bool that something else lies over is a U8 in locals.
-    `pon_opt` keeps loads and stores of a Usize apart from all others; `IrFn::mixes` says for which types it must not do that in a function,
+    `tovi_opt` keeps loads and stores of a Usize apart from all others; `IrFn::mixes` says for which types it must not do that in a function,
     because they lie over an address or length in some enum there. A part may write over the number of a niche in it, so that is
     written again after the parts. Scalars that a variant does not have may be copied, not used.
-  - A `Cast` from Usize to Usize changes nothing and tells `pon_opt` that the number is an address, less than 2^63, so
+  - A `Cast` from Usize to Usize changes nothing and tells `tovi_opt` that the number is an address, less than 2^63, so
     that a comparison with a niche just after `Some(&x)` goes away (`walk::marked`). It is written where such a `Some` is made.
-    `clean::unmark` removes it before `select`. The interpreters of `pon_ssa` stop if it is not true.
+    `clean::unmark` removes it before `select`. The interpreters of `tovi_ssa` stop if it is not true.
   - `compound_shape` makes the shape of a tuple, `Option` or `Result` once for each type (`Types::shapes`), as `Struct::shape` does. Of a
     type with something open in it, `Shape::inner` keeps the shapes of the parts, so that each is made once for each question.
     `Option`s are the most frequent, and `shape_of_option` finds theirs directly. Whether a type is too big is mostly clear from
     an upper limit (`at_most`, `Struct::most`), for which no shape is made.
-  - In `pon_opt`, `promote` lets variants with a length and a smaller number at one place live in one register (`Words`).
+  - In `tovi_opt`, `promote` lets variants with a length and a smaller number at one place live in one register (`Words`).
 - A `match` becomes branches on that number, and tests nothing twice.
 
 ## Growing values
@@ -184,9 +184,9 @@ instantly after an edit.
   `is_empty`, `clear`, `truncate`, `clone`, comparisons with text, `contains`, `starts_with`, `ends_with` (text or char),
   `trim` and its `_start` and `_end` forms, `repeat`, `replace`, `to_uppercase` and `to_lowercase` only as their `to_ascii_` forms. Cutting inside a character panics as in Rust.
 - `capacity` of `Vec`, `VecDeque` and `BinaryHeap` gives the number that Rust gives: lists grow, shrink and are collected
-  with the same room, also where Rust collects in place (`pon_source`). Text and maps get other room than in Rust, so `capacity`
+  with the same room, also where Rust collects in place (`tovi_source`). Text and maps get other room than in Rust, so `capacity`
   of a `String`, a `HashMap` or a `HashSet` is refused, and that of a list of single bytes,
-  which may come from one, or of elements that are larger in Pon than in Rust (`exact`), when the copy for that type is made (`sure_room`). A program is refused, too,
+  which may come from one, or of elements that are larger in Tovi than in Rust (`exact`), when the copy for that type is made (`sure_room`). A program is refused, too,
   if it asks for the capacity of any list and also collects in place what comes from elements of which nobody here knows how large they are in Rust, such as closures (`together`).
   `clone` of a value that nobody else has hands it over as it is only if it has no such list. Addresses and anything else that shows how memory is managed are refused.
 - A vector or String is three Usize: address, capacity, length. An empty one owns nothing. Growing doubles
@@ -227,7 +227,7 @@ instantly after an edit.
   name is that of a type and of something else (`Scanner::splits`), or a function has both a `use` and items: then it gets one too.
   Explicit `use`s settle before `*`, which they hide. A name for which two `*` bring different things is `vague`: nobody can write it, and
   `unclear` lists what may be behind it, because rustc still lets methods of one such trait be called, with a warning, and
-  which one depends on its order of work; Pon says `ambiguous` there.
+  which one depends on its order of work; Tovi says `ambiguous` there.
   What a `use` *begins* with is checked more strictly, as in rustc: something that a `*` brought, or that has a `#[derive(..)]` (for rustc it
   comes out of a macro), must not hide another thing of that name further out, in the same `*` or in what is known everywhere (`E0659`).
   `P::{self}` and `P::{}` look only at types, and only at what can hold names (`Import::itself`).
@@ -282,7 +282,7 @@ types that one leads to is found out once per file (`Sigs::leads_to`, `Flow::fac
 the function is done again with all of them completed (`as_needed`): slow, but never wrong. An edit finds the functions
 through `leading`.
 
-## Stage 4d: generics, traits, closures and the library in Pon
+## Stage 4d: generics, traits, closures and the library in Tovi
 
 This is the plan of the stage. What it replaces above is changed there when it is done.
 
@@ -313,7 +313,7 @@ which implementation that is, is looked up again when an instance is lowered, wi
 Two implementations that overlap are refused, as is one for a type of the library of a trait of the library.
 
 **Methods** are found as in rustc: for the type of the receiver, then for what it leads to, each by value, by `&` and by `&mut`; what a type has itself before what traits give it.
-The methods in `builtin.rs` count as the type's own. The rest is ordinary code in `std.pon`.
+The methods in `builtin.rs` count as the type's own. The rest is ordinary code in `std.tovi`.
 
 **Closures** are anonymous types with one body each, and calls of them are direct. What a closure captures are places (`self.x`, not `self`), by the strongest use
 in its body: by reference, by `&mut`, or by value, and with `move` always by value. The kind (`Fn`, `FnMut`, `FnOnce`) follows from that, and the types of its parameters from the bound
@@ -334,28 +334,28 @@ lifetimes must never give `NO` for its regions, or what it borrows is forgotten.
 
 A type that cannot be resolved again in lowering is an internal error with a message (`Sigs::lose`), and never `()`.
 
-**The library.** `std.pon`, `collections.pon`, `process.pon`, `io.pon`, `extras.pon` and `shared.pon`
+**The library.** `std.tovi`, `collections.tovi`, `process.tovi`, `io.tovi`, `extras.tovi` and `shared.tovi`
 hold traits, iterators, the methods of `Option`, `Result`, slices and text that take closures, maps,
-sets, the heap, the deque, `std::env`, `std::io`, `Rc` and `RefCell`, in ordinary generic Pon, plus
-the operations on memory that `library.pon` also uses. Its names are found after those of the file;
+sets, the heap, the deque, `std::env`, `std::io`, `Rc` and `RefCell`, in ordinary generic Tovi, plus
+the operations on memory that `library.tovi` also uses. Its names are found after those of the file;
 those outside of Rust's prelude need their `use`, or their path. What a `Cell` or `RefCell` holds lies in it,
 as in Rust, and changes behind `&`; so a function promises the optimizer nothing about a `&T` with one in it (`Types::holds_cell`). `BTreeMap` is a B-tree, which halves the keys of a node to find one; Rust goes through them, so a `cmp` that prints or counts shows a difference (Rust promises nothing about it). `HashMap`
 keeps its entries in the order of insertion and an index beside them; the order Rust gives is not
 specified, and this one is the same on every run.
 
-**Prepared library.** When `pon` is built, `crates/pon/build.rs` runs
-`pon_front::pre::generate_checked` over all `.pon` library files (`std`, `collections`, `process`,
+**Prepared library.** When `tovi` is built, `crates/tovi/build.rs` runs
+`tovi_front::pre::generate_checked` over all `.tovi` library files (`std`, `collections`, `process`,
 `io`, `extras`, `shared`, `library`, `sort`) and embeds the resulting `pre_lib.bin` in the binary.
-Any scan, type, check or encoding fault in a `.pon` file stops `cargo build` with the diagnostic and
-its place in that `.pon` file. At run time `PreLib` borrows its symbol, hash, impl, method and
+Any scan, type, check or encoding fault in a `.tovi` file stops `cargo build` with the diagnostic and
+its place in that `.tovi` file. At run time `PreLib` borrows its symbol, hash, impl, method and
 `written_traits` tables directly from those bytes (zero-copy) and decodes each `Sig`, pre-checked
-`Plan` and `library.pon`/`sort.pon` `IrFn` lazily on first use, trusting the pre-checked plans
+`Plan` and `library.tovi`/`sort.tovi` `IrFn` lazily on first use, trusting the pre-checked plans
 instead of re-checking library bodies. Writer and reader share one set of macro definitions in
-`crates/pon_front/src/pre.rs`. Trust rests on `build.rs` checking every body at compile time plus
+`crates/tovi_front/src/pre.rs`. Trust rests on `build.rs` checking every body at compile time plus
 tests: `library_is_right` and `all_of_it_compiles` check every library body live from source,
 `codec_writer_and_reader_match_all_variants` round-trips every encoded form, and
 `prepared_library_equals_live_source` compares prepared tables, plans, IR and diagnostics against
-source. Someone editing a `.pon` library file does nothing extra (`cargo build` regenerates
+source. Someone editing a `.tovi` library file does nothing extra (`cargo build` regenerates
 `pre_lib.bin` automatically); someone adding a field or variant to `Sig`, `Type`, `Plan` or `IrFn`
 updates the corresponding macro entry in `pre.rs` (exhaustive matching makes omissions a compile
 error).
@@ -367,29 +367,29 @@ and has its state in one struct.
 function that drops it (or 0) and those of the trait, one table for each pair of type and trait. A lifetime that is not written after `dyn` is
 filled in as in rustc. Calls through the table and through function pointers are the same instruction, `CallAt`; `FnAddr` gives an address.
 
-**An `impl` of a library trait has only what the library uses.** Operators and iterators of Pon do not always call the functions that
+**An `impl` of a library trait has only what the library uses.** Operators and iterators of Tovi do not always call the functions that
 such a trait has with a body (`ne`, `lt`, `max`, `nth`, `count`), so an `impl` that writes them is refused and not ignored.
 
 ## Pipeline
 
 `scan` (whole file) -> `lower_fn` per function -> `compile_fn` per function ->
-`pon_link` (whole program). `crates/pon_ir/src/lib.rs` is the exact contract.
+`tovi_link` (whole program). `crates/tovi_ir/src/lib.rs` is the exact contract.
 
 | Crate | Job |
 |---|---|
-| `pon_ir` | Shared data types only |
-| `pon_front` | Lexing, parsing, checking, lowering |
-| `pon_codegen` | IR to ARM64 and x86-64 |
-| `pon_link` | Mach-O files with their signatures, ELF files, running from memory |
-| `pon` | Command line, background process, incremental cache |
-| `pon_fuzz` | Random programs compared against rustc; speed tests |
-| `pon_ssa` | The optimizer's representation, a verifier, and interpreters that define what both representations mean |
-| `pon_opt` | `IrFn` to optimized SSA, including inlining |
-| `pon_emit` | Optimized SSA to ARM64 and x86-64 with selection and register allocation |
+| `tovi_ir` | Shared data types only |
+| `tovi_front` | Lexing, parsing, checking, lowering |
+| `tovi_codegen` | IR to ARM64 and x86-64 |
+| `tovi_link` | Mach-O files with their signatures, ELF files, running from memory |
+| `tovi` | Command line, background process, incremental cache |
+| `tovi_fuzz` | Random programs compared against rustc; speed tests |
+| `tovi_ssa` | The optimizer's representation, a verifier, and interpreters that define what both representations mean |
+| `tovi_opt` | `IrFn` to optimized SSA, including inlining |
+| `tovi_emit` | Optimized SSA to ARM64 and x86-64 with selection and register allocation |
 
 ## Command line
 
-`pon check|build|run|test FILE.pon [-o OUT] [--json] [--time] [--no-daemon]`, `pon stop`.
+`tovi check|build|run|test FILE.tovi [-o OUT] [--json] [--time] [--no-daemon]`, `tovi stop`.
 Exit codes: 0 success, 1 compile errors or failed tests, 2 bad usage or internal error;
 `run` returns the program's own code.
 
@@ -429,27 +429,27 @@ Each test has a clock of its own that ends it (`sys::limit_children`), so the ti
 
 ## Optimizer
 
-Two tiers. The first (`pon_codegen`) makes every edit instant. The second
-(`pon_opt` then `pon_emit`) makes code fast, for release builds and for busy
-functions. There are no more tiers, and no speculation: Pon is statically typed.
+Two tiers. The first (`tovi_codegen`) makes every edit instant. The second
+(`tovi_opt` then `tovi_emit`) makes code fast, for release builds and for busy
+functions. There are no more tiers, and no speculation: Tovi is statically typed.
 
 **Goal:** within 20% of `clang -O2` on integer code in `--release`. If the passes
 below are done and it is still further away, LLVM may be offered as an option for
 final release builds only.
 
 **Measured 2026-12-28 (M4), in processor cycles:** 0.90x of `clang -O2` on the twenty-seven programs
-of `pon_fuzz bench`, so LLVM stays out. That average is helped by `order`, where C calls the slow
-`qsort`; without it Pon takes 0.94x. Furthest behind are `report` (1.5x), `keywords` and `rows`
+of `tovi_fuzz bench`, so LLVM stays out. That average is helped by `order`, where C calls the slow
+`qsort`; without it Tovi takes 0.94x. Furthest behind are `report` (1.5x), `keywords` and `rows`
 (1.3x), then `scanner`, `addrows`, `words` and `nbody` (1.1 to 1.2x).
 
 `rustc -O` takes 1.05x on the same programs.
 
 Build times for 3,000 functions, whole process: full build 6.9 ms, release build 12.9 ms (`clang -O0` 424 ms and
-`-O2` 1,680 ms, rustc 890 ms and `-O` 6,840 ms; 2,450 ms for exactly the text that Pon gets, whose `main` starts
+`-O2` 1,680 ms, rustc 890 ms and `-O` 6,840 ms; 2,450 ms for exactly the text that Tovi gets, whose `main` starts
 from a constant, while the Rust and C files start from the number of arguments); from an edit to the result about 3.1 ms.
 
 - **Representation:** SSA over a control-flow graph with block parameters, in flat
-  arrays (`pon_ssa`). No e-graphs and no Sea of Nodes: Cranelift's author measured
+  arrays (`tovi_ssa`). No e-graphs and no Sea of Nodes: Cranelift's author measured
   about 0.1% from multi-value e-graphs, and V8 halved compile time by leaving Sea of Nodes.
 - **Which functions:** those that `main` still calls once small ones stand in their callers, found while optimizing
   (`Engine::optimize`). `Use` is the one answer to how a function is called: from one place only, how deep in loops (`heat`,
@@ -507,14 +507,14 @@ from a constant, while the Rust and C files start from the number of arguments);
   of numbers and decimals needed 7 % fewer instructions but the same time, and `scanner` took 7 % longer on two AMD processors.
 - **Jump tables:** a `match` of many numbers is a tree of comparisons for every pass before the last one. The code generators
   replace a tree that does nothing but compare one number by one comparison and one jump through a table behind the code:
-  `pon_codegen/src/table.rs` finds it in `IrFn`, for debug, and `pon_emit/src/table.rs` once registers are known. LLVM does so
+  `tovi_codegen/src/table.rs` finds it in `IrFn`, for debug, and `tovi_emit/src/table.rs` once registers are known. LLVM does so
   from 4 cases on. We measured from how many parts on it is faster (a Neoverse N2 was 28 % slower with 10 parts in release): 12 on
   ARM64 and 8 on x86-64 in debug, 16 and 12 in release.
 - **Tables of constants:** a `match` that only chooses between constants, with 4 cases or more, becomes a load from a table
-  (`pon_opt/src/lookup.rs`), before small branches become selects. A number outside of the table gets its last place, so nothing
+  (`tovi_opt/src/lookup.rs`), before small branches become selects. A number outside of the table gets its last place, so nothing
   is left to guess. If other numbers lead elsewhere, those between the cases have a value there that no case has.
 - **Heap:** the parts of a vector stay in registers through loops where aliasing rules allow it (`Promise` in
-  `pon_ir`); the first turn of a loop may be split off so that checks and loads can leave it (`peel`).
+  `tovi_ir`); the first turn of a loop may be split off so that checks and loads can leave it (`peel`).
 - **Memory:** slots whose address does not escape become scalars, after inlining (`promote`),
   also where variants of an enum have whole numbers of different types at the same bytes (then those are one word; of a decimal, its bits: `Op::Bits`),
   and a place that a loop reads and writes is kept in a register (`carry`). Loads are
@@ -526,8 +526,8 @@ from a constant, while the Rust and C files start from the number of arguments);
 - **Decimals:** never reassociated, fused or approximated: results are bit for bit those of rustc.
 - **Effects:** a check is deleted only when a range or an identical dominating check
   proves it safe. Printing, calls and panics keep their order.
-- **Testing:** `pon_ssa::verify` after every pass, `pon_ssa::interp` before against
-  after, `pon_fuzz` against rustc, a checker for register assignments, and a switch
+- **Testing:** `tovi_ssa::verify` after every pass, `tovi_ssa::interp` before against
+  after, `tovi_fuzz` against rustc, a checker for register assignments, and a switch
   per pass.
 - **Cost limit:** nothing may be worse than near-linear in function size. Oversized
   functions fall back to the first tier.
@@ -597,7 +597,7 @@ worker boundary publish Err and signal completion. The joiner takes ownership of
 the handle was detached, the last owner of the completion record frees it, whichever finished first.
 
 ## Heap of release programs
-`pon_codegen/heap.rs`, written in machine code and linked only into programs that allocate. Debug programs use the system's.
+`tovi_codegen/heap.rs`, written in machine code and linked only into programs that allocate. Debug programs use the system's.
 
 - Up to 2048 bytes: 128 sizes, 16 bytes apart, a list of free blocks for each, cut from units of 8 KB. Getting or freeing a
   block is a few instructions without a frame. Larger blocks are the system's, whose `realloc` can grow in place or move pages.
@@ -605,9 +605,9 @@ the handle was detached, the last owner of the completion record frees it, which
 - Units lie in a window of 32 GB of addresses, mapped in pieces of 128 MB. The system may put its own blocks between them, so a
   byte for each unit says whether it is ours, and its size. An address in the window alone proves nothing.
 - Units with only free blocks go to other sizes. They are searched for each time a quarter of the units in use, plus 16, were taken.
-- The state is zero-filled memory after the program, so there is nothing to set up, and each program under `pon run` has its own.
-- These calls overwrite only x0, x1, x16, x17, the flags and the float registers C may overwrite; `pon_emit` keeps values in the others.
-- With `PON_SYSTEM_MALLOC` in the environment, whatever its value, everything goes to the system. `pon_fuzz` sets it, so its guard
+- The state is zero-filled memory after the program, so there is nothing to set up, and each program under `tovi run` has its own.
+- These calls overwrite only x0, x1, x16, x17, the flags and the float registers C may overwrite; `tovi_emit` keeps values in the others.
+- With `TOVI_SYSTEM_MALLOC` in the environment, whatever its value, everything goes to the system. `tovi_fuzz` sets it, so its guard
   sees every block of a release build too, but sizes up to 2048 rounded up to 16 bytes: writing less than 16 bytes past the end
   shows only in debug builds. The linker refuses a program that also calls the system's `realloc` or `free` directly.
 - With threads, each would need its own lists and units, with their state found through a thread register instead of at a fixed place.
@@ -621,40 +621,40 @@ Both kinds of programs import only the C functions they call: each import costs 
 
 ## Machines
 
-Pon runs on macOS and Linux (glibc 2.17 or newer) on ARM64 and x86-64. `pon build --target TRIPLE`
+Tovi runs on macOS and Linux (glibc 2.17 or newer) on ARM64 and x86-64. `tovi build --target TRIPLE`
 writes programs for the other machines without their tools. The system calls stand in
-`sys_darwin.pon` and `sys_linux.pon`, and what both have in common in `unix.pon`. Both Mac architectures use the same Mach-O writer.
+`sys_darwin.tovi` and `sys_linux.tovi`, and what both have in common in `unix.tovi`. Both Mac architectures use the same Mach-O writer.
 It lays out segments and chained fixups in 16 KiB pages on Apple silicon and 4 KiB pages on Intel.
 The Intel Mac imports use the `$INODE64` versions of the Darwin file and directory functions
 so the same structure layouts work on both. The in-memory runner uses the host's page size and imports.
 
 One case where rustc itself differs between machines:
-`min` and `max` of `-0.0` and `0.0`. Pon takes `-0.0` as the smaller one on every machine.
+`min` and `max` of `-0.0` and `0.0`. Tovi takes `-0.0` as the smaller one on every machine.
 
 Windows 10 and newer on x86-64 (`x86_64-pc-windows-msvc`) has all of the library that the other systems have. Programs for it can be
 written on any computer, with the same bytes.
 - The background process is found at a named pipe (`place_windows.rs`), whose name has the user, the rights of the process (one of an
-  administrator is another one), PON_SOCKET_DIR and the build of the compiler in it. Windows gives a name to one process and takes it
+  administrator is another one), TOVI_SOCKET_DIR and the build of the compiler in it. Windows gives a name to one process and takes it
   back when that ends, so there is no file that could be left behind. Only the user may open it, and both ends look who is at the other one.
   The command sends the text of the file along. A program is started by the command itself, tests by the background process, in the folder and with the
   variables of the command (`daemon_windows.rs`). It has a console that nobody sees, for what tests start. It leaves the job of the command, and is not
-  started if that is forbidden and the job may wait for it. It cannot run from a copy of `pon.exe` without looking like malware, so it keeps that file in use.
-- `pon run` and `pon test` write the program as a file into a new folder in the one for temporary files, start it and remove it
-  (`pon_link/src/image_windows.rs`). A job ends all of them if Pon is ended. Every `pon test` has a folder of its own, where the command
-  that asks has its temporary files. Those of a killed Pon are removed by a later background process; it knows them by a number at the end of
-  the name and touches nothing else. `pon test` builds the number of a pipe into the program, to
+  started if that is forbidden and the job may wait for it. It cannot run from a copy of `tovi.exe` without looking like malware, so it keeps that file in use.
+- `tovi run` and `tovi test` write the program as a file into a new folder in the one for temporary files, start it and remove it
+  (`tovi_link/src/image_windows.rs`). A job ends all of them if Tovi is ended. Every `tovi test` has a folder of its own, where the command
+  that asks has its temporary files. Those of a killed Tovi are removed by a later background process; it knows them by a number at the end of
+  the name and touches nothing else. `tovi test` builds the number of a pipe into the program, to
   which a panic writes its message once more. `sys_windows.rs` waits for pipes and processes as the queue of the other systems does.
-- The library has its own files there: `windows.pon` for the rules of paths and how things look, `sys_windows.pon` for the calls. Texts of the
+- The library has its own files there: `windows.tovi` for the rules of paths and how things look, `sys_windows.tovi` for the calls. Texts of the
   system are UTF-16; an `OsString` keeps them as UTF-8 in which half of a pair may stand alone, as Rust does.
-- `pon_link/src/pe.rs` writes the executable itself. It needs only `kernel32.dll` and `ucrtbase.dll`, which belong to Windows.
-- Pon's code keeps the calling convention of System V there too, so both code generators, the runtime and the allocator are those of Linux.
-  Each `Import` is a small function of ours in `pon_codegen/src/x64/win.rs` that calls Windows in its own convention. A program gets
+- `tovi_link/src/pe.rs` writes the executable itself. It needs only `kernel32.dll` and `ucrtbase.dll`, which belong to Windows.
+- Tovi's code keeps the calling convention of System V there too, so both code generators, the runtime and the allocator are those of Linux.
+  Each `Import` is a small function of ours in `tovi_codegen/src/x64/win.rs` that calls Windows in its own convention. A program gets
   only those that it uses. Code that Windows calls (a handler for faults, the start of a thread) will need one for the other direction.
 - `stdout` and `stdin` are buffers of our own, laid out as those of glibc: the C library of Windows cannot send lines out as they end.
 - The section `.pdata` tells the system about frames: every function of ours keeps `rbp`, so one description of 8 bytes does for all.
-- Other programs: `sys_windows.pon` finds the file, quotes the arguments (batch files have rules of their own) and gives the child only the
+- Other programs: `sys_windows.tovi` finds the file, quotes the arguments (batch files have rules of their own) and gives the child only the
   three handles meant for it. Our ends of its pipes are overlapped, so that `output` can read two at once without threads.
-- Networking: `sys_windows_net.pon` stands for `sys_net.pon`. A program that uses it needs `ws2_32.dll` too.
+- Networking: `sys_windows_net.tovi` stands for `sys_net.tovi`. A program that uses it needs `ws2_32.dll` too.
 - The stack has 8 MiB, as on Linux; programs of rustc have 1 MiB there.
 - The manifest in each program asks for UTF-8 in every function of the system with narrow text. Windows before 1903 does not know that.
 
@@ -663,28 +663,28 @@ written on any computer, with the same bytes.
 `aarch64-pc-windows-msvc`, written and run like Windows x86-64. What Microsoft's pages on the ARM64 convention, on ARM64 exception
 handling and on the PE format say decided the following.
 
-- **Pon's own code is that of Linux ARM64, byte for byte.** For functions without `...` Windows keeps to ARM's rules (AAPCS64), which Pon's
-  convention fits; x18 belongs to the system there (Pon never touches it, because of macOS); pages are 4 KiB, and a frame of more must touch
-  each page in order, which Pon's prologues do for Linux already. So both code generators, the runtime and the allocator get no new case, and
+- **Tovi's own code is that of Linux ARM64, byte for byte.** For functions without `...` Windows keeps to ARM's rules (AAPCS64), which Tovi's
+  convention fits; x18 belongs to the system there (Tovi never touches it, because of macOS); pages are 4 KiB, and a frame of more must touch
+  each page in order, which Tovi's prologues do for Linux already. So both code generators, the runtime and the allocator get no new case, and
   all tests of Linux ARM64 count for this code.
-- **`pon_codegen/src/win.rs`** is `x64/win.rs` once more in ARM64, with the same state (`WIN_STATE`) and the same buffers. Most of an `Import`
+- **`tovi_codegen/src/win.rs`** is `x64/win.rs` once more in ARM64, with the same state (`WIN_STATE`) and the same buffers. Most of an `Import`
   is a jump through the table of addresses (`adrp`, `ldr`, `br`), because the arguments are where Windows wants them already. Functions with
   `...` differ on Windows (decimals go to x registers), so `printf` is not called: the function for it reads the format, puts the arguments in
   a row as Linux passed them, and calls `__stdio_common_vsprintf`. A function of Windows that needs less than a page of stack touches it
-  anywhere, and Pon's frames may leave up to 1 KiB below their last touched word, so each of these functions touches the word at sp before it
+  anywhere, and Tovi's frames may leave up to 1 KiB below their last touched word, so each of these functions touches the word at sp before it
   calls Windows, or the page that lets the stack grow could be skipped.
-- **`pon_link/src/pe.rs`** writes machine 0xAA64, version 6.2, and `.pdata` with a record of unwind codes (in `.xdata`) for each part of the code
+- **`tovi_link/src/pe.rs`** writes machine 0xAA64, version 6.2, and `.pdata` with a record of unwind codes (in `.xdata`) for each part of the code
   that has a frame. It reads the prologue out of the code: one code for each instruction, and `set_fp` where x29 takes the address of the
-  frame. A function of more than 1 MiB gets several records. No in-memory code, so no instruction cache to clear: `pon run` writes a file as
+  frame. A function of more than 1 MiB gets several records. No in-memory code, so no instruction cache to clear: `tovi run` writes a file as
   on x86-64.
-- **The library** is the one of Windows x86-64 (`sys_windows.pon`, `windows.pon`), because the structures of the system are the same on both,
+- **The library** is the one of Windows x86-64 (`sys_windows.tovi`, `windows.tovi`), because the structures of the system are the same on both,
   but for two lines that `instance.rs` changes: the name of the processor, and maps look at 8 bytes at once as on Linux ARM64.
-- **Pon itself** is built by rustc for that target. `place_windows.rs`, `daemon_windows.rs` and `image_windows.rs` call the system through
+- **Tovi itself** is built by rustc for that target. `place_windows.rs`, `daemon_windows.rs` and `image_windows.rs` call the system through
   `extern "system"`, which has no part for a processor.
 
-No such computer stands here: `tools/windows.py` with `PON_WINDOWS=aarch64` builds every program on Linux and runs it against rustc on GitHub's
+No such computer stands here: `tools/windows.py` with `TOVI_WINDOWS=aarch64` builds every program on Linux and runs it against rustc on GitHub's
 `windows-11-arm`, as for x86-64. The records also have codes for each end of a function, so a walk can start inside one. Known gaps of
-the records, none of which changes what a program does, because Pon's own unwinding after a panic has tables of its own
+the records, none of which changes what a program does, because Tovi's own unwinding after a panic has tables of its own
 (`Target::UnwindTable`) and never asks Windows:
 
 - A function without calls whose frame is over 16 KiB touches its pages in a loop that no unwind code describes.
@@ -706,7 +706,7 @@ Run `cargo test --workspace` for the full matrices and the other suites.
 A file is a module, a program has one table of names, one `Sigs` and one engine, and nothing after the scanner knows of files except
 to say where something stands.
 
-- **Finding them** (`files.rs`, `crates/pon/src/files.rs`). `asks` lists the `mod name;` of a text. The driver reads those files, and those that they
+- **Finding them** (`files.rs`, `crates/tovi/src/files.rs`). `asks` lists the `mod name;` of a text. The driver reads those files, and those that they
   ask for, and puts all texts one after another into one, with `Parts`: where each begins, and which file each `mod name;` means. So a position
   tells the file, and the largest program has 2 GB. A file that is missing, there twice or no text is an error at the `mod`.
 - **Noticing changes** (`Disk`). The background process keeps the texts and asks for size, times and number of each file. It believes them only if the last change
@@ -753,7 +753,7 @@ its own takes no other way than before: a search for `!` after certain words dec
   Items, types and paths have a small grammar of their own for this (`parse/grammar.rs`), also those in the blocks of other
   fragments: it knows what rustc knows before names have a meaning, so what a macro throws away is read completely too. If
   a token can begin a fragment and what follows is none, that is an error and no reason to try the next rule. What
-  Pon's parser does not know is `unsupported`, for the same reason.
+  Tovi's parser does not know is `unsupported`, for the same reason.
 - **Output** goes into the text of the file in place of the call, as tokens with marks between them (`marks.rs`): groups
   without brackets for fragments and calls, contexts, and which tokens are of the file. The parser takes a group as one thing of its kind.
   So whatever is cut out of the text keeps all of that. Only the cold path of the lexer sees marks.
@@ -775,5 +775,5 @@ rustc's limit of 128 macros in each other counts its own too (`builtins::levels`
 Refused with a message: rules for attributes and `derive`, `${..}`, `$$`, `macro` 2.0, attributes before a call that change something,
 a macro that is only for tests and is called elsewhere, types and traits declared in a function by several expansions, names that Rust calls ambiguous, and too much or too deep expansion.
 
-`cargo test -p pon_front --test features macro` runs the tables, `cargo test -p pon_front --test macro_fragments -- --ignored`
-compares for every kind of fragment which rule fits with rustc, and `cargo test -p pon --test e2e macro_oracle -- --ignored` compares runs.
+`cargo test -p tovi_front --test features macro` runs the tables, `cargo test -p tovi_front --test macro_fragments -- --ignored`
+compares for every kind of fragment which rule fits with rustc, and `cargo test -p tovi --test e2e macro_oracle -- --ignored` compares runs.

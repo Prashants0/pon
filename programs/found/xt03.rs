@@ -1,13 +1,13 @@
-// medium: other result; new functions | crates/pon_front/src/io.pon BufRead for VecDeque::consume, IoRead for VecDeque
-// Rest of xs25: Rust uses `drain(..n)`; if nothing is left, that sets the head to 0. Pon leaves the head behind the last element read. Repair: `if self.len == 0 { self.head = 0 }`.
+// medium: other result; new functions | crates/tovi_front/src/io.tovi BufRead for VecDeque::consume, IoRead for VecDeque
+// Rest of xs25: Rust uses `drain(..n)`; if nothing is left, that sets the head to 0. Tovi leaves the head behind the last element read. Repair: `if self.len == 0 { self.head = 0 }`.
 // rustc: consume ([9], [1])
 // rustc: read ([9], [1])
 // rustc: read_exact ([9], [1])
 // rustc: read_to_end ([9], [1])
-// Pon 135b11480: consume ([9, 1], [])
-// Pon 135b11480: read ([9, 1], [])
-// Pon 135b11480: read_exact ([9, 1], [])
-// Pon 135b11480: read_to_end ([9, 1], [])
+// Tovi 135b11480: consume ([9, 1], [])
+// Tovi 135b11480: read ([9, 1], [])
+// Tovi 135b11480: read_exact ([9, 1], [])
+// Tovi 135b11480: read_to_end ([9, 1], [])
 use std::{collections::VecDeque, io::{BufRead, Read}};
 fn show(n: &str, mut d: VecDeque<u8>) { d.push_back(1); d.push_front(9); println!("{n} {:?}", d.as_slices()); }
 fn main() {

@@ -1,39 +1,45 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+![Tovi — Rust in milliseconds. On an Apple M4, a 3,000-function build took 6.9 ms and an edit took about 3.1 ms.](assets/launch.png)
 
-# Pon
+# Tovi
 
-**Rust that compiles in milliseconds, made for AI agents.**
+Tovi is an experimental native compiler for a subset of Rust 2024. Write a function, run it,
+change a line, and run it again. A background process remembers the last build so you can get
+feedback while the edit is still fresh.
 
-Pon is a compiler for a large part of Rust. You write ordinary Rust, and Pon checks, runs, tests and
-builds it with a code generator, an optimizer and a linker of its own. It does not use LLVM.
+[Get started](#start) · [Examples](examples) · [Agent guide](docs/GUIDE.md) · [Compiler design](docs/DESIGN.md) · [Known issues](programs/known.txt)
 
-- **Nothing new to learn.** Every Pon program is a valid Rust program with the same meaning.
-- **Very fast answers.** A program of 3,000 functions builds in about 7 ms, and an edit to it in about 3 ms.
-- **Fast programs.** `--release` code runs about as fast as code from `clang -O2` and `rustc -O`.
-- **Errors for programs to read.** Each has a fixed code, an exact place and often an exact repair, as JSON if you like.
+## Progress so far
 
-> **Early version.** Pon works on Macs with Apple or Intel chips, on Linux and on Windows, there are no packages, and parts of Rust are missing.
-> It has known faults, among them a few programs that Rust refuses and Pon accepts. Do not use it for anything important yet.
+| Milestone | What you can try today |
+| --- | --- |
+| Incremental builds | Edit [the Collatz example](examples/hello.tovi) and run `tovi test examples/hello.tovi` again. |
+| Native execution | Run code in memory or write a standalone executable. Tovi has its own code generators, optimizer and linker, with no LLVM dependency. |
+| Six targets | Build for macOS, Linux and Windows on both x86-64 and ARM64. [See the build commands](#your-first-program). |
+| Machine-readable errors | Use `tovi check --json` to get source ranges and suggested edits for [automated repairs](#errors). |
+| Compatibility testing | The [comparison suite](programs) contains over 1,200 Rust source files. We compare results with `rustc` and [generate new cases](crates/tovi_fuzz) to find disagreements. |
+
+> **Experimental.** Tovi can accept invalid Rust or produce an incorrect result. Keep `rustc`
+> as the final check. Packages, threads and async Rust are still [outside the supported subset](#what-works).
 
 ## Start
 
-You need [Rust](https://rustup.rs) 1.100 or newer to build Pon itself, and one of these:
+You need [Rust](https://rustup.rs) 1.100 or newer to build Tovi itself, and one of these:
 
 - a Mac with an Apple or 64-bit Intel chip and Apple's command line tools (`xcode-select --install`),
 - Linux on a 64-bit ARM or Intel/AMD computer, with glibc (Debian, Ubuntu, Fedora, Amazon Linux and others),
-- Windows 10 or newer on an Intel/AMD computer, or Windows 11 on an ARM computer, with the C++ build tools that Rust asks for. Use `pon stop` before
-  you replace `pon.exe`: Windows refuses that while the background process runs.
+- Windows 10 or newer on an Intel/AMD computer, or Windows 11 on an ARM computer, with the C++ build tools that Rust asks for. Use `tovi stop` before
+  you replace `tovi.exe`: Windows refuses that while the background process runs.
 
 ```sh
-git clone https://github.com/Prashants0/pon
-cd pon
-cargo install --path crates/pon
+git clone https://github.com/Prashants0/tovi
+cd tovi
+cargo install --path crates/tovi
 ```
 
 Then run an example:
 
 ```sh
-pon run examples/shapes.pon
+tovi run examples/shapes.tovi
 ```
 
 ```text
@@ -43,7 +49,7 @@ pon run examples/shapes.pon
 
 ## Your first program
 
-Save this as `hello.pon`:
+Save this as `hello.tovi`:
 
 ```rust
 fn greet(name: &str) -> String {
@@ -62,23 +68,23 @@ fn greets_by_name() {
 
 | Command | What it does |
 |---|---|
-| `pon check hello.pon` | reports errors, runs nothing |
-| `pon run hello.pon` | compiles in memory and runs |
-| `pon run --release hello.pon` | the same with optimized code |
-| `pon test hello.pon` | runs the `#[test]` functions, with `--release` optimized |
-| `pon build --release hello.pon -o hello` | writes a program that runs without Pon |
-| `pon build --target x86_64-apple-darwin hello.pon -o hello` | writes a program for an Intel Mac (`aarch64-apple-darwin` for Apple silicon) |
-| `pon build --target aarch64-unknown-linux-gnu hello.pon -o hello` | writes a program for Linux, on a Mac too (`x86_64-unknown-linux-gnu` for Intel/AMD); `x86_64-pc-windows-msvc` for Windows, `aarch64-pc-windows-msvc` for Windows on ARM |
-| `pon stop` | ends the background process |
+| `tovi check hello.tovi` | reports errors, runs nothing |
+| `tovi run hello.tovi` | compiles in memory and runs |
+| `tovi run --release hello.tovi` | the same with optimized code |
+| `tovi test hello.tovi` | runs the `#[test]` functions, with `--release` optimized |
+| `tovi build --release hello.tovi -o hello` | writes a program that runs without Tovi |
+| `tovi build --target x86_64-apple-darwin hello.tovi -o hello` | writes a program for an Intel Mac (`aarch64-apple-darwin` for Apple silicon) |
+| `tovi build --target aarch64-unknown-linux-gnu hello.tovi -o hello` | writes a program for Linux, on a Mac too (`x86_64-unknown-linux-gnu` for Intel/AMD); `x86_64-pc-windows-msvc` for Windows, `aarch64-pc-windows-msvc` for Windows on ARM |
+| `tovi stop` | ends the background process |
 
 The first command starts a small background process that remembers what is compiled already, so only what you
-change is compiled again. It ends by itself after 30 idle minutes. `pon help` shows all options.
+change is compiled again. It ends by itself after 30 idle minutes. `tovi help` shows all options.
 
 ## Errors
 
 ```text
 error[missing-mut]: `total` is changed here, but is not declared `mut`
- --> fix.pon:3:5
+ --> fix.tovi:3:5
   |
 3 |     total += 2;
   |     ^^^^^^^^^^
@@ -89,18 +95,18 @@ error[missing-mut]: `total` is changed here, but is not declared `mut`
 With `--json`, the same error is one line of data. A tool applies the repair by replacing the bytes from `start` to `end`:
 
 ```json
-{"type":"error","code":"missing-mut","message":"`total` is changed here, but is not declared `mut`","file":"fix.pon","start":35,"end":45,"line":3,"column":5,"fix":{"description":"declare it `mut`","start":20,"end":20,"replacement":"mut "}}
+{"type":"error","code":"missing-mut","message":"`total` is changed here, but is not declared `mut`","file":"fix.tovi","start":35,"end":45,"line":3,"column":5,"fix":{"description":"declare it `mut`","start":20,"end":20,"replacement":"mut "}}
 ```
 
 ## Use it with an AI agent
 
 Put this into the instructions of your agent (`AGENTS.md`, `CLAUDE.md` or similar), together with
-[docs/GUIDE.md](docs/GUIDE.md), which has all of Pon in one page:
+[docs/GUIDE.md](docs/GUIDE.md), which has all of Tovi in one page:
 
 ```text
-Write programs in Pon: plain Rust (edition 2024) in a file that ends in .pon, with modules in files of their own (`mod name;`) if it gets long.
-After each change run `pon check --json FILE.pon`, apply the `fix` of each error, then run `pon test FILE.pon`.
-An error with the code `unsupported` means that Rust has it but Pon does not yet: write it another way.
+Write programs in Tovi: plain Rust (edition 2024) in a file that ends in .tovi, with modules in files of their own (`mod name;`) if it gets long.
+After each change run `tovi check --json FILE.tovi`, apply the `fix` of each error, then run `tovi test FILE.tovi`.
+An error with the code `unsupported` means that Rust has it but Tovi does not yet: write it another way.
 ```
 
 ## What works
@@ -118,54 +124,59 @@ Everything on the right is planned. A few things differ from Rust on purpose, fo
 
 ## Speed
 
-Measured on an Apple M4 on 28 December 2026:
+On 28 December 2026, the project benchmark measured a generated program with 3,000 functions
+on an Apple M4. These are timings for one workload. They do not predict the build time of a Cargo project.
 
-| 3,000 functions, whole build | Without optimizer | Optimized |
-|---|---:|---:|
-| **Pon** | **6.9 ms** | **12.9 ms** |
-| clang | 424 ms | 1,680 ms |
-| rustc | 890 ms | 6,840 ms |
+| Operation | Elapsed time |
+|---|---:|
+| Full build | **6.9 ms** |
+| Full build with `--release` | **12.9 ms** |
+| Edit to result | **~3.1 ms** |
 
-The optimized programs were compared on 27 small benchmarks: Pon's took 0.90 times the processor time of `clang -O2`,
+The [benchmark notes](docs/DESIGN.md) explain the inputs and the differences between the C and Rust comparisons.
+
+The optimized programs were compared on 27 small benchmarks: Tovi's took 0.90 times the processor time of `clang -O2`,
 and `rustc -O` took 1.05 times. Not every program wins: the furthest behind needed 1.5 times as long as clang.
 How this was measured is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## How it works
 
 ```text
-hello.pon -> pon_front -> pon_ir -+-> pon_codegen ------------------------> pon_link -> run, or a file
-             reads and            |   machine code at once                    ^
-             checks               +-> pon_ssa -> pon_opt -> pon_emit ---------+
-                                      --release: optimizer, then machine code
+hello.tovi → tovi_front → tovi_ir ┬→ tovi_codegen ────────────────────┐
+                                  └→ tovi_ssa → tovi_opt → tovi_emit ─┤
+                                      (--release)                     ↓
+                                                                  tovi_link
+                                                                      ↓
+                                                              run or save binary
 ```
 
 | Folder | What is in it |
 |---|---|
-| `crates/pon` | the `pon` command and its background process |
-| `crates/pon_front` | reading, types, borrow checks, and the library, which is written in Pon |
-| `crates/pon_ir`, `pon_codegen` | the simple form of a program, and machine code from it in one pass |
-| `crates/pon_ssa`, `pon_opt`, `pon_emit` | the optimizer and its code generator, for `--release` |
-| `crates/pon_link` | writes executables for macOS, Linux and Windows, and loads code into memory |
-| `crates/pon_fuzz` | random programs that are compared with rustc, and speed tests |
+| `crates/tovi` | the `tovi` command and its background process |
+| `crates/tovi_front` | reading, types, borrow checks, and the library, which is written in Tovi |
+| `crates/tovi_ir`, `tovi_codegen` | the simple form of a program, and machine code from it in one pass |
+| `crates/tovi_ssa`, `tovi_opt`, `tovi_emit` | the optimizer and its code generator, for `--release` |
+| `crates/tovi_link` | writes executables for macOS, Linux and Windows, and loads code into memory |
+| `crates/tovi_fuzz` | random programs that are compared with rustc, and speed tests |
 
-## Work on Pon
+## Work on Tovi
 
 ```sh
 ./quick.sh                        # a quick sample of the tests, compared with rustc
 cargo test --workspace            # everything, which takes long
 python3 tools/suites.py 1/4       # one quarter of everything
-python3 tools/programs.py PON     # about 1,400 programs with the compiler PON and with rustc
+python3 tools/programs.py target/release/tovi     # compare with rustc
 ```
 
-Every push runs all of this on GitHub, and random programs too. [programs/known.txt](programs/known.txt) lists the programs that
-Pon is known to treat wrongly.
+The [CI workflow](.github/workflows/check.yml) runs on pushes. The [nightly workflow](.github/workflows/hunt.yml) tests random programs. [programs/known.txt](programs/known.txt) lists the programs that
+Tovi is known to treat wrongly.
 
-The one rule that decides everything: Pon may refuse a program that Rust accepts, with a clear error, but it must never
+The one rule that decides everything: Tovi may refuse a program that Rust accepts, with a clear error, but it must never
 run one differently. If you find one, a small example in an issue helps most.
 
 ## License
 
-[Apache License 2.0](LICENSE): you may use, change and share Pon, also in products that you sell, as long as the license and
+[Apache License 2.0](LICENSE): you may use, change and share Tovi, also in products that you sell, as long as the license and
 the notices stay with it.
 
-Made with [T3 Code](https://t3.codes).
+[Launch copy and logo guide](docs/LAUNCH.md) · Made with [T3 Code](https://t3.codes).

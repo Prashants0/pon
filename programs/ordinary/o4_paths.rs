@@ -180,7 +180,7 @@ fn main() {
     for p in ["/a/b/report.final.pdf", "/a/.bashrc", "noext", "dir/", "/", "a/b/..", "archive.tar.gz"] {
         println!("{p:?}: name {:?}, extension {:?}", file_name(p), extension(p));
     }
-    println!("{:?}", ancestors("/usr/local/lib/pon/").collect::<Vec<_>>());
+    println!("{:?}", ancestors("/usr/local/lib/tovi/").collect::<Vec<_>>());
     println!("{:?}", ancestors("a/b/c").collect::<Vec<_>>());
     println!("{:?}", ancestors("/").collect::<Vec<_>>());
     println!("{:?}", common_prefix(&["/src/app/main.rs", "/src/app/ui/view.rs", "/src/app/ui/../model.rs"]));

@@ -1,7 +1,7 @@
-// Fault (Medium, wrong accept, NEW with pon-boxes2; 4126ab8c refused it): behind a `Box` rustc wants every pattern, as behind a reference.
-// Place: crates/pon_front/src/check/cover.rs has_value: `*b` of a `Box` is K::Field with BOXED, not K::Deref.
+// Fault (Medium, wrong accept, NEW with tovi-boxes2; 4126ab8c refused it): behind a `Box` rustc wants every pattern, as behind a reference.
+// Place: crates/tovi_front/src/check/cover.rs has_value: `*b` of a `Box` is K::Field with BOXED, not K::Deref.
 // Cure: K::Field with `n.b == BOXED` gives false; then `h.f` through a `Box` is right too.
-// rustc: error[E0005] twice.  Pon: accepted, prints "1 1".
+// rustc: error[E0005] twice.  Tovi: accepted, prints "1 1".
 use std::convert::Infallible;
 struct H { f: Result<u8, Infallible> }
 fn main() {

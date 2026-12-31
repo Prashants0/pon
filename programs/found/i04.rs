@@ -1,7 +1,7 @@
 // rustc --edition=2024 (debug and -O): exits 0, prints `let_wild=2\nstmt=1\ng=5\n`.
-// Pon (debug and --release): prints `let_wild=2\nstmt=2\n` then panics (exit 101, "RefCell already mutably borrowed").
+// Tovi (debug and --release): prints `let_wild=2\nstmt=2\n` then panics (exit 101, "RefCell already mutably borrowed").
 // Same bug occurs for discarded `s.0;`, `*b;`, `{ outer };`, `loop { break outer; };`, and `b;` (`Box<dyn T>`).
-// Place: crates/pon_front/src/lower.rs:754-759 (`K::Path | K::Field | K::Index | K::Deref` returns `NO_VALUE` on `To::Nowhere` without moving/dropping)
+// Place: crates/tovi_front/src/lower.rs:754-759 (`K::Path | K::Field | K::Index | K::Deref` returns `NO_VALUE` on `To::Nowhere` without moving/dropping)
 // and lower.rs:1845 (`let _ = x;` and `x;` are lowered identically, though only `x;` moves and drops in Rust).
 use std::cell::RefCell;
 use std::rc::Rc;

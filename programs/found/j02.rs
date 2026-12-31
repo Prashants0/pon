@@ -1,5 +1,5 @@
 // Daemon: after the edit (`use X as T`) `main` still skips `X`'s `Drop::drop` (prints only "end"
-// in debug and --release, stale release binary). Right (pon --no-daemon and rustc 2024): "end\ndrop 5".
+// in debug and --release, stale release binary). Right (tovi --no-daemon and rustc 2024): "end\ndrop 5".
 // Root cause: `Sigs::affects_beyond` for `Sig::Use` follows transitive `Sig::Use` names,
 // but not `Sig::Alias` (`type A = T`) chains between the `use` and `impl Drop for A`.
 struct X(i32);

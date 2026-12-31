@@ -1,6 +1,6 @@
 // WRONG RESULT (silent). Names a macro binds in a match arm or a closure are not renamed; the caller's
-// name in $e is captured. rustc prints "11 11 12 12", Pon "20 20 20 20".
-// See it: pon run f01.rs. Place: macros.rs, Emit::emit renames only `let NAME` and `for NAME in`.
+// name in $e is captured. rustc prints "11 11 12 12", Tovi "20 20 20 20".
+// See it: tovi run f01.rs. Place: macros.rs, Emit::emit renames only `let NAME` and `for NAME in`.
 macro_rules! add { ($e:expr) => { match 10 { x => $e + x } } }
 macro_rules! outer { ($v:expr) => { match $v { x => add!(x) } } }
 macro_rules! cadd { ($e:expr) => { (|x: i32| $e + x)(10) } }

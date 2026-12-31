@@ -1,4 +1,4 @@
-// zw04: sums e83dbf403, `pon build --release --target x86_64-apple-darwin` (and any x86-64) never ends. a7f6cbb81 needs less than 0.1 s.
+// zw04: sums e83dbf403, `tovi build --release --target x86_64-apple-darwin` (and any x86-64) never ends. a7f6cbb81 needs less than 0.1 s.
 // It stays in `Writer::entries` in sums.rs. From reading: `split` sets `dom.idom[to] = new` for the head of the outer loop although `new` lies on a way back to it.
 struct P { x: f32, y: f32, z: f32, w: f32 }
 fn sums(b: &[f32], c: &[f32], p: &[P], n: usize, t: f32) -> [f32; 5] {

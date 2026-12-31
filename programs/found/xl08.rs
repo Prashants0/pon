@@ -2,9 +2,9 @@
 // Place: the borrows that hold what a match looks at while a guard runs (8d0faddd7, d4e5d2109, e4d932c41, c86ca0fa7).
 // Cure: only the place that is matched and what its patterns look at, not the whole value around it (`self`, `y`), and
 //   `ref mut` bindings of the arms may not count as in use before their arm is chosen.
-// How to see it: pon check xl08.rs (or run); found by pon_fuzz seeds 19000828, 19400265, 19500301, 19500930, 19500960 (--release).
+// How to see it: tovi check xl08.rs (or run); found by tovi_fuzz seeds 19000828, 19400265, 19500301, 19500930, 19500960 (--release).
 // expected (rustc): compiles, prints "0 1 7"
-// got (Pon): error[borrow-conflict]: `x1` cannot be used here, because `(&mut y.f)` is borrowed .. and used again ..
+// got (Tovi): error[borrow-conflict]: `x1` cannot be used here, because `(&mut y.f)` is borrowed .. and used again ..
 //   and the same kind of message for each of the functions below
 struct Y { f: f64, b: Result<f64, i32> }
 fn other_field(w: u32, y: &mut Y) -> u32 {

@@ -1,4 +1,4 @@
-// Behavior both modes. Extending a deque with spare capacity 3 prints hh4 in Rust and h4 in Pon.
+// Behavior both modes. Extending a deque with spare capacity 3 prints hh4 in Rust and h4 in Tovi.
 use std::collections::VecDeque;
 struct I(usize);
 impl Iterator for I {

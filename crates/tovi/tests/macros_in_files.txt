@@ -1,0 +1,720 @@
+//### known after `#[macro_use]`
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{} {}", twice!(4), a::f(3)); }
+//## m.rs
+macro_rules! twice { ($x:expr) => { $x * 2 } }
+macro_rules! hidden { () => { 1 } }
+//## a.rs
+pub fn f(x: i32) -> i32 { twice!(x) + hidden!() }
+//### not before it
+//## main.rs
+mod a; #[macro_use] mod m;
+fn main() { println!("{}", a::f(3)); }
+//## m.rs
+macro_rules! twice { ($x:expr) => { $x * 2 } }
+//## a.rs
+pub fn f(x: i32) -> i32 { twice!(x) }
+//### nor without it
+//## main.rs
+mod m; mod a;
+fn main() { println!("{}", a::f(3)); }
+//## m.rs
+macro_rules! twice { ($x:expr) => { $x * 2 } }
+pub fn g() -> i32 { twice!(2) }
+//## a.rs
+pub fn f(x: i32) -> i32 { twice!(x) }
+//### for all, with a path
+//## main.rs
+mod m; mod a;
+fn main() { println!("{} {}", a::f(3), m::g()); }
+//## m.rs
+#[macro_export] macro_rules! twice { ($x:expr) => { $crate::m::h($x) * 2 } }
+pub fn g() -> i32 { twice!(2) }
+pub fn h(x: i32) -> i32 { x + 1 }
+//## a.rs
+use crate::twice;
+pub fn f(x: i32) -> i32 { twice!(x) + crate::twice!(1) }
+//### passed on by a `use`
+//## main.rs
+mod m; mod a;
+use m::twice;
+fn main() { println!("{} {}", a::f(3), twice!(5)); }
+//## m.rs
+macro_rules! twice { ($x:expr) => { $x * 2 } }
+pub(crate) use twice;
+//## a.rs
+use crate::m::twice as two;
+pub fn f(x: i32) -> i32 { two!(x) + crate::m::twice!(1) }
+//### file!, line! and a panic
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { a::f(); a::b::g(0); }
+//## m.rs
+macro_rules! boom { ($x:expr) => { if $x == 0 { panic!("zero {}", $x) } } }
+//## a.rs
+pub mod b;
+pub fn f() { println!("{} {} {}", file!(), line!(), module_path!()); boom!(1); }
+//## a/b.rs
+
+pub fn g(x: i32) {
+    println!("{}:{}:{} {}", file!(), line!(), column!(), module_path!());
+    boom!(x);
+}
+//### a type made in another file
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{:?} {}", a::P::new(1), a::P::new(2).get()); }
+//## m.rs
+macro_rules! point { ($n:ident, $($f:ident),*) => { #[derive(Debug, Clone, PartialEq)] pub struct $n { $(pub $f: i32),* } impl $n { pub fn new(v: i32) -> $n { $n { $($f: v),* } } } } }
+//## a.rs
+point!(P, x, y);
+impl P { pub fn get(&self) -> i32 { self.x + self.y } }
+//### files that are taken in, by the folder of the file
+//## main.rs
+mod a; mod b;
+fn main() { println!("{} {}", a::T, b::T.len()); }
+//## a.rs
+pub const T: &str = include_str!("t.txt");
+//## t.txt
+hello
+//## b/mod.rs
+pub const T: &str = include_str!("t.txt");
+//## b/t.txt
+another one
+//### and by that of the call
+//## main.rs
+#[macro_use] mod m; mod b;
+fn main() { println!("{}", b::t()); }
+//## m.rs
+macro_rules! text { () => { include_str!("t.txt") } }
+//## t.txt
+hello
+//## b/mod.rs
+pub fn t() -> &'static str { text!() }
+//## b/t.txt
+another one
+//### in tests
+//## main.rs
+mod a;
+fn main() { println!("{}", a::f()); }
+#[cfg(test)] mod tests { use super::*; #[test] fn t() { assert_eq!(a::f(), 3); } }
+//## a.rs
+macro_rules! three { () => { 3 } }
+pub fn f() -> i32 { three!() }
+#[cfg(test)] mod tests { #[test] fn u() { assert_eq!(three!(), 3); } }
+//### conditions without macros
+//## main.rs
+#[cfg(windows)] mod w; #[cfg(unix)] mod u;
+#[cfg(unix)] use u as sys; #[cfg(windows)] use w as sys;
+fn main() { println!("{} {}", sys::name(), cfg!(debug_assertions)); }
+//## u.rs
+pub fn name() -> &'static str { if cfg!(unix) { "unix" } else { "?" } }
+#[cfg(windows)] pub fn other() { nothing }
+//### one that is hidden in one file
+//## main.rs
+#[macro_use] mod m; mod a; mod b;
+fn main() { println!("{} {}", a::f(), b::f()); }
+//## m.rs
+macro_rules! id { ($x:expr) => { $x } }
+macro_rules! id2 { ($x:expr) => { id!($x) + 1 } }
+//## a.rs
+macro_rules! id { ($x:expr) => { $x + 10 } }
+pub fn f() -> i32 { id2!(1) + id!(1) }
+//## b.rs
+pub fn f() -> i32 { id2!(1) + id!(1) }
+//### stricter: made from parts of two
+//## main.rs
+#[macro_use] mod m;
+make!(four, 4);
+mod a;
+fn main() { println!("{} {}", a::f(), four!()); }
+//## m.rs
+macro_rules! make { ($n:ident, $v:expr) => { macro_rules! $n { () => { $v } } } }
+//## a.rs
+pub fn f() -> i32 { four!() + 1 }
+//### names of locals
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! sum { ($($x:expr),*) => {{ let mut s = 0; $(s += $x;)* s }} }
+//## a.rs
+pub fn f() -> i32 { let s = 5; sum!(s, s + 1, 2) }
+//### stricter: before the file that has it
+//## main.rs
+mod a; mod m;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+#[macro_export] macro_rules! late { () => { 7 } }
+//## a.rs
+pub fn f() -> i32 { crate::late!() }
+//### a wrong type in what it made
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{}", a::f(1)); }
+//## m.rs
+macro_rules! bad { ($x:expr) => { $x + "" } }
+//## a.rs
+pub fn f(x: i32) -> i32 {
+    bad!(x)
+}
+//### no rule fits
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{}", a::f(1)); }
+//## m.rs
+macro_rules! one { (x) => { 1 } }
+//## a.rs
+pub fn f(x: i32) -> i32 {
+    one!(y) + x
+}
+//### stricter: a file asked for by a macro
+//## main.rs
+macro_rules! m { () => { mod a; } }
+m!();
+fn main() { println!("{}", a::f(1)); }
+//## a.rs
+pub fn f(x: i32) -> i32 { x }
+//### stricter: a function of the same name comes with it
+//## main.rs
+mod check; mod a;
+fn main() { println!("{} {}", a::f(1), check::check(2)); }
+//## check.rs
+#[macro_export] macro_rules! check { ($x:expr) => { $x + 100 } }
+pub fn check(x: i32) -> i32 { x }
+//## a.rs
+use crate::check;
+pub fn f(x: i32) -> i32 { check!(x) + check::check(1) }
+//### wide letters and tabs in files without macros
+//## main.rs
+#[macro_use] mod m; mod plain; mod deep;
+fn main() { println!("{} {}", plain::f(1), deep::a::b::g()); }
+//## m.rs
+macro_rules! k { () => { 9 } }
+//## plain.rs
+// a tab and wide letters
+pub fn f(x: i32) -> i32 { let t = "日本";	let v = vec![1, 2, 3];	if x == 5 { panic!("{t}") } v[x as usize] }
+//## deep/mod.rs
+pub mod a;
+//## deep/a.rs
+pub mod b;
+//## deep/a/b.rs
+pub fn g() -> i32 { k!() }
+//### the place of a panic after them
+//## main.rs
+#[macro_use] mod m; mod plain;
+fn main() { println!("{}", k!()); plain::f(7); }
+//## m.rs
+macro_rules! k { () => { 9 } }
+//## plain.rs
+pub fn f(x: i32) -> i32 { let t = "日本";	let v = [1, 2, 3]; let _ = t;	v[x as usize] }
+//### in a module in the root
+//## main.rs
+#[macro_use] mod m { macro_rules! inner { () => { 2 } } #[macro_use] pub mod n; }
+mod a;
+fn main() { println!("{} {}", a::f(), other!()); }
+//## m/n.rs
+macro_rules! other { () => { inner!() * 3 } }
+//## a.rs
+pub fn f() -> i32 { other!() + inner!() }
+//### only for tests
+//## main.rs
+#[cfg(test)] #[macro_use] mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! t { () => { 1 } }
+//## a.rs
+pub fn f() -> i32 { 1 }
+#[test] fn g() { assert_eq!(t!(), f()); }
+//### but called outside
+//## main.rs
+#[cfg(test)] #[macro_use] mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! t { () => { 1 } }
+//## a.rs
+pub fn f() -> i32 { t!() }
+//### instead of one of the library
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! println { ($($t:tt)*) => { std::println!("mine") } }
+//## a.rs
+pub fn f() -> i32 { println!("a"); 2 }
+//### for all from a module inside, and not without a path
+//## main.rs
+mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+mod x { #[macro_export] macro_rules! deep { () => { $crate::m::V } } }
+pub const V: i32 = 6;
+//## a.rs
+pub fn f() -> i32 { crate::deep!() + deep!() }
+//### stricter: all of a module with a macro
+//## main.rs
+mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! v { () => { 6 } }
+pub(super) use v;
+pub mod z { }
+//## a.rs
+use super::m::*;
+pub fn f() -> i32 { v!() }
+//### a table
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{:?}", a::ALL); }
+//## m.rs
+macro_rules! table { ($($n:ident = $v:expr;)*) => { $(pub const $n: u32 = $v;)* pub const ALL: &[u32] = &[$($n),*]; } }
+//## a.rs
+table! { A = 1; B = 1 << 3; C = A + B; }
+//### a test that fails
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{}", a::f(Some(2))); }
+//## m.rs
+macro_rules! or { ($e:expr, $d:expr) => { match $e { Some(v) => v, None => $d } } }
+//## a.rs
+pub fn f(o: Option<i32>) -> i32 {
+    let v = 10;
+    or!(o, v) + or!(None, v)
+}
+#[test]
+fn fails() { assert_eq!(or!(None, 1), 2); }
+//### variables
+//## main.rs
+mod a;
+fn main() { println!("{:?} {}", option_env!("TOVI_T30"), a::f()); }
+//## a.rs
+pub fn f() -> &'static str { env!("PATH").split(':').next().map_or("", |_| "p") }
+//### a panic with a text
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { a::f(-1); }
+//## m.rs
+macro_rules! check { ($c:expr) => { assert!($c) }; ($c:expr, $($t:tt)+) => { assert!($c, $($t)+) } }
+//## a.rs
+pub fn f(x: i32) {
+    check!(x < 0);
+    check!(x > 0, "x is {x}");
+}
+//### the same name in two files
+//## main.rs
+mod a; mod a2;
+fn main() { println!("{} {}", a::f(), a2::f()); }
+//## a.rs
+macro_rules! same { () => { 1 } }
+pub fn f() -> i32 { same!() }
+//## a2.rs
+macro_rules! same { () => { 2 } }
+pub fn f() -> i32 { same!() }
+//### errors in a file without macros
+//## main.rs
+#[macro_use]
+mod m;
+mod a;
+mod e;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! k { () => { 9 } }
+//## a.rs
+pub fn f() -> i32 { k!() }
+//## e.rs
+pub fn f() -> i32 { "x" }
+fn g() -> i32 { let a = 1; b }
+//### functions made and called
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{}", a::run()); }
+//## m.rs
+macro_rules! run_all { ($($f:ident),*) => { pub fn run() -> i32 { 0 $(+ $f())* } $(fn $f() -> i32 { stringify!($f).len() as i32 })* } }
+//## a.rs
+run_all!(one, two, three);
+//### shadowed later: each file has the one that was last before it
+//## main.rs
+macro_rules! v { () => { 1 } }
+mod a;
+macro_rules! v { () => { 2 } }
+mod b;
+#[macro_use] mod c;
+fn main() { println!("{} {} {}", a::f(), b::f(), v!()); }
+//## a.rs
+pub fn f() -> i32 { v!() }
+//## b.rs
+pub fn f() -> i32 { v!() }
+//## c.rs
+macro_rules! v { () => { 3 } }
+//### names of locals keep apart across files, also in texts
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { a::f(4); }
+//## m.rs
+macro_rules! show { ($x:expr) => { { let y = 7; println!("{y} {}", $x); } } }
+macro_rules! bind { ($n:ident) => { let $n = 5; let hidden = 6; let _ = hidden; } }
+//## a.rs
+pub fn f(y: i32) {
+    show!(y); let hidden = 1; bind!(z); println!("{z} {hidden}"); show!(z + y);
+}
+//### a name of the macro is not that of the caller
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! leak { () => { x } }
+//## a.rs
+pub fn f() -> i32 { let x = 3; leak!() }
+//### but one of an item is
+//## main.rs
+#[macro_use] mod m; mod a; mod b;
+fn main() { println!("{} {}", a::f(), b::f()); }
+//## m.rs
+macro_rules! take { () => { helper() } }
+//## a.rs
+fn helper() -> i32 { 10 }
+pub fn f() -> i32 { take!() }
+//## b.rs
+fn helper() -> i32 { 20 }
+pub fn f() -> i32 { take!() }
+//### and $crate leads home
+//## main.rs
+#[macro_use] mod m; mod a;
+fn helper() -> i32 { 1 }
+fn main() { println!("{} {}", a::f(), helper()); }
+//## m.rs
+macro_rules! take { () => { $crate::m::helper() + $crate::m::K } }
+pub fn helper() -> i32 { 30 }
+pub const K: i32 = 4;
+//## a.rs
+fn helper() -> i32 { 10 }
+pub fn f() -> i32 { take!() + helper() }
+//### something private is private for the macro too
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! take { () => { $crate::m::helper() } }
+fn helper() -> i32 { 30 }
+//## a.rs
+pub fn f() -> i32 { take!() }
+//### one that is not exported cannot be passed on for all
+//## main.rs
+mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! v { () => { 6 } }
+pub use v;
+//## a.rs
+use crate::m::v;
+pub fn f() -> i32 { v!() }
+//### private use of a macro is not for others
+//## main.rs
+mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! v { () => { 6 } }
+use v;
+pub fn g() -> i32 { self::v!() }
+//## a.rs
+use crate::m::v;
+pub fn f() -> i32 { v!() }
+//### two of one name for all
+//## main.rs
+mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+#[macro_export] macro_rules! v { () => { 6 } }
+//## a.rs
+#[macro_export] macro_rules! v { () => { 7 } }
+pub fn f() -> i32 { v!() }
+//### one for all and one that is near
+//## main.rs
+mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+#[macro_export] macro_rules! v { () => { 6 } }
+//## a.rs
+macro_rules! v { () => { 7 } }
+pub fn f() -> i32 { v!() + crate::v!() }
+//### a use and a near one of the same name
+//## main.rs
+mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+#[macro_export] macro_rules! v { () => { 6 } }
+//## a.rs
+macro_rules! v { () => { 7 } }
+use crate::v;
+pub fn f() -> i32 { v!() }
+//### stricter: all of the root
+//## main.rs
+mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+#[macro_export] macro_rules! v { () => { 6 } }
+//## a.rs
+use crate::*;
+pub fn f() -> i32 { v!() }
+//### passed on twice with other names
+//## main.rs
+mod m; mod n; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! v { ($x:expr) => { $x * 3 } }
+pub(crate) use v as w;
+//## n.rs
+pub(crate) use crate::m::w as z;
+//## a.rs
+use crate::n::z;
+pub fn f() -> i32 { z!(4) + crate::n::z!(1) }
+//### only inside of the module without macro_use
+//## main.rs
+mod outer { #[macro_use] pub mod m; pub mod a; }
+fn main() { println!("{}", outer::a::f()); }
+//## outer/m.rs
+macro_rules! v { () => { 6 } }
+//## outer/a.rs
+pub fn f() -> i32 { v!() }
+//### and not outside
+//## main.rs
+mod outer { #[macro_use] pub mod m; pub mod a; }
+fn main() { println!("{}", outer::a::f() + v!()); }
+//## outer/m.rs
+macro_rules! v { () => { 6 } }
+//## outer/a.rs
+pub fn f() -> i32 { v!() }
+//### one calls the other over three files
+//## main.rs
+#[macro_use] mod m1; #[macro_use] mod m2; #[macro_use] mod m3;
+fn main() { println!("{} {}", count!(a b c d), three!(1, 2)); }
+//## m1.rs
+macro_rules! count { () => { 0 }; ($h:tt $($t:tt)*) => { 1 + count!($($t)*) } }
+//## m2.rs
+macro_rules! two { ($a:expr, $b:expr) => { ($a) * 10 + ($b) + count!($a) } }
+//## m3.rs
+macro_rules! three { ($($x:expr),*) => { two!($($x),*) - count!(x y) } }
+//### the one that is called need not be there when the other is defined
+//## main.rs
+#[macro_use] mod m1; #[macro_use] mod m2;
+fn main() { println!("{}", late!()); }
+//## m1.rs
+macro_rules! late { () => { base!() + 1 } }
+//## m2.rs
+macro_rules! base { () => { 5 } }
+//### types, traits and impls for each
+//## main.rs
+#[macro_use] mod m; mod shapes; mod t { pub trait Area { fn area(&self) -> f64; fn name(&self) -> String { String::from("?") } } }
+use t::Area;
+fn main() { let all: Vec<Box<dyn Area>> = vec![Box::new(shapes::Square { a: 2.0 }), Box::new(shapes::Circle { a: 1.0 })]; for s in &all { println!("{} {:.2}", s.name(), s.area()); } }
+//## m.rs
+macro_rules! shape {
+    ($(#[$m:meta])* $n:ident, |$s:ident| $e:expr) => {
+        $(#[$m])* pub struct $n { pub a: f64 }
+        impl $crate::t::Area for $n { fn area(&self) -> f64 { let $s = self; $e } fn name(&self) -> String { stringify!($n).to_lowercase() } }
+    };
+}
+//## shapes.rs
+shape!(#[derive(Debug, Clone)] Square, |s| s.a * s.a);
+shape!(Circle, |s| std::f64::consts::PI * s.a * s.a);
+//### a panic in what a macro made, and overflow
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{}", a::f(3)); println!("{}", a::f(i32::MAX)); }
+//## m.rs
+macro_rules! inc { ($x:expr) => { $x + 1 } }
+//## a.rs
+pub fn f(x: i32) -> i32 {
+    if x > 5 { let v = vec![x]; return v[inc!(0)] }
+    inc!(x)
+}
+//### the place of an unwrap over some lines
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { a::f(Some(1)); a::f(None); }
+//## m.rs
+macro_rules! get { ($x:expr) => { $x.unwrap() } }
+//## a.rs
+
+
+pub fn f(x: Option<i32>) {
+    let y = x.map(|v| v + 1);
+    println!("{}",
+        get!(y));
+}
+//### a loop with a label of the caller
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! stop { ($l:lifetime, $c:expr) => { if $c { break $l } } }
+macro_rules! each { ($n:ident in $v:expr => $b:block) => { 'a: for $n in $v { if $n == 3 { continue 'a } $b } } }
+//## a.rs
+pub fn f() -> i32 { let mut s = 0; 'a: loop { each!(i in 0..9 => { s += i; }); stop!('a, s > 40); } s }
+//### for tests only
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+#[cfg(test)] macro_rules! same { ($a:expr, $b:expr) => { assert_eq!($a, $b) } }
+macro_rules! v { () => { 1 } }
+//## a.rs
+pub fn f() -> i32 { v!() }
+#[cfg(test)] mod tests { use super::*; #[test] fn one() { same!(f(), 1); } #[test] fn two() { same!(f(), 2); } }
+//### a file that is only for tests
+//## main.rs
+#[macro_use] mod m; mod a; #[cfg(test)] mod t;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! v { () => { if cfg!(test) { 5 } else { 1 } } }
+//## a.rs
+pub fn f() -> i32 { v!() }
+//## t.rs
+use crate::a::f;
+#[test] fn one() { assert_eq!(f(), v!()); println!("{}", f()); }
+#[test] fn two() { assert_eq!(f(), 1); }
+//### with conditions
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{} {}", a::f(), a::g()); }
+//## m.rs
+#[cfg(unix)] macro_rules! os { () => { "unix" } }
+#[cfg(not(unix))] macro_rules! os { () => { "other" } }
+macro_rules! only { ($i:item) => { #[cfg(unix)] $i } }
+//## a.rs
+pub fn f() -> &'static str { os!() }
+only! { pub fn g() -> i32 { 3 } }
+#[cfg(not(unix))] pub fn g() -> i32 { 4 }
+//### the word of a macro is also one of a function
+//## main.rs
+#[macro_use] mod m; mod a; mod max;
+fn main() { println!("{} {}", a::f(), max::max(1, 2)); }
+//## m.rs
+macro_rules! max { ($a:expr) => { $a }; ($a:expr, $($r:expr),+) => { { let r = max!($($r),+); if $a > r { $a } else { r } } } }
+//## a.rs
+use crate::max::max;
+pub fn f() -> i32 { max!(1, 9, 3) + max(4, 5) }
+//## max.rs
+pub fn max(a: i32, b: i32) -> i32 { if a > b { a } else { b } }
+//### a macro in a macro of another file, all from one
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! make { () => { macro_rules! made { ($x:expr) => { $x + 1 } } } }
+make!();
+//## a.rs
+pub fn f() -> i32 { made!(4) }
+//### a macro made in a file, in that file
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! make { ($n:ident, $v:expr) => { macro_rules! $n { () => { $v } } } }
+//## a.rs
+make!(five, 5);
+pub fn f() -> i32 { make!(six, 6); five!() + six!() }
+//### the file of a macro has an error
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! v { ($x:expr $y:expr) => { 1 } }
+//## a.rs
+pub fn f() -> i32 { 1 }
+//### no macro of this name anywhere
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! v { () => { 1 } }
+//## a.rs
+pub fn f() -> i32 { w!() }
+//### an endless one
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { println!("{}", a::f()); }
+//## m.rs
+macro_rules! v { ($($x:tt)*) => { v!($($x)* a) } }
+//## a.rs
+pub fn f() -> i32 { v!() }
+//### in a deep folder, with statics and closures
+//## main.rs
+#[macro_use] mod util; mod app;
+fn main() { app::view::list::draw(3); }
+//## util/mod.rs
+#[macro_use] mod log;
+macro_rules! twice { ($b:expr) => { for _ in 0..2 { $b } } }
+//## util/log.rs
+macro_rules! log { ($($t:tt)*) => { println!("[{}] {}", module_path!(), format!($($t)*)) } }
+//## app.rs
+pub mod view;
+//## app/view/mod.rs
+pub mod list;
+//## app/view/list.rs
+static NAME: &str = concat!("list", "-", 1);
+pub fn draw(n: usize) { let f = |x: usize| x * n; twice!(log!("{NAME} {:>3} {n}", f(2))); log!("end") }
+//### module_path and file of a call in a macro are those of the caller
+//## main.rs
+#[macro_use] mod m; mod a;
+fn main() { a::f(); m::g(); here!(); }
+//## m.rs
+macro_rules! here { () => { println!("{} {} {}", file!(), line!(), module_path!()) } }
+pub fn g() { here!(); }
+//## a.rs
+
+
+pub fn f() { here!(); }
+//### a use of a function while a macro of that name is known
+//## main.rs
+#[macro_use] mod m; mod a; mod min;
+fn main() { println!("{} {}", a::f(), std::cmp::min(4, 3)); }
+//## m.rs
+macro_rules! max { ($a:expr) => { $a }; ($a:expr, $($r:expr),+) => { { let r = max!($($r),+); if $a > r { $a } else { r } } } }
+macro_rules! min { ($a:expr) => { $a - 100 } }
+//## a.rs
+use std::cmp::{max, Ordering};
+use crate::min::min;
+pub fn f() -> i32 { max!(1, 9, 3) + max(4, 5) + min!(1) + min(8, 9) + (1.cmp(&2) == Ordering::Less) as i32 }
+//## min.rs
+pub fn min(a: i32, b: i32) -> i32 { if a < b { a } else { b } }
+//### stricter: a function and a macro of one name in a file, and the macro is passed on
+//## main.rs
+#[macro_use] mod m; mod a; mod b;
+fn main() { println!("{} {}", a::f(), b::k(1)); }
+//## m.rs
+macro_rules! k { () => { 1 } }
+//## a.rs
+use crate::b::k;
+pub fn f() -> i32 { k(2) }
+//## b.rs
+pub fn k(x: i32) -> i32 { x }
+macro_rules! k { () => { 2 } }
+pub(crate) use k as other;
+//### stricter: and one of the same name
+//## main.rs
+#[macro_use] mod m; mod a; mod b;
+fn main() { println!("{} {}", a::f(), b::k(1)); }
+//## m.rs
+macro_rules! k { () => { 1 } }
+//## a.rs
+use crate::b::k;
+pub fn f() -> i32 { k(2) }
+//## b.rs
+pub fn k(x: i32) -> i32 { x }
+macro_rules! own { () => { 2 } }
+pub(crate) use own as k;
+//### stricter: a `use` before the macro is known, in a file that gets it through a `*`
+//## main.rs
+#[macro_use] mod a;
+fn main() { println!("{}", a::x::f()); }
+//## a.rs
+pub mod x;
+mod y;
+use crate::*;
+//## a/x.rs
+use crate::a::q;
+pub fn f() -> i32 { 1 }
+//## a/y.rs
+#[macro_export] macro_rules! q { () => { 16 } }

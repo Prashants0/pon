@@ -2,8 +2,8 @@
 // variable. What these change through a Cell or RefCell is lost, and what they free there is freed once more: safe Rust with
 // a wrong result or a crash. Debug and release. Older than the review (569e96ca, 15532cb0, e978e2a6 too).
 // It needs a variable that no other place borrows: a `&a` or `a.1.get()` anywhere puts it into memory and hides the fault.
-// BinaryHeap (push, pop, into_sorted_vec) has it from the same cause: `x <= *parent` in `rise` and `sink` of collections.pon.
-// Place: crates/pon_front/src/lower/known.rs:29, `ask_trait`: `in_memory` (lower.rs:1381, "for looking at it only") copies a
+// BinaryHeap (push, pop, into_sorted_vec) has it from the same cause: `x <= *parent` in `rise` and `sink` of collections.tovi.
+// Place: crates/tovi_front/src/lower/known.rs:29, `ask_trait`: `in_memory` (lower.rs:1381, "for looking at it only") copies a
 // variable from locals to memory for the call and never copies it back.
 // Possible repair: if `holds_cell` of the type, put the variable into memory in check.rs (`fix_address`) as for `&a`.
 // expected (rustc): 0: false 1   1: 3000   2: f 1

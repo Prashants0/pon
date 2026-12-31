@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/pon_ir", "crates/pon_front", "crates/pon_codegen", "crates/pon_link", "crates/pon", "crates/pon_fuzz", "crates/pon_ssa", "crates/pon_opt", "crates/pon_emit"]
+members = ["crates/tovi_ir", "crates/tovi_front", "crates/tovi_codegen", "crates/tovi_link", "crates/tovi", "crates/tovi_fuzz", "crates/tovi_ssa", "crates/tovi_opt", "crates/tovi_emit"]
 
 [workspace.package]
 version = "0.1.0"

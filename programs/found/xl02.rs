@@ -1,11 +1,11 @@
 // Fault (Critical, new, x86-64 --release only): `v[i] = 0.5;` writes to a wild address when the register
 // allocator keeps `i` on the stack. Mostly a segmentation fault; memory of others is written if the address exists.
-// Place: crates/pon_emit/src/x64/out.rs:1719, XOp::StoreIdx with a float value: the index is read into R11
+// Place: crates/tovi_emit/src/x64/out.rs:1719, XOp::StoreIdx with a float value: the index is read into R11
 //   (SCRATCH_G1), then emit_store_mem -> read_xmm -> mv -> make builds the constant in R11 as well (out.rs:750):
 //       movq -0xa8(%rbp), %r11 ; movabsq $0x402d000000000000, %r11 ; movq %r11, %xmm15 ; movsd %xmm15, (%rdi,%r11,8)
 // Cure: read the float value first (xc = read_xmm(m.c)), then base and index. The symbolic check does not see it,
 //   because make() for floats does not tell the trace that R11 is lost, and the use of the index is noted before.
-// How to see it: on Linux x86-64, `pon build --release xl02.rs && ./xl02`. pon_fuzz finds it at once with the allocator's
+// How to see it: on Linux x86-64, `tovi build --release xl02.rs && ./xl02`. tovi_fuzz finds it at once with the allocator's
 //   fallbacks (force 1 and 2). Debug builds and ARM are right.
 // Expected (rustc -O): 708 [14.5, 0.5, 0.5, 0.0, 0.0, 1.5, 0.0, 15.5, 0.0, 1.5, 2.5, 0.0, 0.0, 2.5, 0.0, 3.5, 2.5, 0.0, 0.0, 3.5]
 #[inline(never)]

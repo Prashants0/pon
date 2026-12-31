@@ -1,5 +1,5 @@
-// WRONG RESULT (silent): wrong arm. Where Pon's parser cannot read a fragment, the next arm is tried; rustc takes arm 1.
-// rustc prints "1 1 1 1 1", Pon "2 2 2 2 2". (Kinds: ty, path, pat, expr; more in the report.)
+// WRONG RESULT (silent): wrong arm. Where Tovi's parser cannot read a fragment, the next arm is tried; rustc takes arm 1.
+// rustc prints "1 1 1 1 1", Tovi "2 2 2 2 2". (Kinds: ty, path, pat, expr; more in the report.)
 // Place: macros.rs, consume/fragment: Ok(None) for everything but an expr with a few first tokens.
 macro_rules! t { ($x:ty) => { 1 }; ($($t:tt)*) => { 2 } }
 macro_rules! p { ($x:path) => { 1 }; ($($t:tt)*) => { 2 } }

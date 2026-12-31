@@ -1,7 +1,7 @@
 // rustc --edition=2024 (debug and -O): exits 0, prints `safe safe`.
-// Pon (debug and --release): exit 1, `error[missing-trait]: \`T\` does not implement \`Give<X>\`, which \`Sub\` asks for where it is declared`
+// Tovi (debug and --release): exit 1, `error[missing-trait]: \`T\` does not implement \`Give<X>\`, which \`Sub\` asks for where it is declared`
 // and `error[type-mismatch]: expected \`X\`, found \`<T as Assoc>::Out\``.
-// Place: crates/pon_front/src/traits.rs (supertrait `where Self: ...` bounds and supertrait associated-type equalities like `Assoc<Out = X>` are not propagated into generic `givens`/`equal`).
+// Place: crates/tovi_front/src/traits.rs (supertrait `where Self: ...` bounds and supertrait associated-type equalities like `Assoc<Out = X>` are not propagated into generic `givens`/`equal`).
 trait Give<X> { fn get(&self) -> X; }
 trait SubWhere<X> where Self: Give<X> {}
 trait Assoc { type Out; fn out(&self) -> Self::Out; }

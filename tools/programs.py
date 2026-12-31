@@ -1,28 +1,28 @@
-"""programs.py PON [PART/OF] [WORKERS] [--target TRIPLE]: every program in programs/ with Pon and with rustc, in both modes.
+"""programs.py TOVI [PART/OF] [WORKERS] [--target TRIPLE]: every program in programs/ with Tovi and with rustc, in both modes.
 
-found/  small programs that showed a fault of Pon once; it may refuse them, but not treat them differently
+found/  small programs that showed a fault of Tovi once; it may refuse them, but not treat them differently
 rules/  small programs about one rule each (rules.txt)
 usage/, trial/, large/, ordinary/  ordinary programs, which must work
 What is known to be wrong is in programs/known.txt with the reason. Anything else that is wrong fails.
-With PON_RUSTC_ANSWERS=FOLDER what rustc said, and what its programs printed, is kept there for the next time."""
+With TOVI_RUSTC_ANSWERS=FOLDER what rustc said, and what its programs printed, is kept there for the next time."""
 import argparse, glob, hashlib, json, os, signal, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + '/programs'
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('pon')
+parser.add_argument('tovi')
 parser.add_argument('part', nargs='?', default='1/1')
 parser.add_argument('workers', nargs='?', type=int, default=max(2, (os.cpu_count() or 2) - 1))
 parser.add_argument('--target', help='build runnable executables for this target with both compilers')
 parser.add_argument('--rosetta', action='store_true', help='use native ARM rustc as the reference for Intel Mac executables')
 options = parser.parse_args()
-PON = os.path.abspath(options.pon)
+TOVI = os.path.abspath(options.tovi)
 part, of = map(int, options.part.split('/'))
 workers = options.workers
 TARGET = ['--target', options.target] if options.target else []
 MODES = [('debug', [], []), ('release', ['--release'], ['-O'])]
-if os.environ.get('PON_MODES'):
-    wanted = set(os.environ['PON_MODES'].split(','))
+if os.environ.get('TOVI_MODES'):
+    wanted = set(os.environ['TOVI_MODES'].split(','))
     MODES = [m for m in MODES if m[0] in wanted]
 
 def run(seconds, *command, stdin=b''):
@@ -41,7 +41,7 @@ def apart(ours, theirs):
     line = theirs.count('\n', 0, at) + 1
     return f'line {line}, character {at}: {ours[max(at - 30, 0):at + 50]!r}, rustc {theirs[max(at - 30, 0):at + 50]!r}'
 
-KEPT = os.environ.get('PON_RUSTC_ANSWERS')
+KEPT = os.environ.get('TOVI_RUSTC_ANSWERS')
 VERSION = subprocess.run(['rustc', '-vV'], capture_output=True, text=True).stdout
 if options.rosetta and (options.target != 'x86_64-apple-darwin' or 'host: aarch64-apple-darwin' not in VERSION):
     parser.error('--rosetta requires --target x86_64-apple-darwin and an ARM Mac rustc')
@@ -65,7 +65,7 @@ def look(job):
     name, text, args, stdin = job
     with tempfile.TemporaryDirectory() as d:
         src = d + '/program.rs'; open(src, 'w').write(text)
-        code, out, err = run(20, PON, 'check', '--no-daemon', src)
+        code, out, err = run(20, TOVI, 'check', '--no-daemon', src)
         if code not in (0, 1) or 'internal-error' in err + out: return name, 'CRASH', f'{code} {first(err + out)}'
         if code == 1:
             valid = rust(d, src, text, [], args, stdin)[0] == 0
@@ -73,14 +73,14 @@ def look(job):
         for mode, ours, theirs in MODES:
             # On the GitHub Intel Mac, rustc -O takes over 600 s on this compiler stress case.
             # Its Intel release binary was compared under Rosetta with ARM Mac rustc -O.
-            if mode == 'release' and name == 'found/x03' and os.environ.get('PON_INTEL_CI') == '1':
+            if mode == 'release' and name == 'found/x03' and os.environ.get('TOVI_INTEL_CI') == '1':
                 print('skipping found/x03 release on Intel Mac CI (rustc timeout)', flush=True)
                 continue
             code, err, want = rust(d, src, text, theirs, args, stdin)
             if code:
                 if 'linking with' in err or 'error' not in err: return name, 'RUSTC FAILS', f'{mode}: {code} {first(err)}'
                 return name, 'WRONG ACCEPT', first(err)
-            code, out, err = run(60, PON, 'build', '--no-daemon', *TARGET, *ours, src, '-o', d + '/p')
+            code, out, err = run(60, TOVI, 'build', '--no-daemon', *TARGET, *ours, src, '-o', d + '/p')
             if code: return name, 'NO BUILD', f'{code} {first(err + out)}'
             got = run(30, d + '/p', *args, stdin=stdin)
             if options.rosetta and name == 'ordinary/fs_inspect':

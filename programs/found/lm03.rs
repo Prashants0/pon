@@ -1,4 +1,4 @@
-// Both debug and release: rustc rejects E0597 (what `flat_map` goes over last is freed late, a `BTreeMap` iterator uses it then), Pon accepted.
+// Both debug and release: rustc rejects E0597 (what `flat_map` goes over last is freed late, a `BTreeMap` iterator uses it then), Tovi accepted.
 use std::collections::BTreeMap;
 fn main() {
     let mut p;

@@ -1,8 +1,8 @@
 // Fault (Low, NEW: 4126ab8c refuses it at once): time doubles with each level of enums that all have no values, used twice each.
-// rustc needs no time; `pon check` 24 levels 0.5 s, 26: 1.9 s, 28: 7.7 s, 30 (this file): 31 s.
-// Place: crates/pon_front/src/check/cover.rs:316 (none_in): only types that surely HAVE a value are remembered (`with`), not those without.
+// rustc needs no time; `tovi check` 24 levels 0.5 s, 26: 1.9 s, 28: 7.7 s, 30 (this file): 31 s.
+// Place: crates/tovi_front/src/check/cover.rs:316 (none_in): only types that surely HAVE a value are remembered (`with`), not those without.
 // Cure: remember both answers, for example a list of (type, answer).
-// rustc: accepts, prints 1.  Pon: the same, after half a minute.
+// rustc: accepts, prints 1.  Tovi: the same, after half a minute.
 use std::convert::Infallible; enum E0 { A(Infallible), B(Infallible) }
 enum E1 { A(E0), B(E0) }
 enum E2 { A(E1), B(E1) }

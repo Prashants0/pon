@@ -1,4 +1,4 @@
-// Both debug and release: rustc prints "5 0", Pon took the methods of the trait: a method of the type itself that takes `self` or, for a `&mut` receiver, `&mut self`, goes first.
+// Both debug and release: rustc prints "5 0", Tovi took the methods of the trait: a method of the type itself that takes `self` or, for a `&mut` receiver, `&mut self`, goes first.
 trait Ext { fn abs(&self) -> i32 { 99 } fn clear(&self) {} }
 impl Ext for i32 {}
 impl Ext for std::collections::VecDeque<i32> {}

@@ -1,7 +1,7 @@
-// Pon refuses: "`?` cannot turn the error `ParseIntError` into the `Box<dyn Error + Send + Sync>`", and there is
+// Tovi refuses: "`?` cannot turn the error `ParseIntError` into the `Box<dyn Error + Send + Sync>`", and there is
 // no `From<&str>` or `From<String>` for it either.
 // Right (rustc 2024): valid, prints "invalid digit found in string", "empty", "too big: 300".
-// This is the usual error type of programs with threads. Without `+ Send + Sync` Pon accepts it.
+// This is the usual error type of programs with threads. Without `+ Send + Sync` Tovi accepts it.
 // `Box<dyn Error + Send + Sync>` as the error of a function called with `?` in one that returns `Box<dyn Error>`
 // is an error in rustc, too (E0277), so that side is right.
 use std::error::Error;

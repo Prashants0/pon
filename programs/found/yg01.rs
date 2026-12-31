@@ -2,9 +2,9 @@
 // that is as long as the buffer to the writer at once. So the writer is called later than in Rust (never, if the program ends
 // with `process::exit`, abort or a panic), and an error of the writer comes from another call: `write!` says Ok where Rust
 // says Err. Debug and --release. New with 53c1d067 (8c621ecf is right).
-// Place: crates/pon_front/src/lower/text.rs, `write_at_once`, FastWrite::BufWriter: `fits` is `new_len <= cap`; Rust buffers a
+// Place: crates/tovi_front/src/lower/text.rs, `write_at_once`, FastWrite::BufWriter: `fits` is `new_len <= cap`; Rust buffers a
 // piece only if piece < room, or piece < capacity after the flush. Enough: `new_len < cap`, the slow way does the rest right.
-// How to see it: pon run --no-daemon yg01.rs
+// How to see it: tovi run --no-daemon yg01.rs
 // expected (rustc): Err(Other) 1 0 / 1 0 / hello         got: Ok(()) 0 5 / 0 5 / (nothing)
 use std::cell::Cell;
 use std::io::{self, BufWriter, Write};

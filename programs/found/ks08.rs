@@ -1,4 +1,4 @@
-// rustc (debug & -O): compiles and prints "18"; Pon (debug & --release): error[internal-error] `<S18 as Tr>::C` failed without an error.
+// rustc (debug & -O): compiles and prints "18"; Tovi (debug & --release): error[internal-error] `<S18 as Tr>::C` failed without an error.
 trait Tr { const C: i32; }
 struct S18; impl Tr for S18 { const C: i32 = S17::C + 1; }
 struct S17; impl Tr for S17 { const C: i32 = S16::C + 1; }

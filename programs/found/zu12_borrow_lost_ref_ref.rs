@@ -1,5 +1,5 @@
 // rustc 1.100.1 refuses this (error[E0597]: `r` does not live long enough).
-// Pon accepted it: what follows from a reference to a reference was taken for something that borrows nothing,
+// Tovi accepted it: what follows from a reference to a reference was taken for something that borrows nothing,
 // so its owner could go away while it was still used.
 trait Tr { type N; fn go(self) -> Self::N; }
 impl<'a, 'b> Tr for &'a &'b Vec<i32> { type N = &'a &'b Vec<i32>; fn go(self) -> Self::N { self } }

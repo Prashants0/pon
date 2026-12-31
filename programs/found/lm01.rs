@@ -1,4 +1,4 @@
-// Both debug and release: rustc rejects E0597 (a `BufWriter` writes to what it borrows when it goes away, here after that is freed), Pon accepted and died with signal 6.
+// Both debug and release: rustc rejects E0597 (a `BufWriter` writes to what it borrows when it goes away, here after that is freed), Tovi accepted and died with signal 6.
 use std::io::Write;
 fn main() {
     let mut h;

@@ -1,8 +1,8 @@
 // Panic vs Err in Write::write_fmt when formatting error and writer error occur together:
-// IoWrite::write_fmt (io.pon) receives an eagerly pre-formatted `args.text` buffer and sends it
+// IoWrite::write_fmt (io.tovi) receives an eagerly pre-formatted `args.text` buffer and sends it
 // in one `write_all` call instead of streaming pieces. When the writer accepts `"pre"` (chunk 1)
 // and returns Err(BrokenPipe) on `"X"` (chunk 2 written by BadFmt before Err(fmt::Error)),
-// rustc --edition 2024 (debug and -O) returns Err(BrokenPipe) (exit 0), whereas Pon merges `"preX"`
+// rustc --edition 2024 (debug and -O) returns Err(BrokenPipe) (exit 0), whereas Tovi merges `"preX"`
 // into one write call that succeeds, sees `args.failed`, and panics (exit 101).
 use std::fmt;
 use std::io::{self, ErrorKind, Write};

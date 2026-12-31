@@ -1,4 +1,4 @@
-// Behavior, both modes, Iterator::enumerate().nth_back(1). rustc bbhSome((0, 0)), Pon bhbhSome((0, 0)).
+// Behavior, both modes, Iterator::enumerate().nth_back(1). rustc bbhSome((0, 0)), Tovi bhbhSome((0, 0)).
 struct A(i32, i32);
 impl Iterator for A {
     type Item = i32;

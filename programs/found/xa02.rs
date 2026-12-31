@@ -1,7 +1,7 @@
-// Silent wrong result / I/O failure on >2 GiB buffers: sys_read and sys_write (sys_darwin.pon)
+// Silent wrong result / I/O failure on >2 GiB buffers: sys_read and sys_write (sys_darwin.tovi)
 // pass buf.len() directly to Darwin read(2)/write(2) without clamping to i32::MAX (2_147_483_647).
 // macOS returns EINVAL for counts > INT_MAX; rustc --edition 2024 (debug and -O) clamps and returns
-// Ok(0) on /dev/null read and Ok(2147483647) on /dev/null write, while Pon returns Err(InvalidInput, Some(22)).
+// Ok(0) on /dev/null read and Ok(2147483647) on /dev/null write, while Tovi returns Err(InvalidInput, Some(22)).
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
 

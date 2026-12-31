@@ -1,8 +1,8 @@
 // Fault (Medium): a valid function with many closures or library calls ends with an internal compiler error. Older than
 // 15532cb0, and the cause of yc04 too. The function below has 500 lines of `s += v.iter().map(|x| x + 1).sum::<i64>();`
 // (about 406 are enough); 452 of `c.borrow().len()` or 2000 `deque[i]` in one function do it too.
-// Place: crates/pon_front/src/types.rs:134, `MAX_TYPES = 2000`: past it a type is "not known", without a message of its own.
-// How to see it: pon check --no-daemon yd04.rs
+// Place: crates/tovi_front/src/types.rs:134, `MAX_TYPES = 2000`: past it a type is "not known", without a message of its own.
+// How to see it: tovi check --no-daemon yd04.rs
 // expected (rustc): compiles, prints 2500
 // got: internal compiler error: `main` failed without an error: a type in the header of .. is not known
 fn main() {

@@ -1,5 +1,5 @@
 // rustc --edition=2024 (debug and -O): exits 0, prints "ok".
-// Pon (debug and --release): crashes with SIGSEGV (signal 11) in std.pon split_sort:1608 (memcpy to null base with step::<()>()=1).
+// Tovi (debug and --release): crashes with SIGSEGV (signal 11) in std.tovi split_sort:1608 (memcpy to null base with step::<()>()=1).
 fn main() {
     let mut v = vec![(); 17];
     let mut k = 100i32;

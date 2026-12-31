@@ -82,7 +82,7 @@ impl<S> UserBuilder<S> { pub fn age(self, age: u8) -> Self { UserBuilder { age: 
 impl UserBuilder<HasName> { pub fn build(self) -> User { User { name: self.name, age: self.age } } }
 
 fn main() -> Result<(), BuildError> {
-    let r = Request::get("https://example.org/find").query([("q", "pon"), ("page", "2")]).header("Accept", "text/html").header("X-Depth", 3).timeout(Duration::from_millis(1500)).build()?;
+    let r = Request::get("https://example.org/find").query([("q", "tovi"), ("page", "2")]).header("Accept", "text/html").header("X-Depth", 3).timeout(Duration::from_millis(1500)).build()?;
     print!("{r}");
     println!("{r:#?}");
     let post = Request::builder().url(String::from("http://localhost:80/")).method(Method::Post).body("{\"a\":1}").when(true, |b| b.header("x-extra", true)).when(false, |b| b.retries(200));

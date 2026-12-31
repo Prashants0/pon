@@ -1,5 +1,5 @@
-// f9d9cf0f3. Known issue. rustc 1.100.1 prints 2. Pon prints 1.
-// collections.pon HashTable::room and HashIndex::resize reuse stored hashes.
+// f9d9cf0f3. Known issue. rustc 1.100.1 prints 2. Tovi prints 1.
+// collections.tovi HashTable::room and HashIndex::resize reuse stored hashes.
 // During growth recompute each moved key's hash with the supplied BuildHasher.
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};

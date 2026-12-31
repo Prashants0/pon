@@ -1,5 +1,5 @@
-// f9d9cf0f3. rustc 1.100.1 prints None (0, Some(0)). Pon reports Some(1).
-// collections.pon HashExtractIf::size_hint and HashSetExtractIf::size_hint
+// f9d9cf0f3. rustc 1.100.1 prints None (0, Some(0)). Tovi reports Some(1).
+// collections.tovi HashExtractIf::size_hint and HashSetExtractIf::size_hint
 // use the live count in custom tables. Track remaining unvisited entries,
 // decrementing for every visited bucket even if the predicate returns false.
 use std::collections::HashMap;

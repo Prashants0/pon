@@ -1,6 +1,6 @@
 // a/b: a method of a trait `V<'a>` that takes `&'a self` and gives an associated type.
 // rustc 1.100.1: refuses: error[E0597]: `a` does not live long enough
-// Pon: prints `5`
+// Tovi: prints `5`
 // Place: as h01.
 trait V<'a> { type I; fn it(&'a self) -> Self::I; }
 struct A(Vec<i32>);

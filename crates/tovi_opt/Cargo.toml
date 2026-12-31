@@ -1,0 +1,12 @@
+[package]
+name = "tovi_opt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tovi_ir = { path = "../tovi_ir" }
+tovi_ssa = { path = "../tovi_ssa" }
+
+[dev-dependencies]
+tovi_front = { path = "../tovi_front" }

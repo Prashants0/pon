@@ -1,12 +1,12 @@
 // Faults (Low), small differences, in debug and --release:
 // 1. env::var("S=x") with S=v=w... : getenv of the Mac takes the name up to `=`, Rust hands it on: Ok(value of S).
-//    Pon: Err(NotPresent). (process of the name in sys_darwin.pon, `sys_var`)
-// 2. Command::new("").spawn(): Rust NotFound (os error 2), Pon PermissionDenied (os error 13). (`sys_launch`)
-// 3. A child that inherits stdin after the parent read a line from a file: Rust has read 8192 bytes ahead, Pon 4096.
+//    Tovi: Err(NotPresent). (process of the name in sys_darwin.tovi, `sys_var`)
+// 2. Command::new("").spawn(): Rust NotFound (os error 2), Tovi PermissionDenied (os error 13). (`sys_launch`)
+// 3. A child that inherits stdin after the parent read a line from a file: Rust has read 8192 bytes ahead, Tovi 4096.
 // 4. Text of the panic of SystemTime + Duration: Rust "overflow when adding duration to `SystemTime`",
-//    Pon "overflow when adding duration to instant" (time.pon; the same for subtraction).
-// 5. An argument that is not UTF-8: Rust panics with `Err` value: "\xC3(z", Pon with Utf8Error { .. }
-// How to see it: pon build yb10.rs -o p && seq 1 20000 >n && S=1 ./p <n
+//    Tovi "overflow when adding duration to instant" (time.tovi; the same for subtraction).
+// 5. An argument that is not UTF-8: Rust panics with `Err` value: "\xC3(z", Tovi with Utf8Error { .. }
+// How to see it: tovi build yb10.rs -o p && seq 1 20000 >n && S=1 ./p <n
 // expected (rustc): Ok("1") / NotFound / 100702 / overflow when adding duration to `SystemTime`
 // got: Err(NotPresent) / PermissionDenied / 104798 / overflow when adding duration to instant
 use std::process::{Command, Stdio};

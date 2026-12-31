@@ -1,4 +1,4 @@
-// rustc (debug & -O): compiles and prints "8 9"; Pon (debug & --release): accepts and prints what `stomp` left on the stack: a method borrows a value that lasts for ever and whose type may own memory, without a written `&`; it stays on the stack (f5c7a651 too).
+// rustc (debug & -O): compiles and prints "8 9"; Tovi (debug & --release): accepts and prints what `stomp` left on the stack: a method borrows a value that lasts for ever and whose type may own memory, without a written `&`; it stays on the stack (f5c7a651 too).
 struct P { a: Option<String>, b: [i64; 3] }
 impl P { fn n(&self) -> &i64 { &self.b[1] } }
 fn f(d: i32) -> &'static i64 { if d > 0 { return f(d - 1) } P { a: None, b: [7, 8, 9] }.n() }

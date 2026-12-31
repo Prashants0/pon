@@ -1,5 +1,5 @@
 // rustc 1.100.1 refuses this (error[E0505]: cannot move out of `v` because it is borrowed).
-// Pon accepted it: what follows from a struct with a lifetime was taken for something that borrows nothing,
+// Tovi accepted it: what follows from a struct with a lifetime was taken for something that borrows nothing,
 // so its owner could go away while it was still used.
 trait Tr { type N; fn go(self) -> Self::N; }
 struct R<'a, C>(&'a C);

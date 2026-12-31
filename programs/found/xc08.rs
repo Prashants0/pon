@@ -1,8 +1,8 @@
 // Fault (Low, ae306dd6; before it the difference was larger): the pieces in which `write!` reaches a writer. Rust puts
 // literals among the arguments into the text while it compiles ("x{}!y{}", 1, 2 is one piece, "x1!y2"), and writes a
 // negative or a decimal number in several pieces. It shows when a writer refuses a piece, or counts them.
-// Place: crates/pon_front/src/lower/text.rs, `write_pieces`
-// How to see it: pon build xc08.rs -o p && ./p     (debug and --release)
+// Place: crates/tovi_front/src/lower/text.rs, `write_pieces`
+// How to see it: tovi build xc08.rs -o p && ./p     (debug and --release)
 // expected (rustc): Err(Error) ""      got: Err(Error) "x1"
 use std::fmt::{self, Write};
 struct Picky(String);

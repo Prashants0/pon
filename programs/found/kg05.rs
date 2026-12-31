@@ -1,4 +1,4 @@
-// Both debug and release: rustc rejects E0597 (`Some` passed to `Fn(&'a str) -> Option<&'b str>` when 'a != 'b), Pon accepts; pon55 does it too.
+// Both debug and release: rustc rejects E0597 (`Some` passed to `Fn(&'a str) -> Option<&'b str>` when 'a != 'b), Tovi accepts; tovi55 does it too.
 fn apply<'a, 'b, F: Fn(&'a str) -> Option<&'b str>>(a: &mut &'a str, b: &mut &'b str, f: F) {
     if let Some(x) = f(*a) { *b = x; }
 }

@@ -43,7 +43,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
-    let dir = std::env::temp_dir().join(format!("pon-t3-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("tovi-t3-{}", std::process::id()));
     fs::create_dir_all(dir.join("a/b"))?;
     let csv = "name,age,tags\nann,31,x;y\nbob, 25 ,\n\ncy,4\n";
     fs::write(dir.join("a/in.csv"), csv)?;

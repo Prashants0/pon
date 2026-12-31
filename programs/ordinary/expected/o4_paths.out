@@ -29,7 +29,7 @@ x/../y/z from y: z
 "/": name None, extension None
 "a/b/..": name Some("b"), extension None
 "archive.tar.gz": name Some("archive.tar.gz"), extension Some("gz")
-["/usr/local/lib/pon", "/usr/local/lib", "/usr/local", "/usr", "/"]
+["/usr/local/lib/tovi", "/usr/local/lib", "/usr/local", "/usr", "/"]
 ["a/b/c", "a/b", "a"]
 [""]
 ["src", "app"]

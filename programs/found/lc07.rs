@@ -1,4 +1,4 @@
-// Behavior both modes, stepback nth_back. Rust hbbbSome(0), Pon hbhbbSome(0).
+// Behavior both modes, stepback nth_back. Rust hbbbSome(0), Tovi hbhbbSome(0).
 struct A(i32, i32);
 impl Iterator for A {
     type Item = i32;

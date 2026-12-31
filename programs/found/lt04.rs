@@ -1,5 +1,5 @@
 // rustc (edition 2024, debug & -O): prints 99
-// pon65 (debug & --release): error[missing-trait]: `&unknown` does not implement `Tr` (traits.rs:593 may_fit rejects `&?0` for `impl Tr for &str`)
+// tovi65 (debug & --release): error[missing-trait]: `&unknown` does not implement `Tr` (traits.rs:593 may_fit rejects `&?0` for `impl Tr for &str`)
 trait Tr {
     fn go(&self) -> i32;
 }

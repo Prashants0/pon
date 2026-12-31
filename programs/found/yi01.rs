@@ -2,7 +2,7 @@
 // elements through a Cell or RefCell (a counter, a cache, a log in the element). Debug and release: exit 134, 139 or a wrong
 // number without a message. Every sort but `sort_by_cached_key`; also `make_contiguous().sort..()`.
 // Older than the review (569e96ca too, there from 17 elements on; aa67343a moved the limit to 21).
-// Place: crates/pon_front/src/std.pon, `split_sort`: the pivot is a copy of an element in the scratch memory
+// Place: crates/tovi_front/src/std.tovi, `split_sort`: the pivot is a copy of an element in the scratch memory
 // (`copy::<T>(pivot, pick)`) and `less(.., refer(pivot))` runs the program's code on that copy. What it changes there is lost,
 // and what it frees there still stands in the original. Rust copies the pivot back for types that are not `Freeze`.
 // Possible repair: for a type with a Cell inside, do not use a copy (compare with the element at its place, or only merge).

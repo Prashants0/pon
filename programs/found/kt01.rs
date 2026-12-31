@@ -1,4 +1,4 @@
-// rustc (debug & -O): compiles and prints "77 78 5"; Pon (debug & --release): accepts and prints what `stomp` left on the stack: a `ref` pattern on a value that lasts for ever gets its place on the stack (f5c7a651 too).
+// rustc (debug & -O): compiles and prints "77 78 5"; Tovi (debug & --release): accepts and prints what `stomp` left on the stack: a `ref` pattern on a value that lasts for ever gets its place on the stack (f5c7a651 too).
 #[derive(Clone, Copy)]
 struct Q { a: i64, b: i64 }
 const K: Q = Q { a: 5, b: 6 };

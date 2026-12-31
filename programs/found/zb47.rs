@@ -1,5 +1,5 @@
 // 5d7d86ac1. Known remaining issue. rustc 1.100.1 prints Err(Error),
-// Pon prints Ok(()) in both modes. Unlike handwritten Debug (zb43),
+// Tovi prints Ok(()) in both modes. Unlike handwritten Debug (zb43),
 // lower/text.rs derived Debug combines the field and separator.
 // Forward the punctuation as distinct writes and propagate failure.
 use std::fmt::{self, Write};

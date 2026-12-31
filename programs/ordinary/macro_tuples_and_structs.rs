@@ -105,11 +105,11 @@ fn main() {
     let sizes = [
         round(1u8), round(-2i16), round((1u8, true)), round((7i32,)),
         round([(1u16, false); 3]), round((1u8, 2u16, 3u32, 4u64, -5i8)),
-        round(Header { magic: *b"PON\0", version: 3, flags: (true, false), length: u64::MAX }),
+        round(Header { magic: *b"TOVI\0", version: 3, flags: (true, false), length: u64::MAX }),
     ];
     println!("{sizes:?} {}", max!(sizes[0], sizes[3], sizes[6], sizes[5]));
     println!("{:?}", <(u8, bool)>::unpack(&mut &[1, 2][..]));
-    println!("{:?}", Header::unpack(&mut &b"PON"[..]));
+    println!("{:?}", Header::unpack(&mut &b"TOVI"[..]));
     const TOTAL: usize = <(Header, u128) as Pack>::SIZE;
     println!("{TOTAL} {}", max!("a", "c", "b"));
 }

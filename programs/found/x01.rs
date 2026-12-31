@@ -1,11 +1,11 @@
 // Fault (High): Mutual recursion stack overflow (SIGSEGV) due to d96e488 inlining
 // large-frame loop callees before `Inliner::recursive` is discovered.
-// Place: crates/pon_opt/src/inline.rs:245 (and Inliner::new / info).
+// Place: crates/tovi_opt/src/inline.rs:245 (and Inliner::new / info).
 //
 // How to see it:
 //   rustc --edition 2024 -O x01.rs -o x01_rs && ./x01_rs   # prints "1", exits 0
-//   pon build --release --no-daemon x01.rs -o x01_pon && ./x01_pon  # SIGSEGV (exit 139)
-// (Baseline S/multi/pon before d96e488 also prints "1" and exits 0.)
+//   tovi build --release --no-daemon x01.rs -o x01_tovi && ./x01_tovi  # SIGSEGV (exit 139)
+// (Baseline S/multi/tovi before d96e488 also prints "1" and exits 0.)
 
 fn big_loop_0(seed: u64) -> u64 {
     let mut a = [0u64; 60];

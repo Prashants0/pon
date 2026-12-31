@@ -1,6 +1,6 @@
 // Fault (Low, older, also in ae306dd6): internal compiler error with some 2000 function values in one function that
 // also uses Command or fs::read_to_string. With 1200, or without the last line, it is right.
-// How to see it: pon check yc04.rs ; pon build yc04.rs -o p      (debug and --release)
+// How to see it: tovi check yc04.rs ; tovi build yc04.rs -o p      (debug and --release)
 // expected (rustc): "3000", then a number      got: error[internal-error]: internal compiler error: `main` failed without an error
 fn f(x: u64) -> u64 { x }
 fn main() {

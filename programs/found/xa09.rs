@@ -1,5 +1,5 @@
 // Valid Rust refused (with misleading diagnostic): Path, PathBuf, and OsStr do not implement
-// PartialEq/Eq/Hash (fs.pon), and Pon reports `Path cannot be compared, because it does not
+// PartialEq/Eq/Hash (fs.tovi), and Tovi reports `Path cannot be compared, because it does not
 // derive PartialEq` instead of supporting comparison or reporting unsupported cleanly.
 use std::path::{Path, PathBuf};
 

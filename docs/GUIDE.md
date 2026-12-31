@@ -1,20 +1,20 @@
-# Pon in one page, for AI agents
+# Tovi in one page, for AI agents
 
-Pon is a subset of Rust (edition 2024) with its own very fast compiler. **Write plain Rust.** What Pon accepts means exactly
+Tovi is a subset of Rust (edition 2024) with its own very fast compiler. **Write plain Rust.** What Tovi accepts means exactly
 what it means in Rust, including overflow panics and borrow rules. What it does not support, it refuses with a clear error.
 As with Rust’s `panic = "abort"`, a panic skips drops, so a `BufWriter` may lose buffered output.
 
 ## Work loop
 
-    pon check FILE.pon            # errors only
-    pon run FILE.pon              # compile in memory and run
-    pon run --release FILE.pon    # optimized
-    pon test FILE.pon             # run the #[test] functions; with --release as `cargo test --release`
-    pon build FILE.pon -o OUT     # an executable
+    tovi check FILE.tovi            # errors only
+    tovi run FILE.tovi              # compile in memory and run
+    tovi run --release FILE.tovi    # optimized
+    tovi test FILE.tovi             # run the #[test] functions; with --release as `cargo test --release`
+    tovi build FILE.tovi -o OUT     # an executable
 
 Every command takes milliseconds, so run it after each change. Add `--json` for errors as data. Many errors carry
 an exact replacement (`= fix:`): apply it. Errors come in stages (names and types first, then borrows), so new ones may
-appear after a fix. A program is a file and those that it names with `mod name;`: give the first one to `pon`.
+appear after a fix. A program is a file and those that it names with `mod name;`: give the first one to `tovi`.
 
 ## Use freely
 
@@ -25,11 +25,11 @@ appear after a fix. A program is a file and those that it names with `mod name;`
   For `test`, as for `rustc --test`, ordinary code sees traits and `impl` blocks with `#[cfg(test)]` too; if that would change what it means, `test` reports an error.
 - `#[repr(u8)]` and other integers for the numbers of an enum, `#[repr(C)]`, `align`, `transparent`; not `packed`. `#[allow(..)]`, `#[must_use]`, `#[doc(hidden)]`,
   `#[inline]`, `#[cold]`, `#[deprecated]` and the like are read wherever Rust allows them, also before fields, arms and statements and as `#![..]`, and
-  change nothing. `#[track_caller]` on functions and methods that are called by name, not on those of traits, tests or functions used as values. `#[deny(..)]` and `#[forbid(..)]` only for `unsafe_code`, `unsafe_op_in_unsafe_fn`, `arithmetic_overflow`, `unconditional_panic`, `overflowing_literals` and the lints of `clippy::` and `rustdoc::`: Pon has no warnings that could be errors.
+  change nothing. `#[track_caller]` on functions and methods that are called by name, not on those of traits, tests or functions used as values. `#[deny(..)]` and `#[forbid(..)]` only for `unsafe_code`, `unsafe_op_in_unsafe_fn`, `arithmetic_overflow`, `unconditional_panic`, `overflowing_literals` and the lints of `clippy::` and `rustdoc::`: Tovi has no warnings that could be errors.
 - `#[cfg(..)]` before anything that Rust allows it before (items, statements, blocks, fields, variants, arms, parameters, values in a list),
   `#[cfg_attr(..)]` and `cfg!(..)`, with `unix`, `windows`, `target_os = "..."`, `target_arch`, `target_family`, `target_env`, `target_vendor`, `target_endian`,
   `target_pointer_width`, `debug_assertions` (not with `--release`), `test`, `panic`, `not`, `all`, `any`. They are about the system that the program is built
-  for (`--target`). `feature = ".."` and names that nobody sets are false. What is taken out must still have a form that Pon can read.
+  for (`--target`). `feature = ".."` and names that nobody sets are false. What is taken out must still have a form that Tovi can read.
 - Generics with bounds and `where`, `const N: usize`, `impl Trait` for parameters and results, associated types, operators
   (`impl Add for ..`), `impl Display`, `impl Iterator for ..`, `impl From<..>`, `dyn Trait` behind `&`, `&mut` and `Box`.
 - Constants anywhere: `const N: usize = 4;`, tables, in traits and `impl` (`T::NAME`, `Self::MAX`), `static` for a table that is used in
@@ -39,7 +39,7 @@ appear after a fix. A program is a file and those that it names with `mod name;`
 - Modules: `mod shapes { .. }` with `pub`, `pub(crate)`, `pub(super)`, `pub(in crate::a)`, `use` of them with `*`, `as`, `crate::`, `self::`, `super::`, also
   in a function, and `#[cfg(test)] mod tests { use super::*; .. }`. What is private stays private, as in Rust.
 - Modules in files of their own: `mod shapes;` is the file `shapes.rs` or `shapes/mod.rs` beside the first one, and in `shapes.rs` `mod round;` is
-  `shapes/round.rs`, all as in Rust. The names can end in `.pon` too.
+  `shapes/round.rs`, all as in Rust. The names can end in `.tovi` too.
 - Closures, `Fn`, `FnMut`, `FnOnce`, `Box<dyn Fn(i32) -> i32>`, function pointers.
 - All integer types (`i8..i128`, `u8..u128`, `isize`, `usize`), `f32`, `f64`, `bool`, `char`, `String`, `&str`, arrays, slices, tuples, `Vec`, `Option`, `Result`, `Box`,
   references anywhere, also in fields (`struct P<'a> { text: &'a str }`).
@@ -61,8 +61,8 @@ appear after a fix. A program is a file and those that it names with `mod name;`
 - Open files with `File` or `OpenOptions`. Use `std::fs` to read, write, copy, rename, inspect and remove files and directories.
   Paths use `Path`, `PathBuf`, `OsStr` and `OsString`.
 - Measure elapsed time with `Instant`, read the clock with `SystemTime`, or pass a `Duration` to `std::thread::sleep`.
-- Pass arguments with `pon run FILE.pon -- ARG ..`. Use `std::env` for arguments, variables and the working directory.
-  Use `args_os` to preserve non-UTF-8 arguments. During `pon run`, `current_exe()` identifies the Pon runner.
+- Pass arguments with `tovi run FILE.tovi -- ARG ..`. Use `std::env` for arguments, variables and the working directory.
+  Use `args_os` to preserve non-UTF-8 arguments. During `tovi run`, `current_exe()` identifies the Tovi runner.
   Build an executable when a program needs to start another copy of itself.
   Launch child processes with `Command`, redirect their streams with `Stdio` and check their `ExitStatus`.
   Programs that can launch children run in the client's terminal session even when the daemon compiles them.
@@ -76,11 +76,11 @@ appear after a fix. A program is a file and those that it names with `mod name;`
 `std::name!(..)`. Not there: `include!`, `thread_local!`. Macros of your own work as in Rust: all kinds of fragments, repetitions, macros in macros, names that do not
 mix with those of the caller, `#[macro_use]`, `#[macro_export]`, `$crate` and `use name;`, also from one file to another. Not there: rules
 for attributes, procedural macros, a macro that a `use m::*` brings (write `use m::name;`), a `mod name;` for a file that a macro makes, `crate::name!()` in a file that stands before the one that has the
-macro (put that `mod` first, or write `#[macro_use]` before it). What Pon cannot do surely right gives the error `unsupported` at the call.
+macro (put that `mod` first, or write `#[macro_use]` before it). What Tovi cannot do surely right gives the error `unsupported` at the call.
 
 ## Not there yet, and what to write instead
 
-A name that Rust has and Pon does not gives the error `unsupported`; `unknown-..` means that Rust does not have it either,
+A name that Rust has and Tovi does not gives the error `unsupported`; `unknown-..` means that Rust does not have it either,
 or that a `use` is missing.
 
 | Instead of | Write |

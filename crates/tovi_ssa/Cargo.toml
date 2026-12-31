@@ -1,0 +1,8 @@
+[package]
+name = "tovi_ssa"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tovi_ir = { path = "../tovi_ir" }

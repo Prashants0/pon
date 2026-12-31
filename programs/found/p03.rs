@@ -1,6 +1,6 @@
 // NOT FASTER, though this is the usual way to write it (output right): `a.iter_mut().zip(b)` stays scalar.
 // f (zip) 634M cycles, g (same work with an index) 123M, rustc 116M / 106M. Sums over zip and slices of Cell stay scalar too.
-// See: pon27 build --release p03.pon -o x; time ./x; time ./x other
+// See: tovi27 build --release p03.tovi -o x; time ./x; time ./x other
 fn f(a: &mut [u32], b: &[u32], x: u32) { for (u, v) in a.iter_mut().zip(b) { *u = (*v ^ x).wrapping_add(*u); } }
 fn g(a: &mut [u32], b: &[u32], x: u32) { let n = a.len().min(b.len()); let (a, b) = (&mut a[..n], &b[..n]); for i in 0..n { a[i] = (b[i] ^ x).wrapping_add(a[i]); } }
 fn main() {

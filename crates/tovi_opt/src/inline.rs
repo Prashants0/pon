@@ -1,0 +1,218 @@
+//! Which calls to replace by the callee's body.
+//!
+//! Sizes come from `known`: a callee counts with the small functions that will be inlined into it.
+use crate::known::{Alone, Known, Size};
+use crate::mem::Lent;
+use crate::{HOT, Use};
+use tovi_ir::{BinOp, Inst, IrFn, SymId, Ty};
+
+/// Weight a callee may have, by how many loops are around the call, of the function or of those that
+/// call it, up to `HOT`. An ordinary operation weighs 1.
+pub const LIMIT: [u32; 3] = [15, 30, 120];
+/// The same for a callee with no other call, whose own code goes away. Not in a loop for one with a loop that is
+/// only called sometimes, such as to grow a list: it would take the registers of what runs in every turn.
+const LIMIT_ONCE: u32 = 200;
+/// Extra weight allowed for a call inside a loop, and per constant argument.
+const LOOP_BONUS: u32 = 20;
+/// Bringing a loop into its caller can expose invariant lengths and addresses.
+const LOOP_BODY: u32 = 150;
+const LOOP_GROWTH: u32 = 800;
+const CONST_BONUS: u32 = 5;
+/// Extra weight for one in a loop that mostly works on slots of the caller, such as a state
+/// that it takes and returns: as values these need not wait for memory in every turn.
+const STATE_BONUS: u32 = 80;
+/// Nested loops can pay for a larger callee if it adds no slots or loops.
+const NESTED_BONUS: u32 = 70;
+/// A callee this small costs no more than the call.
+const TINY: u32 = 6;
+pub const CALL: u32 = 5;
+/// Bytes of slots that a callee may bring along, one alone and all together,
+/// and into a function that calls itself. Most slots vanish, but not all.
+const FRAME: u32 = 512;
+const ALL_FRAMES: u32 = 4096;
+const FRAME_IN_RECURSION: u32 = 64;
+/// Total weight added to one function: this, by how deep in loops it is called, plus its own weight.
+const GROWTH: [u32; 3] = [50, 200, 1500];
+const MAX_GROWTH: u32 = 5000;
+/// Bodies longer than this are rejected without reading them.
+pub const MAX_INSTS: usize = 500;
+/// The same for finding out whether they lead back to the root.
+const MAX_SEARCHED: usize = 2000;
+pub const MAX_BLOCKS: usize = 80;
+/// What is heavier than this without its memory is never inlined.
+pub const MOST: u32 = LIMIT[HOT as usize] + LOOP_BODY + 8 * CONST_BONUS;
+/// A chain of iterators is one function in another for each step.
+pub const MAX_DEPTH: usize = 24;
+/// Functions looked at for whether they lead back to the root.
+const MAX_LOOKS: usize = 200;
+
+pub struct Inliner<'a, 'b> {
+    lookup: &'b dyn Fn(SymId) -> Option<&'a IrFn>,
+    uses: Option<&'b dyn Fn(SymId) -> Use>,
+    /// How deep in loops the root is called.
+    heat: u8,
+    /// The root may be called again before it returns. Then one frame for several functions of the
+    /// circle saves stack, but no call may bring along much of its own.
+    recursive: bool,
+    /// What was asked about others.
+    pub sizes: Vec<(SymId, Size)>,
+    seen: crate::cfg::Map<Size>,
+    pub lent: Vec<Lent>,
+    /// Who knows the answers, if the program does.
+    known: Option<&'b dyn Known>,
+    alone: Alone<'a, 'b>,
+    pub consulted: Vec<SymId>,
+    consulted_set: crate::cfg::Map<()>,
+    /// Functions being inlined into each other, outermost first.
+    pub stack: Vec<SymId>,
+    /// Is the call at hand, or one of those of `stack`, one that its caller does not always make?
+    pub sometimes: bool,
+    left: u32,
+    // Keep some room for small slot accessors even when
+    // initialization has used the ordinary budget.
+    reserve: u32,
+    loop_reserve: u32,
+    frames: u32,
+    on: bool,
+}
+
+/// Weight of one instruction; copies and constants usually vanish.
+pub fn weight(i: &Inst) -> u32 {
+    match i {
+        Inst::Const { .. } | Inst::Checked | Inst::Get(_) | Inst::Set(..) | Inst::SlotAddr(_) => 0,
+        Inst::Call { .. } | Inst::CallAt { .. } | Inst::Atomic { .. } | Inst::CallC { .. } | Inst::PrintVal { .. } | Inst::PrintStr(_) | Inst::PrintFixed { .. } | Inst::PrintBytes { .. }
+        | Inst::Format { .. } | Inst::FormatFixed { .. } | Inst::PanicBytes { .. }
+        | Inst::Bin { op: BinOp::Rem, ty: Ty::F32 | Ty::F64, .. } => CALL,
+        Inst::Copy { size, .. } => 1 + (size / 16).min(100),
+        Inst::Bounds { .. } => 2,
+        _ => 1,
+    }
+}
+
+impl<'a, 'b> Inliner<'a, 'b> {
+    pub fn new(root: &IrFn, lookup: &'b dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&'b dyn Fn(SymId) -> Use>, known: Option<&'b dyn Known>, on: bool, tail: Option<bool>) -> Self {
+        let mut own = 0u32;
+        let mut recursive = false;
+        let mut has_call = false;
+        for i in &root.insts {
+            if let Inst::Call { callee, .. } = i {
+                has_call = true;
+                recursive |= *callee == root.sym;
+            }
+            // It may lead anywhere.
+            if let Inst::CallAt { .. } = i { (has_call, recursive) = (true, true) }
+            if on { own = own.saturating_add(weight(i)); }
+        }
+        let used = uses.map(|u| u(root.sym));
+        let heat = used.map_or(HOT, |u| u.heat);
+        let mut inliner = Inliner {
+            lookup, uses, heat, recursive: false, sizes: vec![], seen: crate::cfg::Map::default(), lent: vec![], known, alone: Alone::new(lookup, tail),
+            consulted: vec![], consulted_set: crate::cfg::Map::default(),
+            stack: vec![root.sym], sometimes: false, left: 0, reserve: STATE_BONUS, loop_reserve: LOOP_GROWTH, frames: ALL_FRAMES, on: on && has_call,
+        };
+        if inliner.on && (recursive || used.map_or_else(|| inliner.reaches_root(root), |u| u.recursive)) {
+            inliner.recursive = true;
+            inliner.frames = FRAME_IN_RECURSION;
+        }
+        if inliner.on { inliner.left = (own + GROWTH[inliner.level(0)]).min(MAX_GROWTH) }
+        inliner
+    }
+
+    /// How much code a call at this depth of loops is worth, from 0 to `HOT`.
+    fn level(&self, depth: u32) -> usize { (self.heat as u32 + depth).clamp(self.recursive as u32, HOT as u32) as usize }
+
+    /// Standalone optimization has no shared call graph. Bound the search,
+    /// assuming recursion when it cannot be ruled out within the budget.
+    fn reaches_root(&mut self, root: &IrFn) -> bool {
+        let mut work = vec![root];
+        while let Some(f) = work.pop() {
+            for inst in &f.insts {
+                if matches!(inst, Inst::CallAt { .. }) { return true }
+                let Inst::Call { callee, .. } = *inst else { continue };
+                if callee == root.sym { return true }
+                let before = self.consulted.len();
+                self.consult(callee);
+                if before == self.consulted.len() { continue }
+                if before >= MAX_LOOKS { return true }
+                if let Some(next) = (self.lookup)(callee) {
+                    if next.insts.len() > MAX_SEARCHED { return true }
+                    work.push(next);
+                }
+            }
+        }
+        false
+    }
+
+    /// Without a program that has them, the answers are worked out here, from bodies that count as looked at.
+    fn ask<T>(&mut self, what: impl Fn(&dyn Known) -> T) -> T {
+        if let Some(k) = self.known { return what(k) }
+        let r = what(&self.alone);
+        for s in self.alone.looked.take() { self.consult(s) }
+        r
+    }
+    fn size(&mut self, sym: SymId) -> Size {
+        if let Some(s) = self.seen.get(&(sym.0 as u64)) { return *s }
+        let s = self.ask(|k| k.size(sym));
+        self.seen.insert(sym.0 as u64, s);
+        self.sizes.push((sym, s));
+        s
+    }
+    /// After `choose` said no: is it known that the function never returns?
+    pub fn no_return(&self, sym: SymId) -> bool { self.seen.get(&(sym.0 as u64)).is_some_and(|s| s.no_return) }
+
+    fn consult(&mut self, sym: SymId) {
+        if self.consulted.len() >= 16 {
+            if self.consulted_set.insert(sym.0 as u64, ()).is_none() { self.consulted.push(sym) }
+        } else if !self.consulted.contains(&sym) {
+            self.consulted.push(sym);
+            if self.consulted.len() == 16 {
+                for &s in &self.consulted { self.consulted_set.insert(s.0 as u64, ()); }
+            }
+        }
+    }
+
+    /// Find out what a function does with the addresses it is given, for those that ask `lent`.
+    pub fn lend(&mut self, sym: SymId) {
+        if self.lent.iter().any(|l| l.sym == sym) { return }
+        let l = self.ask(|k| k.lent(sym));
+        self.lent.push(l);
+    }
+
+    /// The body to use in place of a call, if any.
+    /// `slot_arg`: an argument is the address of a slot.
+    pub fn choose(&mut self, callee: SymId, const_args: u32, slot_arg: bool, depth: u32) -> Option<&'a IrFn> {
+        if !self.on || self.stack.len() > MAX_DEPTH || self.stack.contains(&callee) { return None }
+        let i = self.size(callee);
+        let mut limit = LIMIT[self.level(depth)] + CONST_BONUS * const_args;
+        // Only raise the size limit for direct calls to loops. Otherwise a cold
+        // path such as growing a buffer can crowd out the hot path.
+        let hot_loop = depth > 0 && i.has_loop && self.stack.len() == 1;
+        if hot_loop { limit += LOOP_BODY }
+        if depth > 0 && !i.has_loop { limit += LOOP_BONUS }
+        if i.weight == Size::NEVER || i.frame > self.frames.min(FRAME) { return None }
+        if depth > 0 && !i.has_loop && slot_arg && i.memory >= i.weight / 3 { limit += STATE_BONUS }
+        else if depth > 1 && !i.has_loop && i.frame == 0 { limit += NESTED_BONUS }
+        let weight = i.weight - if slot_arg { i.memory } else { i.own };
+        if !(depth > 0 && i.has_loop && self.sometimes) && self.uses.is_some_and(|u| u(callee).once) { limit = limit.max(LIMIT_ONCE) }
+        if weight > limit { return None }
+        // Promotion is not guaranteed. Charge at least a quarter of the
+        // original body even if all of its accesses look promotable.
+        let cost = weight.max(i.weight.div_ceil(4)).max(1);
+        let extra = cost.saturating_sub(self.left);
+        if extra != 0 {
+            // A nested iterator may need several small helpers together
+            // before its state can be promoted out of memory.
+            if depth > 0 && extra <= self.loop_reserve {
+                self.loop_reserve -= extra;
+            } else if slot_arg && (depth > 1 || !i.has_loop) && extra <= self.reserve {
+                self.reserve -= extra;
+            } else if cost > TINY || self.left == 0 {
+                return None
+            }
+        }
+        self.left = self.left.saturating_sub(cost);
+        self.frames -= i.frame;
+        self.consult(callee);
+        (self.lookup)(callee)
+    }
+}

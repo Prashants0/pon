@@ -138,7 +138,7 @@ fn main() {
     let mail_rule = email().and(length(5..=40));
 
     let forms = [
-        SignUp { name: "bob_42", email: "bob@example.org", password: "Tr1cky-pass", age: 30, tags: vec!["rust".into(), "pon".into()], discount: 0.25 },
+        SignUp { name: "bob_42", email: "bob@example.org", password: "Tr1cky-pass", age: 30, tags: vec!["rust".into(), "tovi".into()], discount: 0.25 },
         SignUp { name: "Ann", email: "ann@", password: "short", age: 12, tags: vec!["ok".into(), "Too-Long-Tag".into(), "".into()], discount: 0.75 },
         SignUp { name: "x", email: "no-at-sign", password: "alllowercaseandlongenough1", age: 200, tags: vec![], discount: 1.0 },
         SignUp { name: "žofie_ñ", email: "ž@ñ.example", password: "NoDigitsButVeryLongIndeed", age: 13, tags: vec!["ü".into()], discount: -0.1 },

@@ -1,7 +1,7 @@
 // rustc --edition=2024 (debug and -O): exits 0, prints `else_ok:Some("set")\nlet_else_rc=1\n`.
-// Pon (debug and --release): panics (exit 101, "RefCell already mutably borrowed") in `test_refcell`,
+// Tovi (debug and --release): panics (exit 101, "RefCell already mutably borrowed") in `test_refcell`,
 // and prints `let_else_rc=2` in `test_rc` because scrutinee temporaries are not dropped before entering `else`.
-// Place: crates/pon_front/src/lower/choose.rs:533 (`unpack` runs `l.expr(n.c, To::Nowhere)` before unwinding `temps..`).
+// Place: crates/tovi_front/src/lower/choose.rs:533 (`unpack` runs `l.expr(n.c, To::Nowhere)` before unwinding `temps..`).
 use std::cell::RefCell;
 use std::rc::Rc;
 fn test_refcell() {

@@ -105,7 +105,7 @@ impl From<&str> for Json { fn from(s: &str) -> Json { Text(s.to_owned()) } }
 impl<K: Into<String>, V: Into<Json>, const N: usize> From<[(K, V); N]> for Json { fn from(a: [(K, V); N]) -> Json { Object(a.map(|(k, v)| (k.into(), v.into())).into()) } }
 
 fn main() -> Result<(), Bad> {
-    let text = r#" { "name": "Pon \"x\"", "tags": ["a", "b\u00e9\n", []], "size": -12.50e1, "deep": {"on": true, "off": false, "none": null, "list": [1, 2, {"k": 3}]}, "empty": {} } "#;
+    let text = r#" { "name": "Tovi \"x\"", "tags": ["a", "b\u00e9\n", []], "size": -12.50e1, "deep": {"on": true, "off": false, "none": null, "list": [1, 2, {"k": 3}]}, "empty": {} } "#;
     let mut j: Json = text.parse()?;
     println!("{j}\n{j:#}");
     println!("{:?} {:?} {:?}", j.at("deep.list.2.k"), j.at("tags.9"), j["deep"]["on"]);

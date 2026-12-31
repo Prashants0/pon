@@ -1,6 +1,6 @@
-// Silent wrong result: IoWrite::write_fmt (io.pon) ignores args.failed.
+// Silent wrong result: IoWrite::write_fmt (io.tovi) ignores args.failed.
 // When a Display impl returns Err(fmt::Error) inside write!(io_writer, ...), rustc panics (exit 101),
-// while Pon silently returns Ok(()) with truncated bytes written.
+// while Tovi silently returns Ok(()) with truncated bytes written.
 use std::io::Write;
 use std::fmt;
 struct BadFmt;

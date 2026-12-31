@@ -1,4 +1,4 @@
-// Behavior both modes, collecting [u8; 1025] uses minimum capacity 1 in Rust (hhh3), 4 in Pon (h3).
+// Behavior both modes, collecting [u8; 1025] uses minimum capacity 1 in Rust (hhh3), 4 in Tovi (h3).
 use std::collections::VecDeque;
 struct I(usize);
 impl Iterator for I {

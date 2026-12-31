@@ -1,4 +1,4 @@
-// Wrong accept (use-after-free in debug & --release): rustc refuses E0597 (`s` does not live long enough), pon2d accepts and prints clobbered freed memory (`r="FFFF..."`).
+// Wrong accept (use-after-free in debug & --release): rustc refuses E0597 (`s` does not live long enough), tovi2d accepts and prints clobbered freed memory (`r="FFFF..."`).
 // Cause: flow/generic.rs:647 (`by_hand()` checks `d.elem >= STRUCT` without calling `self.tt.vars.settle(d.elem)`, skipping `Vec`/`Array`/`Slice` elements whenever `d.elem` is a type variable `VAR + k < STRUCT`). Same for `Vec::clone`, `[S] == [S]`, `&[S] == &[S]`, `Vec < Vec`, `Debug` on `Vec<S>`, and `assert_eq!`.
 use std::cell::Cell;
 

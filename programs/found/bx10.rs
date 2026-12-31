@@ -1,5 +1,5 @@
 // High. An unreachable arm changes drop order even when the match never executes.
-// rustc 2024 and pon71/74 print 1 2. pon-boxes3 b80fb4228 prints 2 1 in both modes.
+// rustc 2024 and tovi71/74 print 1 2. tovi-boxes3 b80fb4228 prints 2 1 in both modes.
 // lower/choose.rs scan_cuts records unreachable patterns. Filter using reachable
 // decision rows before computing function-wide cuts and simulating loops.
 struct D(i32);

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-labelledby="title desc">
+  <title id="title">Tovi — Rust in milliseconds</title>
+  <desc id="desc">A full build of 3,000 functions took 6.9 milliseconds on Apple M4. An edit took about 3.1 milliseconds.</desc>
+  <rect width="1280" height="640" fill="#161728"/>
+  <g transform="translate(76 72)">
+    <rect width="100" height="100" rx="24" fill="#ff5b38"/>
+    <path fill="#161728" d="M21 22h67L76 39H62L47 79H27l15-40H15z"/>
+    <path fill="#fff8e9" d="M67 47h14L61 73h-4z"/>
+  </g>
+  <g fill="#fff8e9" font-family="Helvetica Neue, Arial, sans-serif" font-weight="bold">
+    <text x="196" y="150" font-size="82" letter-spacing="-4">Tovi</text>
+    <text x="72" y="315" font-size="94" letter-spacing="-4">Rust in</text>
+    <text x="72" y="415" font-size="94" letter-spacing="-4">milliseconds.</text>
+    <g transform="translate(758 84) skewX(-18)">
+      <path d="M60 0H465L419 95H284L284 335H169V95H60Z" fill="#ff5b38"/>
+      <path d="M312 129H410L334 302H312Z" fill="#fff8e9"/>
+      <path d="M10 131H140M-34 180H140M18 229H140M78 278H140" fill="none" stroke="#ff5b38" stroke-width="12"/>
+    </g>
+  </g>
+  <path stroke="#535368" d="M76 492H1204"/>
+  <g font-family="Menlo, monospace" font-size="25" fill="#fff8e9">
+    <text x="76" y="567">3,000 functions</text>
+    <text x="414" y="567"><tspan fill="#ff8266">6.9 ms</tspan> build</text>
+    <text x="721" y="567"><tspan fill="#ff8266">~3.1 ms</tspan> edit</text>
+    <text x="1080" y="567">Apple M4</text>
+  </g>
+</svg>

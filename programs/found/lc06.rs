@@ -1,4 +1,4 @@
-// Behavior both modes. From<Vec<_>> loses spare capacity, changing observable size_hint calls. Rust h6, Pon hh6.
+// Behavior both modes. From<Vec<_>> loses spare capacity, changing observable size_hint calls. Rust h6, Tovi hh6.
 use std::collections::VecDeque;
 struct I(usize);
 impl Iterator for I {

@@ -1,5 +1,5 @@
 // CRITICAL (use-after-free): Flow::meet ignores Type::Named type aliases in impl headers.
-// rustc --edition 2024 refuses (E0597). pon36 accepts (debug and --release) and prints clobbered freed heap ("ZZZZ...").
+// rustc --edition 2024 refuses (E0597). tovi36 accepts (debug and --release) and prints clobbered freed heap ("ZZZZ...").
 type StaticStr = &'static str;
 trait Escape { fn esc(self) -> &'static str; }
 impl Escape for StaticStr { fn esc(self) -> &'static str { self } }

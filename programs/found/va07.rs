@@ -1,4 +1,4 @@
-// Wrong accept: io::Error::new<S: Into<String>> (io.pon) accepts custom types implementing From<T> for String
+// Wrong accept: io::Error::new<S: Into<String>> (io.tovi) accepts custom types implementing From<T> for String
 // that do not implement std::error::Error. rustc --edition 2024 refuses with E0277.
 use std::io::{Error, ErrorKind};
 struct MyMsg;

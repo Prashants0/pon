@@ -72,7 +72,7 @@ fn main() {
     let mut bits = Bits::default(); for b in text { bits.extend(codes[b].iter().copied()) } println!("{} bits of {}: {bits:#b}", bits.len, text.len() * 8);
     println!("{} {:?}", tree.decode(&bits).eq(text.iter().copied()), codes.iter().min_by_key(|(b, c)| (c.len(), **b)).map(|(b, c)| (*b as char, c.len())));
     let one = Tree::build(b"aaaa").unwrap(); let mut o = Bits::default(); o.extend([false; 4]); println!("{:?} {:?} {}", one, one.decode(&o).collect::<Vec<_>>(), Tree::build(&[]).is_none());
-    print!("{}", Dump("Pon läuft!\n\0\x7f and more".as_bytes()));
+    print!("{}", Dump("Tovi läuft!\n\0\x7f and more".as_bytes()));
     println!("{:?} {:?}", u16::from_str_radix("ff", 16), "0b1011".strip_prefix("0b").map(|b| u8::from_str_radix(b, 2)));
     let x = 0b1011_0000u8; println!("{} {} {} {:#x} {:?}", x.count_ones(), x.leading_zeros(), x.trailing_zeros(), 0x1234_5678u32.swap_bytes(), 258u16.to_be_bytes()); println!("{:e} {:?} {}", 1234.5f64, f32::from_bits(0x4048_f5c3), (0.1f64 + 0.2).to_bits());
 }

@@ -1,5 +1,5 @@
 // ACCEPTED, rustc refuses (hard error in arm 1, no second arm): a fragment that begins well and then breaks.
-// Pon prints "2 2 2".
+// Tovi prints "2 2 2".
 macro_rules! t { ($x:ty) => { 1 }; ($($t:tt)*) => { 2 } }
 macro_rules! p { ($x:pat) => { 1 }; ($($t:tt)*) => { 2 } }
 macro_rules! l { ($x:literal) => { 1 }; ($($t:tt)*) => { 2 } }

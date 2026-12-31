@@ -1,11 +1,11 @@
-// Fault (High, compile time, NEW with pon-boxes2): many arrays taken apart in one function with ways out: about n^4.
-// `pon check`, Linux runner, this program with n lines: n = 300: 3120 ms (4126ab8c: 6 ms); n = 600: 41 s (12 ms); n = 1200: more than 60 s (25 ms).
+// Fault (High, compile time, NEW with tovi-boxes2): many arrays taken apart in one function with ways out: about n^4.
+// `tovi check`, Linux runner, this program with n lines: n = 300: 3120 ms (4126ab8c: 6 ms); n = 600: 41 s (12 ms); n = 1200: more than 60 s (25 ms).
 // The same without the patterns: as before (5, 8, 16 ms). A loop with n labeled breaks, n = 1200: 5.4 s (40 ms); n blocks one after the other: 1.8 s (25 ms).
-// Place: crates/pon_front/src/lower/own.rs carry_out / carry / arrive: every jump copies ALL cuts to EVERY exit label on the way
+// Place: crates/tovi_front/src/lower/own.rs carry_out / carry / arrive: every jump copies ALL cuts to EVERY exit label on the way
 //        (n jumps x n exits x n cuts, and `at` is searched from the front), and cuts of variables that are gone are never taken out.
 // Cure: an exit label that frees one value needs only the cut of that value, and `to` only those of what still lives there (below `base`);
 //       find `at` by the number of the label; take cuts out in `unwind`.
-// How to see it: time pon check we06.rs (this file has 300 lines of them).
+// How to see it: time tovi check we06.rs (this file has 300 lines of them).
 struct D(i32);
 impl Drop for D { fn drop(&mut self) { print!("{} ", self.0); } }
 fn f(k: i32) {

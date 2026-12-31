@@ -1,9 +1,9 @@
 // Fault (Medium, new in ae306dd6): speed. `write!(f, ..)` in an implementation of Display or Debug no longer goes to
 // the text at once, but makes a Vec of pieces, each with a String of its own.
-// Place: crates/pon_front/src/lower/text.rs, `write_at_once` (the case of the Formatter was taken out), fmt_push and
-// fmt_render in std.pon
-// How to see it: pon build --release xc05.rs -o p && ./p, with the same output (12728000)
-// instructions, cycles in millions: rustc -O 680, 110; pon 1436bf0d 213, 25; pon ae306dd6 1391, 257
+// Place: crates/tovi_front/src/lower/text.rs, `write_at_once` (the case of the Formatter was taken out), fmt_push and
+// fmt_render in std.tovi
+// How to see it: tovi build --release xc05.rs -o p && ./p, with the same output (12728000)
+// instructions, cycles in millions: rustc -O 680, 110; tovi 1436bf0d 213, 25; tovi ae306dd6 1391, 257
 // (writeln! to the locked stdout and println!, 400000 lines, and 500000 write! to a Vec: 1876 to 2612 instructions)
 // Way out: a Formatter without the new flag 256 writes into a String that cannot fail: take the old way there.
 use std::fmt::{self, Write};

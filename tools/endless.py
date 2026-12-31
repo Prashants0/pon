@@ -1,10 +1,10 @@
-"""endless.py PON [PART/OF] [check|debug|release] [PATTERN] [WORKERS]: programs with types, traits, functions, constants and texts that
-grow, some without an end. Pon must come to an end for each, with no more than SECONDS of processor time, either with a clear
+"""endless.py TOVI [PART/OF] [check|debug|release] [PATTERN] [WORKERS]: programs with types, traits, functions, constants and texts that
+grow, some without an end. Tovi must come to an end for each, with no more than SECONDS of processor time, either with a clear
 error or with what rustc does. It may refuse what rustc accepts, but not accept what rustc refuses, unless only for a limit."""
 import os, re, resource, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-PON = os.path.abspath(sys.argv[1])
+TOVI = os.path.abspath(sys.argv[1])
 part, of = map(int, sys.argv[2].split('/')) if len(sys.argv) > 2 else (1, 1)
 mode = sys.argv[3] if len(sys.argv) > 3 else 'check'
 pattern = re.compile(sys.argv[4] if len(sys.argv) > 4 else '.')
@@ -194,7 +194,7 @@ def look(job):
     with tempfile.TemporaryDirectory() as d:
         src = d + '/program.rs'; open(src, 'w').write(text)
         command = {'check': ['check'], 'debug': ['build', '-o', d + '/p'], 'release': ['build', '--release', '-o', d + '/p']}[mode]
-        code, out, err = run(SECONDS, PON, *command, '--no-daemon', src)
+        code, out, err = run(SECONDS, TOVI, *command, '--no-daemon', src)
         first = next((l for l in (err + out).split('\n') if l.startswith('error')), '')[:150]
         if code not in (0, 1): return name, 'CRASH' if code != -24 else 'NO END', f'{code} {first}'
         if 'internal' in first or code == 1 and not first: return name, 'CRASH', first

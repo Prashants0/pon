@@ -1,4 +1,4 @@
-// Both debug and release: rustc rejects E0599 because N lacks Clone, Pon accepts.
+// Both debug and release: rustc rejects E0599 because N lacks Clone, Tovi accepts.
 struct N;
 impl IntoIterator for N {
     type Item = i32;

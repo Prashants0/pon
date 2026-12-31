@@ -1,4 +1,4 @@
-// Wrong accept (use-after-free in debug & --release): rustc refuses E0276 (`impl has stricter requirements than trait`), pon2d accepts and prints clobbered freed memory (`b=EEEE...`).
+// Wrong accept (use-after-free in debug & --release): rustc refuses E0276 (`impl has stricter requirements than trait`), tovi2d accepts and prints clobbered freed memory (`b=EEEE...`).
 // Cause: flow/generic.rs:444-451 (`projection()` only substitutes trait lifetimes when `trait_of(n.of, n.env) == is.of`, missing supertraits like `Base<'a>` of `Sub<'a>`, so `Self::Out` gets an unconstrained fresh region and `Self::Out: 'static` passes).
 use std::fmt::Display;
 

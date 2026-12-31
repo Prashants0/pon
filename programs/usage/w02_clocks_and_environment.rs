@@ -20,7 +20,7 @@ fn main() {
         last = now;
     }
     println!("went back {back} times");
-    println!("{:?}", std::env::var("PON_SURELY_NOT_THERE"));
+    println!("{:?}", std::env::var("TOVI_SURELY_NOT_THERE"));
     println!("{}", std::env::var("PATH").is_ok_and(|p| !p.is_empty()));
     println!("{}", std::env::vars().any(|(k, _)| k.eq_ignore_ascii_case("path")));
     eprintln!("to stderr: {:>8.3}|{:<5}|{:e}", 2.0005f64, 7, 1234.5f64);

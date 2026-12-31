@@ -1,0 +1,1371 @@
+//# collatz
+fn collatz(start: u64) -> u32 {
+    let mut n = start;
+    let mut steps = 0;
+    while n != 1 {
+        n = if n % 2 == 0 { n / 2 } else { n * 3 + 1 };
+        steps += 1;
+    }
+    steps
+}
+fn main() {
+    println!("27 takes {} steps", collatz(27));
+}
+//# recursion and else-if
+#[inline(never)]
+fn fib(n: u32) -> u64 { if n < 2 { n as u64 } else { fib(n - 1) + fib(n - 2) } }
+/// Sorts a number into a class.
+fn class(n: i32) -> i32 {
+    if n < 0 {
+        -1
+    } else if n == 0 {
+        0
+    } else if n < 10 {
+        return 1;
+    } else {
+        2
+    }
+}
+pub fn main() {
+    let mut i = 0;
+    while i < 15 { print!("{} ", fib(i)); i += 1; }
+    println!();
+    println!("{} {} {} {}", class(-5), class(0), class(5), class(50));
+}
+//# primes with nested loops
+fn main() {
+    let mut n = 2u32;
+    let mut found = 0;
+    loop {
+        if found == 20 { break; }
+        let mut d = 2;
+        let prime = loop {
+            if d * d > n { break true; }
+            if n % d == 0 { break false; }
+            d += 1;
+        };
+        if prime { print!("{n},"); found += 1; }
+        n += 1;
+    }
+    println!(" done {found} {}", n);
+}
+//# gcd, xorshift, wrapping
+fn gcd(mut a: u64, mut b: u64) -> u64 { while b != 0 { let t = a % b; a = b; b = t; } a }
+fn next(mut x: u32) -> u32 { x ^= x << 13; x ^= x >> 17; x ^= x << 5; x }
+fn hash(mut h: u64, v: u64) -> u64 { h = (h ^ v).wrapping_mul(0x100_0000_01b3); h ^ h >> 29 }
+fn main() {
+    println!("{}", gcd(1071, 462));
+    let mut x = 2463534242; let mut h = 0xcbf2_9ce4_8422_2325; let mut i = 0usize;
+    while i < 50 { x = next(x); h = hash(h, x as u64); i += 1; }
+    println!("{x} {h} {i}");
+}
+//# deferred initialisation
+fn pick(c: bool) -> i64 {
+    let x;
+    if c { x = 5 } else { x = 7; }
+    let y: i64;
+    loop { if c { y = x * 2; break; } y = x; break; }
+    let mut z;
+    z = y; z += 1;
+    z
+}
+fn main() { println!("{} {}", pick(true), pick(false)); }
+//# panics after output, with a position in a later function
+fn main() {
+    println!("start");
+    helper(3);
+    println!("never");
+}
+
+fn helper(n: i32) {
+    // é is one column wide
+    /* é */ let big = 2147483640 + n
+        + n
+        + n;
+    println!("{big}");
+}
+//# shadowing and blocks
+fn main() {
+    let x = 1;
+    let x = x + 1;
+    { let x = x * 10; println!("{x}"); { let x = true; println!("{x}"); } println!("{x}"); }
+    let y = { let x = x + 100; x * 2 };
+    println!("{x} {y}");
+}
+//# unit values
+fn unit() -> () { () }
+fn pass(a: i32, u: (), b: i32) -> i32 { u; a - b }
+fn main() {
+    let u = unit();
+    let v: () = { print!("v"); };
+    println!("{}", pass(5, u, 3));
+    println!("{}", pass({ print!("a"); 1 }, print!("b"), { print!("c"); 2 }));
+    v
+}
+//# doc comments
+//! about the file
+/// about main
+#[inline]
+/** more */
+fn main() {
+    //! inside
+    /// on a statement
+    let x = 1;
+    //// not a doc comment
+    /*** nor this */ /**/
+    println!("{x}" /* a /* nested */ comment */);
+}
+//# attributes
+#[inline(always)] #[inline] pub fn f() -> i32 { 1 }
+# [ inline ( never , ) ] fn g(a: i32,) -> i32 { a }
+fn main() { println!("{}", g(f(),)); }
+//# early returns everywhere
+fn f(x: i32) -> i32 {
+    let y = if x > 5 { return x } else { x + 1 };
+    let z = y + if y > 3 { return -y } else { 1 };
+    while z > 2 { return z * 100 }
+    loop { return 9; }
+}
+fn main() { println!("{} {} {} {}", f(6), f(3), f(1), f(0)); }
+//# main falls off through never
+fn stop(x: bool) -> i32 { if x { panic!("stopped {{early}}") } else { 4 } }
+fn main() { print!("{}", stop(false)); print!("{}", stop(true)); }
+//# assertion text
+fn t(x: i32, b: bool) -> bool { b && x > 0 }
+fn main() {
+    assert!(t(1, true));
+    assert!( t( 1+2,!false ,)&&( -1<  - 2 )||! t(0x10,true) );
+}
+//# assertion text with a block
+fn main() { let b = false; assert!({let x=b;x}||if b{true}else{!true}); }
+//# assert_eq
+fn main() { assert_eq!(1 + 1, 2); assert_ne!(true, false,); let x = 5u64; assert_eq!(x, 6); }
+//# assert_ne
+fn main() { let x = 5; assert_ne!(x, { let x = 4; x + 1 }); }
+//# many parameters
+fn eight(a: i32, b: u32, c: i64, d: u64, e: usize, f: bool, mut g: i32, _: i32) -> i64 {
+    g += 1;
+    if f { a as i64 + b as i64 + c + d as i64 + e as i64 + g as i64 } else { 0 }
+}
+fn main() { println!("{} {}", eight(1, 2, 3, 4, 5, true, 6, 7), eight(1, 2, 3, 4, 5, false, 6, 7)); }
+//# a function named like a macro, a type and a variable
+fn println(i32: i32) -> i32 { i32 as i32 + 1 }
+fn main() { let main = 1; let drop = println(main); println!("{drop}"); }
+//# long chains do not nest
+fn main() { let a = 1; println!("{}", a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a*a-a*a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a+a); }
+//# small integers
+fn small(a: i8, b: u8, c: i16, d: u16, e: isize) -> isize { a as isize + b as isize + c as isize + d as isize + e }
+fn wrap(a: u8, b: i8) -> i16 { a.wrapping_add(200) as i16 * b.wrapping_mul(3) as i16 }
+fn main() {
+    println!("{}", small(-128, 255, -32768, 65535, -9223372036854775808));
+    println!("{} {}", wrap(100, 100), wrap(0, -128));
+    let x: u8 = 200; let y: i8 = x as i8; let z = y as u16; let q = z as i8 as i32 as u8;
+    println!("{x} {y} {z} {q} {} {}", !x, !y);
+    println!("{} {}", 7i8 / -2, -7i16 % 4);
+    println!("{} {}", 1u8 << 7u8, -128i8 >> 3i8);
+    println!("{}", (200 as u8) as i8);
+    let mut n: i8 = 100;
+    while n > 0 { n += 9; print!("{n} "); }
+}
+//# narrowing and signs
+fn main() {
+    let v = [0i64, 1, -1, 127, 128, 255, 256, -129, 32768, 65535, 65536, 2147483648, -2147483649];
+    for x in v { println!("{} {} {} {} {} {} {}", x as i8, x as u8, x as i16, x as u16, x as i32, x as u32, x as isize); }
+    println!("{} {} {}", true as u8, false as i8, true as isize);
+}
+//# decimals
+fn hyp(a: f64, b: f64) -> f64 { (a * a + b * b).sqrt() }
+fn main() {
+    println!("{} {}", hyp(3.0, 4.0), hyp(1., 2.));
+    println!("{} {} {}", 0.1 + 0.2, 1e21, 1e-7);
+    println!("{} {} {}", 1.0, -0.0, 1_000.5f64);
+    println!("{} {} {}", 1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0);
+    println!("{:.2} {:.0} {:.3}", 2.0 / 3.0, 2.5, -0.0001);
+    let x = 12.3456; println!("{x:.1} {x} {:?}", 3);
+    println!("{} {} {} {}", 5.5 % 2.0, -5.5 % 2.0, 7.0 - 9.5, 2.0 * -3.0);
+    println!("{} {}", 300.7 as u8, -5.5 as u32);
+    println!("{} {} {}", f64::NAN as i32, f64::INFINITY as i64, 1e300 as i8);
+    println!("{} {}", 18446744073709551615u64 as f64, -9223372036854775808i64 as f64);
+    println!("{} {} {}", f64::MAX, f64::MIN, f64::EPSILON);
+    println!("{} {}", std::f64::consts::PI, std::f64::consts::E);
+    println!("{} {} {} {} {}", 2.5_f64.floor(), 2.5_f64.ceil(), 2.5_f64.round(), 2.5_f64.trunc(), (-2.5_f64).abs());
+    println!("{} {}", 2.0_f64.powf(10.0), 8.0_f64.log2());
+    println!("{} {}", (0.0_f64).sin(), 1.0_f64.atan2(1.0));
+    let n = 0.0 / 0.0; let m: f64 = n;
+    println!("{} {} {} {} {} {}", m == m, m != m, m < 1.0, m > 1.0, m <= 1.0, m >= 1.0);
+    println!("{} {}", !(m < 1.0), 1.0 <= 1.0);
+}
+//# constants
+const A: i32 = 1 << 10;
+const B: i32 = C - 1;
+const C: i32 = if A > 5 { A * 2 } else { 0 };
+const F: f64 = 1.5 * 2.0;
+const YES: bool = C == 2048 && !false;
+const N: usize = 3;
+const SMALL: u8 = 255 - 1;
+const BIG: u64 = u64::MAX / 2;
+const CAST: i8 = 200u8 as i8;
+struct T { v: [i32; N] }
+impl T { const N: usize = N + 1; const HALF: f64 = F / 2.0; fn n() -> usize { Self::N + T::N } }
+fn main() {
+    println!("{A} {B} {C} {F} {YES} {N} {SMALL} {BIG} {CAST}");
+    println!("{} {} {}", T::n(), T::HALF, i32::MIN);
+    let t = T { v: [N as i32; N] };
+    let a = [0u8; T::N * 2];
+    println!("{} {} {}", t.v.len(), a.len(), t.v[N - 1]);
+    println!("{} {} {} {}", u8::MAX, i64::MIN, isize::MAX, f64::MAX > 1.0);
+}
+//# for loops
+fn next(x: &mut i32) -> i32 { *x += 1; *x }
+fn main() {
+    for i in 0..3 { print!("{i} "); }
+    for i in 0..=3 { print!("{i} "); }
+    for i in 5..2 { print!("never {i}"); }
+    for i in 5..=4 { print!("never {i}"); }
+    for i in 250..=255u8 { print!("{i} "); }
+    for i in i8::MIN..-125 { print!("{i} "); }
+    for i in i64::MAX - 1..=i64::MAX { print!("{i} "); }
+    println!();
+    let mut n = 0;
+    for i in next(&mut n)..next(&mut n) + 2 { print!("{i} {n} "); n = 100; }
+    for mut i in 0..3 { i *= 2; if i == 2 { continue } print!("{i} "); }
+    for _ in 0..2 { print!("_ "); }
+    for i in 0..10 { if i == 3 { break } for j in i..3 { if j == 1 { continue } print!("{i}{j} "); } }
+    println!();
+    for x in [1, 2, 3] { print!("{x} "); }
+    let a = [1.5, 2.5];
+    for x in a { print!("{x} "); }
+    for x in [[1, 2], [3, 4]] { for y in x { print!("{y} "); } }
+    let mut b = [1, 2, 3];
+    for x in b { b[2] = 9; print!("{x} "); }
+    for x in [true; 2] { print!("{x} "); }
+    let mut total = 0; let mut end = 3;
+    for i in 0..end { end = 10; total += i + end; }
+    println!("{total}");
+}
+//# a struct with methods
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Point { pub x: i32, y: i32 }
+impl Point {
+    const ORIGIN_X: i32 = 7;
+    pub fn new(x: i32, y: i32) -> Self { Self { x, y } }
+    fn origin() -> Point { Point::new(Self::ORIGIN_X, 0) }
+    fn len2(&self) -> i32 { self.x * self.x + self.y * self.y }
+    fn shift(&mut self, d: Point) { self.x += d.x; self.y += d.y; }
+    fn flipped(mut self) -> Point { let t = self.x; self.x = self.y; self.y = t; self }
+    fn add(self, o: Self) -> Self { Point { y: self.y + o.y, x: self.x + o.x } }
+}
+fn main() {
+    let mut p = Point::new(3, 4);
+    println!("{}", p.len2());
+    p.shift(p);
+    p.shift(Point { x: 1, y: p.x });
+    println!("{} {}", p.x, p.y);
+    let q = p.flipped().add(Point::origin());
+    println!("{} {} {}", q.x, q.y, p.x);
+    println!("{} {} {}", p == p.flipped().flipped(), p != q, Point::len2(&q));
+    let r = p.clone(); p.x = 0; println!("{} {}", r.x, p.x);
+}
+//# nested values
+#[derive(Clone, PartialEq)]
+struct In { a: u8, b: f64 }
+#[derive(Clone, PartialEq)]
+struct Out { i: In, v: [In; 2], n: i64, z: Empty }
+#[derive(Clone, Copy, PartialEq)]
+struct Empty {}
+struct One { x: [[i16; 1]; 1] }
+fn make(k: u8) -> Out { Out { v: [In { a: k, b: 0.5 }, In { a: k + 1, b: 1.5 }], i: In { a: 9, b: k as f64 }, n: -1, z: Empty {} } }
+fn sum(o: Out) -> f64 { o.i.b + o.v[0].b + o.v[1].b + o.i.a as f64 + o.v[0].a as f64 + o.v[1].a as f64 + o.n as f64 }
+fn change(mut o: Out) -> Out { o.v[1].a = 77; o.i = In { a: 1, b: 2.0 }; o }
+fn one(o: One) -> One { One { x: [[o.x[0][0] + 1]] } }
+fn main() {
+    let o = make(3);
+    println!("{}", sum(o.clone()));
+    let c = change(o.clone());
+    println!("{} {} {} {}", c.v[1].a, c.i.b, o.v[1].a, o.i.b);
+    println!("{} {}", o == c, o == make(3));
+    let mut d = make(4); d.v[0] = o.i; d.i.b += 1.0;
+    println!("{} {} {}", d.v[0].a, d.i.b, d.z == o.z);
+    println!("{}", one(One { x: [[4]] }).x[0][0]);
+}
+//# arrays
+fn total(v: &[i32]) -> i32 { let mut t = 0; for i in 0..v.len() { t += v[i]; } t }
+fn fill(v: &mut [i32], x: i32) { let mut i = 0; while i < v.len() { v[i] = x + i as i32; i += 1; } }
+fn back(v: [i32; 6]) -> [i32; 6] { let mut r = [0; 6]; for i in 0..6 { r[5 - i] = v[i]; } r }
+fn exact(v: &[i32; 6]) -> i32 { v[0] + total(v) }
+fn main() {
+    let mut a = [1, 2, 3, 4, 5, 6];
+    println!("{} {}", total(&a), total(&[7, 8]));
+    fill(&mut a, 10);
+    let b = back(a);
+    println!("{} {} {}", b[0], b[5], exact(&b));
+    println!("{} {}", a == back(b), a != b);
+    let mut g = [[0; 4]; 3];
+    for i in 0..3 { for j in 0..4 { g[i][j] = (i * j) as i32; } }
+    fill(&mut g[1], 100);
+    println!("{} {} {}", total(&g[1]), total(&g[2]), g[2][3]);
+    g[0] = g[2];
+    println!("{} {}", g[0] == g[2], g.len() * g[0].len());
+    let e: [i32; 0] = [];
+    println!("{} {}", total(&e), e.len());
+    a[6 - 1] += 5; a[total(&[2]) as usize] *= 3;
+    println!("{} {}", a[5], a[2]);
+    println!("{}", a[total(&a) as usize]);
+}
+//# big values in loops
+#[derive(Clone, Copy)]
+struct Big { v: [u64; 40], k: u64 }
+fn step(b: Big, i: u64) -> Big { let mut c = b; c.v[i as usize % 40] += i; c.k ^= b.v[3]; c }
+fn main() {
+    let mut b = Big { v: [1; 40], k: 0 };
+    for i in 0..200 { let t = step(b, i); b = t; let mut z = [i; 30]; z[i as usize % 30] = 0; b.k += z[3]; }
+    let mut s = b.k;
+    for x in b.v { s = s * 3 % 1000007 + x; }
+    println!("{s}");
+}
+//# references passed on
+struct Acc { sum: i64, seen: [bool; 8] }
+fn mark(a: &mut Acc, i: usize) -> bool { let old = a.seen[i]; a.seen[i] = true; bump(&mut a.sum, i as i64); old }
+fn bump(x: &mut i64, by: i64) { *x += by; }
+fn twice(a: &mut Acc, i: usize) -> bool { mark(a, i); mark(a, i) && look(a) }
+fn look(a: &Acc) -> bool { a.seen[0] || any(&a.seen) }
+fn any(v: &[bool]) -> bool { for i in 0..v.len() { if v[i] { return true } } false }
+fn swap(a: &mut i32, b: &mut i32) { let t = *a; *a = *b; *b = t; }
+fn same(a: &Acc, x: &i64) -> bool { a.sum == *x }
+fn main() {
+    let mut a = Acc { sum: 0, seen: [false; 8] };
+    println!("{} {}", look(&a), twice(&mut a, 5));
+    println!("{} {}", a.sum, same(&a, &10));
+    let mut x = 1; let mut y = 2; swap(&mut x, &mut y); println!("{x} {y}");
+}
+//# results of blocks and conditions
+#[derive(Clone, Copy)]
+struct P { a: i32, b: i32, c: i32, d: i32, e: i32 }
+fn p(k: i32) -> P { P { a: k, b: k + 1, c: k + 2, d: k + 3, e: k + 4 } }
+fn pick(c: bool) -> P { if c { p(1) } else if !c { let q = p(5); P { a: 0, b: q.e, c: q.d, d: q.c, e: q.b } } else { return p(9) } }
+fn main() {
+    let x = pick(true); let y = pick(false);
+    println!("{} {}", x.e, y.b);
+    let z = loop { if x.a == 1 { break P { a: y.b, b: y.a, c: 0, d: 0, e: 0 } } };
+    println!("{} {}", z.a, z.b);
+    let mut s = x; s = P { a: s.b, b: s.a, c: s.e, d: s.d, e: s.c };
+    println!("{} {} {} {} {}", s.a, s.b, s.c, s.d, s.e);
+    println!("{}", { let t = p(20); t }.c + if s.a == 2 { p(3) } else { p(4) }.a);
+    let mut v = [1, 2, 3]; v = [v[2], v[0], v[1]];
+    println!("{} {} {}", v[0], v[1], v[2]);
+}
+//# names in odd places
+const len: i32 = 3;
+struct i64x { len: i32, new: i32 }
+impl i64x { fn len(&self) -> i32 { self.len + len } fn new(new: i32) -> i64x { i64x { len: new, new } } }
+fn main() { let in_ = i64x::new(4); println!("{} {} {}", in_.len(), in_.len, in_.new); }
+//# fields declared in another order than written
+struct S { a: u8, b: i64, c: u8, d: i16 }
+fn say(x: i32) -> i32 { print!("{x} "); x }
+fn main() {
+    let s = S { d: say(1) as i16, b: say(2) as i64, a: say(3) as u8, c: say(4) as u8 };
+    println!("{} {} {} {}", s.a, s.b, s.c, s.d);
+    let mut v = [S { a: 1, b: 2, c: 3, d: 4 }, s];
+    v[say(1) as usize].b += { print!("rhs "); 5 };
+    v[say(0) as usize].d = { print!("rhs "); 6 };
+    println!("{} {}", v[1].b, v[0].d);
+}
+//# inventory
+#[derive(Debug, Clone, PartialEq)]
+struct Item {
+    name: String,
+    quantity: u32,
+    cents: u64,
+    tags: Vec<String>,
+}
+
+struct Inventory {
+    items: Vec<Item>,
+    log: Vec<String>,
+}
+
+impl Item {
+    fn new(name: &str, quantity: u32, cents: u64, tags: &[&'static str]) -> Item {
+        let mut list = Vec::new();
+        for t in tags {
+            list.push(t.to_string());
+        }
+        Item { name: name.to_string(), quantity, cents, tags: list }
+    }
+
+    fn value(&self) -> u64 {
+        self.quantity as u64 * self.cents
+    }
+
+    fn has_tag(&self, tag: &str) -> bool {
+        for t in &self.tags {
+            if t == tag {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+impl Inventory {
+    fn new() -> Inventory {
+        Inventory { items: vec![], log: vec![] }
+    }
+
+    /// The index of an item, or -1.
+    fn find(&self, name: &str) -> i64 {
+        for (i, item) in self.items.iter().enumerate() {
+            if item.name == name {
+                return i as i64;
+            }
+        }
+        -1
+    }
+
+    fn add(&mut self, item: Item) {
+        let i = self.find(&item.name);
+        if i >= 0 {
+            let i = i as usize;
+            self.items[i].quantity += item.quantity;
+            self.items[i].cents = item.cents;
+            self.log.push(format!("updated {}", item.name));
+        } else {
+            self.log.push(format!("added {}", item.name));
+            self.items.push(item);
+        }
+    }
+
+    fn remove(&mut self, name: &str, quantity: u32) -> bool {
+        let i = self.find(name);
+        if i < 0 {
+            self.log.push(format!("no {name:?}"));
+            return false;
+        }
+        let i = i as usize;
+        if self.items[i].quantity < quantity {
+            self.log.push(format!("only {} of {name}", self.items[i].quantity));
+            return false;
+        }
+        self.items[i].quantity -= quantity;
+        if self.items[i].quantity == 0 {
+            let gone = self.items.remove(i);
+            self.log.push(format!("sold out: {} {:?}", gone.name, gone.tags));
+        }
+        true
+    }
+
+    fn total(&self) -> u64 {
+        let mut sum = 0;
+        for item in &self.items {
+            sum += item.value();
+        }
+        sum
+    }
+}
+
+fn money(cents: u64) -> String {
+    format!("${}.{:02}", cents / 100, cents % 100)
+}
+
+fn main() {
+    let mut inv = Inventory::new();
+    inv.add(Item::new("bolt", 100, 5, &["metal", "small"]));
+    inv.add(Item::new("gear", 12, 1250, &["metal"]));
+    inv.add(Item::new("rope", 3, 799, &[]));
+    inv.add(Item::new("bolt", 50, 6, &["ignored"]));
+    println!("{} {} {}", inv.remove("rope", 3), inv.remove("gear", 20), inv.remove("saw", 1));
+    println!("{:<8}|{:>5}|{:>10}", "name", "count", "value");
+    for item in &inv.items {
+        let star = if item.has_tag("small") { "*" } else { "" };
+        println!("{:<8}|{:>5}|{:>10}{star}", item.name, item.quantity, money(item.value()));
+    }
+    println!("total {}", money(inv.total()));
+    for (i, line) in inv.log.iter().enumerate() {
+        println!("{}. {line}", i + 1);
+    }
+    let copy = inv.items[0].clone();
+    inv.items[0].tags.clear();
+    println!("{:?}\n{:?} {}", copy, inv.items[0], copy == inv.items[0]);
+}
+//# matrix
+#[derive(Debug, Clone, PartialEq)]
+struct Matrix {
+    rows: usize,
+    cols: usize,
+    data: Vec<f64>,
+}
+
+impl Matrix {
+    fn new(rows: usize, cols: usize) -> Matrix {
+        Matrix { rows, cols, data: vec![0.0; rows * cols] }
+    }
+
+    fn identity(n: usize) -> Matrix {
+        let mut m = Matrix::new(n, n);
+        for i in 0..n {
+            m.set(i, i, 1.0);
+        }
+        m
+    }
+
+    fn from_rows(rows: &Vec<Vec<f64>>) -> Matrix {
+        let mut m = Matrix::new(rows.len(), rows[0].len());
+        for (r, row) in rows.iter().enumerate() {
+            assert_eq!(row.len(), m.cols, "row {r} has the wrong length");
+            for (c, x) in row.iter().enumerate() {
+                m.set(r, c, *x);
+            }
+        }
+        m
+    }
+
+    fn get(&self, r: usize, c: usize) -> f64 {
+        self.data[r * self.cols + c]
+    }
+
+    fn set(&mut self, r: usize, c: usize, x: f64) {
+        self.data[r * self.cols + c] = x;
+    }
+
+    fn times(&self, other: &Matrix) -> Matrix {
+        assert_eq!(self.cols, other.rows, "cannot multiply {}x{} by {}x{}", self.rows, self.cols, other.rows, other.cols);
+        let mut out = Matrix::new(self.rows, other.cols);
+        for r in 0..self.rows {
+            for c in 0..other.cols {
+                let mut sum = 0.0;
+                for k in 0..self.cols {
+                    sum += self.get(r, k) * other.get(k, c);
+                }
+                out.set(r, c, sum);
+            }
+        }
+        out
+    }
+
+    fn transpose(&self) -> Matrix {
+        let mut out = Matrix::new(self.cols, self.rows);
+        for r in 0..self.rows {
+            for c in 0..self.cols {
+                out.set(c, r, self.get(r, c));
+            }
+        }
+        out
+    }
+
+    fn show(&self) -> String {
+        let mut s = String::new();
+        for r in 0..self.rows {
+            let mut cells: Vec<String> = Vec::new();
+            for c in 0..self.cols {
+                cells.push(format!("{:>7.2}", self.get(r, c)));
+            }
+            s += &cells.join(" ");
+            s += "\n";
+        }
+        s
+    }
+}
+
+fn power(m: &Matrix, mut n: u32) -> Matrix {
+    let mut base = m.clone();
+    let mut out = Matrix::identity(m.rows);
+    while n > 0 {
+        if n % 2 == 1 {
+            out = out.times(&base);
+        }
+        base = base.times(&base);
+        n /= 2;
+    }
+    out
+}
+
+fn main() {
+    let a = Matrix::from_rows(&vec![vec![1.0, 2.0, 3.0], vec![4.0, 5.0, 6.5]]);
+    let b = a.transpose();
+    print!("{}", a.show());
+    print!("{}", a.times(&b).show());
+    let fib = Matrix::from_rows(&vec![vec![1.0, 1.0], vec![1.0, 0.0]]);
+    let f = power(&fib, 50);
+    println!("{} {}", f.get(0, 1), power(&fib, 0) == Matrix::identity(2));
+    println!("{:?}", b);
+    let bad = a.times(&a);
+    println!("{}", bad.rows);
+}
+//# sieve
+fn primes(limit: usize) -> Vec<usize> {
+    let mut composite = vec![false; limit + 1];
+    let mut found = Vec::new();
+    for n in 2..=limit {
+        if composite[n] {
+            continue;
+        }
+        found.push(n);
+        let mut m = n * n;
+        while m <= limit {
+            composite[m] = true;
+            m += n;
+        }
+    }
+    found
+}
+
+fn factors(mut n: usize, primes: &[usize]) -> Vec<usize> {
+    let mut out = vec![];
+    for &p in primes {
+        if p * p > n {
+            break;
+        }
+        while n % p == 0 {
+            out.push(p);
+            n /= p;
+        }
+    }
+    if n > 1 {
+        out.push(n);
+    }
+    out
+}
+
+/// Binary search in a sorted list.
+fn has(list: &[usize], n: usize) -> bool {
+    let mut low = 0;
+    let mut high = list.len();
+    while low < high {
+        let mid = (low + high) / 2;
+        if list[mid] == n {
+            return true;
+        }
+        if list[mid] < n {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    false
+}
+
+fn main() {
+    let p = primes(10_000);
+    println!("{} primes, the last is {}", p.len(), p[p.len() - 1]);
+    println!("{:?}", &p[..10]);
+    for n in [84, 97, 9797, 65536, 99_990_001] {
+        let f = factors(n, &p);
+        let mut words = Vec::new();
+        let mut product = 1;
+        for x in &f {
+            words.push(x.to_string());
+            product *= x;
+        }
+        assert_eq!(product, n);
+        println!("{n} = {}", words.join(" * "));
+    }
+    let mut twins = 0;
+    for w in 1..p.len() {
+        if p[w] - p[w - 1] == 2 {
+            twins += 1;
+        }
+    }
+    println!("{twins} twins, {} {}", has(&p, 7919), has(&p, 7920));
+}
+//# stack machine
+#[derive(Clone, Debug)]
+struct Op {
+    name: String,
+    arg: i64,
+}
+
+struct Machine {
+    stack: Vec<i64>,
+    vars: Vec<i64>,
+    out: String,
+    steps: usize,
+}
+
+fn number(s: &str) -> i64 {
+    let mut n = 0;
+    let mut negative = false;
+    for (i, b) in s.bytes().enumerate() {
+        if i == 0 && b == b'-' {
+            negative = true;
+        } else if b.is_ascii_digit() {
+            n = n * 10 + (b - b'0') as i64;
+        } else {
+            panic!("bad number {s:?} at {i}: {:?}", b as char);
+        }
+    }
+    if negative { -n } else { n }
+}
+
+fn parse(text: &str) -> Vec<Op> {
+    let mut ops = Vec::new();
+    for line in text.lines() {
+        let line = line.trim().to_string();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut op = Op { name: String::new(), arg: 0 };
+        for (i, word) in line.split_whitespace().enumerate() {
+            if i == 0 {
+                op.name = word.to_ascii_uppercase();
+            } else {
+                op.arg = number(word);
+            }
+        }
+        ops.push(op);
+    }
+    ops
+}
+
+impl Machine {
+    fn new() -> Machine {
+        Machine { stack: Vec::new(), vars: vec![0; 4], out: String::new(), steps: 0 }
+    }
+
+    fn pop(&mut self) -> i64 {
+        if self.stack.is_empty() {
+            panic!("the stack is empty after {} steps", self.steps);
+        }
+        let last = self.stack.len() - 1;
+        self.stack.remove(last)
+    }
+
+    fn run(&mut self, ops: &[Op]) {
+        let mut at = 0;
+        while at < ops.len() {
+            let op = ops[at].clone();
+            self.steps += 1;
+            at += 1;
+            if op.name == "PUSH" {
+                self.stack.push(op.arg);
+            } else if op.name == "LOAD" {
+                self.stack.push(self.vars[op.arg as usize]);
+            } else if op.name == "STORE" {
+                let v = self.pop();
+                self.vars[op.arg as usize] = v;
+            } else if op.name == "ADD" || op.name == "MUL" || op.name == "SUB" {
+                let b = self.pop();
+                let a = self.pop();
+                self.stack.push(if op.name == "ADD" { a + b } else if op.name == "SUB" { a - b } else { a * b });
+            } else if op.name == "JNZ" {
+                if self.pop() != 0 {
+                    at = op.arg as usize;
+                }
+            } else if op.name == "PRINT" {
+                let v = self.pop();
+                self.out += &format!("{v};");
+            } else {
+                panic!("unknown operation {op:?}");
+            }
+        }
+    }
+}
+
+const FACTORIAL: &str = "
+    # vars: 0 = n, 1 = result
+    push 10
+    store 0
+    push 1
+    store 1
+    load 1
+    load 0
+    mul
+    store 1
+    load 0
+    push -1
+    add
+    store 0
+    load 0
+    jnz 4
+    load 1
+    print
+";
+
+fn main() {
+    let ops = parse(FACTORIAL);
+    println!("{} operations, first {:?}", ops.len(), ops[0]);
+    let mut m = Machine::new();
+    m.run(&ops);
+    println!("{} in {} steps, vars {:?}", m.out, m.steps, m.vars);
+    m.run(&parse("push 2\npush 40\nadd\nprint"));
+    println!("{}", m.out);
+    m.run(&parse("push 1\nsub"));
+}
+//# text table
+struct Table {
+    head: Vec<String>,
+    rows: Vec<Vec<String>>,
+}
+
+fn width(s: &str) -> usize {
+    let mut n = 0;
+    for _ in s.chars() {
+        n += 1;
+    }
+    n
+}
+
+fn pad(s: &str, to: usize, right: bool) -> String {
+    let mut spaces = String::new();
+    let w = width(s);
+    if w < to {
+        spaces = " ".repeat(to - w);
+    }
+    if right { spaces + s } else { s.to_string() + &spaces }
+}
+
+fn is_number(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    for c in s.chars() {
+        if !c.is_ascii_digit() && c != '.' && c != '-' {
+            return false;
+        }
+    }
+    true
+}
+
+impl Table {
+    fn parse(text: &str) -> Table {
+        let mut t = Table { head: vec![], rows: vec![] };
+        for (i, line) in text.lines().enumerate() {
+            let mut cells = Vec::new();
+            for cell in line.split(',') {
+                cells.push(cell.trim().to_string());
+            }
+            if i == 0 {
+                t.head = cells;
+            } else {
+                t.rows.push(cells);
+            }
+        }
+        t
+    }
+
+    fn widths(&self) -> Vec<usize> {
+        let mut w = vec![0; self.head.len()];
+        for (i, h) in self.head.iter().enumerate() {
+            w[i] = width(h);
+        }
+        for row in &self.rows {
+            for (i, cell) in row.iter().enumerate() {
+                if i < w.len() && width(cell) > w[i] {
+                    w[i] = width(cell);
+                }
+            }
+        }
+        w
+    }
+
+    fn sort_by(&mut self, column: usize) {
+        for i in 0..self.rows.len() {
+            for j in 0..self.rows.len() - 1 - i {
+                if self.rows[j][column] > self.rows[j + 1][column] {
+                    self.rows.swap(j, j + 1);
+                }
+            }
+        }
+    }
+
+    fn render(&self) -> String {
+        let widths = self.widths();
+        let mut rule = String::from("+");
+        for w in &widths {
+            rule.push_str(&"-".repeat(w + 2));
+            rule.push('+');
+        }
+        let mut out = format!("{rule}\n|");
+        for (i, h) in self.head.iter().enumerate() {
+            out += &format!(" {} |", pad(h, widths[i], false));
+        }
+        out += &format!("\n{rule}\n");
+        for row in &self.rows {
+            out.push('|');
+            for i in 0..widths.len() {
+                let cell = if i < row.len() { row[i].clone() } else { "?".to_string() };
+                out += &format!(" {} |", pad(&cell, widths[i], is_number(&cell)));
+            }
+            out.push('\n');
+        }
+        out + &rule
+    }
+}
+
+fn main() {
+    let mut t = Table::parse("name, born, city\nZoë, 1990, Zürich\nal, 85,\nBob O'Neil, 1.5, Rome, extra\nEve");
+    println!("{}", t.render());
+    t.sort_by(0);
+    println!("{}", t.render());
+    t.sort_by(1);
+}
+//# big numbers
+/// Digits in base 10^9, the lowest first.
+#[derive(Clone, PartialEq, Debug)]
+struct Big {
+    parts: Vec<u64>,
+}
+
+const BASE: u64 = 1_000_000_000;
+
+impl Big {
+    fn from(n: u64) -> Big {
+        let mut b = Big { parts: vec![n % BASE] };
+        if n >= BASE {
+            b.parts.push(n / BASE);
+        }
+        b
+    }
+
+    fn times(&mut self, k: u64) {
+        let mut carry = 0;
+        for p in &mut self.parts {
+            let x = *p * k + carry;
+            *p = x % BASE;
+            carry = x / BASE;
+        }
+        while carry > 0 {
+            self.parts.push(carry % BASE);
+            carry /= BASE;
+        }
+    }
+
+    fn plus(&self, other: &Big) -> Big {
+        let mut out = Big { parts: Vec::new() };
+        let mut carry = 0;
+        let mut i = 0;
+        while i < self.parts.len() || i < other.parts.len() || carry > 0 {
+            let mut x = carry;
+            if i < self.parts.len() {
+                x += self.parts[i];
+            }
+            if i < other.parts.len() {
+                x += other.parts[i];
+            }
+            out.parts.push(x % BASE);
+            carry = x / BASE;
+            i += 1;
+        }
+        out
+    }
+
+    fn text(&self) -> String {
+        let top = self.parts.len() - 1;
+        let mut s = self.parts[top].to_string();
+        for i in (0..top).rev() {
+            s.push_str(&format!("{:09}", self.parts[i]));
+        }
+        s
+    }
+
+    fn digit_sum(&self) -> u32 {
+        let mut sum = 0;
+        for b in self.text().bytes() {
+            sum += (b - b'0') as u32;
+        }
+        sum
+    }
+}
+
+fn factorial(n: u64) -> Big {
+    let mut f = Big::from(1);
+    for i in 2..=n {
+        f.times(i);
+    }
+    f
+}
+
+fn fibonacci(n: usize) -> Big {
+    let mut a = Big::from(0);
+    let mut b = Big::from(1);
+    for _ in 0..n {
+        let next = a.plus(&b);
+        a = b;
+        b = next;
+    }
+    a
+}
+
+fn main() {
+    println!("{}", factorial(30).text());
+    println!("{} {}", factorial(100).text().len(), factorial(100).digit_sum());
+    println!("{}", fibonacci(300).text());
+    println!("{}", Big::from(12_345_678_901).text());
+    let big = factorial(25);
+    println!("{:?} {}", big.parts, big == factorial(24));
+    assert!(big != factorial(25), "both are {}", big.text());
+}
+//# parsing bytes
+struct Parser {
+    text: Vec<u8>,
+    at: usize,
+    errors: Vec<String>,
+}
+
+fn bytes_of(s: &str) -> Vec<u8> {
+    s.as_bytes().to_vec()
+}
+
+impl Parser {
+    fn new(s: &str) -> Parser {
+        Parser { text: bytes_of(s), at: 0, errors: Vec::new() }
+    }
+
+    fn peek(&self) -> u8 {
+        if self.at < self.text.len() { self.text[self.at] } else { 0 }
+    }
+
+    fn skip(&mut self) {
+        while self.peek() == b' ' {
+            self.at += 1;
+        }
+    }
+
+    fn eat(&mut self, c: u8) -> bool {
+        self.skip();
+        if self.peek() != c {
+            return false;
+        }
+        self.at += 1;
+        true
+    }
+
+    fn number(&mut self) -> f64 {
+        self.skip();
+        let start = self.at;
+        let mut n = 0.0;
+        while self.peek().is_ascii_digit() {
+            n = n * 10.0 + (self.peek() - b'0') as f64;
+            self.at += 1;
+        }
+        if self.peek() == b'.' {
+            self.at += 1;
+            let mut scale = 0.1;
+            while self.peek().is_ascii_digit() {
+                n += (self.peek() - b'0') as f64 * scale;
+                scale /= 10.0;
+                self.at += 1;
+            }
+        }
+        if self.at == start {
+            let found = if self.peek() == 0 { "the end".to_string() } else { format!("{:?}", self.peek() as char) };
+            self.errors.push(format!("expected a number at {start}, found {found}"));
+        }
+        n
+    }
+
+    fn factor(&mut self) -> f64 {
+        if self.eat(b'-') {
+            return -self.factor();
+        }
+        if self.eat(b'(') {
+            let v = self.sum();
+            if !self.eat(b')') {
+                self.errors.push(format!("missing `)` at {}", self.at));
+            }
+            return v;
+        }
+        self.number()
+    }
+
+    fn product(&mut self) -> f64 {
+        let mut v = self.factor();
+        loop {
+            if self.eat(b'*') {
+                v *= self.factor();
+            } else if self.eat(b'/') {
+                v /= self.factor();
+            } else {
+                return v;
+            }
+        }
+    }
+
+    fn sum(&mut self) -> f64 {
+        let mut v = self.product();
+        loop {
+            if self.eat(b'+') {
+                v += self.product();
+            } else if self.eat(b'-') {
+                v -= self.product();
+            } else {
+                break v;
+            }
+        }
+    }
+}
+
+fn evaluate(s: &str) -> String {
+    let mut p = Parser::new(s);
+    let v = p.sum();
+    p.skip();
+    if p.at < p.text.len() && p.errors.is_empty() {
+        p.errors.push(format!("unexpected {:?}", p.text[p.at] as char));
+    }
+    if p.errors.is_empty() { v.to_string() } else { p.errors.join("; ") }
+}
+
+fn main() {
+    for s in ["1 + 2 * 3", "(1 + 2) * 3", "-(4 - 6.5) / 2", "2 * (3 + ", "10 / 4 x", "", "1 / 0", "((((7))))"] {
+        println!("{s:<16} = {}", evaluate(s));
+    }
+}
+//# life
+struct Grid {
+    width: usize,
+    height: usize,
+    cells: Vec<Vec<bool>>,
+}
+
+impl Grid {
+    fn parse(picture: &str) -> Grid {
+        let mut cells = Vec::new();
+        for line in picture.lines() {
+            let mut row = Vec::new();
+            for c in line.chars() {
+                row.push(c == '#');
+            }
+            cells.push(row);
+        }
+        Grid { width: cells[0].len(), height: cells.len(), cells }
+    }
+
+    fn neighbours(&self, x: usize, y: usize) -> usize {
+        let mut n = 0;
+        for dy in [self.height - 1, 0, 1] {
+            for dx in [self.width - 1, 0, 1] {
+                if (dx != 0 || dy != 0) && self.cells[(y + dy) % self.height][(x + dx) % self.width] {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    fn step(&mut self) {
+        let mut next = self.cells.clone();
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let n = self.neighbours(x, y);
+                next[y][x] = n == 3 || n == 2 && self.cells[y][x];
+            }
+        }
+        self.cells = next;
+    }
+
+    fn show(&self) -> String {
+        let mut out = String::new();
+        for row in &self.cells {
+            for on in row {
+                out.push(if *on { '#' } else { '.' });
+            }
+            out.push('\n');
+        }
+        out
+    }
+}
+
+fn main() {
+    let start = ".#......\n..#.....\n###.....\n........\n........\n........\n........\n........";
+    let mut g = Grid::parse(start);
+    let first = g.show();
+    for turn in 0..33 {
+        if turn % 8 == 0 {
+            println!("after {turn}:\n{}", g.show());
+        }
+        g.step();
+    }
+    let mut alive = 0;
+    for row in &g.cells {
+        for on in row {
+            if *on {
+                alive += 1;
+            }
+        }
+    }
+    println!("{alive} alive, {}", g.show() == first);
+}
+//# codes
+fn run_lengths(s: &str) -> String {
+    let mut out = String::new();
+    let mut last = ' ';
+    let mut count = 0;
+    for c in s.chars() {
+        if count > 0 && c == last {
+            count += 1;
+            continue;
+        }
+        if count > 0 {
+            out += &format!("{count}{last}");
+        }
+        last = c;
+        count = 1;
+    }
+    if count > 0 {
+        out += &format!("{count}{last}");
+    }
+    out
+}
+
+fn expand(s: &str) -> String {
+    let mut out = String::new();
+    let mut n = 0;
+    for c in s.chars() {
+        if c.is_ascii_digit() {
+            n = n * 10 + (c as usize - '0' as usize);
+        } else {
+            for _ in 0..n {
+                out.push(c);
+            }
+            n = 0;
+        }
+    }
+    out
+}
+
+fn shift(c: char, by: u8) -> char {
+    if c.is_ascii_lowercase() {
+        ((c as u8 - b'a' + by) % 26 + b'a') as char
+    } else if c.is_ascii_uppercase() {
+        ((c as u8 - b'A' + by) % 26 + b'A') as char
+    } else {
+        c
+    }
+}
+
+fn caesar(s: &str, by: u8) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        out.push(shift(c, by));
+    }
+    out
+}
+
+fn is_palindrome(s: &str) -> bool {
+    let mut letters = Vec::new();
+    for c in s.chars() {
+        if c.is_alphanumeric() {
+            letters.push(c.to_ascii_lowercase());
+        }
+    }
+    for i in 0..letters.len() / 2 {
+        if letters[i] != letters[letters.len() - 1 - i] {
+            return false;
+        }
+    }
+    true
+}
+
+fn roman(mut n: u32) -> String {
+    let values = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1];
+    let names = ["M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"];
+    let mut s = String::new();
+    for i in 0..values.len() {
+        while n >= values[i] {
+            s.push_str(names[i]);
+            n -= values[i];
+        }
+    }
+    s
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut s = String::new();
+    for b in bytes {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+fn main() {
+    let packed = run_lengths("aaabccddddé");
+    println!("{packed} {} {}", expand(&packed), expand(&packed) == "aaabccddddé");
+    let secret = caesar("Hello, Wörld!", 3);
+    println!("{secret} -> {}", caesar(&secret, 23));
+    for s in ["A man, a plan, a canal: Panama", "Tovi", ""] {
+        println!("{s:?}: {}", is_palindrome(s));
+    }
+    println!("{} {} {}", roman(1994), roman(2026), roman(0).is_empty());
+    println!("{} {}", hex("né".as_bytes()), hex(&[]));
+    let mut words = vec!["pear".to_string(), "Fig".to_string(), "apple".to_string(), "fig".to_string()];
+    words.sort();
+    println!("{:?} {}", words, words.contains(&"fig".to_string()));
+}
+//# modules
+
+use shapes::{Circle, area};
+use std::fmt::Write as _;
+const SIDE: i32 = 4;
+fn double(x: i32) -> i32 { x * 2 }
+mod shapes {
+    use super::*;
+    pub mod round {
+        pub const SIDE: i32 = 5;
+        pub fn area(x: i32) -> i32 { super::helper(x) + SIDE }
+        #[derive(Clone, Debug)]
+        pub struct Circle { pub r: i32 }
+        impl Circle { pub fn new(r: i32) -> Self { Circle { r } } pub fn size(&self) -> i32 { area(self.r) } }
+        pub trait Grow { fn grow(&mut self); }
+        impl Grow for Circle { fn grow(&mut self) { self.r += 1; } }
+    }
+    pub use round::*;
+    fn helper(x: i32) -> i32 { double(x) + super::SIDE }
+    pub static NAMES: [&str; round::SIDE as usize] = ["a"; 5];
+}
+mod text {
+    pub fn area(x: i32) -> i32 { x }
+    pub fn show(c: &crate::shapes::Circle) -> String { let mut s = String::new(); write!(s, "{:?}", c).unwrap(); s }
+    use std::fmt::Write;
+}
+fn main() {
+    use shapes::Grow;
+    let mut c = Circle::new(area(SIDE));
+    c.grow();
+    println!("{} {} {}", text::show(&c), c.size(), shapes::NAMES[1]);
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn one() -> Circle { Circle::new(1) }
+    #[test]
+    fn sizes() { assert_eq!(one().size(), area(1)); }
+}
+//# modules in modules
+mod bank {
+    use std::collections::HashMap;
+    pub mod error {
+        #[derive(Debug, PartialEq)]
+        pub enum Error { Missing(String), Low { by: u32 } }
+        impl std::fmt::Display for Error {
+            fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                match self { Error::Missing(n) => write!(f, "no {n}"), Error::Low { by } => write!(f, "low by {by}") }
+            }
+        }
+    }
+    use self::error::Error::{self, *};
+    pub type Result<T> = std::result::Result<T, Error>;
+    #[derive(Default, Debug)]
+    pub struct Bank { accounts: HashMap<String, u32>, pub(crate) moves: u32 }
+    impl Bank {
+        pub const LIMIT: u32 = super::LIMIT * 2;
+        pub fn put(&mut self, name: &str, n: u32) { *self.accounts.entry(name.to_string()).or_insert(0) += n.min(Self::LIMIT); }
+        pub fn take(&mut self, name: &str, n: u32) -> Result<u32> {
+            let have = self.find(name)?;
+            if *have < n { return Err(Low { by: n - *have }) }
+            *have -= n;
+            self.moves += 1;
+            Ok(n)
+        }
+        fn find(&mut self, name: &str) -> Result<&mut u32> { self.accounts.get_mut(name).ok_or_else(|| Missing(name.to_string())) }
+    }
+}
+use bank::{Bank, error};
+const LIMIT: u32 = 50;
+fn main() {
+    let mut b = Bank::default();
+    b.put("ann", 30);
+    b.put("bob", 300);
+    println!("{:?} {:?}", b.take("ann", 10), b.take("ann", 25));
+    println!("{:?} {}", b.take("bob", Bank::LIMIT), b.moves);
+    match b.take("cat", 1) { Err(e @ error::Error::Missing(_)) => println!("{e} {e:?}"), other => println!("{other:?}") }
+    println!("{}", b.take("bob", 7).unwrap_err());
+}

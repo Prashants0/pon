@@ -1,5 +1,5 @@
 // WRONG RESULT (silent). No hygiene in constants, statics, associated constants, enum values and array lengths.
-// rustc prints "15 15 15 15 15 1005", Pon "20 20 20 20 20 505".
+// rustc prints "15 15 15 15 15 1005", Tovi "20 20 20 20 20 505".
 // Place: consts.rs:67 builds its Parser without `origins` (lib.rs:747 sets them for functions only).
 macro_rules! a { ($e:expr) => {{ let x = 10; $e + x }} }
 macro_rules! i { ($i:ident) => {{ let x = 10; let $i = 5; x * 100 + $i }} }

@@ -1,4 +1,4 @@
-// Both debug and release: rustc rejects E0492 for the borrow in the trait default, Pon accepts.
+// Both debug and release: rustc rejects E0492 for the borrow in the trait default, Tovi accepts.
 use std::cell::Cell;
 trait A {
     const X: Cell<i32>;

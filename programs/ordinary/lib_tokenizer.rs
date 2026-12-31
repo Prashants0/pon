@@ -141,7 +141,7 @@ impl Env<'_> {
     }
 }
 fn main() {
-    let mut env = Env { vars: HashMap::from([("pi", Val::Num(std::f64::consts::PI)), ("name", Val::Text("Pon".into()))]), funs: HashMap::new() };
+    let mut env = Env { vars: HashMap::from([("pi", Val::Num(std::f64::consts::PI)), ("name", Val::Text("Tovi".into()))]), funs: HashMap::new() };
     env.funs.insert("max", Box::new(|a| a.iter().map(|v| if let Val::Num(n) = v { Ok(*n) } else { Err(format!("{v} is no number")) }).try_fold(f64::MIN, |m, n| n.map(|n| m.max(n))).map(Val::Num)));
     let prefix = String::from("<"); env.funs.insert("tag", Box::new(move |a| Ok(Val::Text(format!("{prefix}{}>", a.iter().map(ToString::to_string).collect::<Vec<_>>().join("|")).into()))));
     for src in ["1 + 2 * 3 - -4", "(1 + 2) * 3 / 2", "max(1, 2.5e1, pi) > 24 && true", "\"a\\tb\\u00e9\" + name + 1.50", "tag(1, \"x y\", 2 < 1)", "1 / 0", "foo + 1", "max(1, \"z\")", "3 $ 4", "\"open", "(1 + 2", "1.2.3", "tag(1 2)", "", "1 +", "\"é\" == \"\\u00e9\"", "-name"] {

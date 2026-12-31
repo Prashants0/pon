@@ -1,5 +1,5 @@
-// Wrong accept: io::Error::new and io::Error::other (io.pon) bound `S: Into<Box<dyn Error>>`
-// without `Send + Sync`, so Pon accepts plain `Box<dyn Error>` and non-Send/Sync error types
+// Wrong accept: io::Error::new and io::Error::other (io.tovi) bound `S: Into<Box<dyn Error>>`
+// without `Send + Sync`, so Tovi accepts plain `Box<dyn Error>` and non-Send/Sync error types
 // (e.g. holding `Rc<i32>`) in both debug and --release. rustc --edition 2024 refuses with E0277.
 use std::error::Error as StdError;
 use std::fmt;

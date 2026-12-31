@@ -1,5 +1,5 @@
-// Silent wrong result: IoWrite::write_all and BufWriter::drain_buffer (io.pon) do `at += n` without checking `n <= remaining`.
-// When Write::write returns a count larger than buf.len(), rustc panics (exit 101), while Pon returns Ok(()).
+// Silent wrong result: IoWrite::write_all and BufWriter::drain_buffer (io.tovi) do `at += n` without checking `n <= remaining`.
+// When Write::write returns a count larger than buf.len(), rustc panics (exit 101), while Tovi returns Ok(()).
 use std::io::{self, Write};
 struct BadWrite;
 impl Write for BadWrite {

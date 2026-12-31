@@ -1,9 +1,9 @@
-// WRONG REFUSE: `told(a, b)` in `crates/pon_front/src/check.rs:354-374` only
+// WRONG REFUSE: `told(a, b)` in `crates/tovi_front/src/check.rs:354-374` only
 // clears `cast_to` on struct/def children, never when `unify` is called directly
 // on the element type variable itself (e.g., `*mut _` -> `*const i32` coercion,
 // `unsafe { *p }`, `std::ptr::eq`, or a generic call unifying `T`). Calling a
 // method on `p` afterwards is wrongly refused as `unsupported`.
-// Compare: rustc --edition 2024 accepts (prints `true true 2 false`); pon refuses.
+// Compare: rustc --edition 2024 accepts (prints `true true 2 false`); tovi refuses.
 fn main() {
     let p = 0 as *mut _;
     let q: *const i32 = p;

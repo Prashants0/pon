@@ -1,7 +1,7 @@
-// Fault (Medium, older: also in pon44 and pon48): valid Rust refused. From<io::Error> and From<fmt::Error> for one
+// Fault (Medium, older: also in tovi44 and tovi48): valid Rust refused. From<io::Error> and From<fmt::Error> for one
 // type are taken for the same implementation, because both types are called `Error`.
-// Place: the name of an implementation, `<E as From<Error>>::from` (names of functions of impls in pon_front)
-// How to see it: pon check xc04.rs
+// Place: the name of an implementation, `<E as From<Error>>::from` (names of functions of impls in tovi_front)
+// How to see it: tovi check xc04.rs
 // expected (rustc): accepted, prints B(Error)      got: error[conflicting-impls], error[duplicate-name]
 #[derive(Debug)]
 enum E { A(std::io::Error), B(std::fmt::Error) }

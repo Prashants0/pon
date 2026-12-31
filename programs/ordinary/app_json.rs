@@ -236,7 +236,7 @@ impl From<&str> for Json { fn from(s: &str) -> Self { Json::String(s.to_owned())
 impl<T: Into<Json>> From<Vec<T>> for Json { fn from(v: Vec<T>) -> Self { Json::Array(v.into_iter().map(Into::into).collect()) } }
 
 fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let text = r#" { "name": "Pon", "tags": ["fast", "small\n", "\u00e9"], "size": 12.50, "nested": {"ok": true, "none": null, "n": [1, -2e3, []]} } "#;
+    let text = r#" { "name": "Tovi", "tags": ["fast", "small\n", "\u00e9"], "size": 12.50, "nested": {"ok": true, "none": null, "n": [1, -2e3, []]} } "#;
     let v: Json = text.parse()?;
     println!("{v}");
     println!("{} {} {}", v["name"], v["nested"]["n"][1], v["missing"]["deep"]);

@@ -1,4 +1,4 @@
-// MEDIUM valid tt-muncher refused. rustc 2024 debug and -O print 119. Pon debug
+// MEDIUM valid tt-muncher refused. rustc 2024 debug and -O print 119. Tovi debug
 // and --release return too-deep. 120 expansions including the base fit in 128.
 // Flat forwarding succeeds through 127 tokens. Nested addition and block output
 // hit parse.rs MAX_NEST (341, 506, 869) before the macro limit in macros.rs.

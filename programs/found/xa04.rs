@@ -1,14 +1,14 @@
-// Silent wrong result: DirEntry::file_type() calls symlink_metadata(self.path()) (fs.pon)
-// instead of caching dirent.d_type (offset 20 of Darwin struct dirent) in sys_next (sys_darwin.pon).
+// Silent wrong result: DirEntry::file_type() calls symlink_metadata(self.path()) (fs.tovi)
+// instead of caching dirent.d_type (offset 20 of Darwin struct dirent) in sys_next (sys_darwin.tovi).
 // If an entry is deleted after ReadDir::next(), rustc --edition 2024 (debug and -O) returns
-// Ok((true, false, false)), while Pon returns Err(NotFound).
+// Ok((true, false, false)), while Tovi returns Err(NotFound).
 use std::env;
 use std::fs;
 use std::path::PathBuf;
 
 fn main() {
     let base = PathBuf::from(env::var("TMPDIR").unwrap_or_else(|_| "/tmp".to_string()))
-        .join("pon_found_xa04_dtype");
+        .join("tovi_found_xa04_dtype");
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(&base).unwrap();
     let f = base.join("gone.txt");

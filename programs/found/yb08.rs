@@ -1,5 +1,5 @@
 // Fault (repaired): the environment of a child was in another order. Once env() or env_remove() was used, Rust passes it
-// sorted by name; Pon kept the parent's order and appended the changed names.
+// sorted by name; Tovi kept the parent's order and appended the changed names.
 // It prints only whether it is sorted, because the environment itself is another one in each run.
 use std::process::Command;
 fn main() {

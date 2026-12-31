@@ -1,4 +1,4 @@
-// HIGH (needless refusal): trait declared inside another function breaks outer trait method dispatch in main() with error[unknown-name]; rustc prints 1. crates/pon_front/src/check/call.rs:582 & crates/pon_front/src/lib.rs:233
+// HIGH (needless refusal): trait declared inside another function breaks outer trait method dispatch in main() with error[unknown-name]; rustc prints 1. crates/tovi_front/src/check/call.rs:582 & crates/tovi_front/src/lib.rs:233
 trait Outer {
     fn ping(self) -> i32;
 }

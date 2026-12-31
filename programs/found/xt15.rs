@@ -1,5 +1,5 @@
-// small: other calls of write; old, also in pon74 | formatting of texts with a width
-// Rust writes the padding of a text sign by sign with write_char and then the text; Pon joins both to one write_str. Seen by a Write of the program (BufWriter and LineWriter around it get other pieces, and with short writes other errors).
+// small: other calls of write; old, also in tovi74 | formatting of texts with a width
+// Rust writes the padding of a text sign by sign with write_char and then the text; Tovi joins both to one write_str. Seen by a Write of the program (BufWriter and LineWriter around it get other pieces, and with short writes other errors).
 // rustc: "a"
 // rustc: " "
 // rustc: " "
@@ -16,22 +16,22 @@
 // rustc: f " "
 // rustc: f "x"
 // rustc: f "b"
-// Pon 135b11480: "a"
-// Pon 135b11480: "   x"
-// Pon 135b11480: "b"
-// Pon 135b11480: "7"
-// Pon 135b11480: " "
-// Pon 135b11480: " "
-// Pon 135b11480: "c"
-// Pon 135b11480: f "a"
-// Pon 135b11480: f "   x"
-// Pon 135b11480: f "b"
-// Pon 135b11480: f "0"
-// Pon 135b11480: f "0"
-// Pon 135b11480: f "7"
-// Pon 135b11480: f " "
-// Pon 135b11480: f " "
-// Pon 135b11480: f "1"
+// Tovi 135b11480: "a"
+// Tovi 135b11480: "   x"
+// Tovi 135b11480: "b"
+// Tovi 135b11480: "7"
+// Tovi 135b11480: " "
+// Tovi 135b11480: " "
+// Tovi 135b11480: "c"
+// Tovi 135b11480: f "a"
+// Tovi 135b11480: f "   x"
+// Tovi 135b11480: f "b"
+// Tovi 135b11480: f "0"
+// Tovi 135b11480: f "0"
+// Tovi 135b11480: f "7"
+// Tovi 135b11480: f " "
+// Tovi 135b11480: f " "
+// Tovi 135b11480: f "1"
 use std::io::Write;
 struct W; impl Write for W { fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { println!("{:?}", String::from_utf8_lossy(b)); Ok(b.len()) } fn flush(&mut self) -> std::io::Result<()> { Ok(()) } }
 struct F; impl std::fmt::Write for F { fn write_str(&mut self, s: &str) -> std::fmt::Result { println!("f {s:?}"); Ok(()) } }

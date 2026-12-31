@@ -1,7 +1,7 @@
-// Fault (High, older: also in pon44 and pon48): the same as xc01 for `&dyn Trait` with an `impl PartialEq for dyn
+// Fault (High, older: also in tovi44 and tovi48): the same as xc01 for `&dyn Trait` with an `impl PartialEq for dyn
 // Trait`: inside an Option, tuple or Vec the implementation is not asked. Two values of one type are always equal.
-// Place: crates/pon_front/src/lower/own.rs:577 (equal); order and hash_value in lower/known.rs take the same way
-// How to see it: pon build xc02.rs -o p && ./p     (debug and --release)
+// Place: crates/tovi_front/src/lower/own.rs:577 (equal); order and hash_value in lower/known.rs take the same way
+// How to see it: tovi build xc02.rs -o p && ./p     (debug and --release)
 // expected (rustc): "false false false"      got: "false true true"
 trait Shape { fn area(&self) -> i32; }
 struct A(i32);

@@ -1,0 +1,11 @@
+[package]
+name = "tovi_codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+tovi_ir = { path = "../tovi_ir" }
+
+[dev-dependencies]
+tovi_ssa = { path = "../tovi_ssa" }

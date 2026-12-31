@@ -1,12 +1,12 @@
-"""layouts.py PON [SEED] [COUNT] [WORKERS]: random nested types whose values are made, matched, changed through `&mut`, replaced,
-taken, moved in parts, compared, copied and dropped, also in constants and statics. Pon must do what rustc does, in both modes.
+"""layouts.py TOVI [SEED] [COUNT] [WORKERS]: random nested types whose values are made, matched, changed through `&mut`, replaced,
+taken, moved in parts, compared, copied and dropped, also in constants and statics. Tovi must do what rustc does, in both modes.
 From seed 1000000 on: more numbers beside bools in enums of other numbers, lists of up to usize::MAX elements without size, and types
 that are nested deeply. From 3000000 on: also bools, chars, bytes and options of them where another variant has an address or a length.
-What differs stays in the folder that is printed at the end. With PON_RUSTC_ANSWERS=FOLDER what rustc's programs print is kept there."""
+What differs stays in the folder that is printed at the end. With TOVI_RUSTC_ANSWERS=FOLDER what rustc's programs print is kept there."""
 import hashlib, json, os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-PON = os.path.abspath(sys.argv[1])
+TOVI = os.path.abspath(sys.argv[1])
 SEED, COUNT, WORKERS = (int(sys.argv[i]) if len(sys.argv) > i else d for i, d in ((2, 1), (3, 12), (4, 2)))
 HEAD = '''use std::rc::Rc; use std::collections::{BTreeMap, HashMap};
 #[derive(Debug, Clone, PartialEq, PartialOrd)] struct D(u32);
@@ -321,7 +321,7 @@ def run(seconds, *command):
 def look(seed):
     src = f'{KEPT}/{seed}.rs'
     open(src, 'w').write((Bits if seed >= 3000000 else More if seed >= 1000000 else Gen)(seed).program())
-    kept = os.environ.get('PON_RUSTC_ANSWERS')
+    kept = os.environ.get('TOVI_RUSTC_ANSWERS')
     kept = kept and f'{kept}/layouts-{hashlib.sha256(open(src, "rb").read()).hexdigest()}'
     if kept and os.path.exists(kept): want = tuple(json.load(open(kept)))
     else:
@@ -331,14 +331,14 @@ def look(seed):
         os.remove(src + '.rustc')
         if kept and want[0] != 'no end': json.dump(want, open(kept, 'w'))
     for mode in ([], ['--release']):
-        code, out, err = run(120, PON, 'build', '--no-daemon', *mode, src, '-o', src + '.pon')
+        code, out, err = run(120, TOVI, 'build', '--no-daemon', *mode, src, '-o', src + '.tovi')
         if code: return seed, 'refused' if code == 1 and 'internal' not in out + err else 'CRASH', (out + err)[:600]
-        got = run(20, src + '.pon')[:2]
-        os.remove(src + '.pon')
+        got = run(20, src + '.tovi')[:2]
+        os.remove(src + '.tovi')
         if got != want:
             a, b = want[1].split('\n'), got[1].split('\n')
             i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
-            return seed, 'DIFFERENT', f'{mode} exit {want[0]} {got[0]}, line {i}:\n  rustc {a[i:i + 1]}\n  pon   {b[i:i + 1]}'
+            return seed, 'DIFFERENT', f'{mode} exit {want[0]} {got[0]}, line {i}:\n  rustc {a[i:i + 1]}\n  tovi   {b[i:i + 1]}'
     os.remove(src)
     return seed, 'same', ''
 if __name__ == '__main__':

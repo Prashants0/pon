@@ -1,6 +1,6 @@
 // HIGH wrong result, near xt13/xt14. rustc 2024 debug and -O print 0 1 ... 11.
-// Pon debug and --release print 10 0 1 ... 9 11. The parent also clones roots first.
-// crates/pon_front/src/collections.pon:223 clone_tree clones the node before
+// Tovi debug and --release print 10 0 1 ... 9 11. The parent also clones roots first.
+// crates/tovi_front/src/collections.tovi:223 clone_tree clones the node before
 // its children. For observable Clone impls visit child 0, then key 0 and value 0,
 // then child 1, etc., including the final child. Keep the key-value association.
 use std::collections::BTreeMap;

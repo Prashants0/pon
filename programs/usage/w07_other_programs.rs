@@ -10,15 +10,15 @@ fn child(args: &[String]) {
     match args[0].as_str() {
         "args" => for a in &args[1..] { println!("{a:?}") },
         "vars" => {
-            for v in ["PON_A", "PON_B", "PON_C", "pon_a"] { println!("{v} {:?}", env::var(v)) }
-            println!("{}", env::vars().filter(|v| v.0.starts_with("PON_")).count());
+            for v in ["TOVI_A", "TOVI_B", "TOVI_C", "tovi_a"] { println!("{v} {:?}", env::var(v)) }
+            println!("{}", env::vars().filter(|v| v.0.starts_with("TOVI_")).count());
         }
         "spelling" => {
-            let mut all: Vec<_> = env::vars().filter(|v| v.0.eq_ignore_ascii_case("PonName")).collect();
+            let mut all: Vec<_> = env::vars().filter(|v| v.0.eq_ignore_ascii_case("ToviName")).collect();
             all.sort();
             println!("{all:?}");
         }
-        "again" => { Command::new(env::current_exe().unwrap()).arg("spelling").env("PONNAME", "3").status().unwrap(); }
+        "again" => { Command::new(env::current_exe().unwrap()).arg("spelling").env("TOVINAME", "3").status().unwrap(); }
         "folder" => println!("{:?}", env::current_dir().unwrap().file_name()),
         "much" => for i in 0..20000 { println!("out {i}"); eprintln!("err {i}") },
         "copy" => for l in io::stdin().lock().lines() { println!("<{}>", l.unwrap()) },
@@ -48,22 +48,22 @@ fn main() {
     println!("{:?}", Command::new("a b").args(hard));
 
     let mut c = me();
-    c.arg("vars").env("PON_B", "2").env("PON_A", "ä b").env("PON_C", "").env_remove("PON_C");
+    c.arg("vars").env("TOVI_B", "2").env("TOVI_A", "ä b").env("TOVI_C", "").env_remove("TOVI_C");
     print!("{}", String::from_utf8(c.output().unwrap().stdout).unwrap());
     if WINDOWS { c.env_clear().env("SystemRoot", env::var("SystemRoot").unwrap_or_default()); } else { c.env_clear(); }
-    c.env("PON_C", "3");
+    c.env("TOVI_C", "3");
     print!("{}", String::from_utf8(c.output().unwrap().stdout).unwrap());
 
     // On Windows these are all the same name, which stays as it was written first.
     for (how, remove, clear) in [("spelling", false, false), ("spelling", true, false), ("spelling", true, true), ("again", false, false)] {
         let mut c = me();
         if clear { c.env_clear().env("SystemRoot", env::var("SystemRoot").unwrap_or_default()); }
-        c.arg(how).env("PonName", "1");
-        if remove { c.env_remove("ponname"); }
-        if how == "spelling" { c.env("PONNAME", "2"); }
+        c.arg(how).env("ToviName", "1");
+        if remove { c.env_remove("toviname"); }
+        if how == "spelling" { c.env("TOVINAME", "2"); }
         println!("{:?}", String::from_utf8(c.output().unwrap().stdout));
     }
-    let root = env::temp_dir().join(format!("pon_other_{}", std::process::id()));
+    let root = env::temp_dir().join(format!("tovi_other_{}", std::process::id()));
     fs::create_dir_all(root.join("a folder")).unwrap();
     print!("{}", String::from_utf8(me().arg("folder").current_dir(root.join("a folder")).output().unwrap().stdout).unwrap());
     show("no folder", me().arg("folder").current_dir(root.join("none")).status());
@@ -106,7 +106,7 @@ fn main() {
     println!("{:?}", c.kill());
     show("ended", c.wait());
 
-    show("none", Command::new("pon-no-such-program").status());
+    show("none", Command::new("tovi-no-such-program").status());
     show("none", Command::new(root.join("none")).status());
     show("none", Command::new(root.join("none.exe")).status());
     show("no file", Command::new(root.join("in")).status().map_err(|e| if WINDOWS { e } else { io::Error::other("no program") }));

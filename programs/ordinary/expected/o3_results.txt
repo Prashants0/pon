@@ -1,6 +1,6 @@
-# Expected results of programs/ordinary/o3_*.rs with rustc 1.100.1 (edition 2024), and what pon97 (69d289fe6) does.
+# Expected results of programs/ordinary/o3_*.rs with rustc 1.100.1 (edition 2024), and what tovi97 (69d289fe6) does.
 # stdout is in o3_NAME.out (debug build; o3_NAME.release.out where `rustc -O` prints something else).
-# columns: program, exit code debug, exit code -O, pon97
+# columns: program, exit code debug, exit code -O, tovi97
 archive         2   2  refused: defaults for type parameters are not supported; remove `= ..` and write the type arguments
 arena         101 101  same
 astar           0   0  same
@@ -20,15 +20,15 @@ glob          101 101  same
 http_request    1   1  same
 invoice       101   0  wrong output (fault yb11: Formatter::pad_integral)
 iter_ext      101 101  refused: cannot tell the whole type of this, only `Result<unknown, unknown>`; write it, as in `let 
-job_pool        0   0  refused: Pon has no `std::panic`
-kv_server       0   0  refused: Pon has no `std::sync::Arc`; Pon is single-threaded, so use `std::rc::Rc` instead
+job_pool        0   0  refused: Tovi has no `std::panic`
+kv_server       0   0  refused: Tovi has no `std::sync::Arc`; Tovi is single-threaded, so use `std::rc::Rc` instead
 linalg          0   0  same
 lisp            1   1  same
 logtail         0   0  same
 lzss            1   1  same
 markdown        0   0  same
-par_search      0   0  refused: Pon has no `std::sync::mpsc`; Pon is single-threaded (only `std::thread::sleep` is support
-pipeline        0   0  refused: Pon has no `std::sync::Arc`; Pon is single-threaded, so use `std::rc::Rc` instead
+par_search      0   0  refused: Tovi has no `std::sync::mpsc`; Tovi is single-threaded (only `std::thread::sleep` is support
+pipeline        0   0  refused: Tovi has no `std::sync::Arc`; Tovi is single-threaded, so use `std::rc::Rc` instead
 primes          0   0  same
 query           0   0  same
 rational      101 101  same

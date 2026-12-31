@@ -1,4 +1,4 @@
-// Valid Rust that Pon refuses, small matters around Send and Sync. rustc 2024 accepts it all.
+// Valid Rust that Tovi refuses, small matters around Send and Sync. rustc 2024 accepts it all.
 // 1. `impl N for dyn A` beside `impl<T: Send + ?Sized> N for T`: error[conflicting-impls]. `dyn A` is known not to be
 //    Send. (`bounds_can_hold` takes each auto trait as possible, which is right only for an open type.)
 // 2. `iter::Empty<T>` is Send and Sync for every T, and `StdinLock` is Sync.

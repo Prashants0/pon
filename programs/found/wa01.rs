@@ -1,8 +1,8 @@
-// WRONG YES. Pon accepts all of this: `std::env::Args`, `fmt::Formatter`, `fmt::Arguments` and the
+// WRONG YES. Tovi accepts all of this: `std::env::Args`, `fmt::Formatter`, `fmt::Arguments` and the
 // builders `DebugStruct`, `DebugTuple`, `DebugList`, `DebugSet`, `DebugMap` are Send and Sync there.
 // Right (rustc 2024): E0277 for each line; none of them is Send or Sync (also not inside of other types,
 // such as `args().skip(1)` or `Peekable<Args>`).
-// Root cause: `Types::auto_answer` goes by the fields that Pon's own library gives these types (numbers, and
+// Root cause: `Types::auto_answer` goes by the fields that Tovi's own library gives these types (numbers, and
 // markers such as `[&mut String; 0]`); its list of names (Rc, Weak, Ref, ..) leaves these out.
 use std::fmt;
 fn send<T: Send>(_: T) {}

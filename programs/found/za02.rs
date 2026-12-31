@@ -1,8 +1,8 @@
 // HIGH: Wrong accept + use-after-free.
 // *mut T, UnsafeCell<T>, and AtomicPtr<T> are treated as covariant in T instead of invariant
-// (crates/pon_front/src/flow/regions.rs:326 only lists "Cell" | "RefCell").
-// rustc --edition 2024 refuses all three lifetime shrink functions; Pon accepts and reads freed memory.
-// Run: S/tmpq/at/cmp.sh PON za02.rs
+// (crates/tovi_front/src/flow/regions.rs:326 only lists "Cell" | "RefCell").
+// rustc --edition 2024 refuses all three lifetime shrink functions; Tovi accepts and reads freed memory.
+// Run: S/tmpq/at/cmp.sh TOVI za02.rs
 use std::cell::UnsafeCell;
 use std::sync::atomic::AtomicPtr;
 use std::ptr::null_mut;

@@ -1,4 +1,4 @@
-// Both debug and release: rustc rejects E0597 (`PartialEq` requires `T: Ever` where `Ever: 'static`), Pon accepts (same for Clone/PartialOrd/Debug/Display/Default); pon55 does it too.
+// Both debug and release: rustc rejects E0597 (`PartialEq` requires `T: Ever` where `Ever: 'static`), Tovi accepts (same for Clone/PartialOrd/Debug/Display/Default); tovi55 does it too.
 trait Ever: 'static {}
 impl Ever for &'static str {}
 struct S<T>(T);

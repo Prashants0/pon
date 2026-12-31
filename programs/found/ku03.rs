@@ -1,4 +1,4 @@
-// HIGH (needless refusal): sibling blocks importing traits with same method name refused with error[ambiguous-method]; rustc prints "m1 m2". crates/pon_front/src/check/call.rs:584
+// HIGH (needless refusal): sibling blocks importing traits with same method name refused with error[ambiguous-method]; rustc prints "m1 m2". crates/tovi_front/src/check/call.rs:584
 mod m1 {
     pub trait Greet {
         fn greet(&self) -> &'static str;

@@ -27,7 +27,7 @@ fn names(p: &Path) -> io::Result<Vec<String>> {
 }
 
 fn main() -> io::Result<()> {
-    let root = env::temp_dir().join(format!("pon_files_{}", std::process::id()));
+    let root = env::temp_dir().join(format!("tovi_files_{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("a/b/c"))?;
     let a = root.join("a");

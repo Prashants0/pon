@@ -3,10 +3,10 @@
 // `BufReader::new(&mut stream)`, `BufWriter::new(&mut stream)`, `f(&mut stream)` with `R: Read`,
 // `Read::by_ref(&mut stream).take(5)`, `it(&mut listener.incoming())`. The same with `File` works.
 // rustc, both modes: hello / 5
-// Pon: error[missing-trait]: `&mut TcpStream` does not implement `Read` (and `io::Write`);
+// Tovi: error[missing-trait]: `&mut TcpStream` does not implement `Read` (and `io::Write`);
 //      `by_ref` gives `move-out-of-reference`, which is a wrong text as well
-// PLACE: crates/pon_front/src/instance.rs:16 `NET = 1 << 29` is the same bit as `REF_TAG = 1 << 29` in
-// crates/pon_front/src/pre.rs:621. `PreLib::impls_of` (pre.rs:563) takes the key of `&mut TcpStream`
+// PLACE: crates/tovi_front/src/instance.rs:16 `NET = 1 << 29` is the same bit as `REF_TAG = 1 << 29` in
+// crates/tovi_front/src/pre.rs:621. `PreLib::impls_of` (pre.rs:563) takes the key of `&mut TcpStream`
 // (REF_MUT_TAG | number with NET) for one of a `&X`, falls back to the impls for `&T`, and never sees those for `&mut T`.
 // Also `TcpStream` and `&TcpStream` have one key.
 // REPAIR: a bit for NET that no tag uses (1 << 27, or move the tags) and a `const _: () = assert!(NET & (REF_TAG | REF_MUT_TAG) == 0)`.

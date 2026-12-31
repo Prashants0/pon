@@ -1,7 +1,7 @@
 // Fault (Low): `clone_from` of Reverse and RefCell makes a new value and drops the old one; Rust calls `clone_from` of what is
 // inside. Debug and release. New with aa67343a (before, `clone_from` was refused).
-// Place: crates/pon_front/src/std.pon and shared.pon: the impls of Clone for Reverse and RefCell have no `clone_from` of their own.
-// How to see it: pon run --no-daemon yi03.rs
+// Place: crates/tovi_front/src/std.tovi and shared.tovi: the impls of Clone for Reverse and RefCell have no `clone_from` of their own.
+// How to see it: tovi run --no-daemon yi03.rs
 // expected (rustc): from 2 / from 4      got: clone 2 / drop 1 / clone 4 / drop 3
 use std::cell::RefCell;
 use std::cmp::Reverse;

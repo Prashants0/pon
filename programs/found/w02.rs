@@ -1,5 +1,5 @@
 // rustc --edition=2024 (debug and -O): exits 0, prints "ok".
-// Pon (debug and --release): stack overflow (SIGSEGV, signal 11) in std.pon split_sort:1634 (local `x: T` in every recursive frame).
+// Tovi (debug and --release): stack overflow (SIGSEGV, signal 11) in std.tovi split_sort:1634 (local `x: T` in every recursive frame).
 fn main() {
     let mut v: Vec<[u8; 524288]> = (0..128usize).map(|i| {
         let mut a = [0u8; 524288];

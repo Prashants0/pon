@@ -120,7 +120,7 @@ fn word(n: u64) -> String {
 
 fn main() {
     let hash = |text: &str| Seeded(0).hash_one(text);
-    println!("{:016x} {:016x} {:016x}", hash(""), hash("a"), hash("pon"));
+    println!("{:016x} {:016x} {:016x}", hash(""), hash("a"), hash("tovi"));
     println!("{:016x} {:016x}", Seeded(1).hash_one(42u32), Seeded(1).hash_one((1u8, "x", [3u16; 2])));
     println!("{}", (1..=6).map(word).collect::<Vec<_>>().join(" "));
 

@@ -1,6 +1,6 @@
-// a: derived PartialOrd next to derived Ord: rustc 1.100 calls cmp of the fields, Pon their partial_cmp.
+// a: derived PartialOrd next to derived Ord: rustc 1.100 calls cmp of the fields, Tovi their partial_cmp.
 // rustc 1.100.1: prints `false`
-// Pon: prints `true`
+// Tovi: prints `true`
 // Place: lower/known.rs `order_value(.., total: false)`.
 use std::cmp::Ordering;
 #[derive(PartialEq, Eq, PartialOrd)] struct X(i32);

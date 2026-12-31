@@ -1,5 +1,5 @@
 // WRONG ACCEPT (high, older than 814f72ff; neighbour of wb03).
-// rustc: E0106, missing lifetime specifier, four times. Pon: accepted, prints 3 2 2.
+// rustc: E0106, missing lifetime specifier, four times. Tovi: accepted, prints 3 2 2.
 // `<S as Tr>::A` in a result is refused now, but `<S as Tr<'_>>::A` is not: a written `'_` is one that is left out, too.
 // Also in the results of closures (`impl Fn() -> <S as Tr<'_>>::A`), in fn pointers and in functions of traits.
 // Place: traits.rs `leaves_out` gives None as soon as `of.lives` is not empty.

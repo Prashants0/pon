@@ -1,9 +1,9 @@
 // WRONG RESULT (weight: low). Commit f06cc44c6.
 // A buffer of more than i32::MAX bytes: Rust 1.100.1 gives the length to recv/recvfrom as it is, and Darwin answers EINVAL.
-// Pon cuts it to i32::MAX and reads.
+// Tovi cuts it to i32::MAX and reads.
 // rustc, both modes: Err(Os { code: 22, kind: InvalidInput, message: "Invalid argument" }) twice
-// Pon, both modes:   Ok(3), Ok(3)
-// PLACE: crates/pon_front/src/sys_darwin_net.pon, `sys_net_recv` and `sys_net_recv_from`: `.min(i32::MAX as usize)`.
+// Tovi, both modes:   Ok(3), Ok(3)
+// PLACE: crates/tovi_front/src/sys_darwin_net.tovi, `sys_net_recv` and `sys_net_recv_from`: `.min(i32::MAX as usize)`.
 // REPAIR: `buf.len()`. (`sys_net_send` is right to cut for TcpStream; Rust gives EMSGSIZE for UdpSocket, and so does the kernel here.)
 use std::io::{Read, Write};
 use std::net::*;

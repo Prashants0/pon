@@ -1,4 +1,4 @@
-// rustc: accepted (prints 2). Pon refuses with `error[not-a-value]: in the length: in the length: B is a type here`:
+// rustc: accepted (prints 2). Tovi refuses with `error[not-a-value]: in the length: in the length: B is a type here`:
 // because `written.rs:355` requires `open.is_empty()` for `<` to compare, `1 < B` inside `::<{ ... }>` is treated as generic `<`,
 // making `ahead == T::Lt` look up `B` in Space::Type first (also notice `m::G::<i32, B>::N` fails the opposite way at `written.rs:367` because `ahead == T::Comma` leaves `typed = false`).
 mod m {

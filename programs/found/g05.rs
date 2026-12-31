@@ -1,4 +1,4 @@
-// Rust 2024 prints 1. Pon cfb9d5e prints 9 in both modes.
+// Rust 2024 prints 1. Tovi cfb9d5e prints 9 in both modes.
 // An import in a nested block shadows the closure in the enclosing block.
 mod m { pub fn f() -> i32 { 1 } }
 fn main() {

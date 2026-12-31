@@ -1,4 +1,4 @@
-// Doubling aliases without a circle: Pon needed seconds, and time for twice as many types with each step.
+// Doubling aliases without a circle: Tovi needed seconds, and time for twice as many types with each step.
 type L0=i32;
 type L1=(L0,L0);
 type L2=(L1,L1);

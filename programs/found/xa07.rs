@@ -1,5 +1,5 @@
 // Silent wrong Debug output: Metadata::modified() returns SystemTime defined as
-// `#[derive(Debug)] pub struct SystemTime { seconds: i64, nanos: u32 }` (fs.pon),
+// `#[derive(Debug)] pub struct SystemTime { seconds: i64, nanos: u32 }` (fs.tovi),
 // printing `SystemTime { seconds: ..., nanos: ... }` instead of Darwin's
 // `SystemTime { tv_sec: ..., tv_nsec: ... }` as in rustc --edition 2024 (debug and -O).
 use std::fs;

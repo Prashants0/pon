@@ -1,5 +1,5 @@
-// f9d9cf0f3. rustc 1.100.1 prints 0. Pon panics "Hash table capacity overflow".
-// collections.pon HashMap::shrink_to calls buckets_for before checking that
+// f9d9cf0f3. rustc 1.100.1 prints 0. Tovi panics "Hash table capacity overflow".
+// collections.tovi HashMap::shrink_to calls buckets_for before checking that
 // the requested minimum is already at or above capacity. Return early instead.
 // HashSet has the same problem, including with a nonempty table.
 use std::collections::HashMap;

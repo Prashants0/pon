@@ -1,6 +1,6 @@
 // Daemon: WRONG YES after the edit (`trait A: Send` becomes `trait A`): `u` and `v` are not checked again,
 // so `check` says ok and `build` (debug and --release) makes a program, although `dyn B` is no longer Send.
-// Right (pon --no-daemon and rustc 2024): `dyn B` cannot be sent between threads (E0277, and E0308 in `v`).
+// Right (tovi --no-daemon and rustc 2024): `dyn B` cannot be sent between threads (E0277, and E0308 in `v`).
 // The same with Sync and `&dyn B`, with `Vec<Box<dyn B>>` in a field, with a closure that keeps a `dyn B`,
 // with `impl<T: Send + ?Sized> N for T` found for `dyn B`, and with a change in the middle (`trait B: A` becomes
 // `trait B` below a `trait C: B`). It is right if the `dyn` is of `A` itself, and for `T: B`.

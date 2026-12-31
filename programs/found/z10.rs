@@ -1,6 +1,6 @@
 // rustc --edition=2024 (debug and -O): exits 0, prints "Some(1)".
-// Pon: compile error[missing-trait]: `Rc<String>` does not implement `Hash`.
-// crates/pon_front/src/shared.pon omits `impl<T: Hash> Hash for Rc<T>`.
+// Tovi: compile error[missing-trait]: `Rc<String>` does not implement `Hash`.
+// crates/tovi_front/src/shared.tovi omits `impl<T: Hash> Hash for Rc<T>`.
 use std::collections::HashMap;
 use std::rc::Rc;
 fn main() {

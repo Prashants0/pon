@@ -1,7 +1,7 @@
-// Fault (Low, old: pon68 too, but in a function repaired by e5abb084..7ab98ea3): `BufReader::read_to_string` into a string that is not empty returns the number the inner reader claims; Rust returns the length of the text read. Only with a reader that lies.
-// Place: crates/pon_front/src/io.pon:620.
+// Fault (Low, old: tovi68 too, but in a function repaired by e5abb084..7ab98ea3): `BufReader::read_to_string` into a string that is not empty returns the number the inner reader claims; Rust returns the length of the text read. Only with a reader that lies.
+// Place: crates/tovi_front/src/io.tovi:620.
 // Cure: when `buf` is not empty and all went well, return `bytes.len()`. With an empty `buf` Rust returns the claimed number as well: keep that.
-// How to see it: rustc `Ok(3) "sabc"`; Pon `Ok(77) "sabc"`.
+// How to see it: rustc `Ok(3) "sabc"`; Tovi `Ok(77) "sabc"`.
 use std::io::{self, BufRead, BufReader, Read};
 struct R(bool);
 impl Read for R {
