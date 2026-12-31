@@ -48,19 +48,22 @@ fn known(f: &Func, b: &Block, args: &[Value], v: Value) -> Option<u64> {
     }
 }
 
-/// The same for a number compared with a constant, from the branches that lie behind edge `e`, up to where ways meet.
-fn behind(f: &Func, preds: &Preds, b: &Block, mut e: u32, cond: Value) -> Option<u64> {
-    let test = |c: Value| match f.node(c).op {
+/// A number compared with a constant.
+fn test(f: &Func, c: Value) -> Option<(CmpOp, Value, i128)> {
+    match f.node(c).op {
         Op::Cmp { op, a, b } if !f.ty(a).is_float() && let Op::Const(k) = f.node(b).op => Some((op, a, interp::wide(f.ty(a), k))),
         _ => None,
-    };
-    let (op, mut v, k) = test(cond)?;
-    if b.nodes.contains(&v) { return None }
+    }
+}
+
+/// The same as `known` for such a test, from the branches that lie behind edge `e`, up to where ways meet.
+fn behind(f: &Func, preds: &Preds, b: &Block, mut e: u32, cond: Value) -> Option<u64> {
+    let (op, mut v, k) = test(f, cond)?;
     if let Some(i) = b.params.iter().position(|p| *p == v) { v = edge(f, e).args[i] }
     let mut range = Range::of(f.ty(v));
     for _ in 0..MAX_BACK {
         let p = e as usize / 2;
-        if let Term::Branch { cond, .. } = f.blocks[p].term && let Some((now, a, c)) = test(cond) && a == v {
+        if let Term::Branch { cond, .. } = f.blocks[p].term && let Some((now, a, c)) = test(f, cond) && a == v {
             let now = if e % 2 == 0 { now } else { invert(now) };
             // A hole in the range.
             if now == CmpOp::Ne && c == k && matches!(op, CmpOp::Eq | CmpOp::Ne) { return Some((op == CmpOp::Ne) as u64) }
@@ -159,8 +162,8 @@ fn turns(f: &Func, preds: &Preds, t: usize, cond: Value, most: usize) -> bool {
     f.blocks[t].term.edges().filter(|e| inside[e.to.0 as usize]).count() == 1
 }
 
-/// One round. Returns whether there was anything to do.
-pub fn thread(f: &mut Func) -> bool {
+/// One round. `far`: look at the branches behind each way too, for tests in loops. Returns whether there was anything to do.
+pub fn thread(f: &mut Func, far: bool) -> bool {
     let n = f.blocks.len();
     let mut preds = None;
     let mut left = MAX_ALL;
@@ -168,10 +171,21 @@ pub fn thread(f: &mut Func) -> bool {
     // Values and their copies.
     let mut twins: Vec<(Value, Value)> = vec![];
     let mut back = false;
+    // For each block, up to where the loops that begin before it go.
+    let mut ends = vec![];
+    if far {
+        ends.resize(n, 0);
+        for b in 0..n { for e in f.blocks[b].term.edges() { let to = e.to.0 as usize; if to <= b { ends[to] = b } } }
+        if ends.iter().all(|e| *e == 0) { return false }
+        for b in 1..n { ends[b] = ends[b].max(ends[b - 1]) }
+    }
     for t in 1..n {
         let bl = &f.blocks[t];
         let Term::Branch { cond, .. } = bl.term else { continue };
-        if bl.nodes.len() > MAX_NODES || !bl.params.contains(&cond) && !bl.nodes.contains(&cond) { continue }
+        if bl.nodes.len() > MAX_NODES { continue }
+        let far = far && ends[t] >= t && test(f, cond).is_some_and(|c| !bl.nodes.contains(&c.1));
+        let here = bl.params.contains(&cond) || bl.nodes.contains(&cond);
+        if !far && (bl.params.is_empty() || !here) { continue }
         let size = bl.nodes.len() + 1;
         let preds = preds.get_or_insert_with(|| Preds::new(f));
         if bl.params.is_empty() && preds.of(t).len() < 2 { continue }
@@ -180,10 +194,10 @@ pub fn thread(f: &mut Func) -> bool {
             if f.blocks.len() > n || !turns(f, preds, t, cond, left / size) { continue }
             back = true;
         }
-        if f.blocks.len() == n && signs(f, t, preds.of(t), cond) { changed = true; continue }
+        if here && f.blocks.len() == n && signs(f, t, preds.of(t), cond) { changed = true; continue }
         for &e in preds.of(t) {
             let bl = &f.blocks[t];
-            let Some(c) = known(f, bl, &edge(f, e).args, cond).or_else(|| if crate::off(1) { behind(f, preds, bl, e, cond) } else { None }) else { continue };
+            let Some(c) = known(f, bl, &edge(f, e).args, cond).or_else(|| if far { behind(f, preds, bl, e, cond) } else { None }) else { continue };
             if left < size { break }
             left -= size;
             detour(f, e, &mut twins, |old| match old {
