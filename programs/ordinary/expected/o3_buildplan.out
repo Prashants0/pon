@@ -1,0 +1,49 @@
+10 rules, default target "all", CC = "cc -O2"
+fresh checkout:
+  main.o       because it does not exist  [cc -O2 -c main.c]
+  parse.o      because it does not exist  [cc -O2 -c parse.c]
+  eval.o       because it does not exist  [cc -O2 -c eval.c]
+  util.o       because it does not exist  [cc -O2 -c util.c]
+  libmath.a    because it does not exist  [cc -O2 -c math.c]
+  build/app    because `main.o` is rebuilt  [cc -O2 -o build/app main.o parse.o eval.o util.o libmath.a]
+  manual.html  because it does not exist  [markdown manual.md > manual.html]
+  docs         because `manual.html` is rebuilt
+  all          because `build/app` is rebuilt
+  1 worker(s): done at 31 (serial 31)  0:main.o 3:parse.o 8:eval.o 14:util.o 16:libmath.a 23:manual.html 25:build/app 29:docs 30:all
+  2 worker(s): done at 19 (serial 31)  0:main.o 3:eval.o 9:manual.html 11:docs 14:build/app 18:all | 0:parse.o 5:util.o 7:libmath.a
+  4 worker(s): done at 14 (serial 31)  0:main.o 3:manual.html 5:docs 9:build/app 13:all | 0:parse.o | 0:eval.o | 0:util.o 2:libmath.a
+after a full build:
+  all: nothing to do
+after editing util.h:
+  parse.o      because `util.h` is newer  [cc -O2 -c parse.c]
+  eval.o       because `util.h` is newer  [cc -O2 -c eval.c]
+  util.o       because `util.h` is newer  [cc -O2 -c util.c]
+  build/app    because `parse.o` is rebuilt  [cc -O2 -o build/app main.o parse.o eval.o util.o libmath.a]
+  all          because `build/app` is rebuilt
+  1 worker(s): done at 18 (serial 18)  0:parse.o 5:eval.o 11:util.o 13:build/app 17:all
+  2 worker(s): done at 12 (serial 18)  0:parse.o 5:util.o 7:build/app 11:all | 0:eval.o
+  4 worker(s): done at 11 (serial 18)  0:parse.o 6:build/app 10:all | 0:eval.o | 0:util.o | 
+after editing only the manual:
+  manual.html  because `manual.md` is newer  [markdown manual.md > manual.html]
+  docs         because `manual.html` is rebuilt
+  all          because `docs` is rebuilt
+  1 worker(s): done at 4 (serial 4)  0:manual.html 2:docs 3:all
+  2 worker(s): done at 4 (serial 4)  0:manual.html 2:docs 3:all | 
+  4 worker(s): done at 4 (serial 4)  0:manual.html 2:docs 3:all |  |  | 
+  build/app: nothing to do
+  clean        because it does not exist  [rm -f main.o parse.o eval.o util.o build/app]
+  1 worker(s): done at 1 (serial 1)  0:clean
+  2 worker(s): done at 1 (serial 1)  0:clean | 
+  4 worker(s): done at 1 (serial 1)  0:clean |  |  | 
+  install: error: no rule to make `install`
+  all: error: no rule to make `eval.h`, needed by `main.o`
+order: []
+"a: b\nb: c\nc: a\n": dependency cycle: a -> b -> c -> a
+"self: self\n": dependency cycle: self -> self
+"\techo too early\n": line 1: command before any rule
+"x: y\nx: z\n": line 2: `x` already has a rule at line 1
+"x: $(UNDEFINED)\n": line 1: unknown variable `UNDEFINED`
+"x: $(OPEN\n": line 1: `$(` without `)`
+"just some words\n": line 1: cannot read `just some words`
+"two targets: dep\n": line 1: a rule needs exactly one target
+"x:\n\t@cost many\n": line 2: bad cost: invalid digit found in string

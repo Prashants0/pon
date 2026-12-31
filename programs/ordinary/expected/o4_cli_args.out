@@ -1,0 +1,39 @@
+pack - bundles files into an archive
+
+usage: pack [options] INPUT...
+
+options:
+  -v, --verbose            say what is done
+  -n, --dry-run            change nothing
+  -o, --output <FILE>      where the archive goes [default: out.pack]
+  -l, --level <N>          compression from 0 to 9 [default: 6]
+  -x, --exclude <PATTERN>  leave these out (may be given several times)
+  -j, --jobs <N>           how many at once
+$ pack a.txt b.txt
+  Plan { inputs: ["a.txt", "b.txt"], output: "out.pack", level: 6, jobs: None, excludes: [], verbose: false, dry_run: false }
+$ pack -v --output x.pack src -l 9
+  Plan { inputs: ["src"], output: "x.pack", level: 9, jobs: None, excludes: [], verbose: true, dry_run: false }
+$ pack -vn -o=y.pack --exclude=*.tmp -x target docs --jobs=4
+  Plan { inputs: ["docs"], output: "y.pack", level: 6, jobs: Some(4), excludes: ["*.tmp", "target"], verbose: true, dry_run: true }
+$ pack --level=3 -- -odd-name --verbose
+  Plan { inputs: ["-odd-name", "--verbose"], output: "out.pack", level: 3, jobs: None, excludes: [], verbose: false, dry_run: false }
+$ pack -l
+  error: `--level` needs a value
+$ pack --colour a
+  error: unknown option `--colour`
+$ pack -vq a
+  error: unknown option `-q`
+$ pack 
+  error: at least one INPUT is needed
+$ pack a --level many
+  error: `--level many`: invalid digit found in string
+$ pack a -l 12
+  error: `--level 12`: must be 0 to 9
+$ pack a --verbose=yes
+  error: `--verbose` takes no value
+$ pack a -j -1
+  error: `--jobs -1`: invalid digit found in string
+$ pack --output one --output two a
+  error: `--output` is given twice
+$ pack --help
+  (the help would be shown)

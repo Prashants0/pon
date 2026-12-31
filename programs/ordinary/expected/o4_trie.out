@@ -1,0 +1,25 @@
+25 different words in 76 nodes
+all: brown dogx2 ends foxx2 jumps lazy over quickx2 quiet quit thex6 then theory there thick thin things thinks thorn three through throws über überall übung
+   th: 12 below; top: the(6) then(1) theory(1) there(1)
+  thi: 4 below; top: thick(1) thin(1) things(1) thinks(1)
+   qu: 3 below; top: quick(2) quiet(1) quit(1)
+  the: 4 below; top: the(6) then(1) theory(1) there(1)
+    x: 0 below; top: 
+     : 25 below; top: the(6) dog(2) fox(2) quick(2)
+ über: 2 below; top: über(1) überall(1)
+  fox: 1 below; top: fox(2)
+count: the=6 th=0 fox=2 cat=0
+longest word at the start of "theory of everything": Some("theory")
+longest word at the start of "thinking": Some("thin")
+longest word at the start of "quix": None
+longest word at the start of "übungen machen": Some("übung")
+longest word at the start of "zebra": None
+remove the: true (0 nodes fewer)
+remove th: false (0 nodes fewer)
+remove theory: true (3 nodes fewer)
+remove quick: true (2 nodes fewer)
+remove missing: false (0 nodes fewer)
+remove the: false (0 nodes fewer)
+22 words; below th: ["then", "there", "thick", "thin", "things", "thinks", "thorn", "three", "through", "throws"]
+common prefix "src/"; below src/parse/: [("src/parse/expr.rs", 1), ("src/parse/mod.rs", 1)]
+{10: 1, 11: 1, 16: 1, 17: 1} None

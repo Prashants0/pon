@@ -498,3 +498,71 @@ fn use3() -> i32 { let y: A = 3; y.k() }
 fn all<Q: T>(q: Q) -> i32 { q.t() }
 fn boxed() -> i32 { let b = Box::new(7); let s = 5i32.to_string(); drop(3); *b + s.len() as i32 }
 fn main() { println!("{} {} {} {} {} {}", boxed(), use1(), use2().len(), use3(), all(mk().a), all(mk().x) + f()); }
+//#
+// What constants and statics hold: the addresses of functions and of closures.
+//@
+fn plus(x: i32) -> i32 { x + 1 }
+//|
+fn plus(x: i32) -> i32 { x + 2 }
+//|
+fn plus(x: i64) -> i32 { x as i32 + 3 }
+//@
+fn show<T: std::fmt::Debug>(t: T) -> String { format!("<{t:?}>") }
+//|
+fn show<T: std::fmt::Debug>(t: T) -> String { format!("[{t:?}]") }
+//@
+const STEP: i32 = 10;
+//|
+const STEP: i32 = 20;
+//@
+struct Kept<T: 'static> { make: fn() -> T, turn: fn(i32) -> i32 }
+//|
+struct Kept<T: 'static> { turn: fn(i32) -> i32, make: fn() -> T }
+//@
+impl<T> Kept<T> { const fn new(make: fn() -> T) -> Kept<T> { Kept { make, turn: |x| x } } }
+//|
+impl<T> Kept<T> { const fn new(make: fn() -> T) -> Kept<T> { Kept { make, turn: |x| x * 2 } } }
+//@
+static TEXT: Kept<String> = Kept::new(|| String::from("a"));
+//|
+static TEXT: Kept<String> = Kept::new(|| String::from("b") + "c");
+//|
+static TEXT: Kept<String> = Kept::new(|| show(STEP));
+//@
+static NAMED: fn(i32) -> i32 = plus;
+//|
+static NAMED: fn(i32) -> i32 = |x| x * STEP;
+//|
+const NAMED: fn(i32) -> i32 = |x| plus(x) - STEP;
+//@
+const LIST: &[(&str, fn(i32) -> String)] = &[("one", show), ("two", |x| show(x + STEP))];
+//|
+const LIST: &[(&str, fn(i32) -> String)] = &[("two", |x| show(x + STEP)), ("one", show::<i32>)];
+//|
+const LIST: &[(&str, fn(i32) -> String)] = &[("none",
+
+    |x| x.to_string())];
+//@
+trait Tag { const TAG: fn(i32) -> i32; fn all(n: i32) -> i32 { Self::TAG(n) } }
+//|
+trait Tag { const TAG: fn(i32) -> i32 = |x| -x; fn all(n: i32) -> i32 { (Self::TAG)(n) + 1 } }
+//@
+struct A;
+impl Tag for A { const TAG: fn(i32) -> i32 = |x| x + STEP; }
+//|
+struct A;
+impl Tag for A { const TAG: fn(i32) -> i32 = NAMED; }
+//@
+struct B<T>(T);
+impl<T: Default + Into<i32>> Tag for B<T> { const TAG: fn(i32) -> i32 = |x| x + T::default().into(); }
+//|
+struct B<T>(T);
+impl<T: Default + Into<i32>> Tag for B<T> { const TAG: fn(i32) -> i32 = Self::own; }
+impl<T: Default + Into<i32>> B<T> { fn own(x: i32) -> i32 { x * 5 + T::default().into() } }
+//@
+fn main() {
+    println!("{} {} {}", (TEXT.make)(), (TEXT.turn)(3), NAMED(4));
+    for (name, f) in LIST { println!("{name} {}", f(5)); }
+    println!("{} {} {}", A::all(6), B::<u8>::all(7), <B<i16> as Tag>::TAG(8));
+    let _ = B(1u8).0;
+}

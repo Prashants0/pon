@@ -1,0 +1,13 @@
+// `?` on a ControlFlow
+use-after-move | use std::ops::ControlFlow;fn f<B,C:Copy>(x:ControlFlow<B,C>)->ControlFlow<B,(C,C)>{let c=x?;let c=x?;ControlFlow::Continue((c,c))} fn main(){}
+use-after-move | use std::ops::ControlFlow;fn f<B:Copy,C>(x:ControlFlow<B,C>)->ControlFlow<B,(C,C)>{let c=x?;let d=x?;ControlFlow::Continue((c,d))} fn main(){}
+ok | use std::ops::ControlFlow;fn f<B:Copy,C:Copy>(x:ControlFlow<B,C>)->ControlFlow<B,(C,C)>{let c=x?;let d=x?;ControlFlow::Continue((c,d))} fn main(){}
+use-after-move | use std::ops::ControlFlow;fn f(x:ControlFlow<String,u8>)->ControlFlow<String,u8>{let c=x?;let d=x?;ControlFlow::Continue(c+d)} fn main(){}
+use-after-move | use std::ops::ControlFlow;fn f(x:ControlFlow<u8,String>)->ControlFlow<u8,String>{let c=x?;let d=x?;ControlFlow::Continue(c+&d)} fn main(){}
+ok | use std::ops::ControlFlow;fn f(x:ControlFlow<u8,u8>)->ControlFlow<u8,u8>{let c=x?;let d=x?;ControlFlow::Continue(c+d)} fn main(){println!("{:?}",f(ControlFlow::Continue(3)))}
+use-after-move | fn f<B,C:Copy>(x:Result<C,B>)->Result<(C,C),B>{let c=x?;let d=x?;Ok((c,d))} fn main(){}
+ok | fn f<B:Copy,C:Copy>(x:Result<C,B>)->Result<(C,C),B>{let c=x?;let d=x?;Ok((c,d))} fn main(){}
+use-after-move | use std::ops::ControlFlow;fn f(x:(ControlFlow<String,u8>,u8))->ControlFlow<String,u8>{let c=x.0?;let d=x.0?;ControlFlow::Continue(c+d)} fn main(){}
+move-out-of-reference | use std::ops::ControlFlow;fn f(x:&ControlFlow<String,u8>)->ControlFlow<String,u8>{let c=(*x)?;ControlFlow::Continue(c)} fn main(){}
+move-out-of-reference | fn f(x:&Result<u8,String>)->Result<u8,String>{let c=(*x)?;Ok(c)} fn main(){}
+borrow-conflict | use std::ops::ControlFlow;fn f(x:ControlFlow<String,u8>)->ControlFlow<String,u8>{let r=&x;let c=x?;println!("{r:?}");ControlFlow::Continue(c)} fn main(){}

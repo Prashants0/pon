@@ -1,0 +1,14 @@
+held for review: Placed { id: 2, total: 5000.0 }
+6 events were seen 17 times by 4 handlers (5 at the start)
+per handler (id, priority, seen): [(HandlerId(4), 100, 1), (HandlerId(1), 10, 5), (HandlerId(2), 0, 3), (HandlerId(3), 0, 5)]
+fraud check removed: true, again: false
+now a large order passes to 3 handlers
+delivered in total: 20
+log has 6 lines, the last is Some("Placed { id: 5, total: 2500.0 }")
+revenue 2690.00, open orders [4, 5]
+deliveries: 1 1 1
+stock [("bolt", 7), ("nut", 0), ("washer", 25)]; even ticks [2, 4, 6]
+strong 1 weak 1
+after the inventory is gone: seen by 1, then by 0
+no handlers for this type: 0; topics: 3
+a String event is another type: 0

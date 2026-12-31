@@ -1,0 +1,33 @@
+<h1 id="release-notes">Release notes</h1>
+<p>Version <strong>2.1</strong> is out. It fixes the <code>parse&lt;T&gt;</code> bug &amp; brings <em>faster</em> start-up, see <a href="https://example.org/guide?a=1&amp;b=2">the guide</a>.</p>
+<h2 id="what-changed">What changed</h2>
+<ul>
+  <li>New <code>--fast</code> flag</li>
+  <li>Paths with <em>spaces</em> work on every system</li>
+  <li>Fixed: 1 &lt; 2 was shown as &quot;true&quot;</li>
+</ul>
+<ol>
+  <li>Download it</li>
+  <li>Run <code>install.sh</code></li>
+  <li>Enjoy</li>
+</ol>
+<hr>
+<blockquote>
+  <p>A quote with <strong>bold</strong> words</p>
+  <ul>
+    <li>and a list</li>
+    <li>inside</li>
+  </ul>
+</blockquote>
+<h3 id="example">Example</h3>
+<pre><code class="language-rust">fn main() { println!(&quot;a &lt; b &amp;&amp; c &gt; d&quot;); }
+</code></pre>
+<pre><code>plain &lt;text&gt;
+</code></pre>
+<p>#NotAHeading and a [broken link](</p>
+<p>Ünïcödé text with a * lone star and `open code</p>
+-- outline
+1 Release notes
+  1.1 What changed
+    1.1.1 Example
+12 blocks, 65 words, 2 code lines, 961 bytes of html

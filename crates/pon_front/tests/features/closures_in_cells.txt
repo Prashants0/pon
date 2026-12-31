@@ -1,0 +1,12 @@
+// Closures in a `RefCell` that change what they keep.
+ok | use std::cell::RefCell; fn main() { let mut n = 0; let f = RefCell::new(|x: i32| { n += x; n }); f.borrow_mut()(3); println!("{}", f.borrow_mut()(4)); }
+ok | use std::cell::RefCell; fn main() { let mut n = 0; let f = RefCell::new(|x: i32| { n += x; n }); { let mut g = f.borrow_mut(); g(3); } println!("{}", (*f.borrow_mut())(4)); }
+immutable-reference | use std::cell::RefCell; fn main() { let mut n = 0; let f = RefCell::new(|x: i32| { n += x; n }); { let g = f.borrow_mut(); g(3); } println!("{}", (*f.borrow_mut())(4)); }
+immutable-reference | use std::cell::RefCell; fn main() { let mut n = 0; let f = RefCell::new(|x: i32| { n += x; n }); println!("{}", f.borrow()(4)); }
+ok | use std::cell::RefCell; fn main() { let n = 1; let f = RefCell::new(|x: i32| { x + n }); println!("{} {}", f.borrow()(4), f.borrow_mut()(5)); }
+ok | use std::cell::RefCell; fn main() { let n = 1; let f = RefCell::new(|x: i32| { x + n }); let g = f.borrow_mut(); println!("{}", g(5)); }
+ok | use std::cell::RefCell; use std::rc::Rc; fn main() { let mut n = 0; let f = Rc::new(RefCell::new(move |x: i32| { n += x; n })); let g = f.clone(); f.borrow_mut()(3); println!("{}", g.borrow_mut()(4)); }
+ok | use std::cell::RefCell; struct B<F> { f: RefCell<F> } fn main() { let mut n = 0; let b = B { f: RefCell::new(|| { n += 1; n }) }; b.f.borrow_mut()(); println!("{}", b.f.borrow_mut()()); }
+ok | use std::cell::RefCell; struct B<F: FnMut() -> i32> { f: RefCell<F> } impl<F: FnMut() -> i32> B<F> { fn go(&self) -> i32 { (self.f.borrow_mut())() } } fn main() { let mut n = 0; let b = B { f: RefCell::new(|| { n += 1; n }) }; b.go(); println!("{}", b.go()); }
+ok | use std::cell::RefCell; fn main() { let mut n = 0; let f = RefCell::new(|x: i32| { n += x; n }); let r = f.borrow_mut(); println!("{}", f.borrow_mut()(4)); }
+move-out-of-reference | use std::cell::RefCell; fn main() { let s = String::from("a"); let f = RefCell::new(move || { drop(s) }); f.borrow_mut()(); }

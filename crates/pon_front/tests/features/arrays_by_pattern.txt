@@ -1,0 +1,23 @@
+// let [a, b] says that the value is an array of two
+ok | fn f(v:Vec<u32>)->Result<u32,String>{let [a,b]=v.try_into().map_err(|v:Vec<_>|format!("{}",v.len()))?;Ok(a+b)} fn main(){println!("{:?} {:?}",f(vec![1,2]),f(vec![1]));}
+ok | fn main(){let [a,b]=vec![1,2].try_into().unwrap();println!("{}",a+b);}
+ok | fn main(){let [a,b]:[_;2]=vec![1,2].try_into().unwrap();println!("{}",a+b);}
+ok | fn f(v:Vec<u32>)->Option<u32>{let [a,b]=v.try_into().ok()?;Some(a+b)} fn main(){println!("{:?} {:?}",f(vec![1,2]),f(vec![1]));}
+unknown-type | fn f(v:Vec<u32>)->Option<u32>{let Some([a,b])=v.try_into().ok() else{return None};Some(a+b)} fn main(){println!("{:?} {:?}",f(vec![1,2]),f(vec![1]));}
+ok | fn main(){let (x,[a,b])=(1,vec![1,2].try_into().unwrap());println!("{}",a+b+x);}
+ok | fn main(){let [a,b]=[1,2,3][1..].try_into().unwrap();println!("{}",a+b);}
+ok | fn main(){let [a,b]:[u8;2]=[1,2,3][1..].try_into().unwrap();println!("{}",a+b);}
+ok | fn main(){let [a,b]=[1u8,2,3][1..].try_into().unwrap();let c:u8=a;println!("{}",b+c);}
+ok | fn main(){let [a,b]="1 2".split(' ').collect::<Vec<_>>().try_into().unwrap();println!("{}{}",a,b);}
+ok | fn main(){let [a,b]="1 2".split(' ').map(|x|x.parse::<i32>().unwrap()).collect::<Vec<_>>().try_into().unwrap();println!("{}",a+b);}
+ok | fn main(){let [[a,b],[c,d]]=vec![[1,2],[3,4]].try_into().unwrap();println!("{}",a+b+c+d);}
+ok | fn main(){let [a,b]=Default::default();let c:u8=a;let d:u8=b;println!("{}",c+d);}
+unknown-type | fn main(){let [a,..]=vec![1,2].try_into().unwrap();println!("{}",a);}
+ok | fn main(){let [a,b]=std::array::from_fn(|i|i*2);println!("{}",a+b);}
+unknown-type | fn main(){if let [a,b]=vec![1,2].try_into().unwrap(){let c:i32=a;println!("{}",c+b);}}
+ok | fn main(){let [a,b]=std::array::from_fn(|i|i*2) else{return};println!("{}",a+b);}
+missing-trait | fn main(){let &[a,b]=vec![1,2].try_into().unwrap();println!("{}",a+b);}
+ok | fn main(){let [ref a,ref b]=vec!["x".to_string(),"y".to_string()].try_into().unwrap();println!("{a}{b}");}
+ok | fn main(){let [a,b]=match 1{1=>vec![1,2].try_into().unwrap(),_=>panic!()};println!("{}",a+b);}
+ok | struct P([u8;2]);fn main(){let P([a,b])=P(vec![1,2].try_into().unwrap());println!("{}",a+b);}
+rust unsupported | fn main(){let [a,b];a=1;b=2;println!("{}",a+b);}

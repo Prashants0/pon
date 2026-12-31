@@ -20,6 +20,9 @@ fn library() {
     }
     match pon_front::pre::generate_checked() {
         Ok(blob) => {
+            for (line, name) in pon_front::pre::missing_copy_keys() {
+                println!("cargo:warning=pon_front/src/pre/copies.txt:{line}: no library item named `{name}` on this target");
+            }
             if std::fs::read(&out).ok().as_deref() != Some(&blob[..]) {
                 std::fs::write(&out, &blob).expect("write pre_lib.bin");
             }

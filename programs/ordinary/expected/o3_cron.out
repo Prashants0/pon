@@ -1,0 +1,40 @@
+now: Wed 2026-12-30 22:47
+*/15 * * * *           every quarter of an hour
+    in 0d 0h 13m: Wed 2026-12-30 23:00 | Wed 2026-12-30 23:15 | Wed 2026-12-30 23:30
+0 3 * * *              nightly backup
+    in 0d 4h 13m: Thu 2026-12-31 03:00 | Fri 2027-01-01 03:00 | Sat 2027-01-02 03:00
+30 8 * * mon-fri       weekday mornings
+    in 0d 9h 43m: Thu 2026-12-31 08:30 | Fri 2027-01-01 08:30 | Mon 2027-01-04 08:30
+0 0 1 * *              first of the month
+    in 1d 1h 13m: Fri 2027-01-01 00:00 | Mon 2027-02-01 00:00 | Mon 2027-03-01 00:00
+0 12 29 feb *          leap day lunch
+    in 425d 13h 13m: Tue 2028-02-29 12:00 | Sun 2032-02-29 12:00 | Fri 2036-02-29 12:00
+5,35 9-17/4 * * *      office hours
+    in 0d 10h 18m: Thu 2026-12-31 09:05 | Thu 2026-12-31 09:35 | Thu 2026-12-31 13:05
+0 18 13 * fri          the 13th or any Friday
+    in 1d 19h 13m: Fri 2027-01-01 18:00 | Fri 2027-01-08 18:00 | Wed 2027-01-13 18:00
+@weekly                weekly
+    in 3d 1h 13m: Sun 2027-01-03 00:00 | Sun 2027-01-10 00:00 | Sun 2027-01-17 00:00
+59 23 31 12 *          new year's eve
+    in 1d 1h 12m: Thu 2026-12-31 23:59 | Fri 2027-12-31 23:59 | Sun 2028-12-31 23:59
+0 0 31 4 *             a day that never comes
+    never
+0 9 1-7 jan,jul SUN    first week or Sundays, twice a year
+    in 1d 10h 13m: Fri 2027-01-01 09:00 | Sat 2027-01-02 09:00 | Sun 2027-01-03 09:00
+Schedule { minute: [0, 30], hour: [6, 7, 8], day: *, month: [3], weekday: [1, 2, 3, 4, 5] }
+runs in 2027: 138
+* * * *        -> expected 5 fields, found 4
+60 * * * *     -> minute: 60 is not in 0..=59
+* 24 * * *     -> hour: 24 is not in 0..=23
+*/0 * * * *    -> minute: the step must not be 0
+5-1 * * * *    -> minute: range 5-1 runs backwards
+* * * foo *    -> month: cannot read `foo`
+* * 0 * *      -> day: 0 is not in 1..=31
+1,,2 * * * *   -> minute: cannot read ``
+* * * * 8      -> weekday: 8 is not in 0..=6
+@reboot        -> expected 5 fields, found 1
+Thu 2024-02-29 00:00; next day Fri 2024-03-01 00:00
+Sat 2000-01-01 00:00; next day Sun 2000-01-02 00:00
+Wed 2026-12-30 00:00; next day Thu 2026-12-31 00:00
+Fri 1999-12-31 00:00; next day Sat 2000-01-01 00:00
+Mon 2100-03-01 00:00; next day Tue 2100-03-02 00:00

@@ -64,8 +64,8 @@ ok | fn main() { let t = (String::from("a"), 1); let _: (String, i32) = t; print
 ok | fn main() { let f = |x: i32| x + 1; let _: fn(i32) -> i32 = f; println!("{}", f(1)); }
 ok | fn main() { let mut a = [String::from("a"), String::from("b")]; let _: String = a[{ a[0].push('x'); 1 }]; println!("{:?}", a); }
 ok | fn main() { let n: Option<String> = None; let _: Option<String> = n; let _: Option<String> = n; println!("{:?}", n); }
-rust unsupported | static S: String = String::new(); fn main() { let _: String = S; println!("{}", S.len()); }
-rust unsupported | static S: String = String::new(); fn main() { let _ = S; println!("{}", S.len()); }
+ok | static S: String = String::new(); fn main() { let _: String = S; println!("{}", S.len()); }
+ok | static S: String = String::new(); fn main() { let _ = S; println!("{}", S.len()); }
 ok | fn main() { let s = String::from("a"); let r = &s; let _: String = s; let _ = &r; println!("{}", r); }
 ok | fn f(s: String) { let _: String = s; println!("f"); } fn main() { f(String::from("a")); }
 ok | struct D(i32); impl Drop for D { fn drop(&mut self) { println!("d{}", self.0); } } fn main() { let s = D(1); let _: D = s; println!("x"); let _: D = s; println!("y"); drop(s); println!("z"); }

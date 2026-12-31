@@ -1,0 +1,78 @@
+Url {
+    scheme: Https,
+    host: "example.org",
+    port: Some(
+        8443,
+    ),
+    path: "/a/b%20c",
+    query: [
+        (
+            "q",
+            "rust lang",
+        ),
+        (
+            "page",
+            "2",
+        ),
+        (
+            "flag",
+            "",
+        ),
+        (
+            "name",
+            "Jürgen",
+        ),
+    ],
+    fragment: Some(
+        "top",
+    ),
+}
+https://example.org:8443/a/b%20c?q=rust%20lang&page=2&flag&name=J%C3%BCrgen#top
+http://localhost -> http://localhost/ (target "/", host "localhost")
+http://localhost:80/x -> http://localhost/x (target "/x", host "localhost")
+https://h:443 -> https://h/ (target "/", host "h")
+http://h:8080?x=1 -> http://h:8080/?x=1 (target "/?x=1", host "h:8080")
+"example.org/x": the URL has no scheme / MissingScheme
+"ftp://files.example.org": scheme `ftp` is not supported / UnknownScheme("ftp")
+"http://:80/": the URL has no host / EmptyHost
+"http://h:99999/": `99999` is not a port / BadPort("99999", ParseIntError { kind: PosOverflow })
+"http://h/?a=%zz": bad percent escape at byte 12 / BadEscape(12)
+"http://h/?a=%C3": bad percent escape at byte 12 / BadEscape(12)
+"http://h/a b": whitespace at byte 10 / Whitespace(10)
+"http://h/?a=1&b=%4": bad percent escape at byte 16 / BadEscape(16)
+Get http://api.example.org/v1/items?limit=20&filter=price%3C10%20%26%20new (timeout 30s)
+  | GET /v1/items?limit=20&filter=price%3C10%20%26%20new HTTP/1.1
+  | Accept: application/json
+  | Host: api.example.org
+  | User-Agent: o3-http/0.1
+  | 
+  | 
+Post https://api.example.org/v1/items (timeout 2.5s)
+  | POST /v1/items HTTP/1.1
+  | Content-Length: 68
+  | Content-Type: application/json
+  | Host: api.example.org
+  | User-Agent: o3-http/0.1
+  | X-Request-Id: abc-123
+  | 
+  | {"name":"Widget \"XL\"","price":12.5,"tags":["a", "b"],"stock":None}
+Post https://api.example.org/v1/items (timeout 2.5s)
+  | POST /v1/items HTTP/1.1
+  | Content-Length: 0
+  | Host: api.example.org
+  | User-Agent: o3-http/0.1
+  | X-Request-Id: second wins
+  | 
+  | 
+Delete http://h/items/7 (timeout 30s)
+  | DELETE /items/7 HTTP/1.1
+  | Host: h
+  | User-Agent: o3-http/0.1
+  | 
+  | 
+error: a Get request cannot have a body
+error: no URL was given
+error: invalid URL: `x` is not a port <- `x` is not a port <- invalid digit found in string
+error: header "Bad Header": the name may only have letters, digits and `-`
+error: header "X-Trace": the value must not contain a line break
+error: timeout of 3600s is too long

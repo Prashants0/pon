@@ -1,0 +1,42 @@
+1 + 2 * 3                    = 7
+(1 + 2) * 3                  = 9
+2 ^ 3 ^ 2                    = 512
+-2 ^ 2                       = -4
+10 / 4 % 2                   = 0.5
+r = 2.5                      r = 2.5
+area = pi * r ^ 2            area = 19.634954084936208
+round(area, 3)               = 19.635
+hypot(3, 4) + sqrt(ans)      = 9.431139808220905
+max(min(7, 1_000), abs(-9))  = 9
+(nothing)
+1 / (r - 2.5)
+  ^ division by zero
+2 * (3 + 4
+          ^ expected `)`
+3 $ 4
+  ^ unexpected character '$'
+sqrt(1, 2)
+^ `sqrt` takes 1 argument, got 2
+unknown + 1
+^ `unknown` is not defined
+nothing(1)
+^ `nothing` is not defined
+sqrt(0 - 1)
+^ the result is not a number
+1 2
+  ^ expected an operator or the end
+x = 
+    ^ expected a value
+(0 - 8) ^ 0.5
+        ^ this power has no real value
+7 * ans                      = 63
+1.2.3 + 1
+^ expected a number
+é = 2                        é = 2
+é * é                        = 4
+  ans = 4.0000
+ area = 19.6350
+    e = 2.7183
+   pi = 3.1416
+    r = 2.5000
+    é = 2.0000

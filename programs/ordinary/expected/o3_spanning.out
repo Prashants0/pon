@@ -1,0 +1,16 @@
+12 towns, 15 roads, total length 101
+spanning forest of 3 parts, cost 47:
+  Jarrow-Kew(2)  Kew-Iver(2)  Glen-Hythe(4)  Aston-Dale(5)
+  Corby-Elm(5)  Dale-Ford(6)  Aston-Brook(7)  Brook-Elm(7)
+  Elm-Glen(9)
+prim agrees: true (47)
+component 1: Aston, Brook, Corby, Dale, Elm, Ford, Glen, Hythe
+component 2: Iver, Jarrow, Kew
+component 3: Lone
+bridges: {("Glen", "Hythe")}
+heaviest tree road: Some("Elm-Glen(9)"); unused: Brook-Corby(8) Brook-Dale(9) Dale-Elm(15) Elm-Ford(8) Ford-Glen(11) Iver-Jarrow(3)
+[true, true, true, false, false, true] leave 6 sets; size of 0's set: 4
+"A -- B x": line 1: "x": invalid digit found in string
+"A -- A 3": line 1: road from a town to itself
+"A B C": line 1: cannot read "A B C"
+"A -- B -1": line 1: "-1": invalid digit found in string

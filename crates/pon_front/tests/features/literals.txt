@@ -10,10 +10,10 @@ ok | struct A { x: i32 } type P = A; fn main() { let t = P { x: 1 }; println!("{
 ok | struct A<T> { x: T } impl<T> A<T> { fn n(x: T) -> Self { Self { x } } } fn main() { let t = A::n(1); println!("{}", t.x); }
 not-struct | trait N { fn n() -> Self; } impl N for i32 { fn n() -> Self { Self { x: 1 } } } fn main() { }
 ok | fn main() { let r = std::ops::Range { start: 1, end: 3 }; println!("{:?}", r); }
-rust unsupported | struct A; fn main() { let a = A {}; let v = std::cmp::Reverse { 0: 3 }; println!("{:?}", v); }
+ok | struct A; fn main() { let a = A {}; let v = std::cmp::Reverse { 0: 3 }; println!("{:?}", v); }
 unknown-field | fn main() { let b = Box { at: 1 }; }
 not-struct | fn main() { let b = std::vec::Vec { at: 1 }; }
-rust unsupported | struct A(i32); fn main() { let b = A { 0: 1 }; println!("{}", b.0); }
+ok | struct A(i32); fn main() { let b = A { 0: 1 }; println!("{}", b.0); }
 not-struct | fn main() { match vec![1] { Vec { len } => {} } }
 not-struct | fn main() { match Some(1) { Option { len } => {} } }
 not-struct | fn main() { let String { a } = String::new(); }

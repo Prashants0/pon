@@ -1,0 +1,23 @@
+pipes: max flow 26 in 3 phases
+  source -> a     13/16 
+  source -> b     13/13 full
+       a -> b      1/10 
+       b -> a      0/4  unused
+       a -> c     12/12 full
+       c -> b      0/9  unused
+       b -> d     14/14 full
+       d -> c      7/7  full
+       c -> sink  19/20 
+       d -> sink   4/4  full
+       d -> e      3/5  
+       e -> sink   3/3  full
+  minimum cut ["a->c:12", "b->d:14"] = 26
+assignment: 4 of 5 tasks get a person
+  deploy   Cho
+  design   Ben
+  review   Ann
+  testing  Dev
+  open tasks ["docs"], idle people ["Eli"]
+layered 8x6: flow 166, 2 phases, 69 of 136 pipes full
+layered 30x12: flow 656, 8 phases, 558 of 1050 pipes full
+no pipes: (0, 0)

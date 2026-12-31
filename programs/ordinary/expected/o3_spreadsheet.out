@@ -1,0 +1,40 @@
+    |         A          |  B  |   C   |   D   
+  1 | item               | qty | price | total
+  2 | Paper              |  12 |  4.50 |     54
+  3 | Pens               |  40 |  0.89 |  35.60
+  4 | Stapler            |   2 | 13.25 |  26.50
+  5 | Ink                |   3 | 19.99 |  59.97
+  6 |                    |     |       |
+  7 | sum                |  57 |       | 176.07
+  8 | tax 19%            |     |       |  33.45
+  9 | total              |     |       | 209.52
+ 10 | average price      |     |  9.66 |
+ 11 | dearest / cheapest |     | 22.46 |
+ 12 | big order?         |     |       |    140
+33 cells, 33 evaluations
+after changing B3 and C5: D9 = 590.38, C10 = 9.63
+    |    A    |    B    |    C    |    D   
+  1 | #CYCLE! | #CYCLE! | #CYCLE! | #CYCLE!
+  2 | #DIV/0! |   #REF! |   #REF! |  #NAME?
+  3 | #PARSE! | #PARSE! |   #REF! | #PARSE!
+  4 | hello   | #VALUE! | #CYCLE! | #VALUE!
+  5 |       1 | #CYCLE! | #VALUE! |       1
+  6 | #DIV/0! |       0 | #PARSE! | #PARSE!
+D2: =NOPE(1) -> Error(Name("NOPE"))
+A3: =2 + -> Error(Parse("the formula ends too early"))
+B3: =(1 + 2 -> Error(Parse("missing `)`"))
+D3: =3 $ 4 -> Error(Parse("unexpected `$` after the formula"))
+B4: =A4 * 2 -> Error(Value("text where a number is needed"))
+D4: =SQRT(0 - 4) -> Error(Value("square root of a negative number"))
+C5: =IF(1) -> Error(Value("wrong number of arguments"))
+C6: =ABC1 -> Error(Parse("`ABC1` is not a cell"))
+D6: =A0 -> Error(Parse("`A0` is not a cell"))
+A1: Some((0, 0, "A1"))
+Z9: Some((8, 25, "Z9"))
+AA10: Some((9, 26, "AA10"))
+ZZ1: Some((0, 701, "ZZ1"))
+a1: None
+A: None
+7: None
+A01: Some((0, 0, "A1"))
+AAA1: None

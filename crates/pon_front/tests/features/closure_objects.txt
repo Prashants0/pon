@@ -1,0 +1,23 @@
+// Box<dyn Trait> as the parameter of a closure
+ok | use std::fmt::Display; struct L(Box<dyn Display>); fn main() { let at = |e: Box<dyn Display>| L(e); println!("{}", at(Box::new(1)).0); }
+borrowed-too-short | use std::fmt::Display; struct L(Box<dyn Display>); fn main() { let r; { let s = String::new(); let at = |e: Box<dyn Display>| L(e); r = at(Box::new(&s)); } println!("{}", r.0); }
+ok | use std::fmt::Display; struct L<'a>(Box<dyn Display + 'a>); fn main() { let s = String::from("q"); let at = |e: Box<dyn Display>| L(e); println!("{}", at(Box::new(&s)).0); }
+ok | use std::fmt::Display; fn main() { let s = String::from("q"); let at = |e: Box<dyn Display + '_>| e.to_string(); println!("{}", at(Box::new(&s))); }
+ok | use std::fmt::Display; fn main() { let s = String::from("q"); let at = |e: Box<dyn Display>| e.to_string(); println!("{}", at(Box::new(&s))); }
+wrong-lifetime | use std::fmt::Display; struct L<'a>(&'a dyn Display); fn main() { let at = |e: &dyn Display| L(e); println!("{}", at(&1).0); }
+ok | use std::fmt::Display; fn main() { let s = String::from("q"); let at = |e: &dyn Display| e.to_string(); println!("{}", at(&&s)); }
+ok | use std::fmt::Display; fn main() { let mut all: Vec<Box<dyn Display>> = vec![]; let mut add = |e: Box<dyn Display>| all.push(e); add(Box::new(1)); add(Box::new("x")); println!("{}", all.len()); }
+ok | fn main() { let mut all: Vec<Box<dyn Fn(i32) -> i32>> = vec![]; let mut add = |e: Box<dyn Fn(i32) -> i32>| { all.push(e); all.len() }; add(Box::new(|x| x)); add(Box::new(|x| x + 1)); println!("{}", all[1](3)); }
+ok | use std::{rc::Rc, fmt::Display}; fn main() { let at = |e: Rc<dyn Display>| Some(e); println!("{}", at(Rc::new(1)).unwrap()); }
+ok | use std::fmt::Display; fn main() { let at = |e: Vec<Box<dyn Display>>| e.into_iter().next(); println!("{}", at(vec![Box::new(1)]).unwrap()); }
+ok | use std::fmt::Display; fn main() { let at = |e: Option<Box<dyn Display>>| -> Box<dyn Display> { e.unwrap_or(Box::new(3)) }; println!("{}", at(None)); }
+wrong-lifetime | fn main() { let f = |x: &str| x; println!("{}", f("a")); }
+wrong-lifetime | use std::fmt::Display; fn main() { let at = |e: Box<dyn Display + '_>| Some(e); println!("{}", at(Box::new(1)).unwrap()); }
+ok | use std::fmt::Display; type D = Box<dyn Display>; fn main() { let at = |e: D| Some(e); println!("{}", at(Box::new(1)).unwrap()); }
+ok | use std::cell::RefCell; use std::fmt::Display; fn main() { let r: RefCell<Vec<Box<dyn Display>>> = RefCell::new(vec![]); let add = |e: Box<dyn Display>| r.borrow_mut().push(e); add(Box::new(1)); println!("{}", r.borrow()[0]); }
+ok | use std::error::Error; struct L(usize, Box<dyn Error>); fn main() { let n = 3; let at = |e: Box<dyn Error>| L(n, e); println!("{}", at("x".into()).1); }
+ok | use std::error::Error; struct L(usize, Box<dyn Error>); fn main() { for n in 0..2 { let at = |e: Box<dyn Error>| L(n, e); let k: Result<(), L> = Err("a").map_err(|e: &str| at(e.into())); println!("{}", k.err().unwrap().1); } }
+ok | use std::error::Error; struct L(usize, Box<dyn Error>); fn main() { let at = |e: Box<dyn Error>| L(1, e); let k = "x".parse::<u16>().map_err(|e| at(e.into())); println!("{}", k.err().unwrap().1); }
+ok | use std::error::Error; struct L(usize, Box<dyn Error>); fn main() { let at = |e: Box<dyn Error>| L(1, e); let k = "x".parse::<f32>().map_err(|e| at(Box::new(e))); println!("{}", k.err().unwrap().1); }
+ok | use std::error::Error; struct L(usize, Box<dyn Error>); fn f(t: &str) -> Result<(), L> { let at = |e: Box<dyn Error>| L(1, e); Err(at(format!("k {t}").into())) } fn main() { println!("{}", f("w").err().unwrap().1); }
+ok | use std::error::Error; struct L(usize, Box<dyn Error>); fn f(t: &str) -> Result<&str, L> { let at = |e: Box<dyn Error>| L(1, e); let (k, v) = t.split_once('=').map(|(k, v)| (k.trim(), v.trim())).ok_or_else(|| at("no".into()))?; Ok(v) } fn main() { println!("{}", f("w").err().unwrap().1); }

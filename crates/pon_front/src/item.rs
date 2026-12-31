@@ -16,7 +16,7 @@ const PRIMS: [(&str, Prim); 17] = [
     ("isize", Prim::Isize), ("char", Prim::Char), ("f32", Prim::F32), ("i128", Prim::I128), ("u128", Prim::U128),
 ];
 /// Name of a primitive type given its number.
-pub fn prim_name(t: Tv) -> &'static str { PRIMS[t as usize].0 }
+pub fn prim_name(t: Tv) -> &'static str { PRIMS.get(t as usize).map_or("!", |p| p.0) }
 pub fn prim_of(t: Tv) -> Option<Prim> { PRIMS.get(t as usize).map(|p| p.1) }
 
 pub fn prim(s: &[u8]) -> Option<Prim> {
@@ -40,7 +40,7 @@ pub struct Param {
 }
 #[derive(Default)]
 pub struct Header<'a> {
-    pub name: (u32, u32), pub hash: u32, pub params: Vec<Param>, pub ret: Type, pub ret_at: (u32, u32), pub has_self: bool,
+    pub name: (u32, u32), pub hash: u32, pub params: Vec<Param>, pub ret: Type, pub ret_at: (u32, u32), pub has_self: bool, pub typed: bool,
     /// The lifetimes and type parameters, to begin with those of what is around it.
     pub scope: Scope<'a>,
     /// It is in a trait, where a `;` can stand instead of the body.
@@ -374,6 +374,7 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
     lx.next();
     h.scope.declare = h.name.1;
     if lx.tok == T::Lt && !generics(lx, diags, &mut h.scope) { return }
+    crate::written::no_defaults(diags, &mut h.scope, h.name);
     if lx.tok != T::LParen { return diags.push(unexpected(lx, "`(`")) }
     lx.next();
     h.scope.hidden = 1;
@@ -402,7 +403,14 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
             h.has_self = true;
             lx.next();
             if lx.tok == T::Colon {
-                return diags.push(diag("unsupported", lx.start, lx.end, "a type for `self` is not supported; write `self`, `&self` or `&mut self`".into()));
+                if by_ref { return diags.push(unexpected(lx, "`,` or `)`")) }
+                lx.next();
+                let start = lx.start;
+                let own = std::mem::take(&mut p.ty);
+                let Some(t) = ty(lx, diags, true, &mut h.scope, 0) else { return };
+                p.ty_at = (start, lx.prev_end);
+                let Some(n) = holders(&t, &own) else { return diags.push(odd_self(p.ty_at)) };
+                (h.typed, p.ty) = (n > 0, t);
             }
         } else {
             let next = lx.ahead();
@@ -448,14 +456,19 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
         }
     }
     lx.next();
+    if h.scope.lasts && !h.scope.gen_.types.is_empty() && let Some((i, at)) = crate::written::waits_in_pointer(&h.params, h.scope.this.as_ref()) {
+        let name = h.scope.gen_.types.get(i as usize).filter(|n| !n.is_empty()).map_or("impl Trait", |n| n);
+        diags.push(diag("unsupported", at.0, at.1, format!("this names a type of `{name}` before a parameter says what `{name}` is, which Rust cannot tell in a call; put this parameter behind that one")));
+    }
     if lx.tok == T::Arrow {
         lx.next();
         let start = lx.start;
         h.scope.hidden = 2;
-        if let Some(t) = ty(lx, diags, true, &mut h.scope, 0) { h.ret = t }
+        if lx.tok == T::Not { lx.next(); h.ret = Type::Prim(Prim::Never) } else if let Some(t) = ty(lx, diags, true, &mut h.scope, 0) { h.ret = t }
         h.ret_at = (start, lx.prev_end);
     }
     h.scope.hidden = 0;
+    if !h.scope.uses.is_empty() && diags.len() == before { uses(diags, h) }
     if diags.len() == before { missing_lifetime(diags, h) }
     if !where_clauses(lx, diags, &mut h.scope) { return }
     let fragment = lx.tok == T::Open && crate::marks::group(text(lx)) == crate::marks::Group::Block;
@@ -464,16 +477,60 @@ pub fn header(lx: &mut Lexer, diags: &mut Vec<Diag>, h: &mut Header) {
     }
 }
 
+/// In how many `Box` and `Rc` the type `t` of a `self` has a `this`, perhaps all of it behind a reference.
+pub fn holders(t: &Type, this: &Type) -> Option<usize> {
+    if t == this { return Some(0) }
+    let mut t = match t { Type::Ref(_, t) | Type::RefMut(_, t) => &**t, t => t };
+    let mut n = 0;
+    while t != this {
+        match t { Type::Of(o) if o.args.len() == 1 && o.lives.is_empty() && matches!(crate::written::last(&o.name), "Box" | "Rc") => (t, n) = (&o.args[0], n + 1), _ => return None }
+    }
+    Some(n)
+}
+#[cold]
+pub fn odd_self(at: (u32, u32)) -> Diag { diag("unsupported", at.0, at.1, "`self` can only be a `Self`, a `Box<Self>` or an `Rc<Self>`, or a reference to one of these".into()) }
+
 impl Header<'_> {
     pub fn sig(&self) -> FnSig {
         let generics = if self.scope.gen_.is_empty() { None } else { Some(Arc::new(self.scope.gen_.clone())) };
-        FnSig { params: self.params.iter().map(|p| p.ty.clone()).collect(), ret: self.ret.clone(), has_self: self.has_self, generics, body: None, fixed: None, tracked: false }
+        FnSig { params: self.params.iter().map(|p| p.ty.clone()).collect(), ret: self.ret.clone(), has_self: self.has_self, typed: self.typed, generics, body: None, fixed: None, tracked: false }
     }
 }
 
 /// A lifetime that the result leaves out must be that of `self`, if that is a reference, or else the
 /// only one in the parameters. Those of declared types show only when they are looked up, in
 /// `Types::elided`.
+/// What `use<..>` says of what the result hides. Without it, all lifetimes and types around may be in there. With one
+/// lifetime, only that can be; and with none, nothing that is not for ever.
+#[cold]
+#[inline(never)]
+fn uses(diags: &mut Vec<Diag>, h: &mut Header) {
+    let g = &mut h.scope.gen_;
+    // `'_` is what `&self` leaves out, or the only one that is left out.
+    let left_out = h.params.iter().map(|p| p.ty.lifetimes().iter().filter(|l| **l == ANON).count()).sum::<usize>();
+    let hides = h.params.iter().any(|p| p.ty.may_hide());
+    for u in std::mem::take(&mut h.scope.uses) {
+        let mut say = |code, m: String| diags.push(diag(code, u.at.0, u.at.1, m));
+        if let Some(i) = (0..g.types.len()).find(|i| u.types.checked_shr(*i as u32).unwrap_or(0) & 1 == 0) {
+            let name = if g.types[i].is_empty() { "the one of `impl Trait`; give that a name, as in `<T: Trait>`" } else { &g.types[i] };
+            return say("syntax", format!("`use<..>` must name all type parameters, also {}", if g.types[i].is_empty() { name.to_string() } else { format!("`{name}`") }));
+        }
+        let mut named: Vec<crate::written::Lt> = vec![];
+        for b in &g.opaque[u.of as usize] {
+            named.extend(&b.lives);
+            for t in b.parts() { named.extend(t.lifetimes()) }
+        }
+        if named.iter().any(|l| (*l < crate::written::BOUND) && *l != crate::written::STATIC && !u.lives.contains(l)) { return say("syntax", "the bounds here name a lifetime that `use<..>` leaves out; add it".into()) }
+        let all = (0..g.lives.len()).all(|i| u.lives.contains(&(crate::written::FIRST + i as crate::written::Lt)));
+        if all && !hides && (left_out == 0 || left_out == 1 && u.lives.contains(&ANON)) { continue }
+        let one = match u.lives[..] { [] => crate::written::STATIC, [l] => l, _ => ANON };
+        if !g.types.is_empty() || h.scope.of.is_some() || u.lives.len() > 1 || u.of >= 32 {
+            return say("unsupported", "`use<..>` that leaves out a lifetime is only supported in functions without type parameters outside of traits, and with at most one lifetime in it; leave `+ use<..>` out, or return a `Box<dyn Trait>`".into());
+        }
+        g.lasting.push((Type::Opaque(u.of), one));
+        g.exact |= 1 << u.of;
+    }
+}
 fn missing_lifetime(diags: &mut Vec<Diag>, h: &Header) {
     if !h.ret.lifetimes().contains(&ANON) || h.has_self && matches!(h.params[0].ty, Type::Ref(..) | Type::RefMut(..)) { return }
     if h.params.iter().any(|p| p.ty.may_hide() || h.scope.this.as_ref() == Some(&p.ty)) { return }
@@ -505,14 +562,16 @@ pub struct FieldAt { pub name: (u32, u32), pub ty: (u32, u32) }
 
 /// The rest of a struct or enum after the keyword, which ends just after its `}`.
 /// None after an error that left the lexer somewhere inside. The name's place
-/// goes into `name`, and those of the fields and variants into `at`. `module`: as in `item_start`.
-pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attrs: &Attrs, mods: Option<(&'a Modules, u16)>, module: Option<&str>, name: &mut (u32, u32), at: &mut Vec<FieldAt>) -> Option<StructSig> {
+/// goes into `name`, and those of the fields and variants into `at`. `before`: what comes before it in the name of the item.
+/// `module`: as in `item_start`.
+pub fn struct_decl<'a>(lx: &mut Lexer, diags: &mut Vec<Diag>, choice: bool, attrs: &Attrs, mods: Option<(&'a Modules, u16)>, before: &str, module: Option<&str>, name: &mut (u32, u32), at: &mut Vec<FieldAt>) -> Option<StructSig> {
     if lx.tok != T::Ident { diags.push(unexpected(lx, if choice { "an enum name" } else { "a struct name" })); return None }
     *name = (lx.start, lx.end);
     if prim(text(lx)).is_some() || matches!(text(lx), b"str" | b"String" | b"Vec" | b"Option" | b"Result" | b"std" | b"core") {
         diags.push(diag("reserved-name", lx.start, lx.end, format!("`{}` is the name of a built-in type", shown(text(lx)))));
     }
-    let own = in_module(mods, &shown(text(lx)));
+    let mut own = shown(text(lx)).into_owned();
+    if !before.is_empty() { own.insert_str(0, before) }
     let mut scope = Scope { mods, owner: Some(&own), strict: true, declare: lx.end, ..Scope::default() };
     lx.next();
     if lx.tok == T::Lt {
@@ -876,10 +935,6 @@ fn documented(lx: &mut Lexer, diags: &mut Vec<Diag>, what: &str, close: T, mark:
     Some(false)
 }
 
-/// The name of an item with the modules around it.
-pub fn in_module(mods: Option<(&Modules, u16)>, name: &str) -> String {
-    match mods { Some((m, at)) if m.module(at) != 0 => format!("{}{SEP}{name}", m.list[m.module(at) as usize].path), _ => name.into() }
-}
 /// The fields in `{ x: i32 }` or `(i32)`, up to just after what closes them. `module`: as in `item_start`, or None in a variant,
 /// whose fields cannot say that they are public.
 fn fields(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, close: T, at: &mut Vec<FieldAt>, module: Option<Option<&str>>) -> Option<Vec<FieldSig>> {
@@ -962,6 +1017,7 @@ pub fn const_value(lx: &mut Lexer, diags: &mut Vec<Diag>) -> Option<(u32, u32)> 
             T::Semi if depth == 0 => break,
             T::LParen | T::LBracket | T::LBrace => depth += 1,
             T::RParen | T::RBracket | T::RBrace if depth > 0 => depth -= 1,
+            T::Fn if lx.src.get(lx.pos..).is_some_and(|s| s.trim_ascii_start().starts_with(b"(")) => {}
             T::Fn if depth > 0 => { diags.push(diag("unsupported", lx.start, lx.end, "a function in the value of a constant is not supported; put it before the constant".into())); return None }
             T::Eof | T::Bad | T::RBrace | T::Fn => { diags.push(unexpected(lx, "`;`")); return None }
             _ => {}
@@ -999,7 +1055,9 @@ pub fn const_decl(lx: &mut Lexer, diags: &mut Vec<Diag>, scope: &mut Scope, at: 
     let ty = ty?;
     let expr = marks::bare(&lx.src[at.expr.0 as usize..at.expr.1 as usize]);
     let known = match ty { Type::Prim(p) => simple_const(p as Tv, expr), _ => None };
-    Some(ConstSig { ty, value: known.map_or_else(|| ConstValue::Text(shown(expr).into()), ConstValue::Bits), place })
+    // `Scanner::put` makes a line and column of it.
+    let begins = if expr.contains(&b'|') { (at.name.0, at.expr.0) } else { (0, 0) };
+    Some(ConstSig { ty, value: known.map_or_else(|| ConstValue::Text(shown(expr).into()), ConstValue::Bits), place, at: begins })
 }
 
 /// The rest of `type Name<T> = ..;` after `type`, which ends just after its `;`.

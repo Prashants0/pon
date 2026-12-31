@@ -1,0 +1,27 @@
+skipped: job 10: unknown priority `fast`
+skipped: job 11: arrival `x`: invalid digit found in string
+skipped: job 12: unknown option `colour=red`
+t=  0 worker 0 takes #2 report (Normal, attempt 1)
+t=  0 worker 1 takes #1 backup (Low, attempt 1)
+t=  3 worker 0 takes #5 alert (Urgent, attempt 1)
+t=  4 worker 0 takes #3 deploy (High, attempt 1)
+t=  8 worker 0 takes #4 index (Normal, attempt 1)
+t=  8 worker 1 takes #7 resize (Normal, attempt 1)
+t= 10 worker 1 takes #8 audit (High, attempt 1)
+t= 13 worker 0 takes #3 deploy (High, attempt 2)
+t= 13 worker 1 takes #7 resize (Normal, attempt 2)
+t= 15 worker 1 takes #6 mail (Low, attempt 1)
+t= 19 worker 0 takes #7 resize (Normal, attempt 3)
+t= 30 worker 0 takes #9 cleanup (Low, attempt 1)
+finished at t=31; 29 units of work planned, 37 done by 2 workers (60% busy)
+#1 backup   done at 8 after waiting 0
+#2 report   done at 3 after waiting 0
+#3 deploy   done at 17 after waiting 8 (2 attempts)
+#4 index    done at 13 after waiting 6
+#5 alert    done at 4 after waiting 0
+#6 mail     LATE by 8, finished at 17
+#7 resize   gave up after 3 attempts
+#8 audit    done at 13 after waiting 1
+#9 cleanup  done at 31 after waiting 0
+1 late; longest wait Some(8); mean wait 2.14
+order of the queue: [5, 3, 2, 4, 1]

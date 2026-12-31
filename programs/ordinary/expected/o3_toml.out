@@ -1,0 +1,20 @@
+{ big = 1000000, debug = false, mask = 255, name = "gateway", ratio = 0.75, server = { host = "0.0.0.0", limits = { burst = 1500.0, rps = 250 }, port = 8080, tags = ["edge", "eu-west", "blue"], tls = { cert = { path = "/etc/certs/a.pem" }, enabled = true } }, version = 3 }
+gateway listens on 0.0.0.0:8080 with tags edge/eu-west/blue
+ratio 0.75 big 1000000 mask 255
+burst 1500.0, rps as float 250
+second tag: Some(Str("eu-west"))
+tls: true /etc/certs/a.pem
+timeout default: 30
+server.port.x: no value at `server.port.x`
+nope: no value at `nope`
+debug: `debug` should be a string but is a boolean
+error: line 20: expected a key
+error: line 2: key `a` is defined twice
+error: line 1: string is never closed
+error: line 1: bad integer: invalid digit found in string [invalid digit found in string]
+error: line 1: bad float: invalid float literal [invalid float literal]
+error: line 2: `a` is an integer, not a table
+error: line 1: expected `,` or `]` in array
+error: line 1: unexpected `trailing`
+error: line 1: expected a key
+fatal: line 1: bad integer: number too large to fit in target type

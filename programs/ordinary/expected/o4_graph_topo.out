@@ -1,0 +1,12 @@
+skipped: this is wrong
+10 nodes, 11 edges
+order: fetch lint unpack configure generate compile link docs test package
+critical path takes 32: fetch > unpack > configure > generate > compile > link > test > package
+  compile -> link (node 4, cost 12)
+  compile -> docs (node 5, cost 4)
+after compile: compile link docs test package
+by number of inputs: {0: ["fetch", "lint"], 1: ["unpack", "configure", "link", "docs", "generate", "test"], 2: ["compile"], 3: ["package"]}
+Err("`nothing` is not a node")
+cycle: configure -> compile -> link -> test -> package -> configure
+Err("cycle: 1 -> 2 -> 3 -> 1")
+[1, 2, 3, 4]

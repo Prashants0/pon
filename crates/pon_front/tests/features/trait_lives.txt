@@ -7,11 +7,11 @@ rust bad-operator | fn f<'a, T>(x: &'a T, y: &'a T) -> bool where &'a T: Partial
 rust bad-operator | fn f<'a, T>(x: &'a T, y: &'a T) -> bool where &'a T: PartialEq { let z: &T = &*x; z == y } fn main() { println!("{}", f(&1, &1)); }
 wrong-lifetime | fn f<'a, T>(x: &'_ T) where &'a T: Clone { let y = x.clone(); } fn main() { f(&1); }
 wrong-lifetime | fn f<'a, T>(x: &'_ T) -> i32 where &'a T: Into<i32> { x.into() } fn main() { }
-missing-trait | fn f<'a>(x: &'_ i32, y: &'a i32) -> i32 where &'a i32: std::ops::Add<&'a i32, Output = i32> { x + y } fn main() { println!("{}", f(&1, &2)); }
-missing-trait | fn f<'a>(x: &'_ i32, y: &'a i32) -> bool where &'a i32: PartialEq { x == y } fn main() { println!("{}", f(&1, &2)); }
-rust missing-trait | fn f<'a>(x: &'_ str) -> String where &'a str: ToString { x.to_string() } fn main() { println!("{}", f("a")); }
-missing-trait | use std::fmt::Display; struct S<'a>(&'a str); impl<'a> S<'a> where &'a str: Display { fn p(&self, x: &str) { println!("{} {}", self.0, x); } } fn main() { S("a").p("b"); }
-missing-trait | use std::fmt::Display; struct W<'a>(&'a str); impl Display for W<'_> { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.0) } } fn f<'a>(x: W<'_>) where W<'a>: Display { println!("{}", x); } fn main() { f(W("a")); }
+unsupported | fn f<'a>(x: &'_ i32, y: &'a i32) -> i32 where &'a i32: std::ops::Add<&'a i32, Output = i32> { x + y } fn main() { println!("{}", f(&1, &2)); }
+unsupported | fn f<'a>(x: &'_ i32, y: &'a i32) -> bool where &'a i32: PartialEq { x == y } fn main() { println!("{}", f(&1, &2)); }
+rust unsupported | fn f<'a>(x: &'_ str) -> String where &'a str: ToString { x.to_string() } fn main() { println!("{}", f("a")); }
+unsupported | use std::fmt::Display; struct S<'a>(&'a str); impl<'a> S<'a> where &'a str: Display { fn p(&self, x: &str) { println!("{} {}", self.0, x); } } fn main() { S("a").p("b"); }
+unsupported | use std::fmt::Display; struct W<'a>(&'a str); impl Display for W<'_> { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.0) } } fn f<'a>(x: W<'_>) where W<'a>: Display { println!("{}", x); } fn main() { f(W("a")); }
 ok | fn f<'a, T>(x: &'a T) -> i32 where &'a T: Into<i32> { x.into() } fn main() { }
 wrong-lifetime | fn f<'a, T>(x: &'_ T) -> i32 where &'a T: IntoIterator<Item = &'a i32> { let mut s = 0; for y in x { s += y; } s } fn main() { println!("{}", f(&vec![1])); }
 wrong-lifetime | fn f<'a, T: 'a>(x: &'_ T) -> i32 where &'a T: IntoIterator<Item = &'a i32> { let mut s = 0; for y in x { s += y; } s } fn main() { println!("{}", f(&vec![1])); }
@@ -19,8 +19,8 @@ ok | fn f<'a, T>(x: &'a T) -> i32 where &'a T: IntoIterator<Item = &'a i32> { le
 wrong-lifetime | fn f<'a, T: 'a>(x: &T) -> T where &'a T: std::ops::Add<&'a T, Output = T> { x + x } fn main() { println!("{}", f(&1)); }
 ok | fn f<'a, T>(x: &'a T) -> T where &'a T: std::ops::Add<&'a T, Output = T> { x + x } fn main() { println!("{}", f(&1)); }
 ok | fn f<T>(x: &T) -> T where for<'a> &'a T: std::ops::Add<&'a T, Output = T> { x + x } fn main() { println!("{}", f(&1)); }
-missing-trait | trait Q { fn q(&self) -> i32; } impl Q for &i32 { fn q(&self) -> i32 { **self } } fn f<'a>(x: &'_ i32) -> i32 where &'a i32: Q { x.q() } fn main() { println!("{}", f(&1)); }
-rust missing-trait | trait Q { fn q(&self) -> i32; } impl Q for &i32 { fn q(&self) -> i32 { **self } } fn f<'a>(x: &'a i32) -> i32 where &'a i32: Q { x.q() } fn main() { println!("{}", f(&1)); }
+unsupported | trait Q { fn q(&self) -> i32; } impl Q for &i32 { fn q(&self) -> i32 { **self } } fn f<'a>(x: &'_ i32) -> i32 where &'a i32: Q { x.q() } fn main() { println!("{}", f(&1)); }
+rust unsupported | trait Q { fn q(&self) -> i32; } impl Q for &i32 { fn q(&self) -> i32 { **self } } fn f<'a>(x: &'a i32) -> i32 where &'a i32: Q { x.q() } fn main() { println!("{}", f(&1)); }
 wrong-lifetime | trait Q { fn q(self) -> i32; } fn f<'a, T: 'a>(x: &T) -> i32 where &'a T: Q { x.q() } fn main() { }
 wrong-lifetime | trait Q<'a> { fn q(&self) -> &'a i32; } fn f<'a, 'b, T: Q<'a>>(x: &'b T) -> &'b i32 { x.q() } fn main() { }
 ok | trait Q<'a> { fn q(&self) -> &'a i32; } fn f<'a, 'b, T: Q<'a>>(x: &'b T) -> &'a i32 { x.q() } fn main() { }

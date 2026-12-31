@@ -94,19 +94,21 @@ impl<'s> Types<'s> {
     fn not_an_object(&self, sym: SymId) -> Option<String> {
         for (i, of) in self.asked_for(sym).into_iter().enumerate() {
             let (name, sig) = (last(self.sigs.name(of)), self.trait_sig(of)?);
-            let what = if i == 0 { "it".to_string() } else { format!("it asks for `{}`, which", crate::names::shown(name)) };
+            let what = || if i == 0 { "it".to_string() } else { format!("it asks for `{}`, which", crate::names::shown(name)) };
             if is_std(of) && !FROM_LIBRARY.contains(&name) || i > 0 && !sig.assoc.is_empty() {
-                return Some(match i { 0 => "that trait of the library is not supported here".into(), _ if instance::is_sized(of) => "it is only for types with a fixed size".into(), _ => format!("{what} is not supported in one") });
+                return Some(match i { 0 => "that trait of the library is not supported here".into(), _ if instance::is_sized(of) => "it is only for types with a fixed size".into(), _ => format!("{} is not supported in one", what()) });
             }
             if is_std(of) { continue }
             let g = &sig.around.gen_;
             if g.bounds.iter().skip(1).any(|b| matches!(b.ty, Type::Param(0)) && !sig.supers.contains(&b.of)) {
-                return Some(format!("{what} has a `where` bound on `Self`, which is not supported in one"));
+                return Some(format!("{} has a `where` bound on `Self`, which is not supported in one", what()));
             }
-            if !g.lasting.is_empty() || !g.outlives.is_empty() { return Some(format!("{what} says how long something lasts, which is not supported in one")) }
+            // As in rustc: nobody could say which types these are.
+            if !sig.families.is_empty() { return Some(format!("{} has a type with lifetimes of its own", what())) }
+            if !g.lasting.is_empty() || !g.outlives.is_empty() { return Some(format!("{} says how long something lasts, which is not supported in one", what())) }
             // One that is not written is `Self`.
             let own = |s: &TraitRef| s.parts().any(names_self) || self.look(&s.name).is_some_and(|f| if let crate::Sig::Trait(t) = f.1 { is_std(f.0) && t.around.gen_.types.len() > 1 + s.args.len() } else { false });
-            if sig.supers.iter().any(own) { return Some(format!("{what} asks for a trait that is about `Self`")) }
+            if sig.supers.iter().any(own) { return Some(format!("{} asks for a trait that is about `Self`", what())) }
             for m in &sig.methods { if let Some(why) = refused(sig, m) { return Some(format!("{} {why}", if i == 0 { format!("its function `{}`", m.name) } else { format!("it asks for `{name}`, whose function `{}`", m.name) })) } }
         }
         None
@@ -173,8 +175,10 @@ fn own_types(sig: &TraitSig, f: &FnSig) -> usize { f.generics.as_ref().map_or(0,
 /// With `where Self: Sized`, an object does without it.
 fn is_for_sized(sig: &TraitSig, m: &MethodSig) -> bool { own_bounds(sig, &m.sig).iter().any(|b| b.ty == Type::Param(0) && last(&b.of.name) == "Sized") }
 fn is_by_reference(f: &FnSig) -> bool { f.has_self && matches!(&f.params[0], Type::Ref(_, t) | Type::RefMut(_, t) if **t == Type::Param(0)) }
+/// Has it a `self: Box<Self>` or `self: Rc<Self>`? Of these the table is a part, as of a reference.
+fn is_by_owner(f: &FnSig) -> bool { f.typed && matches!(&f.params[0], Type::Of(o) if o.args == [Type::Param(0)]) }
 fn in_table(sig: &TraitSig, m: &MethodSig) -> bool {
-    !is_for_sized(sig, m) && is_by_reference(&m.sig) && own_types(sig, &m.sig) == 0 && !m.sig.params[1..].iter().chain([&m.sig.ret]).any(names_self)
+    !is_for_sized(sig, m) && (is_by_reference(&m.sig) || is_by_owner(&m.sig)) && own_types(sig, &m.sig) == 0 && !m.sig.params[1..].iter().chain([&m.sig.ret]).any(names_self)
 }
 /// At least as many registers as its parameters need, of those that are not for F64: see `lower::by_address`.
 fn needs(f: &FnSig) -> usize {
@@ -193,8 +197,9 @@ fn refused(sig: &TraitSig, m: &MethodSig) -> Option<&'static str> {
     Some(if !f.has_self { "has no `self`; write `where Self: Sized` after it if a `dyn` can do without" }
     else if own_types(sig, f) > 0 { "has type parameters; write `where Self: Sized` after it if a `dyn` can do without, or take a `&dyn Trait` there" }
     else if f.params[1..].iter().chain([&f.ret]).any(names_self) { "takes or gives a `Self`; write `where Self: Sized` after it if a `dyn` can do without" }
+    else if f.generics.as_ref().is_some_and(|g| !g.opaque.is_empty()) { "gives an `impl Trait`; write `where Self: Sized` after it if a `dyn` can do without, or give a `Box<dyn Trait>`" }
     else if needs(f) > 7 { "has too many parameters for one; put some of them together in a struct" }
     else if !own_bounds(sig, f).is_empty() { "has bounds, which are not supported in one" }
-    else if f.params[0] != Type::Param(0) && !is_by_reference(f) { "has a `self` of a type that is not supported" }
+    else if f.params[0] != Type::Param(0) && !is_by_reference(f) && !is_by_owner(f) { "has a `self` of a type that is not supported" }
     else { return None })
 }

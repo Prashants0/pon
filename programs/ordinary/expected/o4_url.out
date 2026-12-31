@@ -1,0 +1,36 @@
+https://example.org
+  = https://example.org
+  host example.org port 443 path [] user None fragment None
+HTTP://Ann%20Lee@Example.ORG:8080/a%20b/c%2Fd/?q=rust+lang&tag=a&tag=b%26c&empty&n=42#part%202
+  = http://Ann%20Lee@example.org:8080/a%20b/c%2Fd?empty&n=42&q=rust%20lang&tag=a&tag=b%26c#part%202
+  host example.org port 8080 path ["a b", "c/d"] user Some("Ann Lee") fragment Some("part 2")
+  query {"empty": [""], "n": ["42"], "q": ["rust lang"], "tag": ["a", "b&c"]}
+https://example.org:443/caf%C3%A9/%E6%97%A5%E6%9C%AC?x=%F0%9F%A6%80
+  = https://example.org/caf%C3%A9/%E6%97%A5%E6%9C%AC?x=%F0%9F%A6%80
+  host example.org port 443 path ["café", "日本"] user None fragment None
+  query {"x": ["🦀"]}
+ftp://files.example.org/pub//deep///file.txt
+  = ftp://files.example.org/pub/deep/file.txt
+  host files.example.org port 21 path ["pub", "deep", "file.txt"] user None fragment None
+example.org/path
+  error: no `://` in the address
+gopher://example.org
+  error: scheme `gopher` is not known
+https://:80/x
+  error: no host
+https://example.org:99999/
+  error: port: number too large to fit in target type (from: ParseIntError { kind: PosOverflow })
+https://example.org:http/
+  error: port: invalid digit found in string (from: ParseIntError { kind: InvalidDigit })
+https://example.org/a%2
+  error: bad escape `%2` at 1
+https://example.org/a%zz/b
+  error: bad escape `%zz` at 1
+https://example.org/%ff%fe
+  error: escapes do not give text: invalid utf-8 sequence of 1 bytes from index 0 (from: FromUtf8Error { bytes: [255, 254], error: Utf8Error { valid_up_to: 0, error_len: Some(1) } })
+https://example.org/?k=%E6%97
+  error: escapes do not give text: incomplete utf-8 byte sequence from index 0 (from: FromUtf8Error { bytes: [230, 151], error: Utf8Error { valid_up_to: 0, error_len: None } })
+Some("rust lang") Some("a") None
+Some(Ok(42)) Some(true) None
+a%20b%2Fc%3Fd%3De%26f%23g%20%C3%BC%20%F0%9F%A6%80%20~._-
+"100% sure"

@@ -1,0 +1,18 @@
+after reads of a, a, c       order ["b", "c", "a"] Counters { hits: 3, misses: 0, evicted: 0, expired: 0 }
+insert d evicts Some("b")
+insert e evicts Some("d")
+after d and e                order ["e", "c", "a"] Counters { hits: 3, misses: 0, evicted: 2, expired: 0 }
+get b: None, get a: Some(1), get e: Some(5)
+replacing a evicts None; a is now Some(100)
+at t=25: ann Some("token-1"), guest None, 3 entries
+at t=35: ann None, bob Some("token-2")
+at t=135: purged 1, left ["root"]
+sessions                     order ["root"] Counters { hits: 2, misses: 2, evicted: 0, expired: 3 }
+insert into a full cache of expired entries evicts None; 2 entries
+12 lookups, 7 computed, kept [7, 8, 9, 4, 3]
+Counters { hits: 5, misses: 7, evicted: 2, expired: 0 }; the clock was read true times
+fib(150) = 9969216677189303386214405760200 with 151 calls
+fib(100) = 354224848179261915075 with 151 calls
+lattice paths through a 16x16 grid: 601080390 (288 cells)
+vowels: 6 0 6; calls 2
+a cache without room keeps nothing: None 0

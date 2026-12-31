@@ -7,21 +7,24 @@ use std::sync::Arc;
 
 /// With `report`, a panic also writes its message, and a line feed, to that descriptor.
 pub fn all_for(platform: Platform, report: Option<u32>) -> Vec<(Runtime, CompiledFn)> {
-    let linux = platform.os() == Os::Linux;
+    // On Windows, all but the start and the end of a program are as on Linux: see `win`.
+    let windows = platform.os() == Os::Windows;
+    let linux = platform.os() != Os::MacOs;
     let mut all = vec![
-        (Runtime::Start, start(linux)),
+        (Runtime::Start, if windows { crate::win::start() } else { start(linux) }),
         (Runtime::StartIo, start_io(linux)),
         (Runtime::Panic, panic(linux, report)),
         (Runtime::PanicBounds, panic_bounds(linux, report)),
         (Runtime::PrintBytes, print_bytes()),
         (Runtime::PrintError, print_error(linux)),
-        (Runtime::Abort, abort()),
+        (Runtime::Abort, if windows { crate::win::abort() } else { abort() }),
         (Runtime::PrintF64, print_float(FORMAT_F64)),
         (Runtime::PrintF32, print_float(FORMAT_F32)),
         (Runtime::PanicBytes, panic_bytes(linux, report)),
         (Runtime::FormatF64, format(linux)),
         (Runtime::FormatInt, format_int()),
     ];
+    if windows { all.remove(1); }
     all.push((Runtime::FindSite, find_site()));
     all.push((Runtime::FindCaller, find_caller()));
     if cleanup() { all.push((Runtime::Unwind, unwind())) }

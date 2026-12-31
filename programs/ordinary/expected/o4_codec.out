@@ -1,0 +1,32 @@
+4660 = 34 12 (2 bytes)
+-2 = fe ff ff ff (4 bytes)
+1.5 = 00 00 00 00 00 00 f8 3f (8 bytes)
+"héllo 🦀" = 0b 68 c3 a9 6c 6c 6f 20 f0 9f a6 80 (12 bytes)
+[1, 2, 3] = 03 01 02 03 (4 bytes)
+[Some(7), None] = 02 01 07 00 00 00 00 00 00 00 00 (11 bytes)
+[["", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"], []] = 02 02 00 82 01 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 (136 bytes)
+len 0 = 00 -> 0
+len 1 = 01 -> 1
+len 127 = 7f -> 127
+len 128 = 80 01 -> 128
+len 300 = ac 02 -> 300
+len 16384 = 80 80 01 -> 16384
+len 18446744073709551615 = ff ff ff ff ff ff ff ff ff 01 -> 0
+3 devices in 82 bytes: 03 07 00 00 00 06 4b c3 bc 63 68 65 01 03 c2 b0 43 00 00 00 ...
+back the same: true
+07 00 00 00 06 4b c3 bc 63 68 65 01 03 c2 b0 43 00 00 00 00 00 00 44 c0 00 00 00 00 00 60 55 40 03 d7 00 00 00 dc 00 00 00 fd ff ff ff 01 01 00 00 00 02 06 69 6e 64 6f 6f 72 03 c3 b6 6c
+  device: 4 more bytes wanted at 0  [Short(Short { at: 0, wanted: 4 })]
+  name: 6 more bytes wanted at 5  [Name(Short(Short { at: 5, wanted: 6 }))]
+  name: the text at 5 is not UTF-8 after 0 bytes  [Name(NotUtf8 { at: 5, valid: 0 })]
+  name: 9672 more bytes wanted at 6  [Name(Short(Short { at: 6, wanted: 9672 }))]
+  kind 9 is not known  [UnknownKind(9)]
+  unit: the text at 13 is not UTF-8 after 0 bytes  [Unit(NotUtf8 { at: 13, valid: 0 })]
+  range 90..85.5 is empty  [EmptyRange(90.0, 85.5)]
+  range NaN..85.5 is empty  [EmptyRange(NaN, 85.5)]
+  still a device: Küche with Sensor { unit: "°C", range: (-40.0, 85.5) }
+  device: bytes left over from 62  [Short(Short { at: 62, wanted: 0 })]
+  labels: item 1: the text at 59 is not UTF-8 after 2 bytes  [Labels(Item { index: 1, error: NotUtf8 { at: 59, valid: 2 } })]
+  readings: item 11: 4 more bytes wanted at 60  [Readings(Item { index: 11, error: Short { at: 60, wanted: 4 } })]
+item 1: labels: item 1: the text at 122 is not UTF-8 after 0 bytes
+03 01 61 03 00 01 62 02 00 01 63 01 00
+Err("item 0: the text at 3 is not UTF-8 after 0 bytes")

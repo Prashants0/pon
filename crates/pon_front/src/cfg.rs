@@ -55,7 +55,7 @@ fn is_gated(of: &[u8]) -> bool {
     }
 }
 fn word(of: &[u8]) -> Result<u8, &'static str> {
-    let is_windows = target_platform() == Platform::WinX64;
+    let is_windows = target_platform().os() == pon_ir::Os::Windows;
     Ok(match of {
         b"test" => TESTS,
         b"debug_assertions" => DEBUG,
@@ -74,6 +74,7 @@ fn given(of: &[u8], value: &[u8]) -> Result<bool, &'static str> {
         Platform::LinuxArm64 => ("linux", "gnu", "unknown", true),
         Platform::LinuxX64 => ("linux", "gnu", "unknown", false),
         Platform::WinX64 => ("windows", "msvc", "pc", false),
+        Platform::WinArm64 => ("windows", "msvc", "pc", true),
     };
     let is = |s: &str| Ok(s.as_bytes() == value);
     match of {

@@ -19,6 +19,11 @@ use std::sync::Arc;
 
 /// What stands between the modules and the name of an item.
 pub const SEP: char = '›';
+/// What stands between the name of a function of a type and its number, if others have the same name for other type arguments.
+/// See `Scanner::numbered`.
+pub const IN: char = '‹';
+/// So many functions of a type may have the same name.
+pub const MAX_TWINS: usize = 64;
 /// Two functions may each have an item of one name. Where that is so in a file, every item in a block stands behind the name of
 /// its function, this, and a number, as if the block were a module: `f²1›Name`. Only its whole name says that.
 pub const BLOCK: char = '²';
@@ -119,10 +124,22 @@ pub fn path(name: &str) -> String {
     }
     out
 }
+/// Is it a name like `S::f‹1`? Nearly none ends in a digit.
+pub fn is_twin(name: &str) -> bool { name.as_bytes().last().is_some_and(u8::is_ascii_digit) && name.contains(IN) }
+/// The first function of the same name: `S::f` for `S::f‹1`.
+pub fn first_twin(name: &str) -> &str { if is_twin(name) { &name[..name.rfind(IN).unwrap_or(name.len())] } else { name } }
+/// A name or message without the numbers of functions that have the same name, as in `S::f‹1`.
+pub fn unnumbered(m: &str) -> Cow<'_, str> {
+    if !m.contains(IN) { return m.into() }
+    let mut parts = m.split(IN);
+    let mut out = parts.next().unwrap_or("").to_string();
+    for p in parts { out += p.trim_start_matches(|c: char| c.is_ascii_digit()) }
+    out.into()
+}
 /// A message in which names are as short as they can be without two different ones looking the same.
 pub fn shown(m: &str) -> Cow<'_, str> {
     if !m.contains(SEP) { return m.into() }
-    let outside = |c: char| c != '_' && c != SEP && !c.is_alphanumeric();
+    let outside = |c: char| c != '_' && c != SEP && c != IN && !c.is_alphanumeric();
     // The last `n` parts of a name.
     fn end(name: &str, n: usize) -> &str { name.rmatch_indices(SEP).nth(n - 1).map_or(name, |(i, _)| &name[i + SEP.len_utf8()..]) }
     let mut out = String::with_capacity(m.len());
@@ -283,6 +300,8 @@ impl Modules {
             // It means what it does everywhere, whatever the root of the file has of this name.
             if self.module(home) != 0 && names::is_prelude(first) && let Some(whole) = names::item_of(first) { return format!("{whole}{}", &path[first.len()..]).into() }
         }
+        // Rust says so of a type, whatever else has the name: a `*` may bring a tuple struct, of which only what makes it is left.
+        if space == Space::Type && let Wrong::Private(name) = wrong { return format!("?private{SEP}{name}").into() }
         match self.find(home, path, if space == Space::Type { Space::Value } else { Space::Type }) {
             Ok(Is::Module(_)) => return format!("?module{SEP}{path}").into(),
             // A tuple struct is both, and only one of them is seen here: the type without what makes it, or the other way round.
@@ -389,6 +408,7 @@ pub fn private(name: &str, at: (u32, u32)) -> Diag { diag("private", at.0, at.1,
 /// Say it if an error comes from a name that is not known in its module, and leave the modules out of all names.
 pub fn explain(mut diags: Vec<Diag>) -> Vec<Diag> {
     for d in &mut diags {
+        if d.message.contains(IN) { d.message = unnumbered(&d.message).into_owned() }
         if !d.message.contains(SEP) && d.fix.as_ref().is_none_or(|f| !f.replacement.contains(SEP)) { continue }
         for (mark, code, say) in [("?private", "private", PRIVATE),
             ("?vague", "ambiguous", "is brought in by more than one `*`; write out in the `use` which one is meant"), ("?module", "not-a-value", "is a module"),

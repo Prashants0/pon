@@ -1,0 +1,36 @@
+sentence: 77 bytes, 16 symbols, tree depth 6, 275 bits in 35 bytes (44.6%)
+  shortest codes: space=01 s=000 t=100 a=0010 e=1111 i=1101
+  packed starts with d8d90673d3bc46b2cdef833b
+  decoded equals the text: true
+  no code begins another: true
+skewed: 58 bytes, 5 symbols, tree depth 4, 87 bits in 11 bytes (18.8%)
+  shortest codes: a=1 b=01 c=001 d=0001 e=0000
+  packed starts with ffffffffff555552492220
+  decoded equals the text: true
+  no code begins another: true
+single: 8 bytes, 1 symbols, tree depth 0, 8 bits in 1 bytes (12.5%)
+  shortest codes: z=0
+  packed starts with 00
+  decoded equals the text: true
+  no code begins another: true
+two: 2 bytes, 2 symbols, tree depth 1, 2 bits in 1 bytes (12.5%)
+  shortest codes: a=0 b=1
+  packed starts with 40
+  decoded equals the text: true
+  no code begins another: true
+bytes: 320 bytes, 256 symbols, tree depth 8, 2560 bits in 320 bytes (100.0%)
+  shortest codes: 0x00=11000000 0x01=11000001 0x02=11000010 0x03=11000011 0x04=11000100 0x05=11000101
+  packed starts with c0c1c2c3c4c5c6c7c8c9cacb
+  decoded equals the text: true
+  no code begins another: true
+unicode: 39 bytes, 20 symbols, tree depth 5, 155 bits in 20 bytes (49.7%)
+  shortest codes: space=101 r=000 0xc3=110 e=1111 h=0010 0xb6=0011
+  packed starts with 48c7a5e3b59ea5f8ed2c65e2
+  decoded equals the text: true
+  no code begins another: true
+empty: there is nothing to build a code from
+a:0 b:110 c:100 d:101 r:111
+Err(UnknownByte(32))
+Err(Truncated { decoded: 4, expected: 11 })
+Ok("abra")
+the bits end after 0 of 1 symbols

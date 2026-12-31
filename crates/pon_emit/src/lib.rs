@@ -15,6 +15,7 @@
 mod cfg;
 mod check;
 mod enc;
+mod homes;
 mod isel;
 mod out;
 mod ra;
@@ -75,7 +76,8 @@ pub fn emit(f: &Func) -> CompiledFn {
 fn arm64(f: &Func, platform: Platform) -> CompiledFn {
     let mut e = EMITTER.take().unwrap_or_default();
     e.out.lse = platform.has_lse();
-    let c = e.run(f, platform.os() == pon_ir::Os::Linux);
+    // Windows keeps to the rules of ARM as Linux does.
+    let c = e.run(f, platform.os() != pon_ir::Os::MacOs);
     EMITTER.set(Some(e));
     c
 }
@@ -90,7 +92,7 @@ fn x64_emit(f: &Func, platform: Platform) -> CompiledFn {
 /// Emit optimized SSA `f` for `platform`.
 pub fn emit_for(f: &Func, platform: Platform) -> CompiledFn {
     match platform {
-        Platform::MacArm64 | Platform::LinuxArm64 => arm64(f, platform),
+        Platform::MacArm64 | Platform::LinuxArm64 | Platform::WinArm64 => arm64(f, platform),
         Platform::LinuxX64 | Platform::MacX64 | Platform::WinX64 => x64_emit(f, platform),
     }
 }
@@ -121,7 +123,7 @@ pub fn emit_limited_for(f: &Func, platform: Platform, force: u32) -> Result<Comp
     }
     e.out.lse = platform.has_lse();
     e.out.trace = Some(check::Trace::default());
-    let c = e.run(f, linux);
+    let c = e.run(f, platform.os() != pon_ir::Os::MacOs);
     let t = e.out.trace.as_ref().unwrap();
     check::check(t, &e.cfg, &e.isel).map_err(|m| format!("{m}\n{}", check::dump(t, &e.cfg, &e.isel)))?;
     Ok(c)
@@ -152,8 +154,8 @@ pub fn timings(f: &Func) -> [f64; 4] {
     let t0 = now();
     let frame = e.graph(f);
     let t1 = now();
-    e.isel.linux = linux;
-    e.out.linux = linux;
+    e.isel.linux = host.os() != pon_ir::Os::MacOs;
+    e.out.linux = host.os() != pon_ir::Os::MacOs;
     e.isel.run(f, &e.cfg, frame);
     let t2 = now();
     e.ra.run(f, &e.cfg, &e.isel, frame);

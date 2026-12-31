@@ -19,7 +19,7 @@ pub use image::{append_limits, prepare_limits, standby_main, REPORT_FD};
 #[cfg(windows)]
 pub use image::{clean, home, kill, may_stay, process, start_alone, sweep, took, Home};
 pub use macho::{macho, macho_with_names};
-pub use pe::pe_x64;
+pub use pe::{pe_arm64, pe_x64};
 
 /// Link `p` into an executable for `platform`. `shims`: `pon_codegen::shims_for(platform)`.
 pub fn link(
@@ -30,5 +30,6 @@ pub fn link(
         pon_ir::Platform::LinuxArm64 => elf_arm64(p),
         pon_ir::Platform::LinuxX64 => elf_x64(p),
         pon_ir::Platform::WinX64 => pe_x64(p, shims),
+        pon_ir::Platform::WinArm64 => pe_arm64(p, shims),
     }
 }

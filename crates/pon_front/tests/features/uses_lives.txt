@@ -1,0 +1,36 @@
+// What `use<..>` says that a hidden type keeps. Checked with rustc 1.100.1 --edition 2024.
+ok | fn f<'m>(s:&'m str,n:&u8)->impl Iterator<Item=char>+use<'m>{let k=*n as usize;s.chars().skip(k)}fn main(){let s="abcd".to_string();let i={let n=2;f(&s,&n)};println!("{}",i.collect::<String>());}
+wrong-lifetime | fn f<'m>(s:&'m str,n:&u8)->impl Iterator<Item=char>+use<'m>{s.chars().map(move|c|if *n>1{c}else{'x'})}fn main(){}
+ok | fn f(n:&u8)->impl Fn()->u8+use<>{let n=*n;move||n}fn main(){let g={let n=4;f(&n)};println!("{}",g());}
+borrowed-too-short | fn f(n:&u8)->impl Fn()->u8+use<>{move||*n}fn main(){}
+ok | fn f(n:&u8)->impl Fn()->u8+use<'_>{move||*n}fn main(){let n=3;let g=f(&n);println!("{}",g())}
+borrowed-too-short | fn f(n:&u8)->impl Fn()->u8+use<'_>{move||*n}fn main(){let g={let n=3;f(&n)};println!("{}",g())}
+ok | struct App<'m>{s:&'m str,n:u8}impl<'m> App<'m>{fn i(&self)->impl Iterator<Item=&'m str>+use<'m>{let n=self.n as usize;self.s.split(' ').skip(n)}}fn main(){let s="a b c".to_string();let i={let a=App{s:&s,n:1};a.i()};println!("{:?}",i.collect::<Vec<_>>())}
+wrong-lifetime | struct App<'m>{s:&'m str,n:u8}impl<'m> App<'m>{fn i(&self)->impl Iterator<Item=&'m str>+use<'m>{self.s.split(' ').filter(|_|self.n>0)}}fn main(){}
+ok | struct App<'m>{s:&'m str}impl<'m> App<'m>{fn i(&self)->impl Iterator<Item=&'m str>+use<'m,'_>{self.s.split(' ')}}fn main(){let s="a b".to_string();let a=App{s:&s};println!("{}",a.i().count())}
+borrowed-too-short | struct App<'m>{s:&'m str}impl<'m> App<'m>{fn i(&self)->impl Iterator<Item=&'m str>+use<'m,'_>{self.s.split(' ')}}fn main(){let s="a b".to_string();let i={let a=App{s:&s};a.i()};println!("{}",i.count())}
+rust unsupported | fn f<T:Clone>(t:&T)->impl Fn()->T+use<T>{let t=t.clone();move||t.clone()}fn main(){let g={let v=vec![1];f(&v)};println!("{:?}",g())}
+syntax | fn f<T:Clone>(t:&T)->impl Fn()->T+use<>{let t=t.clone();move||t.clone()}fn main(){}
+ok | fn f<'a,'b>(a:&'a u8,b:&'b u8)->impl Fn()->u8+use<'b>{let a=*a;move||a+*b}fn main(){let b=2;let g={let a=1;f(&a,&b)};println!("{}",g())}
+ok | fn f<'a:'b,'b>(a:&'a u8,b:&'b u8)->impl Fn()->u8+use<'b>{move||*a+*b}fn main(){let (a,b)=(1,2);println!("{}",f(&a,&b)())}
+wrong-lifetime | use std::cell::Cell;fn f<'a:'b,'b>(a:Cell<&'a u8>,b:&'b u8)->impl Sized+use<'b>{(a,b)}fn main(){}
+wrong-lifetime | use std::cell::Cell;fn f<'a:'b,'b>(a:&'b Cell<&'a u8>)->impl Sized+use<'b>{a}fn main(){}
+ok | use std::fmt::Debug;fn f<'a,'b>(a:&'a u8,b:&'b u8)->impl Debug+use<'a,'b>{(a,b)}fn main(){println!("{:?}",f(&1,&2))}
+syntax | fn f<'a,'b>(a:&'a u8,b:&'b u8)->impl PartialEq<&'a u8>+use<'b>{let _=a;b}fn main(){}
+syntax | fn f<'a>(a:&'a u8)->impl Fn()->&'a u8+use<>{move||a}fn main(){}
+ok | fn f<'a>(a:&'a u8)->(impl Fn()->u8+use<>,impl Fn()->u8+use<'a>){let n=*a;(move||n,move||*a)}fn main(){let n=3;let (x,y)=f(&n);println!("{}{}",x(),y())}
+ok | fn f<'a>(a:&'a u8)->Option<impl Fn()->u8+use<>>{let n=*a;Some(move||n)}fn main(){let g={let n=3;f(&n)};println!("{}",g.unwrap()())}
+ok | fn f(a:&u8)->Box<impl Fn()->u8+use<>>{let n=*a;Box::new(move||n)}fn main(){let g:Box<dyn Fn()->u8>={let n=3;f(&n)};println!("{}",g())}
+unsupported | trait T{fn f(&self)->impl Fn()->u8+use<Self>;}struct S;impl T for S{fn f(&self)->impl Fn()->u8{||1}}fn main(){}
+ok | trait T{fn f(&self)->impl Fn()->u8+use<'_,Self>;}struct S;impl T for S{fn f(&self)->impl Fn()->u8{||1}}fn main(){println!("{}",S.f()())}
+unknown-lifetime | fn f<'a>(a:&'a u8)->impl Fn()->u8+use<'b>{||1}fn main(){}
+syntax | fn f<'a>(a:&'a u8)->impl Fn()->u8+use<'a>+use<'a>{||1}fn main(){}
+syntax | fn f<'a>(a:&'a u8)->impl Fn()->u8+use<'a,'a>{||1}fn main(){}
+ok | fn f<'a>(a:&'a u8)->impl use<'a>+Fn()->u8{||1}fn main(){println!("{}",f(&1)())}
+rust unsupported | fn f<const N:usize>(a:&[u8;N])->impl Fn()->usize+use<N>{||N}fn main(){println!("{}",f(&[1,2])())}
+syntax | fn f(a:&u8,x:impl Copy)->impl Fn()->u8+use<>{||1}fn main(){}
+ok | fn f<'a>(v:&mut Vec<&'a str>)->impl Iterator<Item=&'a str>+use<'a>{std::mem::take(v).into_iter()}fn main(){let mut v=vec!["a","b"];let i=f(&mut v);v.push("c");println!("{:?}{:?}",i.collect::<Vec<_>>(),v)}
+borrow-conflict | fn f<'a>(v:&mut Vec<&'a str>)->impl Iterator<Item=&'a str>{std::mem::take(v).into_iter()}fn main(){let mut v=vec!["a","b"];let i=f(&mut v);v.push("c");println!("{:?}{:?}",i.collect::<Vec<_>>(),v)}
+ok | fn f<'a>(v:&mut Vec<&'a str>)->impl Iterator<Item=&'a mut &'a str>+use<'a>{std::iter::empty()}fn main(){}
+syntax | fn f(x:impl Fn()->u8+use<>){}fn main(){}
+syntax | fn f<T:Copy+use<T>>(x:T){}fn main(){}

@@ -1040,6 +1040,29 @@ fn there_and_back(base: &str, edits: &[(&str, &str)]) {
     }
 }
 
+/// A body may keep its callees, change a type argument, stop calling
+/// a function, or call it from a closure. A changed signature also matters.
+#[test]
+fn provided_graph_after_an_edit() {
+    let base = r#"fn id<T>(x: T) -> T { x }
+fn value() -> i32 { 3 }
+fn main() { println!("{} {}", id(7i32), value()); }"#;
+    let mut e = Engine::new(Real::HOST);
+    closure_step(&mut e, base);
+    for (before, after) in [
+        ("7i32", "8i32"),
+        ("7i32", "7u64"),
+        ("id(7i32)", "7i32"),
+        ("id(7i32)", "(|| id(7i32))()"),
+        ("-> i32", "-> u64"),
+    ] {
+        for text in [&*base.replace(before, after), base] {
+            closure_step(&mut e, text);
+            assert_eq!(e.diags(), [], "{text}");
+        }
+    }
+}
+
 /// With many types a function does not look at all that it reaches, but what it is made of may still depend on them.
 #[test]
 fn far_types_in_a_large_program() {
@@ -1381,6 +1404,8 @@ fn random_edits_of_names_in_modules() { random_places(2, 13, 60) }
 fn random_edits_of_names_of_values_and_for_tests() { random_places(3, 13, 300) }
 #[test]
 fn random_edits_of_names_that_hide_others() { random_places(4, 13, 150) }
+#[test]
+fn random_edits_of_functions_in_constants() { random_places(5, 13, 150) }
 
 /// A new name in a file with modules: only what uses it is looked at again, also when it hides one of the library.
 #[test]
@@ -1507,6 +1532,31 @@ fn main() { println!(\"{} {} {} {} {} {} {} {}\", E::X as i32, m::method(), m::g
     ]);
     let mut e = Engine::new(Real::HOST);
     for text in [&base, &moved, &base] { closure_step(&mut e, text); assert_eq!(e.diags(), []) }
+}
+/// Whether a type that is `!` in Rust may run as `()` depends on words anywhere in the program: see `together`.
+#[test]
+fn what_never_comes_and_who_looks() {
+    let base = "
+mod a { pub fn fail<T>(m: &str) -> Result<T, String> { Err(m.to_string()) } pub fn give<Q>(_: fn() -> Q) -> u8 { 4 } }
+mod b { pub fn b() -> usize { 8 } }
+fn stop() -> ! { std::process::exit(3) }
+fn f(n: u8) -> Result<u8, String> { if n > 1 { a::fail(\"big\")?; } Ok(n) }
+fn main() { println!(\"{:?} {:?} {}\", f(1), f(2), b::b()); }
+";
+    let refused = |e: &Engine<Real>| e.diags().iter().any(|d| d.code == "unsupported");
+    let (mut e, size) = (Engine::new(Real::HOST), "{ std::mem::size_of::<u64>() }");
+    let (looks, gives, typed) = (base.replace("{ 8 }", size), base.replace("b::b())", "b::b() + a::give(stop) as usize)"), base.replace("a::fail(", "a::fail::<()>("));
+    for (text, no) in [(base, false), (&looks[..], true), (base, false), (&gives[..], false), (&gives.replace("{ 8 }", size)[..], true), (&looks[..], true), (&typed[..], false), (&typed.replace("{ 8 }", size)[..], false), (&looks[..], true), (base, false),
+        (&base.replace("{ 8 }", "{ /* size_of */ 8 }")[..], false), (&base.replace("{ 8 }", "{ \"size_of\".len() }")[..], false)] {
+        closure_step(&mut e, text);
+        assert_eq!(refused(&e), no, "{text} {:?}", e.diags());
+    }
+    // The word stands in another file, and in one that a macro makes something of.
+    let (root, mut e) = (base.replace("mod b { pub fn b() -> usize { 8 } }", "mod b;"), Engine::new(Real::HOST));
+    for (b, no) in [("pub fn b() -> usize { 8 }", false), ("pub fn b() -> usize { size_of::<u8>() }", true), ("pub fn b() -> usize { 9 }", false), ("macro_rules! m { ($i:ident) => { std::mem::$i::<u8>() } } pub fn b() -> usize { m!(size_of) }", true), ("pub fn b() -> usize { 9 }", false)] {
+        program_step(&mut e, &root, &mut Made([("b.rs".into(), b.into())].into_iter().collect()));
+        assert_eq!(refused(&e), no, "{b} {:?}", e.diags());
+    }
 }
 /// A trait of which several `*` bring one of the same name, and all that may be behind it.
 #[test]

@@ -1,0 +1,30 @@
+// Constants of structs, enums, tuples, lists and references as patterns
+ok | #[derive(Debug, Clone, Copy, PartialEq, Eq)] struct Money(i64); impl Money { const ZERO: Money = Money(0); const ONE: Self = Self(1); } fn f(m: Money) -> &'static str { match m { Money::ZERO => "zero", Money::ONE => "one", Money(n) if n < 0 => "debt", _ => "some" } } fn main() { for i in -1..3 { println!("{}", f(Money(i))); } }
+ok | #[derive(PartialEq, Eq, Clone, Copy)] struct P { x: i32, y: u8 } const O: P = P { x: 0, y: 0 }; const X: P = P { x: 1, ..O }; fn main() { for (x, y) in [(0, 0), (1, 0), (0, 1)] { let p = P { x, y }; println!("{}", match p { O => 1, X => 2, P { x, y } => x + y as i32 + 10 }); } if let O = O { println!("o"); } println!("{}", matches!(X, O)); }
+ok | #[derive(PartialEq, Clone, Copy)] enum E { A, B(u8), C { v: i64 } } const D: E = E::B(7); const F: E = E::C { v: -3 }; const G: E = E::A; fn f(e: E) -> u32 { match e { D => 1, F => 2, G => 3, E::B(n) => n as u32 + 10, E::C { v } => v as u32 } } fn main() { println!("{} {} {} {} {}", f(E::A), f(E::B(7)), f(E::B(8)), f(E::C { v: -3 }), f(E::C { v: 5 })); }
+ok | const NO: Option<u8> = None; const FIVE: Option<u8> = Some(5); fn main() { for o in [None, Some(5), Some(6)] { println!("{}", match o { NO => 0, FIVE => 1, Some(n) => n }); } }
+ok | const T: (i32, &str, char) = (1, "ab", 'c'); fn main() { for t in [(1, "ab", 'c'), (1, "ac", 'c'), (2, "ab", 'c')] { println!("{}", match t { T => "same", (_, s, _) => s }); } }
+ok | const L: [u8; 3] = [1, 2, 3]; const Z: [u8; 3] = [0; 3]; fn main() { for l in [[1, 2, 3], [0, 0, 0], [1, 2, 4]] { println!("{}", match l { L => 1, Z => 2, [a, .., b] => a + b }); } }
+ok | const L: &[u8] = &[1, 2]; const E: &[u8] = &[]; fn f(s: &[u8]) -> usize { match s { L => 100, E => 200, other => other.len() } } fn main() { println!("{} {} {}", f(&[1, 2]), f(&[]), f(&[1, 3, 4])); }
+ok | const L: &[&str] = &["a", "b"]; fn f(s: &[&str]) -> usize { match s { L => 100, other => other.len() } } fn main() { println!("{} {}", f(&["a", "b"]), f(&["a", "c"])); }
+ok | #[derive(PartialEq)] struct S(u8); const R: &S = &S(4); fn f(s: &S) -> bool { match s { R => true, _ => false } } fn main() { println!("{} {}", f(&S(4)), f(&S(5))); }
+ok | #[derive(PartialEq, Clone, Copy, Debug)] struct S(u8); const A: S = S(4); fn main() { let v = vec![Some(S(4)), Some(S(5)), None]; for o in &v { println!("{}", match o { Some(A) => "a".to_string(), Some(x) => format!("{x:?}"), None => "-".into() }); } }
+ok | const R: Result<u8, i8> = Err(-2); const K: Result<u8, i8> = Ok(3); fn main() { for r in [Ok(3), Err(-2), Ok(1), Err(0)] { println!("{}", match r { R => 1, K => 2, Ok(_) => 3, Err(_) => 4 }); } }
+ok | #[derive(PartialEq, Clone, Copy)] struct F { a: f64, b: f32 } const H: F = F { a: 0.5, b: -0.0 }; fn main() { for f in [F { a: 0.5, b: 0.0 }, F { a: 0.5, b: 1.0 }] { println!("{}", match f { H => 1, _ => 2 }); } }
+ok | #[derive(PartialEq, Clone, Copy)] struct B(bool); const T: B = B(true); const F: B = B(false); fn main() { for b in [B(true), B(false)] { println!("{}", match b { T => 1, F => 2 }); } }
+ok | #[derive(PartialEq, Clone, Copy)] struct G<T> { v: T, w: u128 } const A: G<i16> = G { v: -5, w: 1 << 100 }; fn main() { for (v, w) in [(-5, 1 << 100), (-5, 1), (5, 1 << 100)] { println!("{}", match (G { v, w }) { A => 1, G { v, .. } => v }); } }
+ok | mod color { #[derive(PartialEq, Eq, Clone, Copy)] pub struct Color { r: u8, g: u8, b: u8 } impl Color { pub const RED: Color = Color::new(255, 0, 0); pub const BLUE: Color = Color::new(0, 0, 255); pub const fn new(r: u8, g: u8, b: u8) -> Self { Color { r, g, b } } } } use color::Color; fn name(c: Color) -> &'static str { match c { Color::RED => "red", Color::BLUE | color::Color::RED => "blue", _ => "other" } } fn main() { println!("{} {} {}", name(Color::RED), name(Color::BLUE), name(Color::new(1, 2, 3))); }
+ok | trait D { const D: Self; } #[derive(PartialEq, Clone, Copy)] struct S(i32); impl D for S { const D: S = S(9); } fn main() { println!("{} {}", matches!(S(9), S::D), matches!(S(8), <S as D>::D)); }
+non-exhaustive | #[derive(PartialEq, Clone, Copy)] struct B(bool); const T: B = B(true); fn main() { match B(true) { T => {} } }
+bad-pattern | #[derive(Clone, Copy)] struct B(bool); const T: B = B(true); fn main() { match B(true) { T => {} _ => {} } }
+bad-pattern | #[derive(Clone, Copy)] struct B(bool); impl PartialEq for B { fn eq(&self, o: &B) -> bool { self.0 == o.0 } } const T: B = B(true); fn main() { match B(true) { T => {} _ => {} } }
+bad-pattern | struct I(u8); impl PartialEq for I { fn eq(&self, _: &I) -> bool { true } } #[derive(PartialEq)] struct B(I); const T: B = B(I(1)); fn main() { match B(I(2)) { T => {} _ => {} } }
+bad-pattern | #[derive(PartialEq)] struct B(f32); const T: B = B(f32::NAN); fn main() { match B(1.0) { T => {} _ => {} } }
+type-mismatch | #[derive(PartialEq)] struct B(u8); const T: B = B(1); fn main() { match &B(1) { T => {} _ => {} } }
+type-mismatch | #[derive(PartialEq)] struct B(u8); const T: &B = &B(1); fn main() { match B(1) { T => {} _ => {} } }
+reserved-name | #[derive(PartialEq)] struct B(u8); static T: B = B(1); fn main() { match B(1) { T => {} _ => {} } }
+ok | struct I(u8); impl PartialEq for I { fn eq(&self, _: &I) -> bool { true } } const N: Option<I> = None; fn main() { match Some(I(2)) { N => println!("n"), _ => println!("s") } }
+ok | #[derive(PartialEq, Eq, Hash, PartialOrd, Ord, Clone, Copy, Debug)] struct Port(u16); impl Port { const HTTP: Port = Port(80); const TLS: Port = Port(443); } fn main() { let mut n = 0; for p in [80, 443, 22].map(Port) { if let Port::HTTP | Port::TLS = p { n += 1 } let Port(x) = p; n += x as i32; } println!("{n}"); }
+ok | const E: &str = "x"; const P: (&str, Option<&str>) = (E, Some("y")); fn main() { let s = String::from("y"); println!("{}", match ("x", Some(s.as_str())) { P => 1, _ => 2 }); }
+rust unsupported | const UNIT: () = (); fn main() { match () { UNIT => println!("u") } }
+ok | fn main() { match 3.0f64 { ::std::f64::consts::PI => println!("pi"), ::core::f64::MAX => println!("most"), _ => println!("no") } }

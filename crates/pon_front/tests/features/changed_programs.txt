@@ -3,7 +3,7 @@ not-a-function | struct X(i32); type T = X; fn main() { println!("{}", T(1).0) }
 not-a-value | struct X(i32); type T = X; fn main() { let v: Vec<X> = vec![1].into_iter().map(T).collect(); println!("{}", v.len()) }
 not-a-value | struct X; type T = X; fn main() { let _x = T; }
 unknown-variant | struct X(i32); type T = X; fn main() { let T(a) = X(1); println!("{a}"); }
-rust unsupported | struct X(i32); type T = X; fn main() { let T { 0: a } = X(1); println!("{a}"); }
+ok | struct X(i32); type T = X; fn main() { let T { 0: a } = X(1); println!("{a}"); }
 ok | struct X { a: i32 } type T = X; fn main() { let T { a } = T { a: 1 }; println!("{a}"); }
 not-a-function | struct X<A>(A); type T = X<i32>; fn main() { println!("{}", T(1).0) }
 ok | enum X { A(i32) } type T = X; fn main() { let T::A(b) = T::A(1); println!("{b}") }

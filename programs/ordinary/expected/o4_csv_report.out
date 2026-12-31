@@ -1,0 +1,31 @@
+9 records, grand total 17,380.55
+
+== by region ==
+name   |  units |        total |  share | best
+------------------------------------------------
+East   |     97 |     8,625.00 |  49.6% | The "Best" Gizmo (8,400.00)
+North  |    196 |     3,763.75 |  21.7% | Gadget, large (2,249.85)
+South  |    364 |     4,892.80 |  28.2% | Gadget, large (3,322.00)
+West   |      1 |        99.00 |   0.6% | Gadget (99.00)
+
+== by product ==
+name             |  units |        total |  share | best
+----------------------------------------------------------
+Gadget           |      1 |        99.00 |   0.6% | West (99.00)
+Gadget, large    |     37 |     5,571.85 |  32.1% | South (3,322.00)
+Gizmo            |    103 |     2,049.70 |  11.8% | North (1,213.90)
+The "Best" Gizmo |      7 |     8,400.00 |  48.3% | East (8,400.00)
+Widget           |    510 |     1,260.00 |   7.2% | South (735.00)
+
+top 3 sales:
+  1. The "Best" Gizmo         7 x 1,200.00 =   8,400.00
+  2. Gadget, large           22 x   151.00 =   3,322.00
+  3. Gadget, large           15 x   149.99 =   2,249.85
+
+errors:
+  line 2: quote is not closed
+  line 2: expected 4 fields, found 3
+  line 2: column units: `many` is not a number
+  line 2: column price: `2.x` is not a number
+  no records
+  no records

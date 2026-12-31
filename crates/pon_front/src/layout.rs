@@ -307,7 +307,7 @@ impl<'s> Types<'s> {
             let t = vars.find(t);
             return if is_var(t) { 16 } else { self.at_most(Some(vars), t, deep) };
         }
-        if let Some(s) = self.as_struct(t) { return if instance::is_box(s.sym) { 16 } else { s.most } }
+        if let Some(s) = self.as_struct(t) { return if self.is_box(s.sym) { 16 } else { s.most } }
         let Some(d) = self.get(t) else { return 16 };
         match d.kind {
             Kind::Array => { let len = if is_open(d.len) { 1 } else { d.len }; if deep == 0 { u64::MAX } else { self.at_most(vars, d.elem, deep - 1).saturating_mul(len) } }
@@ -330,7 +330,7 @@ impl<'s> Types<'s> {
     }
     /// The same with these fields and variants.
     pub fn shape_with(&self, vars: &Vars, s: &Struct, types: &[Tv], variants: Option<&[Variant]>) -> Option<Shape> {
-        if instance::is_box(s.sym) {
+        if self.is_box(s.sym) {
             // An address, and for a `dyn` that of its table, for a slice or text its length.
             let words = self.pointer_words(vars, s.args[0]);
             let parts = (0..words as u32).map(|i| Part { ty: USIZE, off: 8 * i, scalar: i }).collect();

@@ -1,0 +1,19 @@
+mile (mi) = 1609.344 m
+pound (lb) = 0.45359237 kg
+minute (min) = 60 s
+marathon: 42.20 km = 26.219 mi = 138435 ft
+[      42.20 km] [26.2 mi       ] [ 42195.0000 m ]
+record time: 2.0192 h = 121.2 min
+speed: 20.90 km/h = 12.98 mi/h = 5.80 m/s
+legs total: 36.85 km; longest 13.10 mi
+difference to marathon: 5.341 km
+bag 50.00 lb is 22.68 kg; limit 23.00 kg; over by -0.320 kg: false
+three bags: 150.00 lb (68.0388555 kg in base units)
+  12.5 km -> 12.50 km = 12500.0 m
+      3mi -> error: expected the unit `km`, found `mi`
+        7 -> error: a unit is missing
+     x km -> error: `` is not a number
+      5 m -> error: expected the unit `km`, found `m`
+   1e3 km -> error: expected the unit `km`, found `e3 km`
+  -0.25km -> -0.25 km = -250.0 m
+sum of minutes: 930.00 s

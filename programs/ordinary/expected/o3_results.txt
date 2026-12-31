@@ -1,0 +1,43 @@
+# Expected results of programs/ordinary/o3_*.rs with rustc 1.100.1 (edition 2024), and what pon97 (69d289fe6) does.
+# stdout is in o3_NAME.out (debug build; o3_NAME.release.out where `rustc -O` prints something else).
+# columns: program, exit code debug, exit code -O, pon97
+archive         2   2  refused: defaults for type parameters are not supported; remove `= ..` and write the type arguments
+arena         101 101  same
+astar           0   0  same
+btree           0   0  same
+buildplan       0   0  same
+calendar        0   0  same
+checkout_sim    0   0  same
+checksums       0   0  same
+complex         0   0  same
+cron          101 101  same
+disk_usage      1   1  same
+encodings       0   0  same
+event_bus       0   0  refused: lifetimes in `::<..>` are not supported; leave them out, or name the type of a variable
+flow            0   0  same
+forth           0   0  refused: in `binary!`: `as` with another name for `fn(&mut Machine) -> Result<(), Error>` is not su
+glob          101 101  same
+http_request    1   1  same
+invoice       101   0  wrong output (fault yb11: Formatter::pad_integral)
+iter_ext      101 101  refused: cannot tell the whole type of this, only `Result<unknown, unknown>`; write it, as in `let 
+job_pool        0   0  refused: Pon has no `std::panic`
+kv_server       0   0  refused: Pon has no `std::sync::Arc`; Pon is single-threaded, so use `std::rc::Rc` instead
+linalg          0   0  same
+lisp            1   1  same
+logtail         0   0  same
+lzss            1   1  same
+markdown        0   0  same
+par_search      0   0  refused: Pon has no `std::sync::mpsc`; Pon is single-threaded (only `std::thread::sleep` is support
+pipeline        0   0  refused: Pon has no `std::sync::Arc`; Pon is single-threaded, so use `std::rc::Rc` instead
+primes          0   0  same
+query           0   0  same
+rational      101 101  same
+regex           0   0  same
+semver          0   0  same
+spanning        0   0  same
+spellcheck      0   0  same
+spreadsheet     0   0  same
+toml            3   3  same
+ttl_cache       0   0  refused: defaults for type parameters are not supported; remove `= ..` and write the type arguments
+typestate       0   0  same
+xml_tree        0   0  refused: a type for `self` is not supported; write `self`, `&self` or `&mut self`

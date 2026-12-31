@@ -1,0 +1,22 @@
+busy blocks: 09:00-12:15, 13:00-15:00, 16:00-17:45
+540 minutes booked over 420 minutes of the day
+ann  225 min in 5 meetings; free >=45min: 12:00-13:00 13:30-14:30 15:00-18:00; longest 15:00-18:00 (3h00)
+bob  210 min in 5 meetings; free >=45min: 12:00-13:00 13:30-14:30 15:00-18:00; longest 15:00-18:00 (3h00)
+cy   315 min in 5 meetings; free >=45min: 09:30-11:00 12:00-13:00 15:00-16:00; longest 09:30-11:00 (1h30)
+dee  195 min in 4 meetings; free >=45min: 09:30-11:30 12:15-13:00 15:00-18:00; longest 15:00-18:00 (3h00)
+eve  180 min in 4 meetings; free >=45min: 08:30-09:15 12:15-14:30 15:00-18:00; longest 15:00-18:00 (3h00)
+all free: ["08:30-09:00", "12:15-13:00", "15:00-16:00"]
+2 rooms are enough:
+  room A: 09:00-09:30 Stand-up; 10:00-11:00 Customer call; 11:00-12:00 Planning; 13:00-13:30 One to one; 14:30-15:00 Retro; 16:00-17:45 Deep work
+  room B: 09:15-10:45 Design review; 11:30-12:15 Interview; 13:00-14:30 Workshop
+conflicts:
+  ann: "Stand-up" and "Design review" overlap 09:15-09:30 (15 min)
+  eve: "Design review" and "Customer call" overlap 10:00-10:45 (45 min)
+"9-10 x" -> error: "9": expected HH:MM
+"09:00-08:00 Backwards" -> error: "09:00-08:00": ends before it starts
+"25:00-26:00 Late" -> error: "25:00": out of range
+"10:60-11:00 Odd" -> error: "10:60": out of range
+"10:00-11:00" -> error: missing title
+"ab:cd-11:00 t" -> error: "ab:cd": bad hour
+"24:00-24:00 Zero" -> error: "24:00-24:00": ends before it starts
+23:00-24:00 lasts 60 minutes; overlaps day: false

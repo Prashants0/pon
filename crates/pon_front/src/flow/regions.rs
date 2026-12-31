@@ -5,7 +5,7 @@ use super::*;
 use crate::builtin::{Arg, Gives, HOLDER, Needs};
 use crate::types::Kind as T;
 use crate::instance::is_std;
-use crate::written::{ANON, BOUND, FIRST, LINK, Lt, STATIC, TraitRef};
+use crate::written::{NEW_LIFE, ANON, BOUND, FIRST, LINK, Lt, STATIC, TraitRef};
 use std::sync::Arc;
 
 /// The regions of a value: `n` of them in `Loans::pool`, from `at` on.
@@ -108,7 +108,7 @@ impl Flow<'_, '_, '_> {
         for i in quiet { if let Some(r) = run.get(i) { self.l.hush(*r) } }
     }
     /// Which regions of what a function hides nobody asks for, as its bounds say how long it lasts. `t` is its type.
-    fn veil(&mut self, t: Tv) -> Rc<[bool]> {
+    pub(super) fn veil(&mut self, t: Tv) -> Rc<[bool]> {
         if let Some(v) = self.veils.iter().find(|v| v.0 == t) { return v.1.clone() }
         let v: Rc<[bool]> = self.new_veil(t).unwrap_or_default().into();
         self.veils.push((t, v.clone()));
@@ -116,6 +116,11 @@ impl Flow<'_, '_, '_> {
     }
     fn new_veil(&mut self, t: Tv) -> Option<Vec<bool>> {
         let p = self.tt.params.get(t.checked_sub(PARAM)? as usize)?;
+        // Of `<&'a T as Trait>::Name` that lasts for ever nobody needs the `'a`.
+        if let Some((is, own)) = p.of.as_ref().filter(|_| p.hidden.is_none()) {
+            let last = self.tt.trait_sig(is.of)?.assoc.iter().find(|a| a.name == *own)?.lives.contains(&STATIC);
+            return last.then(|| vec![true; self.slots(t)]);
+        }
         let ((of, env, k), lives) = (p.hidden.clone()?, p.lives as usize);
         let Some(Sig::Fn(f)) = self.tt.sigs.signature(of) else { return None };
         let g = f.generics.as_ref()?;
@@ -298,6 +303,8 @@ impl Flow<'_, '_, '_> {
                 }
                 // Nothing is asked of what mentions a lifetime that a function type declares.
                 if n.sound && !self.only_ever && !out[from..].contains(&NOBODY) { for i in from + 1..out.len() { self.l.flow(out[i], r, n.at) } }
+                // Of one that is not written nothing is known, so only what lasts for ever is sure to last as long.
+                if n.sound && self.strict { self.behind_each(inner, if *l == ANON && matches!(n.anon, Anon::New) { ALWAYS } else { r }, n) }
             }
             Type::Slice(t) | Type::Vec(t) | Type::Option(t) => self.annotate(t, part(self, 0), n, out),
             Type::Array(a) => self.annotate(&a.0, part(self, 0), n, out),
@@ -317,13 +324,14 @@ impl Flow<'_, '_, '_> {
                 for (i, p) in of.parts().enumerate() { self.annotate(p, part(self, i), Names { calls: false, own: true, anon: Anon::Own, ..n }, out) }
                 nobodys(&mut out[from..])
             }
-            Type::Dyn(of) => { let r = self.named(of.1, n); self.object_run(&of.0, r, as_, n, out) }
+            // One that is not written is found out, and is not new for each call.
+            Type::Dyn(of) => { let r = if of.1 == ANON && matches!(n.anon, Anon::Each) && !of.2.iter().any(|m| **m == *NEW_LIFE) { ALWAYS } else { self.named(of.1, n) }; self.object_run(&of.0, r, as_, n, out) }
             Type::Assoc(a) => {
                 if self.strict && n.sound {
                     let (this, mut run) = (self.in_place(&a.0, n), vec![]);
                     self.annotate(&a.0, this, n, &mut run);
                     if let Some(of) = &a.1 { self.trait_formed(this, run, of, n) }
-                }
+                } else if n.sound && let Some(of) = a.1.as_ref().filter(|of| crate::families::is_family(&of.name)) { self.family_asks(&a.0, of, n) }
                 // It must have the trait for these very lifetimes.
                 if n.sound && (self.strict || !self.l.is_open()) && let Some(of) = &a.1 && self.tt.picks(&a.0, of, is_std(n.of)) { self.holds(&a.0, of, Names { sound: false, own: n.own && !matches!(n.anon, Anon::Own), ..n }, 0) }
                 let run = self.projection(a, n);
@@ -332,6 +340,19 @@ impl Flow<'_, '_, '_> {
             Type::Opaque(k) => if let Some(anon) = n.hidden { self.hidden_run(*k, anon, n, out) } else { out.extend(self.hides.get(*k as usize).into_iter().flatten()) },
             Type::Open if as_ != ERR => { let run = self.new_run(as_); out.extend(run) }
             _ => {}
+        }
+    }
+    /// Behind a reference that lasts for `r`, `X::Name<'_>` in the type of a function asks that `X` lasts as long. That does not
+    /// follow from the reference, as it does for all else.
+    fn behind_each(&mut self, t: &Type, r: u32, n: Names) {
+        let mut all = vec![];
+        t.walk(&mut |t| {
+            let of = match t { Type::Pointer(of) => of, Type::Dyn(of) if of.0.is_call() => &of.0, _ => return };
+            for p in of.parts() { p.walk(&mut |t| if let Type::Assoc(a) = t && a.1.as_ref().is_some_and(|of| of.lives.iter().any(|l| *l == ANON || *l >= BOUND)) { all.push(t.clone()) }) }
+        });
+        for t in all {
+            t.walk(&mut |t| if let Type::Param(i) = t { for of in n.types.get(*i as usize).into_iter().flatten() { self.l.flow(*of, r, n.at) } });
+            for l in t.lifetimes().into_iter().filter(|l| (FIRST..LINK).contains(l)) { let l = self.life(l, n.named); self.l.flow(l, r, n.at) }
         }
     }
     /// The same for what a function hides that is called: `anon` are the lifetimes that its parameters leave out.
@@ -351,13 +372,17 @@ impl Flow<'_, '_, '_> {
         // It has all of them in its type. One that nobody asks for is another here, which is the same but for that.
         let (all, veil): (Vec<u32>, _) = (all.collect(), self.veil(is));
         for (i, r) in all.into_iter().enumerate() {
-            if veil.get(i) != Some(&true) || r >= EACH { out.push(r); continue }
-            let new = self.l.region(NONE);
-            self.l.hush(new);
-            self.l.flow(r, new, n.at);
-            self.l.flow(new, r, n.at);
-            out.push(new);
+            let r = if veil.get(i) != Some(&true) || r >= EACH { r } else { self.hushed(r, n.at) };
+            out.push(r);
         }
+    }
+    /// The same as this region, but that nobody asks for it.
+    pub(super) fn hushed(&mut self, r: u32, at: (u32, u32)) -> u32 {
+        let new = self.l.region(NONE);
+        self.l.hush(new);
+        self.l.flow(r, new, at);
+        self.l.flow(new, r, at);
+        new
     }
     /// The same for `dyn of`, whose own lifetime is `r`.
     fn object_run(&mut self, of: &TraitRef, r: u32, as_: Tv, n: Names, out: &mut Vec<u32>) {
@@ -382,6 +407,7 @@ impl Flow<'_, '_, '_> {
         let types = |f: &mut Self| written.iter().zip(are).enumerate().map(|(i, (a, is))| {
             if *is != ERR { return *is }
             let Some(number) = numbers.and_then(|g| g.type_of(i)) else { return f.in_place(a, n) };
+            // One that is a number has no lifetimes.
             f.tt.inside(n.of, n.env.to_vec(), |tt| tt.argument(a, Some(number), "", crate::types::At::Fn)).unwrap_or_else(|_| { f.told_elsewhere(n.at); ERR })
         }).collect::<Vec<Tv>>();
         let named: Vec<u32> = (0..count).map(|i| self.named(given.get(i).copied().unwrap_or(ANON), n)).collect();
@@ -519,7 +545,9 @@ impl Flow<'_, '_, '_> {
                 for (_, p) in &of.assoc { self.learn(p, way, std, new) }
             }
             // What follows from a type says nothing of how that changes.
-            Type::Assoc(_) => {
+            Type::Assoc(a) => {
+                // `<&'a T as Trait>::Name` is there only if `T` lasts as long as `'a`.
+                for p in std::iter::once(&a.0).chain(a.1.iter().flat_map(TraitRef::parts)) { self.learn(p, Way::Both, std, new) }
                 t.walk(&mut |t| if let Type::Param(i) = t { Way::Both.mark(&mut new.types, *i as usize) });
                 for l in t.lifetimes() { mark(new, l, Way::Both) }
             }

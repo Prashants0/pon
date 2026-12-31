@@ -1,0 +1,22 @@
+    crc32(empty) = 00000000
+  adler32(empty) = 00000001
+ fnv1a-64(empty) = cbf29ce484222325
+   sha256(empty) = e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+    crc32(abc) = 352441c2
+  adler32(abc) = 024d0127
+ fnv1a-64(abc) = e71fa2190541574b
+   sha256(abc) = ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+    crc32(fox) = 414fa339
+  adler32(fox) = 5bdc0fda
+ fnv1a-64(fox) = f3f9b7f5e7e47110
+   sha256(fox) = d7a8fbb307d7809469ca9abcb0082e4f8d5651e46d3cdb762d02d0bf37c9e592
+    crc32(million a) = dc25bfbc
+  adler32(million a) = 15d870f9
+ fnv1a-64(million a) = 24c638d05c2865e5
+   sha256(million a) = cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0
+    crc32(pattern) = 8a6e226f
+  adler32(pattern) = ed1aba86
+ fnv1a-64(pattern) = 5d99e4e9ba9e0553
+   sha256(pattern) = 7234cfea54fc6bcd85f9284a81b0edf342d27c1aa87431e5b2a5c3a6f02116e0
+nonce 1735: 00012901562a5c8852fab44b4cd62cd3c747804fb5ace0d721f670e138c138ac
+fnv buckets: min 234 max 266 total 4000

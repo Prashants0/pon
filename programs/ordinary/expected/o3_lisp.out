@@ -1,0 +1,58 @@
+465 tokens
+(+ 1 2 (* 3 4) (- 10 4.5))
+    => 20.5
+(define (square x) (* x x))
+    => square
+(define (fact n) (if (< n 2) 1 (* n (fact (- n 1)))))
+    => fact
+(list (square 12) (fact 10) (fact 20))
+    => (144 3628800 2432902008176640000)
+(define (map f xs) (if (null? xs) nil (cons (f (car xs)) (map f (cdr xs)))))
+    => map
+(define (filter p xs) (cond ((null? xs) nil) ((p (car xs)) (cons (car xs) (filter p (cdr xs)))) (else (filter p (cdr xs)))))
+    => filter
+(define (range a b) (if (< a b) (cons a (range (+ a 1) b)) nil))
+    => range
+(map square (range 1 9))
+    => (1 4 9 16 25 36 49 64)
+(filter (lambda (n) (= (mod n 3) 0)) (range 0 20))
+    => (0 3 6 9 12 15 18)
+(define (make-counter) (let ((n 0)) (lambda nil (define n (+ n 1)) n)))
+    => make-counter
+(define (adder n) (lambda (x) (+ x n)))
+    => adder
+((adder 5) 37)
+    => 42
+(define (loop i acc) (if (= i 0) acc (loop (- i 1) (+ acc i))))
+    => loop
+(loop 100000 0)
+    => 5000050000
+(define (fold f acc xs) (if (null? xs) acc (fold f (f acc (car xs)) (cdr xs))))
+    => fold
+(fold + 0 (range 1 101))
+    => 5050
+(let ((a 3) (b 4)) (define c (+ (square a) (square b))) (list a b c (quote sum) "text"))
+    => (3 4 25 sum "text")
+(and 1 (< 1 2 3) (quote last))
+    => last
+(and 1 (< 3 2) (error "not evaluated"))
+    => #f
+(length (quote (a b (c d) e)))
+    => 4
+(/ 1 0)
+    => inf
+( car ' ( ) )
+    !! error: car of empty list
+( undefined-thing 1 )
+    !! unbound symbol undefined-thing
+( ( adder 1 ) )
+    !! (adder 1) takes 1 arguments, got 0
+( + 1 "two )
+    !! expected a number, got "two"
+( 1 2 3 )
+    !! 1 is not a function
+( error "custom 42 )
+    !! error: "custom" 42
+( define
+    !! parse error: unexpected end
+7 failures; defined: adder, fact, filter, fold, loop, make-counter, map, range, square

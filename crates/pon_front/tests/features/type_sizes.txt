@@ -1,0 +1,21 @@
+// Types near 1024 bytes, of which what always fails knows nothing
+always-fails | fn main(){let (x,_)=(255u8,Some([0u8;1000]));let _y=x+1;}
+always-fails | fn main(){let (x,_)=(255u8,Some([0u8;1014]));let _y=x+1;}
+always-fails | fn main(){let (x,_)=(255u8,Some([0u8;1021]));let _y=x+1;}
+ok | fn main(){let (x,_)=(255u8,Some([0u8;1022]));let _y=x+1;}
+ok | fn main(){let (x,_)=(255u8,Some([0u8;1023]));let _y=x+1;}
+always-fails | fn main(){let (x,_)=(255u8,[0u8;1022]);let _y=x+1;}
+ok | fn main(){let (x,_)=(255u8,[0u8;1023]);let _y=x+1;}
+always-fails | fn main(){let (x,_)=(255u8,Some(&0u8));let _y=x+1;}
+always-fails | fn main(){let (x,_)=(255u8,[Some(&0u8);126]);let _y=x+1;}
+ok | fn main(){let (x,_)=(255u8,[Some(&0u8);127]);let _y=x+1;}
+always-fails | fn main(){let (x,_)=(255u8,[Some(true);1022]);let _y=x+1;}
+ok | fn main(){let (x,_)=(255u8,[Some(true);1023]);let _y=x+1;}
+always-fails | #[derive(Clone,Copy)]enum E{A(u32),B(u8)} fn main(){let (x,_)=(255u8,[E::A(1);127]);let _y=x+1;let _=E::B(0);}
+ok | #[derive(Clone,Copy)]enum E{A(u32),B(u8)} fn main(){let (x,_)=(255u8,[E::A(1);128]);let _y=x+1;let _=E::B(0);}
+always-fails | #[derive(Clone,Copy)]struct S{a:u8,b:u32,c:u8} fn main(){let (x,_)=(255u8,[S{a:1,b:2,c:3};127]);let _y=x+1;}
+ok | #[derive(Clone,Copy)]struct S{a:u8,b:u32,c:u8} fn main(){let (x,_)=(255u8,[S{a:1,b:2,c:3};128]);let _y=x+1;}
+always-fails | fn main(){let (x,_)=(255u8,Ok::<u8,()>(1));let _y=x+1;}
+always-fails | fn main(){let (x,_)=(255u8,None::<u128>);let _y=x+1;}
+ok | fn main(){let (x,_)=(255u8,[None::<char>;255]);let _y=x+1;}
+ok | fn main(){let (x,_)=(255u8,[None::<char>;256]);let _y=x+1;}

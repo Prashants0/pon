@@ -1,0 +1,27 @@
+// A value of an associated type with lifetimes may use them when it goes away.
+borrow-conflict | trait Lend{type Item<'a> where Self:'a;fn next(&mut self)->Option<Self::Item<'_>>;} fn f<L:Lend>(l:&mut L){let a=l.next(); let a=l.next();} fn main(){}
+borrow-conflict | trait Lend{type Item<'a> where Self:'a;fn next(&mut self)->Option<Self::Item<'_>>;} fn f<L:Lend>(l:&mut L){let a=l.next(); let b=l.next();} fn main(){}
+borrow-conflict | trait Lend{type Item<'a> where Self:'a;fn next(&mut self)->Self::Item<'_>;} fn f<L:Lend>(l:&mut L){let a=l.next(); let b=l.next();} fn main(){}
+ok | trait Lend{type Item<'a>:Copy where Self:'a;fn next(&mut self)->Option<Self::Item<'_>>;} fn f<L:Lend>(l:&mut L){let a=l.next(); let b=l.next();} fn main(){}
+ok | trait Lend{type Item<'a> where Self:'a;fn next(&mut self)->Option<Self::Item<'_>>;} fn f<L:Lend>(l:&mut L){let _=l.next(); let _=l.next();l.next();} fn main(){}
+ok | trait Lend{type Item<'a> where Self:'a;fn next(&mut self)->Option<Self::Item<'_>>;} fn f<L:Lend>(l:&mut L){{let a=l.next();} let b=l.next();drop(b);let c=l.next();} fn main(){}
+borrow-conflict | trait Lend{type Item<'a> where Self:'a;fn next(&mut self)->Vec<Self::Item<'_>>;} fn f<L:Lend>(l:&mut L){let a=l.next(); let b=l.next();} fn main(){}
+borrow-conflict | trait Lend{type Item<'a> where Self:'a;fn next(&mut self)->(u8,Self::Item<'_>);} fn f<L:Lend>(l:&mut L){let a=l.next(); let b=l.next();} fn main(){}
+borrow-conflict | trait Lend<'a>{type Item;fn next(&'a mut self)->Option<Self::Item>;} fn f<L:for<'q> Lend<'q>>(l:&mut L){let a=l.next(); let b=l.next();} fn main(){}
+borrow-conflict | trait Lend{type Item<'a> where Self:'a;fn next(&mut self)->Option<Self::Item<'_>>;} fn f<L:Lend>(l:&mut L){if let Some(a)=l.next(){let b=l.next();}} fn main(){}
+ok | trait Lend{type Item<'a> where Self:'a;fn next(&mut self)->Option<Self::Item<'_>>;} fn f<L:Lend>(l:&mut L){while let Some(a)=l.next(){}} fn main(){}
+ok | trait Lend{type Item<'a>:std::fmt::Debug where Self:'a;fn next(&mut self)->Option<Self::Item<'_>>;} struct C(u8);impl Lend for C{type Item<'a>=&'a mut u8;fn next(&mut self)->Option<&mut u8>{self.0+=1;if self.0<4{Some(&mut self.0)}else{None}}} fn all<L:Lend>(mut l:L){while let Some(x)=l.next(){println!("{x:?}")}} fn two<L:Lend>(l:&mut L){let a=l.next();println!("{a:?}");drop(a);let b=l.next();println!("{b:?}");} fn main(){two(&mut C(0));all(C(0))}
+ok | trait T{type A;fn a(&self)->Self::A;} fn f<X:T>(x:X){let a=x.a();let b=x.a();drop(x);} fn main(){}
+ok | trait T{type A;fn a(&self)->Self::A;} fn f<'q,X:T>(x:&'q mut X)->(X::A,X::A){let a=x.a();let y=&mut *x;let b=y.a();(a,b)} fn main(){}
+ok | trait It{type I<'a>:Iterator where Self:'a;fn it<'b>(&'b self)->Self::I<'b>;} fn f<X:It>(x:X)->usize{let i=x.it();i.count()} fn g<X:It>(x:X)->usize{x.it().count()} fn main(){}
+borrow-conflict | trait It{type I<'a>:Iterator where Self:'a;fn it<'b>(&'b self)->Self::I<'b>;} fn f<X:It>(x:X){let mut i=x.it();i.next();drop(x);} fn main(){}
+ok | trait It{type I<'a>:Iterator where Self:'a;fn it<'b>(&'b self)->Self::I<'b>;} fn f<X:It>(x:X){let i=x.it();drop(i);drop(x);} fn main(){}
+ok | trait It{type I<'a>:Iterator where Self:'a;fn it<'b>(&'b self)->Self::I<'b>;} fn f<X:It>(x:&mut X)->Option<usize>{let n=x.it().map(|_|1).sum::<usize>();let y=&mut *x;let mut i=y.it();i.next()?;Some(n)} fn main(){}
+borrow-conflict | trait It{type I<'a>:Iterator where Self:'a;fn it<'b>(&'b mut self)->Self::I<'b>;} struct K<T>(T);fn f<X:It>(x:&mut X){let a=K(x.it());let b=x.it();} fn main(){}
+borrow-conflict | trait It{type I<'a>:Iterator where Self:'a;fn it<'b>(&'b mut self)->Self::I<'b>;} fn f<X:It>(x:&mut X){let v=vec![x.it()];x.it();} fn main(){}
+ok | trait It{type I<'a>:Iterator where Self:'a;fn it<'b>(&'b mut self)->Self::I<'b>;} fn f<X:It>(x:&mut X){for _ in x.it(){} for _ in x.it(){}} fn main(){}
+borrow-conflict | trait It{type I<'a>:Iterator where Self:'a;fn it<'b>(&'b mut self)->Self::I<'b>;} fn f<X:It>(x:&mut X){let r=&x.it();let b=x.it();} fn main(){}
+ok | trait It{type I<'a>:Iterator where Self:'a;fn it<'b>(&'b mut self)->Self::I<'b>;} fn f<X:It>(x:&mut X)where for<'q> X::I<'q>:Copy{let r=x.it();let b=x.it();} fn main(){}
+ok | fn f(v:Vec<u8>){let a=v.iter();drop(v);} fn main(){}
+ok | fn f<I:IntoIterator+Clone>(v:I){let a=v.clone().into_iter();let b=v.into_iter();} fn main(){}
+ok | fn f<'a,I>(v:&'a I)where &'a I:IntoIterator{let a=v.into_iter();let b=v.into_iter();} fn main(){}

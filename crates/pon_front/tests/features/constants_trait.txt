@@ -23,7 +23,7 @@ unknown-constant | trait T { const N: usize; } fn f<X>() -> usize { X::N } fn ma
 ok | trait T { const N: usize; } trait U { const N: usize; } struct A; impl T for A { const N: usize = 3; } impl U for A { const N: usize = 5; } fn main() { println!("{} {}", <A as T>::N, <A as U>::N); }
 unknown-constant | trait T { const N: usize; } trait U { const N: usize; } struct A; impl T for A { const N: usize = 3; } impl U for A { const N: usize = 5; } fn main() { println!("{}", A::N); }
 ok | trait T { const N: usize; } struct A; impl A { const N: usize = 1; } impl T for A { const N: usize = 3; } fn main() { println!("{} {}", A::N, <A as T>::N); }
-unsupported | trait T { const N: usize; } struct A; impl T for A { const N: usize = 3; } fn main() { println!("{}", T::N); }
+unknown-type | trait T { const N: usize; } struct A; impl T for A { const N: usize = 3; } fn main() { println!("{}", T::N); }
 unsupported | trait T { const N: usize; } struct A; impl T for A { const N: usize = 3; } fn f(x: &dyn T) {} fn main() { f(&A); }
 ok | trait T { const N: usize; } struct A; impl T for A { const N: usize = 3; } impl T for &A { const N: usize = 9; } fn f<X: T>(_: X) -> usize { X::N } fn main() { println!("{} {}", f(A), f(&A)); }
 ok | trait T { type I; const Z: Self::I; } struct A; impl T for A { type I = u8; const Z: u8 = 9; } fn f<X: T>() -> X::I { X::Z } fn main() { println!("{}", f::<A>()); }
@@ -41,9 +41,9 @@ ok | trait T { const F: Option<i32>; } struct A; impl T for A { const F: Option<
 ok | #[derive(Debug, Clone, Copy, PartialEq)] enum K { X, Y } trait T { const K: K; } struct A; impl T for A { const K: K = K::Y; } fn f<X: T>() -> bool { X::K == K::Y } fn main() { println!("{} {:?}", f::<A>(), A::K); }
 ok | trait T { const N: usize; } struct A; impl T for A { const N: usize = 4; } fn f<X: T>() { for i in 0..X::N { print!("{i} "); } let v = vec![0; X::N]; println!("{} {}", v.len(), if X::N > 3 { "big" } else { "small" }); } fn main() { f::<A>(); }
 ok | trait T { const N: usize; } struct A; impl T for A { const N: usize = 4; } struct B; impl T for B { const N: usize = 5; } fn f<X: T, Y: T>() -> usize { X::N * 10 + Y::N } fn main() { println!("{} {}", f::<A, B>(), f::<B, A>()); }
-rust unsupported | trait T { const F: fn(i32) -> i32; } struct A; fn d(x: i32) -> i32 { x * 2 } impl T for A { const F: fn(i32) -> i32 = d; } fn main() { println!("{}", (A::F)(4)); }
-rust unsupported | trait T { const N: String = String::new(); } struct A; impl T for A {} fn main() { println!("[{}]", A::N); }
-rust unsupported | trait T { const N: Vec<i32> = Vec::new(); } struct A; impl T for A {} fn f<X: T>() -> usize { let mut v = X::N; v.push(1); v.len() } fn main() { println!("{}", f::<A>()); }
+ok | trait T { const F: fn(i32) -> i32; } struct A; fn d(x: i32) -> i32 { x * 2 } impl T for A { const F: fn(i32) -> i32 = d; } fn main() { println!("{}", (A::F)(4)); }
+ok | trait T { const N: String = String::new(); } struct A; impl T for A {} fn main() { println!("[{}]", A::N); }
+ok | trait T { const N: Vec<i32> = Vec::new(); } struct A; impl T for A {} fn f<X: T>() -> usize { let mut v = X::N; v.push(1); v.len() } fn main() { println!("{}", f::<A>()); }
 syntax | trait T { pub const N: i32 = 1; } fn main() {}
 not-constant | trait T { const N: i32 = g(); } fn g() -> i32 { 1 } struct A; impl T for A {} fn main() { }
 not-constant | trait T { const N: i32; } fn g() -> i32 { 1 } struct A; impl T for A { const N: i32 = g(); } fn main() { }
@@ -78,13 +78,13 @@ unsupported | trait T { const N: i32; } struct A; impl T for A { const N: i32 = 
 ok | trait T { const N: i32; } struct A; impl T for A { const N: i32 = 5; }\Nfn f(x: i32) -> &'static str { match x { A::N => "n", _ => "o" } }\Nfn main() { println!("{} {}", f(5), f(4)); }
 unsupported | trait T { const N: i32; } struct A; impl T for A { const N: i32 = 5; }\Nfn main() { let x: Box<dyn T> = Box::new(A); }
 ok | struct B; impl B { const K: usize = 3; fn a(&self, x: [u8; Self::K + 1]) -> usize { x.len() } }\Nfn main() { println!("{:?}", B.a([1; 4])); }
-unsupported | struct B<T>(T); impl<T> B<T> { const K: usize = 3; fn a(&self) -> [u8; Self::K] { [1; 3] } }\Nfn main() { println!("{:?}", B(1).a()); }
+unknown-type | struct B<T>(T); impl<T> B<T> { const K: usize = 3; fn a(&self) -> [u8; Self::K] { [1; 3] } }\Nfn main() { println!("{:?}", B(1).a()); }
 ok | struct B<T>(T); impl B<i32> { const K: usize = 3; fn a(&self) -> [u8; Self::K] { [1; 3] } }\Nfn main() { println!("{:?}", B(1).a()); }
 ok | struct B<const N: usize>; impl B<2> { const K: usize = 3; fn a(&self) -> [u8; Self::K] { [1; 3] } }\Nfn main() { println!("{:?}", B::<2>.a()); }
-unsupported | struct B<T>(T); impl<T> B<T> { const K: usize = 3; fn a(&self) { let x: [u8; Self::K] = [1; 3]; } }\Nfn main() { println!("{:?}", B(1).a()); }
+unknown-type | struct B<T>(T); impl<T> B<T> { const K: usize = 3; fn a(&self) { let x: [u8; Self::K] = [1; 3]; } }\Nfn main() { println!("{:?}", B(1).a()); }
 rust unsupported | struct B<T>(T); impl<T> B<T> { const K: usize = 3; fn a(&self) { let x = [1; Self::K]; } }\Nfn main() { println!("{:?}", B(1).a()); }
 ok | struct B; impl B { const K: usize = 3; fn a(&self) { let x: [u8; Self::K] = [1; Self::K]; println!("{:?}", x); } }\Nfn main() { B.a(); }
-unsupported | trait T { const K: usize; fn a(&self) -> [u8; Self::K]; }\Nfn main() { }
+unknown-type | trait T { const K: usize; fn a(&self) -> [u8; Self::K]; }\Nfn main() { }
 ok | trait T { const K: usize; } struct A; impl T for A { const K: usize = 2; } fn a() -> [u8; A::K] { [0; A::K] }\Nfn main() { println!("{:?}", a()); }
 ok | trait T { const K: usize; fn a(&self) -> usize; } struct A; impl T for A { const K: usize = 2; fn a(&self) -> usize { let x: [u8; Self::K] = [0; Self::K]; x.len() } }\Nfn main() { println!("{:?}", A.a()); }
 ok | struct MySelf; impl MySelf { const K: usize = 2; } struct B; impl B { const K: usize = 3; fn a(&self) -> [u8; MySelf::K] { [1; 2] } }\Nfn main() { println!("{:?}", B.a()); }
@@ -102,8 +102,8 @@ unsupported | fn main() { println!("{}", _); }
 ok | struct S; impl S { const MySelfN: usize = 3; const K: usize = 2; fn f() -> [u8; Self::MySelfN * Self::K] { [0; 6] } }\Nfn main() { println!("{:?}", S::f()); }
 ok | trait T { const C: (); fn f() { Self::C; println!("f"); } } struct A; impl T for A { const C: () = assert!(3 > 2); } struct B; impl T for B { const C: () = (); }\Nfn main() { A::f(); B::f(); let x = B::C; println!("{:?}", x); }
 syntax | trait T { const _: i32 = 3; }\Nfn main() {}
-rust unsupported | static TABLE: [fn(i32) -> i32; 2] = [a, b]; fn a(x: i32) -> i32 { x } fn b(x: i32) -> i32 { x + 1 }\Nfn main() { println!("{}", TABLE[1](3)); }
-rust unsupported | const T: &[(&str, fn())] = &[("a", a)]; fn a() {}\Nfn main() { T[0].1(); }
+ok | static TABLE: [fn(i32) -> i32; 2] = [a, b]; fn a(x: i32) -> i32 { x } fn b(x: i32) -> i32 { x + 1 }\Nfn main() { println!("{}", TABLE[1](3)); }
+ok | const T: &[(&str, fn())] = &[("a", a)]; fn a() {}\Nfn main() { T[0].1(); }
 wrong-signature | trait A { const N: i32; fn v(&self) -> i32; } struct P; impl A for P { const N: i64 = 1; fn v(&self) -> i32 { 1 } } fn main() { println!("{}", P.v()); }
 missing-item | trait A { const N: i32; fn v(&self) -> i32; } struct P; impl A for P { fn v(&self) -> i32 { 1 } } fn main() { println!("{}", P.v()); }
 not-in-trait | trait A { fn v(&self) -> i32; } struct P; impl A for P { const N: i32 = 1; fn v(&self) -> i32 { 1 } } fn main() { println!("{}", P.v()); }

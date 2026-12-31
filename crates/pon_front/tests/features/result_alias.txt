@@ -1,0 +1,22 @@
+// Result as another name, with one argument or none
+ok | use std::fmt::{Display, Formatter, Result}; struct M(u32); impl Display for M { fn fmt(&self, f: &mut Formatter<'_>) -> Result { write!(f, "{:02}", self.0) } } fn t(n: u8) -> std::result::Result<u8, String> { if n > 2 { Err("x".into()) } else { Ok(n) } } fn main() { println!("{} {:?}", M(3), t(3)); }
+ok | mod a { use std::fmt::{self, Result}; pub struct M(pub u32); impl fmt::Display for M { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result { write!(f, "{:02}", self.0) } } } fn main() { let r: Result<u8, i8> = Err(2); println!("{} {r:?}", a::M(3)); }
+ok | type Result = std::result::Result<(), String>; fn f(x: i32) -> Result { if x > 1 { return Err(format!("{x}")) } Ok(()) } fn main() { println!("{:?} {:?}", f(2), f(0)); }
+ok | use std::fmt::Result; fn f() -> Result { Err(std::fmt::Error) } fn main() { let v: Vec<Result> = vec![Ok(()), f()]; println!("{v:?}"); let r: Result = Result::Ok(()); println!("{r:?}"); }
+missing-type | fn f() -> Result { Ok(()) } fn main() { f(); }
+missing-type | fn main() { let v: Vec<Result> = vec![]; }
+missing-type | mod a { use std::fmt::Result; } fn f() -> Result { Ok(()) } fn main() { f(); }
+missing-type | use std::io::Result; fn f() -> Result { Ok(()) } fn main() { f(); }
+missing-type | struct S { r: Result } fn main() {}
+missing-type | trait T { type A; } impl T for u8 { type A = Result; } fn main() {}
+missing-type | fn main() { let r = Ok::<Result, u8>(Ok(())); }
+wrong-count | use std::fmt::Result; fn f() -> Result<u8, u8> { Ok(1) } fn main() { f(); }
+wrong-count | use std::io::Result; fn f() -> Result<u8, u8> { Ok(1) } fn main() { f(); }
+wrong-count | type Result<T> = std::result::Result<T, String>; fn f() -> Result<u8, u8> { Ok(1) } fn main() { f(); }
+wrong-count | mod a { pub type Result<T> = std::result::Result<T, String>; } use a::Result; fn f() -> Result<u8, u8> { Ok(1) } fn main() { f(); }
+wrong-count | mod a { use std::fmt::Result; fn f() -> Result<u8, u8> { Ok(1) } } fn main() { }
+ok | use std::fmt::Result; fn f() -> Result { Result::Ok(()) } fn main() { println!("{:?}", f()); }
+ok | use std::io::Result; fn f() -> Result<u8> { Result::Ok(1) } fn main() { println!("{:?}", f().unwrap()); }
+ok | type Result<T, E = String> = std::result::Result<T, E>; fn f() -> Result<u8> { Ok(1) } fn g() -> Result<u8, i32> { Err(2) } fn h() -> std::result::Result<u8, u8> { Err(4) } fn main() { println!("{:?} {:?} {:?}", f(), g(), h()); }
+ok | type Result<T> = std::result::Result<T, String>; fn f() -> Result<Vec<Result<u8>>> { Ok(vec![Ok(1), Err("a".into())]) } fn h() -> core::result::Result<u8, u8> { Err(4) } fn main() { println!("{:?} {:?}", f(), h()); }
+rust reserved-name | enum Result<A, B, C> { X(A), Y(B), Z(C) } fn f() -> Result<u8, i8, bool> { Result::Z(true) } fn main() { match f() { Result::Z(b) => println!("{b}"), Result::X(_) | Result::Y(_) => {} } }

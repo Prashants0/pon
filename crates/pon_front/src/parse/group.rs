@@ -32,7 +32,7 @@ pub struct Made {
     /// From where on a context means another one.
     defined: Vec<(u32, u32, u32)>,
     /// Look for the end of a statement only.
-    matching: bool,
+    pub(super) matching: bool,
     /// Only see whether this is a fragment, and where it ends: names have no meaning yet.
     pub checking: bool,
     /// Was the last item with `const` a function? And where does the block of the last function begin?

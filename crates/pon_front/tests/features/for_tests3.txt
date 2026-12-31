@@ -19,16 +19,16 @@ ok | #[repr(transparent)] enum E { A(i32) } fn main() { let E::A(x) = E::A(4); p
 unsupported | #[repr(transparent)] enum E { A(i32), B } fn main() { }
 rust unsupported | #[repr(i128)] enum E { A, B } fn main() { println!("{}", E::B as i32); }
 rust unsupported | #[repr(u128)] enum E { A = 5, B } fn main() { println!("{}", E::B as i128); }
-rust unsupported | struct S(i32); type A = S; impl A { fn f(&self) -> i32 { self.0 } } fn main() { println!("{}", S(3).f()); }
-rust unsupported | struct S(i32); type A = S; impl A { fn f() -> i32 { 4 } } fn main() { println!("{} {}", S::f(), A::f()); }
-rust unsupported | struct S<T>(T); type A = S<i32>; impl A { fn f(&self) -> i32 { self.0 } } fn main() { println!("{}", S(3).f()); }
-rust unsupported | struct S<T>(T); type A<T> = S<T>; impl<T: Copy> A<T> { fn f(&self) -> T { self.0 } } fn main() { println!("{}", S(3).f()); }
-unsupported | type A = i32; impl A { fn f(&self) -> i32 { 3 } } fn main() { }
-rust unsupported | enum E { X, Y } type A = E; impl A { const K: i32 = 3; fn f(self) -> i32 { match self { A::X => 1, Self::Y => 2 } } } fn main() { println!("{} {}", E::X.f() + E::Y.f(), E::K); }
-rust unsupported | mod m { pub struct S(pub i32); pub type A = S; } impl m::A { fn f(&self) -> i32 { self.0 } } fn main() { println!("{}", m::S(3).f()); }
+ok | struct S(i32); type A = S; impl A { fn f(&self) -> i32 { self.0 } } fn main() { println!("{}", S(3).f()); }
+ok | struct S(i32); type A = S; impl A { fn f() -> i32 { 4 } } fn main() { println!("{} {}", S::f(), A::f()); }
+ok | struct S<T>(T); type A = S<i32>; impl A { fn f(&self) -> i32 { self.0 } } fn main() { println!("{}", S(3).f()); }
+ok | struct S<T>(T); type A<T> = S<T>; impl<T: Copy> A<T> { fn f(&self) -> T { self.0 } } fn main() { println!("{}", S(3).f()); }
+unknown-type | type A = i32; impl A { fn f(&self) -> i32 { 3 } } fn main() { }
+ok | enum E { X, Y } type A = E; impl A { const K: i32 = 3; fn f(self) -> i32 { match self { A::X => 1, Self::Y => 2 } } } fn main() { println!("{} {}", E::X.f() + E::Y.f(), E::K); }
+ok | mod m { pub struct S(pub i32); pub type A = S; } impl m::A { fn f(&self) -> i32 { self.0 } } fn main() { println!("{}", m::S(3).f()); }
 ok | mod m { pub struct S(pub i32); } use m::S as A; impl A { fn f(&self) -> i32 { self.0 } } fn main() { println!("{}", m::S(3).f()); }
-unsupported | struct S(i32); type A = S; type B = A; impl B { fn f(&self) -> i32 { self.0 } } impl S { fn f(&self) -> i32 { 9 } } fn main() { }
-rust unsupported | struct S(i32); type A = S; impl A { fn f(&self) -> i32 { self.0 } } impl S { fn g(&self) -> i32 { self.f() + 1 } } fn main() { println!("{}", S(3).g()); }
+duplicate-name | struct S(i32); type A = S; type B = A; impl B { fn f(&self) -> i32 { self.0 } } impl S { fn f(&self) -> i32 { 9 } } fn main() { }
+ok | struct S(i32); type A = S; impl A { fn f(&self) -> i32 { self.0 } } impl S { fn g(&self) -> i32 { self.f() + 1 } } fn main() { println!("{}", S(3).g()); }
 ok | #[cfg(test)] mod a { pub fn h() -> i32 { 1 } } fn main() { let a = 5; println!("{a}"); }
 ok | #[cfg(test)] use std::collections::HashSet; fn main() { println!("HashSet"); }
 ok | #[cfg(test)] use std::collections::HashSet; fn main() { println!("HashSet: {}", 3); }

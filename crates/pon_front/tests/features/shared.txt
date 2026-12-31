@@ -22,12 +22,12 @@ use-after-move | use std::rc::Rc; fn main() { let a: Rc<str> = "a".into(); let b
 borrow-conflict | use std::rc::Rc; fn main() { let a: Rc<[i32]> = Rc::new([1]); let r = &a[0]; drop(a); println!("{r}"); }
 missing-trait | use std::rc::Rc; fn main() { let mut a: Rc<[i32]> = Rc::new([1, 2]); a[0] = 3; }
 ok | use std::rc::Rc; fn main() { let mut a: Rc<[i32]> = Rc::new([1, 2]); if let Some(x) = Rc::get_mut(&mut a) { x[0] = 9; } println!("{a:?}"); let mut s = Rc::new(vec![1]); Rc::get_mut(&mut s).unwrap().push(2); println!("{s:?}"); }
-rust unsupported | use std::rc::Rc; use std::cell::RefCell; trait T { fn n(&mut self) -> i32; } struct A(i32); impl T for A { fn n(&mut self) -> i32 { self.0 += 1; self.0 } } fn main() { let a: Rc<RefCell<dyn T>> = Rc::new(RefCell::new(A(1))); println!("{}", a.borrow_mut().n()); }
+ok | use std::rc::Rc; use std::cell::RefCell; trait T { fn n(&mut self) -> i32; } struct A(i32); impl T for A { fn n(&mut self) -> i32 { self.0 += 1; self.0 } } fn main() { let a: Rc<RefCell<dyn T>> = Rc::new(RefCell::new(A(1))); println!("{}", a.borrow_mut().n()); }
 ok | use std::rc::Rc; use std::cell::RefCell; trait T { fn n(&mut self) -> i32; } struct A(i32); impl T for A { fn n(&mut self) -> i32 { self.0 += 1; self.0 } } fn main() { let a: Rc<RefCell<Box<dyn T>>> = Rc::new(RefCell::new(Box::new(A(1)))); println!("{}", a.borrow_mut().n()); }
 rust unsupported | use std::rc::Rc; trait T { fn n(&self) -> i32; } struct A(i32); impl T for A { fn n(&self) -> i32 { self.0 } } fn main() { let b: Box<dyn T> = Box::new(A(3)); let r: Rc<dyn T> = b.into(); println!("{}", r.n()); }
 ok | use std::rc::Rc; fn f(x: Rc<dyn Fn() -> i32>) -> i32 { x() } fn g(x: &Rc<dyn Fn() -> i32>) -> i32 { x() } fn h<F: Fn() -> i32>(f: F) -> i32 { f() } fn main() { let a = Rc::new(|| 4); println!("{}", a()); let b: Rc<dyn Fn() -> i32> = a.clone(); println!("{} {} {} {}", f(b.clone()), g(&b), h(|| b()), h(&*b)); }
 missing-trait | use std::rc::Rc; fn h<F: Fn() -> i32>(f: F) -> i32 { f() } fn main() { let b: Rc<dyn Fn() -> i32> = Rc::new(|| 1); println!("{}", h(b)); }
-immutable-reference | use std::rc::Rc; fn main() { let b: Rc<dyn FnMut() -> i32> = Rc::new(|| 1); println!("{}", b()); }
+missing-trait | use std::rc::Rc; fn main() { let b: Rc<dyn FnMut() -> i32> = Rc::new(|| 1); println!("{}", b()); }
 ok | use std::rc::Rc; fn p<T: std::fmt::Debug + ?Sized>(x: Rc<T>) { println!("{x:?} {}", Rc::strong_count(&x)) } fn main() { p::<str>("a".into()); p::<[i32]>(vec![1].into()); p(Rc::new(3)); let d: Rc<dyn std::fmt::Debug> = Rc::new(4); p(d); }
 ok | use std::rc::Rc; struct S { n: Rc<str>, f: Rc<dyn Fn(&str) -> String> } fn main() { let s = S { n: "z".into(), f: Rc::new(|x| format!("<{x}>")) }; println!("{} {}", (s.f)(&s.n), s.n); let t = S { n: s.n.clone(), f: Rc::clone(&s.f) }; println!("{} {}", Rc::strong_count(&t.n), Rc::strong_count(&s.f)); }
 ok | use std::rc::Rc; fn main() { let a: Rc<dyn std::any::Any> = Rc::new(1); }

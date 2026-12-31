@@ -1,0 +1,32 @@
+--- map store ---
+5 products, value 1309.85
+order 1: shipped for 28.36
+order 2: shipped for 648.60
+order 3: refused: SKU-00003: 37 wanted, 36 in stock
+order 4: refused: the order is empty
+order 5: refused: SKU-00007: 1 wanted, 0 in stock
+order 6: shipped for 221.28
+  SKU-00003 hinge      36 x    3.49
+  SKU-00017 bolt M8   350 x    0.12
+  SKU-00042 lock        2 x   45.50
+  SKU-00099 handle      3 x    7.99
+  SKU-00250 door        1 x  129.00
+reorder: lock (2), handle (3), door (1)
+log: +400 SKU-00017 +40 SKU-00003 +6 SKU-00250 +100 SKU-00017 +25 SKU-00099 +3 SKU-00042 -4 SKU-00003 -120 SKU-00017 -30 SKU-00017 -5 SKU-00250 -1 SKU-00042 -22 SKU-00099
+update of an unknown one: SKU-00001 is not known
+--- small store ---
+receive lock: store: the store holds only 4 items
+4 products, value 1173.35
+order 1: shipped for 28.36
+order 2: shipped for 648.60
+order 3: refused: SKU-00003: 37 wanted, 36 in stock
+order 4: refused: the order is empty
+order 5: refused: SKU-00007: 1 wanted, 0 in stock
+order 6: refused: SKU-00042: 1 wanted, 0 in stock
+  SKU-00003 hinge      36 x    3.49
+  SKU-00017 bolt M8   350 x    0.12
+  SKU-00099 handle     25 x    7.99
+  SKU-00250 door        1 x  129.00
+reorder: door (1)
+log: +400 SKU-00017 +40 SKU-00003 +6 SKU-00250 +100 SKU-00017 +25 SKU-00099 -4 SKU-00003 -120 SKU-00017 -30 SKU-00017 -5 SKU-00250
+update of an unknown one: SKU-00001 is not known

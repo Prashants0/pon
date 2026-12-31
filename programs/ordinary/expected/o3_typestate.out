@@ -1,0 +1,18 @@
+db.internal:5432 [closed] sent=0 received=0
+db.internal:5432 [connecting] sent=0 received=0
+handshake failed: version 1 is not supported; back to closed
+handshake failed: unexpected answer "HTTP/1.1 200 OK"
+db.internal:5432 [open] sent=19 received=8; received 8 bytes just now
+db.internal:5432 [closed] sent=19 received=19; unsent: ["BEGIN", "INSERT 1", "COMMIT"]; attempts: 3
+typestate history: connecting > closed > connecting > closed > connecting > open > draining > closed
+size of a connection is the same in every state: true
+(third change seen by the second listener)
+script of 13 events: Ok(13)
+runtime history:   connecting > closed > connecting > closed > connecting > open > draining > closed
+listener saw: Closed->Connecting, Connecting->Closed, Closed->Connecting, Connecting->Closed, Closed->Connecting, Connecting->Open, Open->Draining, Draining->Closed
+[Send]: event 0 rejected: Send is not allowed while Closed
+[Connect, Connect]: event 1 rejected: Connect is not allowed while Connecting
+[Connect, HandshakeOk, Close, Send]: event 3 rejected: Send is not allowed while Draining
+[Connect, HandshakeOk, Drained]: event 2 rejected: Drained is not allowed while Open
+[]: all 0 accepted, now Closed
+4 of 4 phases can be entered, 0 dead ends

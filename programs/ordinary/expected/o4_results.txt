@@ -1,0 +1,44 @@
+# Expected results of programs/ordinary/o4_* with rustc 1.100.1 (edition 2024), and what pon101c (81b4b1f31) does.
+# stdout is in o4_NAME.out (debug build; o4_NAME.release.out where `rustc -O` prints something else).
+# cli_args, ini_config, ngrams and resample are folders of several files; the program starts in main.rs.
+# columns: program, exit code debug, exit code -O, pon101c
+adaptors         0   0  same
+asm_vm           0   0  same
+bitset           0   0  same
+bloom            0   0  refused: `use<..>` that leaves out a lifetime is only supported in functions without type parameters outside of traits, and with at most one lifetime in it; leave `+ use<..>` out, or return a `Box<dyn Trait>`
+calc_parser      0   0  same
+cli_args         0   0  same
+codec            0   0  same
+csv_report       0   0  same
+dates            0   0  same
+decimal          0   0  same
+diff_lines       0   0  same
+dijkstra         0   0  same
+graph_topo       0   0  refused: `use<..>` that leaves out a lifetime is only supported in functions without type parameters outside of traits, and with at most one lifetime in it; leave `+ use<..>` out, or return a `Box<dyn Trait>`
+huffman          0   0  same
+ini_config       0   0  same
+intervals        1   1  same
+inventory        0   0  same
+json_pretty      0   0  same
+ledger           1   1  same
+life             0   0  refused: `use<..>` that leaves out a lifetime is only supported in functions without type parameters outside of traits, and with at most one lifetime in it; leave `+ use<..>` out, or return a `Box<dyn Trait>`
+log_stats        0   0  same
+lru_cache        0   0  same
+matrix_gen       0   0  same
+ngrams           0   0  same
+org_chart        0   0  refused: raw pointers are not supported; use `&T`, `&mut T`, `Box<T>`, or an index into a `Vec` instead
+paths            0   0  same
+polynomial       0   0  same
+recipe           0   0  same
+resample         1   1  same
+ring_buffer    101 101  same
+scheduler        0   0  same
+state_machine    0   0  same
+table            0   0  same
+template         0   0  same
+text_wrap        0   0  same
+trie             0   0  same
+units            0   0  same
+url              0   0  same
+validate         0   0  same
+visitor          0   0  same

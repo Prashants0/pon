@@ -1452,10 +1452,10 @@ ok | #[cfg(any())] fn f() { match x { ::a::C => 1, ::a::D(..) => 2, ::a::E { .. 
 unsupported | trait T { const C: i32; } struct G<A>(A); impl<A: T> G<A> { fn f(x: i32) -> bool { match x { <A as T>::C => true, _ => false } } } fn main() {}
 unsupported | trait T { const C: i32; fn f(x: i32) -> bool { match x { <Self as T>::C => true, _ => false } } } impl T for u8 { const C: i32 = 5; } fn main() { println!("{}", u8::f(5)); }
 ok | trait T { const C: i32; } impl T for u8 { const C: i32 = 5; } struct S; impl S { fn f(x: i32) -> bool { match x { <u8 as T>::C => true, _ => false } } } fn main() { println!("{} {}", S::f(5), S::f(4)); }
-unsupported | struct S(i32); trait T { const C: S; } impl T for u8 { const C: S = S(1); } fn main() { match S(1) { <u8 as T>::C => println!("c"), _ => println!("n") } }
-rust unsupported | #[derive(PartialEq, Eq)] struct S(i32); trait T { const C: S; } impl T for u8 { const C: S = S(1); } fn main() { match S(1) { <u8 as T>::C => println!("c"), _ => println!("n") } }
-rust unsupported | #[derive(PartialEq)] enum E { A, B } trait T { const C: E; } impl T for u8 { const C: E = E::B; } fn main() { match E::B { <u8 as T>::C => println!("c"), _ => println!("n") } }
-rust unsupported | #[derive(PartialEq, Eq)] enum E { A, B } trait T { const C: E; } impl T for u8 { const C: E = E::B; } fn main() { match E::B { <u8 as T>::C => println!("c"), E::A => println!("a"), E::B => println!("b") } }
+bad-pattern | struct S(i32); trait T { const C: S; } impl T for u8 { const C: S = S(1); } fn main() { match S(1) { <u8 as T>::C => println!("c"), _ => println!("n") } }
+ok | #[derive(PartialEq, Eq)] struct S(i32); trait T { const C: S; } impl T for u8 { const C: S = S(1); } fn main() { match S(1) { <u8 as T>::C => println!("c"), _ => println!("n") } }
+ok | #[derive(PartialEq)] enum E { A, B } trait T { const C: E; } impl T for u8 { const C: E = E::B; } fn main() { match E::B { <u8 as T>::C => println!("c"), _ => println!("n") } }
+ok | #[derive(PartialEq, Eq)] enum E { A, B } trait T { const C: E; } impl T for u8 { const C: E = E::B; } fn main() { match E::B { <u8 as T>::C => println!("c"), E::A => println!("a"), E::B => println!("b") } }
 ok | enum E { A, B(i32) } fn main() { match E::B(3) { <E>::A => println!("a"), E::B(x) => println!("{x}") } match E::A { <E>::A => println!("a"), _ => {} } }
 unsupported | enum E { A, B(i32) } fn main() { match E::B(3) { <E>::B(x) => println!("{x}"), _ => {} } }
 unsupported | enum E { A { x: i32 } } fn main() { match (E::A { x: 1 }) { <E>::A { x } => println!("{x}") } }

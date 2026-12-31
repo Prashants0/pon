@@ -1,0 +1,30 @@
+"kitten" -> "sitting": levenshtein 3, damerau 3
+"flaw" -> "lawn": levenshtein 2, damerau 2
+"" -> "abc": levenshtein 3, damerau 3
+"same" -> "same": levenshtein 0, damerau 0
+"recieve" -> "receive": levenshtein 2, damerau 1
+"über" -> "uber": levenshtein 1, damerau 1
+"abcdef" -> "badcfe": levenshtein 4, damerau 3
+84 words in the tree (size 84), depth 7; inserting again adds 0
+most common: [("the", 23), ("and", 5), ("of", 3), ("that", 3)]
+teh         the(1)                                       compared 30 of 84
+wether      weather(1) letter(2) better(2) gather(2)     compared 59 of 84
+reprot      report(1)                                    compared 51 of 84
+says        ?                                            compared 22 of 84
+taht        that(1)                                      compared 26 of 84
+thier       their(1) the(2) other(2) them(2)             compared 68 of 84
+goverment   government(1)                                compared 12 of 84
+will        ?                                            compared 32 of 84
+recieve     receive(1) believe(2)                        compared 20 of 84
+leter       letter(1) better(2) water(2)                 compared 61 of 84
+abuot       about(1)                                     compared 44 of 84
+buter       butter(1) baker(2) better(2) water(2)        compared 56 of 84
+definately  definitely(1)                                compared 10 of 84
+tommorow    ?                                            compared 21 of 84
+the weather report [says] that their government [will] receive a letter about butter definitely [tommorow]
+wether: 6 within 2, visited 59
+th: 12 within 2, visited 31
+zzzzzz: 0 within 2, visited 43
+lettre: 2 within 2, visited 55
+empty tree: ([], 0), depth 0
+by length only: 3 kept, search [(1, "bb"), (1, "dddd")]

@@ -21,7 +21,7 @@ You need [Rust](https://rustup.rs) 1.100 or newer to build Pon itself, and one o
 
 - a Mac with an Apple or 64-bit Intel chip and Apple's command line tools (`xcode-select --install`),
 - Linux on a 64-bit ARM or Intel/AMD computer, with glibc (Debian, Ubuntu, Fedora, Amazon Linux and others),
-- Windows 10 or newer on an Intel/AMD computer, with the C++ build tools that Rust asks for. Use `pon stop` before
+- Windows 10 or newer on an Intel/AMD computer, or Windows 11 on an ARM computer, with the C++ build tools that Rust asks for. Use `pon stop` before
   you replace `pon.exe`: Windows refuses that while the background process runs.
 
 ```sh
@@ -68,7 +68,7 @@ fn greets_by_name() {
 | `pon test hello.pon` | runs the `#[test]` functions, with `--release` optimized |
 | `pon build --release hello.pon -o hello` | writes a program that runs without Pon |
 | `pon build --target x86_64-apple-darwin hello.pon -o hello` | writes a program for an Intel Mac (`aarch64-apple-darwin` for Apple silicon) |
-| `pon build --target aarch64-unknown-linux-gnu hello.pon -o hello` | writes a program for Linux, on a Mac too (`x86_64-unknown-linux-gnu` for Intel/AMD); `x86_64-pc-windows-msvc` for Windows |
+| `pon build --target aarch64-unknown-linux-gnu hello.pon -o hello` | writes a program for Linux, on a Mac too (`x86_64-unknown-linux-gnu` for Intel/AMD); `x86_64-pc-windows-msvc` for Windows, `aarch64-pc-windows-msvc` for Windows on ARM |
 | `pon stop` | ends the background process |
 
 The first command starts a small background process that remembers what is compiled already, so only what you
@@ -110,8 +110,8 @@ An error with the code `unsupported` means that Rust has it but Pon does not yet
 | structs, enums, `match`, generics, traits, `dyn`, closures, iterators, `macro_rules!` | procedural macros |
 | ownership, borrowing and lifetimes, checked as in Rust | threads, `async`, `unsafe` |
 | `Vec`, `String`, `HashMap`, `BTreeMap`, `VecDeque`, `BinaryHeap`, `Rc`, `RefCell` | packages |
-| all number types, formatting, `Result` and `?`, constants, modules, also in files of their own | Windows on ARM |
-| files and folders, time, networking (TCP and UDP), other programs, arguments, standard input and output, tests | the web |
+| all number types, formatting, `Result` and `?`, constants, modules, also in files of their own | the web |
+| files and folders, time, networking (TCP and UDP), other programs, arguments, standard input and output, tests | |
 
 Everything on the right is planned. A few things differ from Rust on purpose, for example that a panic runs no
 `drop`. [docs/GUIDE.md](docs/GUIDE.md) lists them, and what to write instead of what is missing.

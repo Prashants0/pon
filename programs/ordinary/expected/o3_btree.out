@@ -1,0 +1,19 @@
+insert  273 at step   0: old value None
+insert  799 at step   1: old value None
+insert  855 at step   2: old value None
+200 keys, depth 6, 112 nodes
+first ten: [5, 13, 29, 35, 39, 40, 48, 50, 52, 56]
+smallest: Some((5, "v116"))
+in 500..540: [(508, "v184"), (516, "v137"), (518, "v163"), (519, "v198"), (522, "v164"), (533, "v53")]
+from 1000: ["1000=v27", "1001=v186", "1004=v48"]
+below 20: 2
+get 5: Some("v116")
+get 481: Some("v172")
+get 2000: None
+get 0: None
+changed: Some("v128-changed")
+12 words; has fox: true, has cow: false
+and:3 ant:3 brown:5 cat:3 dog:3 fox:3 jumps:5 lazy:4 over:4 quick:5 the:3 zebra:5
+letters: 46
+ascending (9, 992), descending (9, 992)
+None

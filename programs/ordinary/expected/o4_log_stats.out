@@ -1,0 +1,24 @@
+line 8: 3 fields instead of 6
+line 9: unknown method `PATCH`
+line 12: bad time `09:61:00`
+line 15: duration `fast` is not a number
+line 16: bytes `3xx` is not a number
+14 requests from 09:00:01 to 09:02:00 (0.12 per second)
+route               n  err    median       p90      bytes
+/api/orders         5    2     310.5    1824.8    1.0 MiB
+/api/users          5    2      48.0     116.2   20.5 KiB
+/index.html         2    0      11.8      12.3   10.0 KiB
+/static/app.js      1    0       2.0       2.0        0 B
+/static/logo.png    1    0       9.0       9.0    3.0 MiB
+methods: [(Get, 10), (Post, 2), (Put, 1), (Delete, 1)]
+status: 2xx: 9, 3xx: 1, 4xx: 2, 5xx: 2
+times: min 2 mean 320.66 p50 62.50 p95 1690.30 p99 1970.06 max 2040
+        < 10 | ####     4
+     10 - 50 | ###      3
+    50 - 100 | ##       2
+   100 - 500 | ###      3
+  500 - 1000 |          0
+     >= 1000 | ##       2
+slowest: Get /api/orders/7 at 09:01:40 with 502
+queries: [("/api/users/17/orders", [("page", "2"), ("size", "50")]), ("/api/orders", [("status", "open")])]
+sent 4.0 MiB in all; true [("all", 0)]

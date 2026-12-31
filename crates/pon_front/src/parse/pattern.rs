@@ -48,6 +48,8 @@ pub const OPEN: u8 = 8;
 pub const IMPLICIT: u8 = 16;
 /// It is no pattern of the program: `c` is the variant from the beginning.
 pub const BUILT: u8 = 32;
+/// This list is a byte string, so it is for a reference.
+pub const BYTES: u8 = 4;
 /// The types in `::<..>` after its name stand in `extra` behind its parts.
 pub const TYPES: u8 = 128;
 /// This name stands before `@ ..` in a list.
@@ -62,6 +64,8 @@ pub const APART: u8 = 32;
 /// Hashes of variables without a name, which stand for a whole pattern. No name is written at
 /// the place that they are named after.
 pub const HIDDEN: u32 = 0;
+/// `op` of a node with an error that an assignment may take back.
+const BLANK: u8 = 1;
 
 impl<'a> Parser<'a> {
     pub(super) fn pat_node(&mut self, kind: P, start: u32, [a, b]: [u32; 2], flags: u8) -> u32 {
@@ -156,6 +160,19 @@ impl<'a> Parser<'a> {
                 if self.lx.tok != T::Ident { self.unexpected("a pattern"); return self.pat_node(P::Err, start, [0; 2], 0) }
                 if self.made.checking && !self.lx.ahead().starts_with(b"::") { self.lx.next(); return self.pat_node(P::Wild, start, [0; 2], 0) }
                 self.named_pattern(false)
+            }
+            T::Str if self.lx.src[start as usize] == b'b' => {
+                let end = self.lx.end;
+                let bytes = self.byte_string(start, end);
+                self.lx.next();
+                let base = self.tmp.len();
+                for b in bytes {
+                    let v = self.mk(K::Lit, crate::Prim::U8 as u8, start, end, [b as u32, 0, 0], Up { flags: 0, depth: 0 });
+                    let p = self.pat_node(P::Value, start, [v, 0], 0);
+                    self.tmp.push(p);
+                }
+                let list = self.moved(base);
+                self.pat_node(P::List, start, list, BYTES)
             }
             T::Int | T::Float | T::Str | T::Char | T::True | T::False | T::Minus => { let v = self.limit(); self.ranged(start, v) }
             T::DotDot => {
@@ -324,11 +341,12 @@ impl<'a> Parser<'a> {
             let mut how = 0;
             if self.lx.tok == T::OtherKw && text(&self.lx) == b"ref" { how |= BY_REFERENCE; self.lx.next() }
             if self.lx.tok == T::Mut { how |= MUTABLE; self.lx.next() }
-            if self.lx.tok == T::Int { self.stop_unsupported("the number of a field is not supported here; write `Name(..)`"); break }
-            if self.lx.tok != T::Ident { self.unexpected("a field name"); break }
+            let number = how == 0 && self.lx.tok == T::Int;
+            if self.lx.tok != T::Ident && !number { self.unexpected("a field name"); break }
             let field = [self.lx.start, self.lx.end, self.lx.hash];
-            if how == 0 && self.lx.ahead().first() != Some(&b':') { check_binding(&self.lx, &mut self.diags) }
+            if how == 0 && !number && self.lx.ahead().first() != Some(&b':') { check_binding(&self.lx, &mut self.diags) }
             self.lx.next();
+            if number && self.lx.tok != T::Colon { self.unexpected("`:`"); break }
             let p = if how == 0 && self.lx.tok == T::Colon { self.lx.next(); self.pattern(true) } else {
                 let a = self.extra.len() as u32;
                 self.extra.extend(field);
@@ -505,12 +523,48 @@ impl<'a> Parser<'a> {
             return self.mk(K::Let, ann, start, end, [a, init, NONE], up);
         }
         if init == NONE {
+            let of = if ann == BIG_TY { Some(self.types[ty as usize].clone()) } else { None };
+            let mut names = vec![];
+            if other == NONE && matches!(ann, NO_TY | BIG_TY) && self.only_names(p, of.as_ref().map(|t| &t.0), &mut names) && !names.is_empty() {
+                let lets: Vec<u32> = names.into_iter().map(|(p, t)| self.let_name(p, t.zip(of.as_ref()).map(|(t, of)| (t.clone(), of.1)))).collect();
+                let (last, first) = lets.split_last().unwrap();
+                // All but the last are statements of the block that is being read.
+                if !self.made.checking && !self.made.matching { self.tmp.extend(first) }
+                return *last;
+            }
             self.soft("unsupported", start, end, "a pattern needs its value here, as in `let (a, b) = f();`".into(), None);
             return self.err(start, end);
         }
         let a = self.extra.len() as u32;
         self.extra.extend([p, ty]);
         self.mk(K::Bind, ann, start, end, [a, init, other], up)
+    }
+
+    /// Is it a tuple of nothing but different names, for a type `of` that says as much of each if there is one? They need no value yet.
+    #[cold]
+    fn only_names<'t>(&self, p: u32, of: Option<&'t Type>, names: &mut Vec<(u32, Option<&'t Type>)>) -> bool {
+        let pat = self.pats[p as usize];
+        match (pat.kind, of) {
+            (P::Bind, _) => {
+                let hash = |p: u32| self.extra[self.pats[p as usize].a as usize + 2];
+                let new = self.is_name(p) && !names.iter().any(|n| hash(n.0) == hash(p));
+                names.push((p, of));
+                new
+            }
+            (P::Tuple, None) => (0..pat.b).all(|i| self.only_names(self.extra[(pat.a + i) as usize], None, names)),
+            (P::Tuple, Some(Type::Tuple(parts))) => parts.len() == pat.b as usize && parts.iter().zip(pat.a..).all(|(t, i)| self.only_names(self.extra[i as usize], Some(t), names)),
+            _ => false,
+        }
+    }
+    /// `let` for one of them.
+    #[cold]
+    fn let_name(&mut self, p: u32, of: Option<(Type, (u32, u32))>) -> u32 {
+        let pat = self.pats[p as usize];
+        let ann = match of { None => NO_TY, Some((Type::Prim(t), _)) => t as u8, Some(t) => { self.types.push(t); BIG_TY } };
+        let [s, e, hash] = std::array::from_fn(|i| self.extra[pat.a as usize + i]);
+        let a = self.extra.len() as u32;
+        self.extra.extend([s, e, hash, if ann == BIG_TY { self.types.len() as u32 - 1 } else { 0 }]);
+        self.mk(K::Let, ann, pat.start, pat.end, [a, NONE, NONE], Up { flags: if pat.flags & MUTABLE != 0 { MUT } else { 0 }, depth: 0 })
     }
 
     /// What stands after the value `init` of `let .. else { .. }`.
@@ -543,19 +597,38 @@ impl<'a> Parser<'a> {
         self.mk(K::Bind, ann, start, end, [a + 4, init, other], up)
     }
 
-    /// `(a, b) = v` or `[a, b] = v`, as a block that first gives the parts to variables without a name.
+    /// `_`, or `..` without a value in a struct: only fine in what an assignment takes apart, which takes back what is said here.
+    #[cold]
+    pub(super) fn blank(&mut self, code: &'static str, start: u32, end: u32, m: String) -> u32 {
+        self.soft(code, start, end, m, None);
+        let id = self.err(start, end);
+        self.nodes[id as usize].op = BLANK;
+        id
+    }
+    /// Does that stand left of a `=` for a pattern?
+    pub(super) fn is_taken_apart(&self, id: u32) -> bool {
+        let n = self.nodes[id as usize];
+        match n.kind {
+            K::Tuple | K::Array | K::Struct => true,
+            K::Call => self.has_parts(id),
+            K::Err => n.op == BLANK,
+            _ => false,
+        }
+    }
+    /// `(a, b) = v`, `[a, b] = v` or `S { a, .. } = v`, as a block that first gives the parts to variables without a name.
     pub(super) fn assign_parts(&mut self, tuple: u32, v: u32) -> u32 {
         let (mut list, mut count) = (vec![], HIDDEN);
-        let p = self.assigned(tuple, &mut list, &mut count);
         let (start, end) = (self.nodes[tuple as usize].start, self.nodes[v as usize].end);
+        // It comes before the assignments that read its variables, as everything does that others need.
         let a = self.extra.len() as u32;
-        self.extra.extend([p, 0]);
+        self.extra.extend([NONE, 0]);
         let up = self.up(0, &[v]);
         let bind = self.mk(K::Bind, NO_TY, start, end, [a, v, NONE], up);
+        self.extra[a as usize] = self.assigned(tuple, &mut list, &mut count);
         // A block that ends with the last of them, whose value is `()`.
-        let last = list.pop().unwrap_or(bind);
+        let last = list.pop().unwrap_or(NONE);
         list.insert(0, bind);
-        let mut up = self.up(ASG, &[last]);
+        let mut up = if last == NONE { Up { flags: 0, depth: 0 } } else { self.up(ASG, &[last]) };
         for &s in &list { self.join(&mut up, s) }
         let a = self.extra.len() as u32;
         self.extra.extend(&list);
@@ -566,6 +639,7 @@ impl<'a> Parser<'a> {
         let n = self.nodes[id as usize];
         let (start, end) = (n.start, n.end);
         let pat = |a, b, kind| Pat { start, end, a, b, c: NONE, kind, flags: 0 };
+        let name = |p: &Self, at: u32| -> [u32; NAME] { std::array::from_fn(|i| p.extra[at as usize + i]) };
         let p = match n.kind {
             K::Tuple | K::Array => {
                 let parts: Vec<u32> = (n.a..n.a + n.b).map(|i| self.assigned(self.extra[i as usize], list, count)).collect();
@@ -584,6 +658,33 @@ impl<'a> Parser<'a> {
                 self.extra.push(NONE);
                 pat(self.extra.len() as u32 - 4, NONE, P::Bind)
             }
+            K::Err if n.op == BLANK => { self.take_back(n); pat(0, 0, P::Wild) }
+            K::Range if n.a == NONE && n.b == NONE && n.flags & PAREN == 0 => pat(0, 0, P::Rest),
+            K::Call if n.op != TYPED && self.has_parts(id) => {
+                let name = name(self, n.b - NAME as u32);
+                let parts: Vec<u32> = (n.b..n.b + n.c).map(|i| self.assigned(self.extra[i as usize], list, count)).collect();
+                self.extra.extend(name);
+                self.extra.extend(&parts);
+                pat(self.extra.len() as u32 - n.c, n.c, P::Variant)
+            }
+            K::Struct if n.c == NONE => {
+                let (name, mut fields) = (name(self, n.a), vec![]);
+                let first = n.a as usize + NAME;
+                for i in (first..).step_by(4).take(n.b as usize) {
+                    fields.extend_from_slice(&self.extra[i..i + 3]);
+                    let p = self.assigned(self.extra[i + 3], list, count);
+                    fields.push(p);
+                }
+                let mut open = 0;
+                if n.op & REST != 0 {
+                    let rest = self.nodes[self.extra[first + n.b as usize * 4] as usize];
+                    if rest.kind == K::Err && rest.op == BLANK { self.take_back(rest) } else { self.soft("syntax", rest.start, rest.end, "no value can stand here behind `..`".into(), None) }
+                    open = OPEN;
+                }
+                self.extra.extend(name);
+                self.extra.extend(&fields);
+                Pat { flags: open, ..pat(self.extra.len() as u32 - n.b * 4, n.b, P::Struct) }
+            }
             _ => {
                 self.soft("unsupported", start, end, "here only variables, fields and elements can be assigned to".into(), None);
                 pat(0, 0, P::Err)
@@ -591,6 +692,11 @@ impl<'a> Parser<'a> {
         };
         self.pats.push(p);
         self.pats.len() as u32 - 1
+    }
+
+    /// What was said of a `_` or `..` when it was read.
+    fn take_back(&mut self, n: Node) {
+        if let Some(i) = self.diags.iter().rposition(|d| (d.start, d.end) == (n.start, n.end) && matches!(d.code, "unsupported" | "syntax")) { self.diags.remove(i); }
     }
 
     /// `let p = v;` where `v` is the variable that is named after the text at `at`.

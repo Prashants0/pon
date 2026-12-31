@@ -1,0 +1,14 @@
+[10, 20, 30] (3/4)
+try 40: Ok(()), try 50: Err(50)
+push 50 drops Some(10), push 60 drops Some(20): [30, 40, 50, 60] (4/4)
+front Some(30) back Some(60): [40, 50] (2/4)
+after extend: [50, 7, 8, 9] (4/4) first 50 last 9
+changed: [150, 0, 108, 109] (4/4); reversed [109, 108, 0, 150]; ends (Some(150), Some(109))
+equal to an array: true false
+middle [0, 108] of 4
+sum 367, owned ["150", "0", "108", "109"], padded [150, 0, 108, 1]
+cleared: [] (0/4) None None
+["dee", "eve"] (2/2) dropped ["ann", "bob", "cy"]
+Some(1) None [] (0/0)
+moving average of 3: - - 11.17 11.83 12.67 13.50 14.17 14.00 14.50 15.83
+of 8: [12.625, 13.4375, 14.3125]

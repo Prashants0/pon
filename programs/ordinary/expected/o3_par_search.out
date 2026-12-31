@@ -1,0 +1,15 @@
+120 documents, 4215 lines
+ 1 threads: 675 hits, documents handled 120
+ 2 threads: 675 hits, documents handled 120
+ 5 threads: 675 hits, documents handled 120
+16 threads: 675 hits, documents handled 120
+  doc 0 line 3 col 25: Our scheduler rejects a timeout error.
+  doc 0 line 8 col 24: This module forwards a timeout error.
+  doc 0 line 14 col 22: The parser rejects a timeout error.
+"the" appears 2111 times; most often in document 29 (32 times)
+no hits: []
+merge sort in threads is right: true; smallest [0, 2, 4], largest [99997, 99999]
+apple banana cherry date fig grape kiwi lemon mango pear
+numbers equal to the sum of the fifth powers of their digits: [4150, 4151, 54748, 92727, 93084, 194979] (sum 443839)
+cache holds 199990 values; 199990 computed once each: true; hits happened: true
+thread failed: true, lock poisoned: true, value still there: 5

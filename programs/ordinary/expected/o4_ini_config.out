@@ -1,0 +1,39 @@
+Settings {
+    name: "demo service",
+    verbose: true,
+    host: "127.0.0.1",
+    port: 8080,
+    timeout: Duration {
+        millis: 30000,
+    },
+    workers: 4,
+    tags: [
+        "web",
+        "api",
+        "internal",
+    ],
+    pool: 12,
+    retry: Duration {
+        millis: 1500,
+    },
+    ratio: 0.75,
+    max_body: 10485760,
+    burst: 1000,
+    cache: true,
+}
+timeout in ms: 30000, retry: 1.500s
+sections: ["", "server", "database", "limits"]
+  server.host = "127.0.0.1"
+  server.port = "8080"
+  server.timeout = "30s"
+  server.workers = "4"
+  server.tags = "web, api ,internal"
+database url: postgres://db/main ; not a comment
+error: syntax: line 1: `]` is missing
+error: syntax: line 2: expected `key = value`
+error: syntax: line 3: `port` is set twice
+error: `name` is missing
+error: line 5: `timeout` is `soon`, expected a duration like 30s or 250ms
+error: line 10: `max_body` is `3 parsecs`, expected a size like 10mb
+error: line 2: `verbose` is `maybe`, expected yes or no
+error: syntax: line 1: a section needs a name

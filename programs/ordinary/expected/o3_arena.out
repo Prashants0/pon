@@ -1,0 +1,11 @@
+Key { index: 0, generation: 0 } Key { index: 1, generation: 0 } Key { index: 2, generation: 0 }; len 3
+remove b: Some("beta"); again: None; get b: None
+delta reuses the slot: Key { index: 1, generation: 1 }; the old key still fails: true; capacity 3
+["0@0:ALPHA", "1@1:delta", "2@0:gamma"]
+7 of 20 kept: [1, 10, 37, 82, 145, 226, 325]
+7 old keys still valid; new values went to slots [19, 17, 16, 14, 13]; capacity 20
+["zero", "one", "two", "three", "four", "five"] / back ["five", "four", "three", "two", "one", "zero"]
+["five", "zero", "one", "one and a half", "two", "four"] / back ["four", "two", "one and a half", "one", "zero", "five"]
+moving again with the old key: false; removing with it: None
+five, zero, one, one and a half, two, four
+empty: 0 None None

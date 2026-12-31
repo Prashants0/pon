@@ -1,0 +1,69 @@
+// impl blocks for an alias, and parameters that only a bound names
+ok | struct P<'s,I:Iterator<Item=&'s str>>{i:I} fn main(){let mut p=P{i:"a b".split(' ')};println!("{:?}",p.i.next())}
+ok | struct P<T,I:Iterator<Item=T>>{i:I} fn main(){let mut p=P{i:0..3};println!("{:?}",p.i.next())}
+ok | struct P<T,I>where I:Iterator<Item=Vec<T>>{i:I} fn main(){let mut p=P{i:std::iter::once(vec![1])};println!("{:?}",p.i.next())}
+ok | struct P<T,I:Iterator<Item=T>+Clone>{i:Option<Box<I>>} impl<T:Copy,I:Iterator<Item=T>+Clone> P<T,I>{fn f(&mut self)->Option<T>{self.i.as_mut()?.next()}} fn main(){let mut p=P{i:Some(Box::new(0..3))};println!("{:?}",p.f())}
+ok | struct P<T,F:Fn()->T>{f:F} fn main(){let p=P{f:||3};println!("{:?}",(p.f)())}
+unused-parameter | struct P<T,F:Fn(T)->T>{f:F} fn main(){let p=P{f:|x:u8|x};println!("{:?}",(p.f)(1))}
+unused-parameter | struct P<T,F:Fn(T)>{f:F} fn main(){let p=P{f:|x:u8|{}};}
+unused-parameter | struct P<'a,F:Fn(&'a str)>{f:F} fn main(){}
+ok | struct P<'a,F:Fn()->&'a str>{f:F} fn main(){let p=P{f:||"a"};println!("{}",(p.f)())}
+unused-parameter | struct P<T,I:Into<T>>{i:I} fn main(){}
+ok | struct P<T,I:Iterator<Item=T>>(std::marker::PhantomData<u8>,I); fn main(){let P(_,mut i)=P(std::marker::PhantomData,1..2);println!("{:?}",i.next())}
+unused-parameter | struct P<T,I:Iterator<Item=<T as Iterator>::Item>>where T:Iterator{i:I} fn main(){}
+unused-parameter | struct P<T,I:Iterator>where I::Item:Into<T>{i:I} fn main(){}
+ok | struct P<T,U,I:Iterator<Item=T>>where T:Iterator<Item=U>{i:I} fn main(){let mut p=P{i:std::iter::once(0..3u8)};println!("{:?}",p.i.next())}
+ok | enum P<T,I:Iterator<Item=T>>{A(I),B} fn main(){let p=P::A(1..2);if let P::A(mut i)=p{println!("{:?}",i.next())}}
+ok | trait A{type X;} struct Z;impl A for Z{type X=u8;} struct P<T,I:A<X=T>>{i:I} fn main(){let _p=P{i:Z};println!("a")}
+ok | type Sq<T,const N:usize>=[[T;N];N];struct M<T,const R:usize,const C:usize>([[T;C];R]);type S<T,const N:usize>=M<T,N,N>;impl<T,const N:usize> S<T,N>{fn n(&self)->usize{N}} fn main(){let m:S<u8,2>=M([[1,2],[3,4]]);println!("{} {}",m.n(),S::<u8,2>::n(&m))}
+ok | struct M<T>(T);type A=M<u8>;impl A{fn n(&self)->u8{self.0} const K:u8=4;} fn main(){println!("{} {}",M(3).n(),A::K+M::<u8>::K)}
+ok | struct M<T>(T);type A=M<u8>;trait T{fn n(&self)->u8;} impl T for A{fn n(&self)->u8{self.0}} fn main(){println!("{}",M(3).n())}
+ok | struct M;type A=M;impl A{fn n(&self)->u8{4}} fn main(){println!("{}",M.n())}
+ok | struct M<'a>(&'a str);type A<'x>=M<'x>;impl<'q> A<'q>{fn n(&self)->&'q str{self.0}} fn main(){println!("{}",M("a").n())}
+ok | struct M<'a>(&'a str);type A<'x>=M<'x>;impl A<'_>{fn n(&self)->&str{self.0}} fn main(){println!("{}",M("a").n())}
+unknown-type | type A=u8;impl A{fn n(&self)->u8{4}} fn main(){}
+unknown-type | type A=Vec<u8>;impl A{fn n(&self)->u8{4}} fn main(){}
+ok | struct M<T>(T);type A<T>=M<Vec<T>>;impl<T:Clone> A<T>{fn n(&self)->Vec<T>{let Self(v)=self;v.clone()}} fn main(){println!("{:?}",M(vec![3]).n())}
+ok | enum E{X,Y}type A=E;impl A{fn n(&self)->u8{match self{Self::X=>1,A::Y=>2}}} fn main(){println!("{} {}",A::X.n(),E::Y.n())}
+unused-parameter | struct M<T>(T);type A<T>=M<u8>;impl<T> A<T>{fn n(&self){}} fn main(){}
+ok | struct M<T>(T);type A<T=u8>=M<T>;impl A{fn n(&self)->u8{self.0}} fn main(){println!("{}",M(3).n())}
+ok | mod m{pub struct M<T>(pub T);pub type A=M<u8>;} use m::A;impl A{fn n(&self)->u8{self.0}} fn main(){println!("{}",m::M(3).n())}
+ok | mod m{pub struct M<T>(pub T);pub type A=M<u8>;} impl m::A{fn n(&self)->u8{self.0}} fn main(){println!("{}",m::M(3).n())}
+ok | struct M<T>(T);type A=M<u8>;type B=A;impl B{fn n(&self)->u8{self.0}} fn main(){println!("{}",M(3).n())}
+duplicate-name | struct M<T>(T);impl M<u8>{fn n(&self)->u8{1}}type A=M<u8>;impl A{fn n(&self)->u8{self.0}} fn main(){}
+ok | struct P{n:u8,b:Option<usize>}struct W{p:Vec<P>}impl W{fn c(&self,i:usize)->impl Iterator<Item=&P>{std::iter::successors(Some(&self.p[i]),|p|p.b.map(|b|&self.p[b]))}} fn main(){let w=W{p:vec![P{n:1,b:None},P{n:2,b:Some(0)}]};println!("{:?}",w.c(1).map(|p|p.n).collect::<Vec<_>>())}
+ok | struct W{p:Vec<u8>}impl W{fn c(&self)->impl Iterator<Item=u8>+'_{(0..self.p.len()).map(|i|self.p[i])}} fn main(){let w=W{p:vec![1,2]};println!("{:?}",w.c().collect::<Vec<_>>())}
+ok | struct W{p:Vec<u8>}impl W{fn c(&self)->impl Iterator<Item=u8>+'_{(0..2).map(|i|self.p[i])}} fn main(){let w=W{p:vec![1,2]};println!("{:?}",w.c().collect::<Vec<_>>())}
+ok | struct W{p:Vec<u8>}impl W{fn c(&self)->impl Iterator<Item=&u8>{(0..2).map(|i|&self.p[i])}} fn main(){let w=W{p:vec![1,2]};println!("{:?}",w.c().collect::<Vec<_>>())}
+ok | struct W{p:Vec<u8>}impl W{fn c(&self)->impl Fn(usize)->u8{|i|self.g(i)} fn g(&self,i:usize)->u8{self.p[i]}} fn main(){let w=W{p:vec![1,2]};println!("{:?}",w.c()(1))}
+ok | fn c(p:&Vec<u8>)->impl Fn(usize)->u8{|i|p[i]} fn main(){let w=vec![1,2];println!("{:?}",c(&w)(1))}
+ok | fn c(p:&[u8])->impl Fn(usize)->u8{|i|p[i]} fn main(){let w=vec![1,2];println!("{:?}",c(&w)(1))}
+ok | fn c<'a>(p:&'a (u8,u8))->Box<dyn Fn()->u8+'a>{Box::new(||p.0)} fn main(){println!("{:?}",c(&(1,2))())}
+ok | fn c<'a>(p:(&'a (u8,u8),u8))->Box<dyn Fn()->u8+'a>{Box::new(||p.0.1)} fn main(){println!("{:?}",c((&(1,2),1))())}
+returns-local-reference | fn c<'a>(p:&'a (u8,u8))->Box<dyn Fn()->u8+'a>{Box::new(||{let q=p;q.0})} fn main(){}
+ok | fn c<'a>(p:&'a mut (u8,u8))->Box<dyn FnMut()->u8+'a>{Box::new(||{p.0+=1;p.0})} fn main(){println!("{:?}",c(&mut (1,2))())}
+ok | struct P<T,I:Iterator<Item=T>>{i:I} fn f<'a>(s:&'a str)->P<&'a str,std::str::Split<'a,char>>{P{i:s.split(' ')}} fn main(){let s=String::from("a b");let mut p=f(&s);println!("{:?}",p.i.next())}
+ok | struct P<'s,I:Iterator<Item=&'s str>>{i:I} fn f<'a>(s:&'a str)->P<'a,std::str::Split<'a,char>>{P{i:s.split(' ')}} fn main(){let s=String::from("a b");let mut p=f(&s);println!("{:?}",p.i.next())}
+borrowed-too-short | struct P<'s,I:Iterator<Item=&'s str>>{i:I} fn main(){let mut p;{let s=String::from("a b");p=P{i:s.split(' ')};} println!("{:?}",p.i.next())}
+ok | struct P<'s,I:Iterator<Item=&'s str>>{i:I} impl<'s,I:Iterator<Item=&'s str>> Iterator for P<'s,I>{type Item=(usize,&'s str);fn next(&mut self)->Option<Self::Item>{let s=self.i.next()?;Some((s.len(),s))}} fn main(){let s=String::from("a bcd");println!("{:?}",P{i:s.split(' ')}.collect::<Vec<_>>())}
+ok | struct P<'s,I:Iterator<Item=&'s str>>{i:I} impl<'s,I:Iterator<Item=&'s str>> P<'s,I>{fn n(&mut self)->Option<&'s str>{self.i.next()}} fn main(){let s=String::from("a bcd");let mut p=P{i:s.split(' ')};let a=p.n();let b=p.n();println!("{a:?}{b:?}")}
+wrong-lifetime | struct P<'s,I:Iterator<Item=&'s str>>{i:I} impl<'s,I:Iterator<Item=&'s str>> P<'s,I>{fn n(&mut self)->Option<&'static str>{self.i.next()}} fn main(){}
+ok | struct P<T,I:Iterator<Item=T>>{i:I} #[derive(Debug,Clone)]struct Q<T:Clone,I:Iterator<Item=T>+Clone>{i:I} fn main(){let q=Q{i:0..2};println!("{:?}",q.clone())}
+ok | struct P<T,I:Iterator<Item=T>>{i:std::iter::Peekable<I>} impl<T:std::fmt::Debug,I:Iterator<Item=T>> P<T,I>{fn g(&mut self){while let Some(x)=self.i.peek(){println!("{x:?}");self.i.next();}}} fn main(){P{i:(0..2).peekable()}.g()}
+ok | struct P<'s,I:Iterator<Item=Result<(char,&'s str),u8>>>{t:std::iter::Peekable<I>} impl<'s,I> P<'s,I> where I:Iterator<Item=Result<(char,&'s str),u8>>{fn e(&mut self)->usize{let mut n=0;while let Some(Ok((op,_)))=self.t.peek(){let op=*op;if op=='x'{break} n+=1;self.t.next();} n}} fn main(){let mut p=P{t:vec![Ok(('a',"")),Ok(('x',""))].into_iter().peekable()};println!("{}",p.e())}
+ok | struct P<T,F>where F:FnMut()->Option<T>{f:F,n:usize} impl<T,F:FnMut()->Option<T>> Iterator for P<T,F>{type Item=T;fn next(&mut self)->Option<T>{self.n+=1;(self.f)()}} fn main(){let mut k=0;let p=P{f:||{k+=1;(k<4).then_some(k)},n:0};println!("{:?}",p.collect::<Vec<_>>())}
+ok | struct P<T,U,F:Fn(&T)->U>{f:F,t:T} impl<T,U,F:Fn(&T)->U> P<T,U,F>{fn g(&self)->U{(self.f)(&self.t)}} fn main(){println!("{}",P{f:|x:&u8|*x as u32+1,t:3}.g())}
+ok | struct P<T,F:Fn()->T>{f:F} fn a<T,F:Fn()->T>(p:P<T,F>)->T{(p.f)()} fn main(){println!("{}",a(P{f:||4u8})+a::<u8,_>(P{f:||4}))}
+ok | struct P<K,V,I:Iterator<Item=(K,V)>>{i:I} impl<K:Ord,V,I:Iterator<Item=(K,V)>> P<K,V,I>{fn m(self)->std::collections::BTreeMap<K,V>{self.i.collect()}} fn main(){println!("{:?}",P{i:[(2,'a'),(1,'b')].into_iter()}.m())}
+ok | struct M<T>(T);type A=M<u8>;impl A{fn new()->Self{Self(3)} fn w(self,n:u8)->A{M(self.0+n)}} fn main(){println!("{}",A::new().w(2).0+M::new().0)}
+ok | struct M<T>(T);type A=M<u8>;type B=M<i8>;impl A{fn k()->u8{1}}impl B{fn k()->u8{2}} fn main(){println!("{}{}",A::k(),B::k())}
+ok | struct M<T>(T);type A<U>=M<Vec<U>>;impl<U:Copy> A<U>{fn f(&self)->U{self.0[0]} fn g<V:From<U>>(&self)->V{self.f().into()}} fn main(){println!("{} {}",M(vec![1u8]).f(),M(vec![1u8]).g::<u32>())}
+missing-trait | struct M<T>(T);type A<U>=M<U>;impl<U> A<U> where U:Copy{fn f(&self)->U{self.0}} fn main(){println!("{}",M("a".to_string()).f())}
+ok | type A=M;struct M{x:u8}impl A{const Z:Self=M{x:1};fn f(&mut self)->&mut u8{&mut self.x}} fn main(){let mut m=A::Z;*m.f()+=1;println!("{}",m.x)}
+unknown-method | struct M<T>(T);type A=M<u8>;impl A{fn f(&self){}} fn main(){M(1i32).f()}
+ok | struct M<'a,T>(&'a T);type A<'a>=M<'a,u8>;impl<'a> A<'a>{fn f(self)->&'a u8{self.0}} fn main(){let x=4;println!("{}",M(&x).f())}
+ok | fn main(){struct M<T>(T);type A=M<u8>;impl A{fn f(&self)->u8{self.0}} println!("{}",M(1).f())}
+duplicate-name | struct M(u8);type A=M;impl A{fn f(&self)->u8{self.0}} impl M{fn f(&self)->u8{self.0}} fn main(){}
+private | mod q{pub struct M(pub u8);pub(crate) type A=M;impl A{fn f(&self)->u8{self.0}}} fn main(){println!("{}",q::M(1).f())}
+ok | mod q{pub struct M(pub u8);pub(crate) type A=M;impl A{pub fn f(&self)->u8{self.0}}} fn main(){println!("{}",q::M(1).f())}
+unsupported | type A=B;type B=A;impl A{} fn main(){}

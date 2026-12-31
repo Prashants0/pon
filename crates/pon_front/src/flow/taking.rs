@@ -75,9 +75,11 @@ impl Flow<'_, '_, '_> {
 
     /// The value that patterns are about. Nothing is read by this alone, but all that the
     /// variable has borrowed must still be there.
-    fn subject(&mut self, id: u32) -> Spot {
+    fn subject(&mut self, id: u32, mut patterns: impl Iterator<Item = u32>) -> Spot {
         let ty = self.c.ty(id);
-        let place = self.find(id, false);
+        let mut place = self.find(id, false);
+        // What would last for ever does not if a pattern may change it.
+        if place.root == NONE && self.full && !self.dead && let whole = whole_of(self.p, id) && self.lasts_anyway(whole, self.sure) && patterns.any(|p| self.changes(p)) { place.root = self.temporary() }
         // It must have got a value at some time.
         if self.c.decls.get(place.root as usize).is_some_and(|d| !d.init) { self.need(&place, self.span(id)) }
         self.touch(&place, self.span(id));
@@ -247,6 +249,17 @@ impl Flow<'_, '_, '_> {
         }
     }
 
+    /// Is there a `ref mut` in it?
+    fn changes(&self, id: u32) -> bool {
+        let p = self.p.pats[id as usize];
+        let (first, step) = if p.kind == P::Struct { (3, 4) } else { (0, 1) };
+        match p.kind {
+            P::Bind => p.flags & (BY_REFERENCE | MUTABLE) == BY_REFERENCE | MUTABLE || { let sub = self.p.extra[p.a as usize + 3]; sub != NONE && self.changes(sub) },
+            P::Ref => self.changes(p.a),
+            P::Or | P::Struct | P::Tuple | P::Variant | P::List => (0..p.b).any(|i| self.changes(self.p.extra[(p.a + first + i * step) as usize])),
+            _ => false,
+        }
+    }
     /// The variables that a pattern binds.
     fn names(&self, id: u32, out: &mut Vec<u32>) {
         let p = self.p.pats[id as usize];
@@ -365,7 +378,8 @@ impl Flow<'_, '_, '_> {
     pub(super) fn match_expr(&mut self, id: u32, n: Node) -> Val {
         let t = self.c.ty(id);
         let value = self.fresh(t, NONE);
-        let mut s = self.subject(n.a);
+        let p = self.p;
+        let mut s = self.subject(n.a, (0..n.c).map(|i| p.extra[(n.b + 3 * i) as usize]));
         let join = self.label();
         let part = |f: &Self, i: u32, k: u32| f.p.extra[(n.b + 3 * i + k) as usize];
         let patterns: Vec<u32> = (0..n.c).map(|i| part(self, i, 0)).collect();
@@ -517,7 +531,7 @@ impl Flow<'_, '_, '_> {
 
     /// `let p = x` as a condition.
     pub(super) fn fits(&mut self, n: Node, yes: u32, no: u32) {
-        let s = self.subject(n.b);
+        let s = self.subject(n.b, [n.a].into_iter());
         self.test(n.a, &s);
         let bind = self.label();
         self.end([bind, no]);
@@ -532,7 +546,7 @@ impl Flow<'_, '_, '_> {
         let base = self.scope.len();
         let outer = std::mem::take(&mut self.lasting);
         let [p, ty] = [0, 1].map(|k| self.p.extra[(n.a + k) as usize]);
-        let s = self.subject(n.b);
+        let s = self.subject(n.b, [p].into_iter());
         if n.flags & HELD != 0 && s.place.root != NONE && let Some(i) = self.scope.iter().rposition(|r| *r == s.place.root) && i >= base {
             self.lasting.push(self.scope.remove(i));
         }

@@ -87,19 +87,31 @@ pub(super) struct Choice {
     temp: bool,
     /// It goes away as a whole, what is left of it: it is the last in `drops` before the names.
     loud: bool,
+    /// It is a constant, whose parts are only copied.
+    fixed: bool,
     /// Owning temporary in `drops` when `of` projects out of a temporary (e.g. `**Box::new(Box::new(..))`).
     owner: Option<(Place, Tv, Vec<Up>)>,
 }
 
+/// The tests of a row that are left. Often the first one goes, and then the others need not be copied: that keeps the time
+/// for a pattern of thousands of numbers small.
+#[derive(Clone)]
+struct Tests { all: Rc<[u32]>, from: u32 }
+impl std::ops::Deref for Tests { type Target = [u32]; fn deref(&self) -> &[u32] { &self.all[self.from as usize..] } }
+impl PartialEq for Tests { fn eq(&self, other: &Self) -> bool { self.from == other.from && Rc::ptr_eq(&self.all, &other.all) || self[..] == other[..] } }
+impl FromIterator<u32> for Tests { fn from_iter<I: IntoIterator<Item = u32>>(list: I) -> Self { Tests { all: list.into_iter().collect(), from: 0 } } }
+impl Tests {
+    fn without(&self, i: usize) -> Self { if i == 0 { Tests { from: self.from + 1, ..self.clone() } } else { self.iter().enumerate().filter(|t| t.0 != i).map(|t| *t.1).collect() } }
+}
 /// The rows that are left, each with the tests that are left.
-type Rows = Vec<(u32, Rc<[u32]>)>;
+type Rows = Vec<(u32, Tests)>;
 /// They, and up to each of them a number for all before it and how many tests those have, once someone asks.
 #[derive(Default)]
 struct List { rows: Rows, sums: OnceCell<Vec<(u64, u32)>> }
 /// Often all but the first of another step, which then has the same list: that keeps a `match` on many texts small.
 #[derive(Clone)]
 struct Left { all: Rc<List>, from: usize, to: usize, /** If one of them surely fits, it is the last. */ cut: bool }
-impl std::ops::Deref for Left { type Target = [(u32, Rc<[u32]>)]; fn deref(&self) -> &Self::Target { &self.all.rows[self.from..self.to] } }
+impl std::ops::Deref for Left { type Target = [(u32, Tests)]; fn deref(&self) -> &Self::Target { &self.all.rows[self.from..self.to] } }
 impl From<Rows> for Left { fn from(rows: Rows) -> Self { Left { from: 0, to: rows.len(), all: Rc::new(List { rows, ..List::default() }), cut: false } } }
 impl PartialEq for Left { fn eq(&self, other: &Self) -> bool { self.len() == other.len() && (Rc::ptr_eq(&self.all, &other.all) && self.from == other.from || self[..] == other[..]) } }
 impl Eq for Left {}
@@ -109,7 +121,7 @@ impl std::hash::Hash for Left {
 impl Left {
     fn after_first(&self) -> Self { Left { from: self.from + 1, ..self.clone() } }
     /// The number of tests is enough of them: there may be thousands of rows for each of thousands of steps.
-    fn add((sum, size): (u64, u32), (row, tests): &(u32, Rc<[u32]>)) -> (u64, u32) {
+    fn add((sum, size): (u64, u32), (row, tests): &(u32, Tests)) -> (u64, u32) {
         let one = (*row as u64 ^ (tests.len() as u64) << 32).wrapping_mul(0x517C_C1B7_2722_0A95);
         (sum.wrapping_mul(Self::STEP).wrapping_add(one ^ one >> 29), size + 1 + tests.len() as u32)
     }
@@ -311,7 +323,7 @@ impl Lower<'_, '_, '_> {
                 let all = &m.rows[*row as usize].tests;
                 let Some(i) = tests.iter().position(|t| all[*t as usize].0 == spot && holds(&all[*t as usize].1).is_some()) else { return Some((*row, tests.clone())) };
                 if holds(&all[tests[i] as usize].1) == Some(false) { return None }
-                Some((*row, tests.iter().enumerate().filter(|t| t.0 != i).map(|t| *t.1).collect()))
+                Some((*row, tests.without(i)))
             }).collect()
         };
         if !matches!(test, Test::In(_)) {
@@ -350,13 +362,13 @@ impl Lower<'_, '_, '_> {
     /// Sweep-line partition for `Test::In` on large matches (`O(R log R + output)` instead of `O(C * R)`).
     fn look_sweep(&self, m: &Choice, left: &Left, spot: u32, least: i128, most: i128, states: &mut States) -> Step {
         let mut always: Vec<usize> = vec![];
-        let mut stripped: Vec<Option<Rc<[u32]>>> = vec![None; left.len()];
+        let mut stripped: Vec<Option<Tests>> = vec![None; left.len()];
         let mut events: Vec<(i128, bool, usize)> = vec![];
         for (idx, (row, tests)) in left.iter().enumerate() {
             let all = &m.rows[*row as usize].tests;
             if let Some(ti) = tests.iter().position(|t| all[*t as usize].0 == spot && matches!(all[*t as usize].1, Test::In(_))) {
                 let (_, Test::In(list)) = &all[tests[ti] as usize] else { unreachable!() };
-                stripped[idx] = Some(tests.iter().enumerate().filter(|t| t.0 != ti).map(|t| *t.1).collect());
+                stripped[idx] = Some(tests.without(ti));
                 for &(a, b) in list {
                     events.push((a, true, idx));
                     if b < most { events.push((b + 1, false, idx)) }
@@ -375,16 +387,16 @@ impl Lower<'_, '_, '_> {
             while ai < always.len() && bi < active.len() {
                 if always[ai] < active[bi] {
                     let idx = always[ai];
-                    sub.push((left[idx].0, Rc::clone(&left[idx].1)));
+                    sub.push((left[idx].0, left[idx].1.clone()));
                     ai += 1;
                 } else {
                     let idx = active[bi];
-                    sub.push((left[idx].0, Rc::clone(stripped[idx].as_ref().unwrap())));
+                    sub.push((left[idx].0, stripped[idx].clone().unwrap()));
                     bi += 1;
                 }
             }
-            for &idx in &always[ai..] { sub.push((left[idx].0, Rc::clone(&left[idx].1))) }
-            for &idx in &active[bi..] { sub.push((left[idx].0, Rc::clone(stripped[idx].as_ref().unwrap()))) }
+            for &idx in &always[ai..] { sub.push((left[idx].0, left[idx].1.clone())) }
+            for &idx in &active[bi..] { sub.push((left[idx].0, stripped[idx].clone().unwrap())) }
             let step = states.next(m, sub.into());
             match cases.last_mut() { Some(c) if c.2 == step => c.1 = to, _ => cases.push((from, to, step)) }
         };
@@ -502,9 +514,12 @@ impl Lower<'_, '_, '_> {
         let t = m.spots[0].ty;
         let names = || m.rows.iter().flat_map(|r| &r.names);
         let (mem, all) = (names().any(|n| n.2), names().any(|n| n.1 == 0));
+        let lent = mem && !names().any(|n| n.2 && self.is_ref_mut(n.0));
         if self.is_place(of) {
+            if lent { self.borrowed = whole_of(&self.p, of) }
             let before = self.drops.len();
             let p = self.raw_place(of, mem);
+            m.fixed = lent && self.borrowed == NONE;
             m.whole = Some(self.stable(p, CF));
             if self.root_steps(of).is_none()
                 && let Some((base_expr, steps)) = self.temp_owner_steps(of)
@@ -519,9 +534,11 @@ impl Lower<'_, '_, '_> {
             let p = self.place(of, mem);
             m.behind = Some(self.stable(p, CF));
         } else if self.must_last(of) {
-            // Moving something out of it would write there.
-            if names().any(|n| !n.2 && self.tt.owns(&self.c.vars, m.spots[n.1 as usize].ty)) { self.not_kept(of) }
-            else if let Some(p) = self.constant_place(of, true) { m.whole = Some(self.stable(p, CF)) }
+            // What is moved out of it is only copied, so nothing is written there.
+            if let Some(p) = self.constant_place(of, true) { (m.whole, m.fixed) = (Some(self.stable(p, CF)), true) }
+        } else if lent && let Some(p) = { self.borrowed = of; self.constant_place(of, true) } {
+            // Nothing in it has to be freed, whatever its names take.
+            (m.whole, m.fixed) = (Some(self.stable(p, CF)), true);
         } else {
             let p = self.new_place(t, mem);
             self.expr_into(of, p, t);
@@ -741,11 +758,12 @@ impl Lower<'_, '_, '_> {
         for &(d, spot, by_ref) in &row.names {
             let t = m.spots[spot as usize].ty;
             if by_ref || !self.tt.owns(&self.c.vars, t) { continue }
-            if still || !m.temp { let from = self.place_of(m, spot); self.forget(from, t) }
+            if (still || !m.temp) && !m.fixed { let from = self.place_of(m, spot); self.forget(from, t) }
             let dt = self.c.vars.settle(self.c.decls[d as usize].ty);
             self.own_decl(d, self.homes[d as usize], dt);
         }
     }
+    fn is_ref_mut(&self, d: u32) -> bool { self.tt.kind(self.c.vars.settle(self.c.decls[d as usize].ty)) == Some(Kind::RefMut) }
     /// Does a text or decimal fit?
     fn holds(&mut self, p: Place, t: Tv, test: &Test) -> Value {
         match test {
@@ -1972,7 +1990,7 @@ struct Counts { of: *const List, from: usize, to: usize, rows: Vec<u32>, last: V
 impl Default for Counts { fn default() -> Self { Counts { of: std::ptr::null(), from: 0, to: 0, rows: vec![], last: vec![], turn: 0 } } }
 impl Counts {
     /// One more or less for each spot that a row has a test on.
-    fn count(&mut self, m: &Choice, (row, tests): &(u32, Rc<[u32]>), by: u32) {
+    fn count(&mut self, m: &Choice, (row, tests): &(u32, Tests), by: u32) {
         self.turn += 1;
         for t in tests.iter() {
             let s = m.rows[*row as usize].tests[*t as usize].0 as usize;
@@ -2044,7 +2062,7 @@ impl States {
         let same = &same[same.partition_point(|i| (*i as usize) < left.from)..];
         // Another row that has it stays neither here nor there.
         if same.first() != Some(&(left.from as u32)) || same.get(1).is_some_and(|i| (*i as usize) < left.to) { return None }
-        let without = |i: usize, k: usize| (rows[i].0, rows[i].1.iter().enumerate().filter(|t| t.0 != k).map(|t| *t.1).collect::<Rc<[u32]>>());
+        let without = |i: usize, k: usize| (rows[i].0, rows[i].1.without(k));
         let mut yes: Rows = vec![without(left.from, on(left.from as u32)?.0)];
         if !fits(m, &yes[0]) {
             if test.is_one() {
@@ -2056,7 +2074,7 @@ impl States {
     }
 }
 /// Does this row fit whatever the value is?
-fn fits(m: &Choice, (row, tests): &(u32, Rc<[u32]>)) -> bool { tests.is_empty() && m.guards[m.rows[*row as usize].arm as usize] == NONE }
+fn fits(m: &Choice, (row, tests): &(u32, Tests)) -> bool { tests.is_empty() && m.guards[m.rows[*row as usize].arm as usize] == NONE }
 /// A test of the first row to do now: one on a spot that is surely there, and that says something
 /// about as many rows as possible.
 fn pick<'m>(m: &'m Choice, left: &Left, row: u32, tests: &[u32], states: &mut States) -> (u32, &'m Test) {
@@ -2068,7 +2086,8 @@ fn pick<'m>(m: &'m Choice, left: &Left, row: u32, tests: &[u32], states: &mut St
     }
     let spot = |t: u32| all[t as usize].0;
     let mut best = (tests[0], 0);
-    if tests.len() > 1 {
+    // If no other row tests anything, none is better than the first.
+    if tests.len() > 1 && left[1..].iter().any(|r| !r.1.is_empty()) {
         // Of each spot: the rows with a test on it, the last of them, whether this row has one, and its length if that is tested.
         #[derive(Clone)]
         struct Seen { rows: usize, last: usize, here: bool, length: u32 }

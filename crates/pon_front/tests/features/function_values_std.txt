@@ -1,0 +1,34 @@
+// Functions of lists and texts as values and by another name of the type.
+ok | fn main() { let f: fn() -> Vec<u8> = Vec::<u8>::new; println!("{:?}", f()); }
+ok | fn main() { let f = Vec::<u8>::new; println!("{:?}", f()); }
+ok | fn main() { let f: fn() -> Vec<u8> = Vec::new; println!("{:?}", f()); }
+ok | fn main() { let f = String::new; println!("{:?}", f()); let g: fn(usize) -> String = String::with_capacity; println!("{:?}", g(3)); }
+ok | fn mk<T>(f: impl Fn() -> T) -> T { f() } fn main() { println!("{:?} {:?} {:?}", mk(Vec::<i32>::new), mk(String::new), mk(std::collections::HashMap::<u8, u8>::new)); }
+ok | fn main() { let v: Vec<Vec<u8>> = std::iter::repeat_with(Vec::<u8>::new).take(2).collect(); println!("{v:?}"); let o: Option<Vec<u8>> = None; println!("{:?}", o.unwrap_or_else(Vec::<u8>::new)); }
+ok | struct P<T> { make: fn() -> T } fn main() { let p = P { make: Vec::<u8>::new }; println!("{:?}", (p.make)()); let q = P { make: String::new }; println!("{:?}", (q.make)()); }
+ok | struct P<T> { make: fn() -> T } fn main() { let p = P { make: std::collections::BTreeMap::<u8, i32>::new }; println!("{:?}", (p.make)()); let q: P<Vec<i32>> = P { make: Vec::new }; println!("{:?}", (q.make)()); }
+ok | fn main() { let f = <Vec<u8>>::new; println!("{:?}", f()); let g = <Vec<u8> as Default>::default; println!("{:?}", g()); let h = Vec::<u8>::with_capacity; println!("{:?}", h(3)); }
+ok | fn main() { let f = Box::<i32>::new; println!("{}", f(1)); let g: Vec<Box<i32>> = vec![1, 2].into_iter().map(Box::<i32>::new).collect(); println!("{g:?}"); let r = [1u8].map(std::rc::Rc::<u8>::new); println!("{r:?}"); }
+ok | fn main() { let f = Vec::<u8>::len; println!("{}", f(&vec![1])); let g = Option::<u8>::is_some; println!("{}", g(&None)); println!("{:?}", ["a b", "c"].iter().map(|s| s.split(' ').map(String::from).collect::<Vec<String>>()).map(|v| Vec::<String>::len(&v)).collect::<Vec<_>>()); }
+ok | fn fix<A, R>(f: &dyn Fn(&dyn Fn(A) -> R, A) -> R, a: A) -> R { f(&|x| fix(f, x), a) } fn main() { println!("{}", fix(&|me, n: u64| if n < 2 { 1 } else { n * me(n - 1) }, 10)); }
+ok | fn compose<A, B, C>(f: impl Fn(A) -> B, g: impl Fn(B) -> C) -> impl Fn(A) -> C { move |x| g(f(x)) } fn main() { let h = compose(|x: i32| x + 1, |y| format!("<{y}>")); let k = compose(&h, |s: String| s.len()); println!("{} {}", h(4), k(99)); }
+ok | fn curry<A: Copy + 'static, B: 'static, C: 'static>(f: fn(A, B) -> C) -> impl Fn(A) -> Box<dyn Fn(B) -> C> { move |a| Box::new(move |b| f(a, b)) } fn main() { let add = curry(|a: i32, b: i32| a + b); println!("{:?}", [1, 2].map(|a| add(a)(10))); }
+ok | fn main() { let fs: [(&str, fn(f64) -> f64); 3] = [("sin", f64::sin), ("sq", |x| x * x), ("neg", std::ops::Neg::neg)]; for (n, f) in fs { print!("{n}={:.3} ", f(2.0)) } println!(); }
+ok | type B = Vec<u8>; fn main() { let f = B::new; println!("{:?}", f()); let g: fn(usize) -> B = B::with_capacity; println!("{:?}", g(1)); }
+type-mismatch | fn main() { let f: fn() -> Vec<i8> = Vec::<u8>::new; println!("{:?}", f()); }
+missing-trait | fn mk<T: Copy>(f: impl Fn() -> T) -> T { f() } fn main() { println!("{:?}", mk(Vec::<i32>::new)); }
+missing-trait | fn mk<T>(f: impl Fn(u8) -> T) -> T { f(1) } fn main() { println!("{:?}", mk(Vec::<i32>::new)); }
+not-printable | type B = String; type V<T> = Vec<T>; fn main() { let f = B::new; println!("{:?}", f()); let g: fn() -> V<i32> = V::new; println!("{:?} {:?}", g(), V::<u8>::new); }
+ok | type V<T> = Vec<T>; fn main() { let g: fn() -> V<i32> = V::new; println!("{:?} {:?}", g(), (V::<u8>::new)()); }
+ok | type Grid = Vec<Vec<char>>; type Name = String; fn main() { let mut g = Grid::new(); g.push(vec!['a']); let mut n = Name::from("x"); n.push('y'); let h = Grid::with_capacity(4); let k = Name::new(); println!("{g:?} {n} {h:?} {k:?} {:?}", Name::with_capacity(2)); }
+ok | type V<T> = Vec<T>; type W<'a> = Vec<&'a str>; fn f<'a>(s: &'a str) -> W<'a> { let mut w = W::new(); w.push(s); w } fn main() { let mut v = V::new(); v.push(1u8); let b = V::from([1, 2]); let c = V::from("ab"); println!("{v:?} {b:?} {:?} {:?} {c:?}", f("a"), V::<i32>::new()); }
+type-mismatch | type G = Vec<u8>; fn main() { let mut g = G::new(); g.push("a"); }
+type-mismatch | type G = Vec<u8>; fn main() { let g = G::from([1i32]); println!("{g:?}"); }
+ok | type G = Vec<&'static str>; fn f(s: &str) { let mut g = G::new(); g.push(s); } fn main() { f("a"); }
+ok | type G = Vec<&'static str>; fn main() { let s = String::from("a"); let f = G::new; let mut g = f(); g.push(&s); println!("{g:?}"); }
+ok | type G = Vec<&'static str>; fn main() { let s = String::from("a"); let mut g = G::with_capacity(1); g.push(&s); println!("{g:?}"); }
+type-mismatch | type S = String; fn main() { let s: Vec<u8> = S::new(); println!("{s:?}"); }
+ok | type S = String; struct A { v: S } impl A { fn new() -> Self { Self { v: S::new() } } } mod m { pub type L = Vec<i32>; } fn main() { let a = A::new(); let l = m::L::new(); use m::L as Q; println!("{:?} {l:?} {:?} {:?}", a.v, Q::new(), S::default()); let o: Option<Q> = None; println!("{:?}", o.unwrap_or_else(Q::new)); }
+wrong-argument-count | type S = String; fn main() { let s = S::new(1); println!("{s:?}"); }
+ok | type M<T> = Vec<Vec<T>>; type P<'a, T> = Vec<(&'a str, T)>; fn f<'a>(s: &'a str) -> P<'a, i32> { let mut p = P::<i32>::new(); p.push((s, 1)); p } fn main() { let m = M::<f64>::with_capacity(2); println!("{m:?} {:?}", f("q")); }
+ok | type P<T> = Vec<(&'static str, T)>; fn main() { let s = String::from("a"); let mut p = P::<i32>::new(); p.push((&s, 1)); println!("{p:?}"); }

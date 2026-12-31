@@ -181,6 +181,7 @@ pub fn shown(name: &str) -> Cow<'_, str> {
     static RENAMED: std::sync::OnceLock<Vec<(&str, &str, &str)>> = std::sync::OnceLock::new();
     let renamed = RENAMED.get_or_init(|| all().filter(|(_, n, flat)| n != flat && !flat.is_empty()).collect());
     let other = renamed.iter().find(|(_, _, flat)| *flat == name);
+    if let Some(s) = crate::families::shown(name) { return s.into() }
     other.map_or(name.into(), |(m, n, _)| format!("{}::{n}", crate::written::last(m)).into())
 }
 /// The same with its path.

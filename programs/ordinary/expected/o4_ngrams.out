@@ -1,0 +1,30 @@
+63 tokens; first [Word("The"), Word("cat"), Word("sat"), Word("on"), Word("the"), Word("mat"), Mark('.'), Word("The")]
+49 words, numbers [9], marks ".!?,.:;......"
+24 different words of 49; most common:
+  1. the    14  28.6% ##############
+  2. dog     5  10.2% #####
+  3. cat     4   8.2% ####
+  4. sat     3   6.1% ###
+  5. on      3   6.1% ###
+  6. saw     2   4.1% ##
+only once: ["mat", "log", "did", "see", "and", "it's", "o'clock", "cat's", "dinner-time", "dog's", "too", "über-clever", "cats", "don't", "sit", "café", "mats", "end"]
+pairs: [(("the", "dog"), 5), (("the", "cat"), 4), (("sat", "on"), 2), (("on", "the"), 2), (("dog", "sat"), 2)]
+triples: [("sat on the", 2), ("the dog sat", 2), ("the cat sat", 1)]
+letters: t=30 e=22 a=15 o=15 h=14 s=12 d=12 c=10
+lengths: [(2, 3), (3, 36), (4, 4), (5, 3), (7, 1), (11, 2)], mean 3.551
+sentence 1: 6 words, "The cat sat on the mat."
+sentence 2: 6 words, "The dog sat on the log!"
+sentence 3: 6 words, "Did the cat see the dog?"
+sentence 4: 11 words, "The dog saw the cat, and the cat s"
+sentence 5: 8 words, "It's 9 o'clock: the cat's dinner-t"
+sentence 6: 7 words, "Über-clever cats don't sit on caf"
+sentence 7: 3 words, "The dog sat."
+sentence 8: 2 words, "The end."
+after `the`: [("dog", 5), ("cat", 4), ("mat", 1), ("log", 1)]
+after `sat`: [("on", 2), ("the", 1)], after `zebra`: []
+seed 1: the dog saw the cat and the log did the mat the
+seed 2: the dog the mat the dog it's o'clock the dog the end
+seed 3: the cat saw the cat sat the dog sat the cat's dinner-time
+["end"]
+merged the: 28 cat: 8 total 97
+0 0 0

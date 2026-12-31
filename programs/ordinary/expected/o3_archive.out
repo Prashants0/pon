@@ -1,0 +1,20 @@
+wrote 5 entries, 1983 bytes
+rw-r--r--    51 d596215a @29    readme.txt
+rw-r-----   508 98144322 @111   data/squares.csv
+rwxr-xr-x  1000 655c5ffd @642   bin/tool
+rw-------     0 811c9dc5 @1662  empty
+r--r--r--   300 7b98d535 @1682  zeros
+total content: 1859 of 1983 bytes
+readme: ["Archive demo", "second line", "", "last line without newline"]
+csv: 40 lines, sum of squares 22140, last Some("40,1600,6.325")
+tool: [250, 251, 252, 253, 254, 255, 0, 1, 2, 3]...
+empty: [], zeros all zero: true
+error: missing.txt: no such entry
+damaged: data/squares.csv: checksum 0166d882 does not match stored 98144322
+but readme still reads: true
+wrong magic: not an archive (starts with [90, 73, 80, 33]); source: None
+cut: i/o: failed to fill whole buffer; source: Some("failed to fill whole buffer")
+empty: i/o: failed to fill whole buffer; source: Some("failed to fill whole buffer")
+bad name: name is not text: invalid utf-8 sequence of 1 bytes from index 0
+long name: name of 300 bytes is too long
+quota: disk quota reached (StorageFull)

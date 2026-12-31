@@ -1,0 +1,48 @@
+Ada (CEO)
+├─ Brook (CTO)
+│  ├─ Dee (Engineering Manager)
+│  │  ├─ Eli (Engineer)
+│  │  └─ Fay (Engineer)
+│  │     └─ Gus (Intern)
+│  └─ Hui (Designer)
+└─ Cy (CFO)
+   └─ Ida (Accountant)
+      └─ Jo (Intern)
+10 people, 5 levels, 1273000 a year
+Brook: 5 under them, costs 725000, bosses ["Ada"]
+Dee: 3 under them, costs 425000, bosses ["Brook", "Ada"]
+Gus: 0 under them, costs 30000, bosses ["Fay", "Dee", "Brook", "Ada"]
+Cy: 2 under them, costs 298000, bosses ["Ada"]
+visits: [("Ada", 1), ("Brook", 2), ("Cy", 2), ("Dee", 3), ("Eli", 3), ("Fay", 3), ("Gus", 4), ("Hui", 2), ("Ida", 2), ("Jo", 2)]
+Gus and Hui both answer to Some("Brook")
+Gus and Jo both answer to Some("Ada")
+Eli and Fay both answer to Some("Dee")
+Gus and Fay both answer to Some("Dee")
+Ada and Jo both answer to None
+level 0: mean 250000.00 ["Ada"]
+level 1: mean 185000.00 ["Brook", "Cy"]
+level 2: mean 116666.67 ["Dee", "Hui", "Ida"]
+level 3: mean  91000.00 ["Eli", "Fay", "Jo"]
+level 4: mean  30000.00 ["Gus"]
+Dee    2 direct, their pay is 1.633 of the manager's
+Ada    2 direct, their pay is 1.480 of the manager's
+Brook  2 direct, their pay is 1.368 of the manager's
+Cy     1 direct, their pay is 0.500 of the manager's
+Ida    1 direct, their pay is 0.311 of the manager's
+Fay    1 direct, their pay is 0.240 of the manager's
+strong 2 weak 2
+(the intern Jo leaves)
+Fay is kept: 1 report, boss gone: true
+(the intern Gus leaves)
+fields: line 1: four fields are wanted
+name: line 1: the name is empty
+salary: line 1: salary: invalid digit found in string
+negative: line 1: salary: invalid digit found in string
+boss: line 2: nobody is called Zed
+twice: Ada is there twice
+(the intern Cy leaves)
+two tops: 2 people at the top: Ada, Bo
+no top: nobody is at the top
+(the intern Cy leaves)
+loop: Bo is their own boss in the end
+empty: nobody is at the top
