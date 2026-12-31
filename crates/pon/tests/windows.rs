@@ -123,16 +123,28 @@ fn form_of_an_executable_for_arm() {
         // Records: in order, none inside another, each begins where the stack pointer moves and says how to undo it.
         let (table, size) = (place(u32_at(&b, pe + 24 + 112 + 24)), u32_at(&b, pe + 24 + 112 + 28));
         assert!(size > 0 && size % 8 == 0);
-        let (mut before, mut found) = (0, false);
+        let (mut before, mut found, mut with_ends) = (0, false, 0);
         for at in (table..table + size).step_by(8) {
             let (from, how) = (u32_at(&b, at), u32_at(&b, at + 4));
             assert!(before <= from && from % 4 == 0 && how % 4 == 0 && code.contains(&from));
             let head = u32_at(&b, place(how));
-            let (length, words) = ((head & 0x3FFFF) * 4, head >> 27);
-            // One part, no handler, the end of the function as it is in the code; the steps end with `end`.
-            assert!(length > 0 && head >> 18 & 0x1FF == 0 && words > 0, "{head:x}");
-            let steps = &b[place(how) + 4..][..4 * words];
+            let (length, mut ends, mut words, mut at) = ((head & 0x3FFFF) * 4, head >> 22 & 31, head >> 27, place(how) + 4);
+            if ends == 0 && words == 0 { (ends, words, at) = (u32_at(&b, at) & 0xFFFF, u32_at(&b, at) >> 16 & 0xFF, at + 4) }
+            // No handler, and every end of the function with codes of its own; the steps end with `end`.
+            assert!(length > 0 && head >> 18 & 0xF == 0 && words > 0, "{head:x}");
+            let steps = &b[at + 4 * ends..][..4 * words];
             assert!(steps.contains(&0xE4), "{steps:x?}");
+            let mut last = 0;
+            for scope in (0..ends).map(|k| u32_at(&b, at + 4 * k)) {
+                let (begin, index) = ((scope & 0x3FFFF) * 4, scope >> 22);
+                assert!(last <= begin && begin < length && index < 4 * words && scope >> 18 & 0xF == 0 && steps[index..].contains(&0xE4), "{scope:x}");
+                // What follows the codes of an end is a return or a jump.
+                let n = steps[index..].iter().take_while(|&&c| c != 0xE4).fold((0, 0), |(n, skip), &c| if skip > 0 { (n, skip - 1) } else { (n + 1, match c { 0xC0..=0xDF => 1, 0xE0 => 3, _ => 0 }) }).0;
+                let after = u32_at(&b, place(from + begin + 4 * n));
+                assert!(after & 0xFFFF_FC1F == 0xD65F_0000 || after & 0xFFFF_FC1F == 0xD61F_0000 || after >> 26 == 5, "{after:08x} after {n} at {:x}", from + begin);
+                last = begin;
+                with_ends += 1;
+            }
             let first = u32_at(&b, place(from));
             // `stp ..., [sp, -n]!`, `str ..., [sp, -n]!`, `sub sp, sp, n` or, in a later part of a long function, anything
             let moves = first & 0x7FC0_03E0 == 0x2980_03E0 || first & 0x3F60_0FE0 == 0x3C00_0FE0 & 0x3F60_0FE0 || first & 0xFF80_03FF == 0xD100_03FF;
@@ -140,7 +152,7 @@ fn form_of_an_executable_for_arm() {
             found |= (from..from + length).contains(&entry);
             before = from + length;
         }
-        assert!(found, "the first function has a record");
+        assert!(found && with_ends > 10, "the first function has a record, and functions have ends: {with_ends}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

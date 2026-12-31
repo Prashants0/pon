@@ -211,12 +211,55 @@ fn prologue(code: &[u32]) -> Vec<Vec<u8>> {
     steps
 }
 
+/// The unwind code of an instruction that gives back what one of a prologue took: `step` of that one.
+fn restore(w: u32) -> Option<Vec<u8>> {
+    let twin = match w & 0xFFC0_03E0 {
+        // ldp a, b, [sp], n: stp a, b, [sp, -n]!
+        0xA8C0_03E0 | 0x6CC0_03E0 => w & !0x007F_8000 ^ 0x0100_0000 | (0u32.wrapping_sub(w >> 15 & 0x7F) & 0x7F) << 15,
+        // ldp a, b, [sp, n] and ldr a, [sp, n]
+        0xA940_03E0 | 0x6D40_03E0 | 0xF940_03E0 | 0xFD40_03E0 if w != 0xF940_03FF => w & !0x40_0000,
+        // add sp, sp, n
+        0x9100_03E0 | 0x9140_03E0 if w & 31 == 31 => w | 0x4000_0000,
+        _ => match w {
+            // mov sp, x29
+            0x9100_03BF => return Some(vec![0xE1]),
+            // ldr da, [sp], n: str da, [sp, -n]!
+            _ if w & 0xFFE0_0FE0 == 0xFC40_07E0 && w & 0x10_0000 == 0 => 0xFC00_0FE0 | (0u32.wrapping_sub(w >> 12 & 0x1FF) & 0x1FF) << 12 | w & 31,
+            _ => return None,
+        },
+    };
+    step(twin, None)
+}
+
+/// The ends of a function with the prologue `steps` in `code`: where each begins to give the frame back, and the unwind
+/// codes of its instructions in their order. An end is what gives back all of the frame right before a return or a
+/// jump: its last instruction undoes the first of the prologue, and each of its instructions one of the prologue,
+/// but that sp may come from x29.
+fn epilogues(code: &[u32], steps: &[Vec<u8>]) -> Vec<(usize, Vec<u8>)> {
+    let mut all = vec![];
+    for k in 1..code.len() {
+        // ret, br or b
+        if !(code[k] & 0xFFFF_FC1F == 0xD65F_0000 || code[k] & 0xFFFF_FC1F == 0xD61F_0000 || code[k] >> 26 == 5) { continue }
+        if restore(code[k - 1]).as_ref() != steps.first() { continue }
+        let mut from = k;
+        let mut codes = vec![];
+        while from > 0 && let Some(c) = restore(code[from - 1]) && (steps.contains(&c) || c == [0xE1] || code[from - 1] & 0xFF80_03FF == 0x9100_03FF) {
+            codes.splice(0..0, c);
+            from -= 1;
+        }
+        all.push((from, codes));
+    }
+    all
+}
+
 /// For ARM64: the records, which stand in a section `.xdata` of their own at `rva`, and the table of functions for
 /// `.pdata`. Tools that read programs take everything in `.pdata` for the table.
 ///
 /// A function gets a record from the first instruction that moves sp: before that it has no frame, and the address
 /// to return to is in x30, which is what the system assumes without a record. A record has the codes of the
 /// prologue, last instruction first. After `mov x29, sp` they find the frame from x29, whatever sp is.
+/// Then come the codes of each end of the function (`epilogues`), so that a walk which starts inside one knows what
+/// is given back already.
 fn frames_arm64(rva: usize, codes: &[(usize, &CompiledFn)]) -> Result<(Vec<u8>, Vec<u8>), String> {
     // The most that a record can describe, in instructions.
     const MOST: usize = (1 << 18) - 1;
@@ -232,15 +275,41 @@ fn frames_arm64(rva: usize, codes: &[(usize, &CompiledFn)]) -> Result<(Vec<u8>, 
             let end = (start + steps.len()..code.len()).find(|&k| code[k] & 0xFFC0_7FFF == 0xA980_7BFD).unwrap_or(code.len());
             let mut undo: Vec<u8> = steps.iter().rev().flatten().copied().collect();
             undo.push(0xE4);
+            let ends = epilogues(&code[start..end], &steps);
             for (n, part) in (start..end).step_by(MOST).enumerate() {
                 // What comes after the first million bytes has the same frame and no prologue of its own.
                 let mut bytes = if n == 0 { vec![] } else { vec![0xE5] };
                 bytes.extend_from_slice(&undo);
-                bytes.resize(bytes.len().next_multiple_of(4), 0xE3);
                 let len = (end - part).min(MOST);
-                let mut record = ((len | bytes.len() / 4 << 27) as u32).to_le_bytes().to_vec();
-                record.extend_from_slice(&bytes);
-                table.push((at + 4 * part, record));
+                // The ends in this part: where each begins, and where its codes stand. Ends that are the same share them.
+                let mut scopes: Vec<u32> = vec![];
+                let mut known: Vec<(&[u8], usize)> = vec![];
+                for (from, codes) in &ends {
+                    let Some(from) = (start + from).checked_sub(part).filter(|&f| f < len) else { continue };
+                    let index = match known.iter().find(|k| k.0 == codes.as_slice()) {
+                        Some(k) => k.1,
+                        None => {
+                            known.push((codes.as_slice(), bytes.len()));
+                            bytes.extend_from_slice(codes);
+                            bytes.push(0xE4);
+                            bytes.len() - codes.len() - 1
+                        }
+                    };
+                    scopes.push((from | index << 22) as u32);
+                }
+                bytes.resize(bytes.len().next_multiple_of(4), 0xE3);
+                // More than a record has room for: then it tells the prologue only, as a walk from inside the body needs it.
+                if bytes.len() > 1020 || scopes.len() > 0xFFFF {
+                    scopes.clear();
+                    bytes.truncate(usize::from(n != 0) + undo.len());
+                    bytes.resize(bytes.len().next_multiple_of(4), 0xE3);
+                }
+                let (count, words) = (scopes.len(), bytes.len() / 4);
+                let mut record = Out(vec![]);
+                if count < 32 && words < 32 { record.u32((len | count << 22 | words << 27) as u32) } else { record.u32(len as u32); record.u32((count | words << 16) as u32) }
+                for scope in scopes { record.u32(scope) }
+                record.0.extend_from_slice(&bytes);
+                table.push((at + 4 * part, record.0));
             }
             from = end;
         }

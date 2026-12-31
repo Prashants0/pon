@@ -176,8 +176,11 @@ fn more(a: &mut Asm) -> (u32, u32) {
 /// characters may come in parts.
 fn write() -> CompiledFn {
     const DONE: i32 = 0;
+    /// How many units of the text the console has not taken yet, and where they are.
+    const WAITING: i32 = 4;
     const PART: i32 = 8;
-    const TEXT: i32 = 16;
+    const AT: i32 = 16;
+    const TEXT: i32 = 24;
     const UNITS: i32 = 1024;
     const FROM: u32 = 19;
     const LEFT: u32 = 20;
@@ -282,12 +285,22 @@ fn write() -> CompiledFn {
 
     a.land(good);
     a.land(put);
-    a.put(&[mov_w(2, 0), mov(0, HANDLE)]);
-    add(&mut a, 1, SP, TEXT);
+    add(&mut a, 9, SP, TEXT);
+    a.put(&[store(W, 0, SP, WAITING), store(X, 9, SP, AT)]);
+    // A console may take a part of the text and say that all went well. Then the rest is given to it again.
+    let rest = a.here();
+    a.put(&[store(W, ZR, SP, DONE), mov(0, HANDLE), load(X, 1, SP, AT), load(W, 2, SP, WAITING)]);
     add(&mut a, 3, SP, DONE);
     a.put(&[movz(true, 4, 0, 0)]);
     call(&mut a, kernel("WriteConsoleW"));
     let failed6 = a.skip(cbz(false, 0));
+    a.put(&[load(W, 9, SP, DONE), load(W, 10, SP, WAITING)]);
+    let nothing2 = a.skip(cbz(false, 9));
+    a.put(&[cmp_reg(false, 9, 10)]);
+    let all = a.skip(b_cond(HS));
+    a.put(&[sub_reg(false, 10, 10, 9), store(W, 10, SP, WAITING), load(X, 11, SP, AT), add_ext(11, 11, 9, 1), store(X, 11, SP, AT)]);
+    a.back(B, rest);
+    a.land(all);
     a.put(&[load(W, 9, SP, PART)]);
     a.back(cbz(false, 9), again);
     a.back(B, next);
@@ -301,6 +314,7 @@ fn write() -> CompiledFn {
     a.put(&[cmp(false, 0, INVALID_HANDLE)]);
     let absent2 = a.skip(b_cond(EQ));
     a.land(nothing);
+    a.land(nothing2);
     a.put(&[minus_one(RESULT)]);
     for at in [absent, absent2, done, kept] { a.land(at); }
     a.put(&[mov(0, RESULT)]);

@@ -210,7 +210,10 @@ fn standard(a: &mut XAsm) -> usize {
 /// characters may come in parts.
 fn write() -> CompiledFn {
     const DONE: i32 = 48;
+    /// How many units of the text the console has not taken yet, and where they are.
+    const WAITING: i32 = 52;
     const PART: i32 = 56;
+    const AT: i32 = 72;
     const TEXT: i32 = 80;
     const PENDING: i32 = 64;
     const ROOM: i32 = 1024;
@@ -364,14 +367,33 @@ fn write() -> CompiledFn {
 
     a.land(good);
     a.land(put);
-    mov_rr(a.buf(), false, R8, RAX);
+    mov_mr(a.buf(), false, Mem::base(RSP, WAITING), RAX);
+    lea(a.buf(), true, RAX, Mem::base(RSP, TEXT));
+    mov_mr(a.buf(), true, Mem::base(RSP, AT), RAX);
+    // A console may take a part of the text and say that all went well. Then the rest is given to it again.
+    let rest = a.here();
+    mov_mi(a.buf(), false, Mem::base(RSP, DONE), 0);
+    mov_rm(a.buf(), false, R8, Mem::base(RSP, WAITING));
     mov_rr(a.buf(), true, RCX, R13);
-    lea(a.buf(), true, RDX, Mem::base(RSP, TEXT));
+    mov_rm(a.buf(), true, RDX, Mem::base(RSP, AT));
     lea(a.buf(), true, R9, Mem::base(RSP, DONE));
     mov_mi(a.buf(), true, Mem::base(RSP, 32), 0);
     call(&mut a, kernel("WriteConsoleW"));
     test_rr(a.buf(), false, RAX, RAX);
     let failed6 = a.skip_jcc(Cc::E);
+    mov_rm(a.buf(), false, RAX, Mem::base(RSP, DONE));
+    mov_rm(a.buf(), false, RCX, Mem::base(RSP, WAITING));
+    test_rr(a.buf(), false, RAX, RAX);
+    let nothing2 = a.skip_jcc(Cc::E);
+    alu_rr(a.buf(), Alu::Cmp, false, RAX, RCX);
+    let whole = a.skip_jcc(Cc::AE);
+    alu_rr(a.buf(), Alu::Sub, false, RCX, RAX);
+    mov_mr(a.buf(), false, Mem::base(RSP, WAITING), RCX);
+    mov_rm(a.buf(), true, RDX, Mem::base(RSP, AT));
+    lea(a.buf(), true, RDX, Mem::index(RDX, RAX, 1, 0));
+    mov_mr(a.buf(), true, Mem::base(RSP, AT), RDX);
+    a.back_jmp(rest);
+    a.land(whole);
     mov_rm(a.buf(), false, RAX, Mem::base(RSP, PART));
     test_rr(a.buf(), false, RAX, RAX);
     a.back_jcc(Cc::E, again);
@@ -386,6 +408,7 @@ fn write() -> CompiledFn {
     alu_ri(a.buf(), Alu::Cmp, false, RAX, INVALID_HANDLE);
     let absent2 = a.skip_jcc(Cc::E);
     a.land(nothing);
+    a.land(nothing2);
     mov_imm32(a.buf(), true, R14, -1);
     for at in [absent, absent2, done, kept] { a.land(at); }
     mov_rr(a.buf(), true, RAX, R14);
