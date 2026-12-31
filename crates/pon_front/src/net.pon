@@ -831,6 +831,7 @@ impl Debug for TcpListener {
 }
 
 pub struct Incoming<'a> { listener: &'a TcpListener }
+impl FusedIterator for Incoming<'_> {}
 impl Iterator for Incoming<'_> {
     type Item = IoResult<TcpStream>;
     fn next(&mut self) -> Option<IoResult<TcpStream>> {

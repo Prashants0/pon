@@ -626,7 +626,9 @@ impl Out {
     }
 
     fn mv(&mut self, dst: Loc, src: Loc, c: Con) {
+        if dst >= SLOT && src >= SLOT { self.note(Ev::Kill(if src != REMAT && self.is_wide(src) { D30 } else { X17 })) }
         self.note(Ev::Move(dst, src, c));
+        if dst >= SLOT && !self.is_wide(dst) { self.note(Ev::Narrow(dst)) }
         let float = |l: Loc| (FLOAT..SLOT).contains(&l);
         if dst < SLOT {
             match src {
@@ -643,7 +645,8 @@ impl Out {
             return;
         }
         let from = match src {
-            s if s >= SLOT && s != REMAT && self.is_wide(s) => { self.spill(true, D31, s); D31 }
+            // Not d31, which may hold what a circle of moves begins with.
+            s if s >= SLOT && s != REMAT && self.is_wide(s) => { self.spill(true, D30, s); D30 }
             REMAT if c == Con::Num(0) => ZR,
             REMAT => { self.make(X17, c); X17 }
             s if s >= SLOT => { self.spill(true, X17, s); X17 }
@@ -652,7 +655,7 @@ impl Out {
         self.spill(false, from, dst);
     }
 
-    /// Carries out the moves in `pend` as if all at once. Uses x17, and x16 or
+    /// Carries out the moves in `pend` as if all at once. Uses x17 and d30, and x16 or
     /// d31 for cycles.
     fn moves(&mut self) {
         if self.pend.is_empty() { return; }
@@ -681,7 +684,7 @@ impl Out {
             // Only cycles are left. Free the destination of one move.
             while self.writer[self.pend[scan].dst as usize] != scan as u32 { scan += 1; }
             let l = self.pend[scan].dst;
-            let free = if (FLOAT..SLOT).contains(&l) { D31 } else { X16 };
+            let free = if (FLOAT..SLOT).contains(&l) || l >= SLOT && self.is_wide(l) { D31 } else { X16 };
             self.mv(free, l, Con::Num(0));
             for m in &mut self.pend { if m.src == l && self.writer[m.dst as usize] != NONE { m.src = free; self.readers[free as usize] += 1; self.readers[l as usize] -= 1; } }
             self.ready.push(scan as u32);
@@ -703,12 +706,12 @@ impl Out {
     // Larger groups amortize the horizontal sum and loop control.
     // v23 holds a repeated load, v24..27 are the expression stack, v28 the running sum, v29..31
     // broadcast operands or the increasing index vector and its step.
-    fn expression(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, lane: Ty, store: bool, bytes: u8, e: pon_ssa::Expr) {
+    fn expression(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, lane: Ty, store: bool, bytes: u8, e: pon_ssa::Expr, far: [u32; 2]) {
         use pon_ssa::Lane::*;
         let log = lane.size().ilog2();
         let float = lane.is_float();
         for (token, v, d) in [(ScalarB, m.b, 29), (ScalarC, m.c, 30)] {
-            if !e.0.contains(&token) { continue }
+            if !e.spreads(token) { continue }
             let r = self.read(is, ra, v, i, if float { FLOAT + d } else { X16 });
             self.push(dup_lane(log, float, d, r));
         }
@@ -733,7 +736,7 @@ impl Out {
             }
             let mut stack = [0; 4];
             let mut top = 0;
-            for token in e.0 {
+            for (at, token) in e.0.into_iter().enumerate() {
                 let r = match token {
                     End => break,
                     ScalarB => 29, ScalarC | Index => 30,
@@ -750,7 +753,10 @@ impl Out {
                     _ => {
                         top -= 2;
                         let d = 24 + top as u32;
-                        self.push(lane_op(token, log, float, d, stack[top], stack[top + 1]));
+                        self.push(match token {
+                            Shl | Shr => shift_lane(token == Shl, lane.is_signed(), log, far[(e.0[at - 1] == ScalarC) as usize], d, stack[top]),
+                            _ => lane_op(token, log, float, d, stack[top], stack[top + 1]),
+                        });
                         d
                     }
                 };
@@ -781,28 +787,22 @@ impl Out {
     fn packet(&mut self, f: &Func, is: &Isel, ra: &Ra, m: &Mi, i: u32) {
         use pon_ssa::Packet::*;
         let node = f.nodes[m.n as usize];
-        if let pon_ssa::Op::Vector { bytes, e, lane, store, .. } = node.op { return self.expression(is, ra, m, i, lane, store, bytes, e) }
+        if let pon_ssa::Op::Vector { bytes, e, lane, store, b, c, .. } = node.op { return self.expression(is, ra, m, i, lane, store, bytes, e, [b, c].map(|v| match f.node(v).op { pon_ssa::Op::Const(k) => k as u32, _ => 0 })) }
         let pon_ssa::Op::Packet { kind, lane, .. } = node.op else { unreachable!() };
         let float = lane.is_float();
         let wide = lane.bits() == 64;
         if let Count(op) = kind && lane.size() == 1 { return self.count_bytes(is, ra, m, i, op, lane.is_signed()) }
+        if kind == Sum && pon_ssa::widens(lane, node.ty) { return self.widening_sum(is, ra, m, i, lane, node.ty) }
         if kind == Fill {
             let r = self.read(is, ra, m.b, i, if float { D31 } else { X16 });
             self.push(dup_lane(lane.size().ilog2(), float, V30, r));
         } else {
             let r = self.read(is, ra, if kind.stores() { m.b } else { m.a }, i, X16);
             self.push(0x3dc0001e | r << 5); // ldr q30
-            if m.enc != 0 {
-                self.push(0x6ea02bde); // uaddlp v30.2d, v30.4s
-                for k in 1..m.enc {
-                    self.push(0x3dc0001f | r << 5 | k << 10);
-                    self.push(0x6ea06bfe); // uadalp v30.2d, v31.4s
-                }
-            }
         }
         match kind {
             Fill | Copy => {}
-            Sum => self.push(if wide || m.enc != 0 { 0x5ef1bbde } else if node.ty.bits() == 64 { 0x6eb03bde } else { 0x4eb1bbde }),
+            Sum => self.push(if wide { 0x5ef1bbde } else { 0x4eb1bbde }),
             Min | Max => self.push(0x4eb0abde | ((kind == Min) as u32) << 16 | (!lane.is_signed() as u32) << 29),
             Count(op) => {
                 let r = self.read(is, ra, m.b, i, X16);
@@ -828,6 +828,33 @@ impl Out {
             self.push(if node.ty.bits() == 64 { 0x9e6603c0 } else { 0x1e2603c0 } | r);
             self.finish(m.d, l, r);
         }
+    }
+
+    /// The sum of the numbers in 16 bytes, or in `enc` times 16, in a wider type. A run is added up in lanes of twice the size,
+    /// which 8 packets cannot fill.
+    fn widening_sum(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, lane: Ty, out: Ty) {
+        let unsigned = (!lane.is_signed() as u32) << 29;
+        let mut log = lane.size().ilog2();
+        let r = self.read(is, ra, m.a, i, X16);
+        self.push(0x3dc0_001e | r << 5); // ldr q30
+        if m.enc != 0 {
+            self.push(0x4e20_2bde | unsigned | log << 22); // uaddlp v30, v30
+            for k in 1..m.enc {
+                self.push(0x3dc0_001f | r << 5 | k << 10); // ldr q31
+                self.push(0x4e20_6bfe | unsigned | log << 22); // uadalp v30, v31
+            }
+            log += 1;
+        }
+        // Now in one lane of twice the size, but two of 64 bits stay so.
+        self.push(if log == 3 { 0x5ef1_bbde } else { 0x4e30_3bde | unsigned | log << 22 }); // addp d30, v30.2d or uaddlv v30, v30
+        let (l, r) = self.target(is, ra, m.d, i);
+        let x = (out.bits() == 64) as u32;
+        self.push(match log {
+            0 if lane.is_signed() => 0x0e02_2fc0 | x << 30, // smov r, v30.h[0]
+            1 if lane.is_signed() && x == 1 => 0x4e04_2fc0, // smov x, v30.s[0]
+            _ => if x == 1 { FMOV_XD | 30 << 5 } else { FMOV_WS | 30 << 5 },
+        } | r);
+        self.finish(m.d, l, r);
     }
 
     /// How many of 16 bytes, or of `enc` times 16, are `op` to a number. For more than 16 also v24, v28 and v29 are free.
