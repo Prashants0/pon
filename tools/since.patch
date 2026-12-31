@@ -272,10 +272,10 @@ index 5db2d1b27..706db308a 100644
                      }
                      _ => unreachable!(),
 diff --git a/crates/pon_emit/src/x64/out.rs b/crates/pon_emit/src/x64/out.rs
-index b1907627c..d1a9059ce 100644
+index 7fa1437a9..74cad13f8 100644
 --- a/crates/pon_emit/src/x64/out.rs
 +++ b/crates/pon_emit/src/x64/out.rs
-@@ -3012,6 +3012,66 @@ impl X64Out {
+@@ -3052,6 +3052,66 @@ impl X64Out {
          self.finish_gpr(m.d, dl, rd);
      }
  
@@ -342,7 +342,7 @@ index b1907627c..d1a9059ce 100644
      /// How many of eight numbers of 32 bits are so: the masks of -1 are added up before the lanes are.
      fn emit_counts(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, at: PacketAddr, op: CmpOp, lane: Ty, ret_ty: Ty) {
          let than = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
-@@ -3067,7 +3127,9 @@ impl X64Out {
+@@ -3107,7 +3167,9 @@ impl X64Out {
              let node = f.nodes[m.n as usize];
              return match node.op {
                  pon_ssa::Op::Packet { kind: pon_ssa::Packet::Count(op), lane, .. } => self.emit_counts(is, ra, m, i, at, op, lane, node.ty),
@@ -353,7 +353,7 @@ index b1907627c..d1a9059ce 100644
              };
          } else if let XOp::Packet(p) = is.x64_ops[m.enc as usize] {
              p
-@@ -3079,8 +3141,9 @@ impl X64Out {
+@@ -3119,8 +3181,9 @@ impl X64Out {
              pon_ssa::Op::Packet { kind, lane, .. } => {
                  self.emit_packet_sse2(is, ra, m, i, addr, kind, lane, node.ty);
              }
@@ -365,7 +365,7 @@ index b1907627c..d1a9059ce 100644
              }
              _ => unreachable!(),
          }
-@@ -3596,6 +3659,7 @@ impl X64Out {
+@@ -3636,6 +3699,7 @@ impl X64Out {
          store: bool,
          lane: Ty,
          ret_ty: Ty,
@@ -373,7 +373,7 @@ index b1907627c..d1a9059ce 100644
      ) {
          let float = lane.is_float();
          let sz = lane.size() as i32;
-@@ -3604,7 +3668,7 @@ impl X64Out {
+@@ -3644,7 +3708,7 @@ impl X64Out {
  
          // Pre-broadcast scalar inputs once before the packet loop.
          for (tok, v, dst) in [(Lane::ScalarB, m.b, V_SB), (Lane::ScalarC, m.c, V_SC)] {
@@ -382,7 +382,7 @@ index b1907627c..d1a9059ce 100644
                  continue;
              }
              if float {
-@@ -3637,7 +3701,7 @@ impl X64Out {
+@@ -3677,7 +3741,7 @@ impl X64Out {
              }
              let mut stack = [0u8; 4];
              let mut top = 0usize;
@@ -391,7 +391,7 @@ index b1907627c..d1a9059ce 100644
                  let r = match tok {
                      Lane::End => break,
                      Lane::ScalarB => V_SB,
-@@ -3667,7 +3731,18 @@ impl X64Out {
+@@ -3707,7 +3771,18 @@ impl X64Out {
                          if lhs != dst {
                              movdqa_rr(&mut self.code, dst, lhs);
                          }
@@ -498,7 +498,7 @@ index 0ca0a7add..c69b5aec7 100644
      fn settle_in(&mut self, d: u32, t: Tv, owned: bool) {
          let info = self.c.decls[d as usize];
 diff --git a/crates/pon_front/src/std.pon b/crates/pon_front/src/std.pon
-index 6ebec1ffb..0378d1f02 100644
+index 6ebec1ffb..aa65f8306 100644
 --- a/crates/pon_front/src/std.pon
 +++ b/crates/pon_front/src/std.pon
 @@ -3387,7 +3387,7 @@ impl<A: Step> Iterator for Range<A> {
@@ -525,7 +525,7 @@ index 6ebec1ffb..0378d1f02 100644
  }
 +// Items for which there is room: `size_hint` was right about how many there are. These two are apart from who asks for them
 +// because closures, and the variables that they keep, are numbered as they are met: what is left out in a copy because of
-+// `kind_of` may have neither if a closure comes after it.
++// `kind_of` may have neither if a closure comes after it. And it is left out only if the condition asks for nothing else.
 +fn write_items<T, I: Iterator<Item = T>>(to: &mut Vec<T>, items: I) {
 +    let at = address(&to[..]);
 +    let n = items.fold(to.len(), |n, x| { write(at + n * step::<T>(), x); n + 1 });
@@ -542,7 +542,7 @@ index 6ebec1ffb..0378d1f02 100644
          let mut from = from.into_iter();
          if kind_of::<(I::IntoIter, T)>() & 1048576 != 0 { lib::room_unsure() }
 -        if kind_of::<I::IntoIter>() & 16 != 0 && (kind_of::<I::IntoIter>() & 1 != 0 && kind_of::<(I::IntoIter, T)>() & 64 == 0 || kind_of::<(I::IntoIter, T)>() & 128 != 0) {
-+        if kind_of::<I::IntoIter>() & 4194320 != 0 && kind_of::<I::IntoIter>() & 2097152 != 0 && kind_of::<(I::IntoIter, T)>() & 192 == 0 && weight::<T>() > 0 {
++        if kind_of::<I::IntoIter>() & 4194320 != 0 && kind_of::<I::IntoIter>() & 2097152 != 0 && kind_of::<(I::IntoIter, T)>() & 192 == 0 && kind_of::<T>() & 8 == 0 {
 +            list_of_items(from)
 +        } else if kind_of::<I::IntoIter>() & 16 != 0 && (kind_of::<I::IntoIter>() & 1 != 0 && kind_of::<(I::IntoIter, T)>() & 64 == 0 || kind_of::<(I::IntoIter, T)>() & 128 != 0) {
              let mut all = Vec::with_capacity(if kind_of::<(I::IntoIter, T)>() & 128 != 0 { from.pon_source(true) / room_of::<T>() } else { from.size_hint().0 });
@@ -551,7 +551,7 @@ index 6ebec1ffb..0378d1f02 100644
 -        }
 -        if kind_of::<(I::IntoIter, T)>() & 192 != 0 {
 +            all
-+        } else if kind_of::<I::IntoIter>() & 2097152 != 0 && kind_of::<(I::IntoIter, T)>() & 192 == 0 && weight::<T>() > 0 {
++        } else if kind_of::<I::IntoIter>() & 2097152 != 0 && kind_of::<(I::IntoIter, T)>() & 192 == 0 && kind_of::<T>() & 8 == 0 {
 +            // The `fold` that such an iterator has is a function apart, with the iterator in memory.
 +            let mut all = Vec::with_capacity(from.size_hint().0);
 +            let at = address(&all[..]);
@@ -597,11 +597,11 @@ index 6ebec1ffb..0378d1f02 100644
 -        while let Some(x) = more.next() {
 -            if kind_of::<I>() & 1 == 0 && self.is_full() { self.reserve(more.size_hint().0.saturating_add(1)) }
 -            self.push(x)
-+        if kind_of::<I>() & 4194320 != 0 && kind_of::<I>() & 2097152 != 0 && weight::<T>() > 0 {
++        if kind_of::<I>() & 4194320 != 0 && kind_of::<I>() & 2097152 != 0 && kind_of::<T>() & 8 == 0 {
 +            write_items(self, more)
 +        } else if kind_of::<I>() & 17 == 17 {
 +            more.for_each(|x| self.push(x))
-+        } else if kind_of::<I>() & 2097152 != 0 && weight::<T>() > 0 {
++        } else if kind_of::<I>() & 2097152 != 0 && kind_of::<T>() & 8 == 0 {
 +            let at = address(&self[..]);
 +            let mut n = self.len();
 +            while let Some(x) = more.next() { write(at + n * step::<T>(), x); n += 1 }
@@ -671,7 +671,7 @@ index f7c14d6c0..388d975e4 100644
      fn by_number(&self, vars: &Vars, t: Tv) -> bool {
          let t = vars.settle(t);
 diff --git a/crates/pon_opt/src/group.rs b/crates/pon_opt/src/group.rs
-index 346173792..76c66c724 100644
+index 346173792..738be6627 100644
 --- a/crates/pon_opt/src/group.rs
 +++ b/crates/pon_opt/src/group.rs
 @@ -95,6 +95,16 @@ fn reduction(f: &Func, b: &Block, c: &Count) -> bool {
@@ -751,8 +751,8 @@ index 346173792..76c66c724 100644
 +    less == (from, end) && yes.to != no.to
 +}
 +
-+/// `(0..n)` with an `n` of 32 bits fills a list, and the length of the list counts too. Let only that one count, from zero
-+/// to the number of turns: the other one is a sum with its lower half.
++/// `(0..n)` with an `n` of another type than `usize` fills a list, and the length of the list counts too. Let only that one
++/// count, from zero to the number of turns: the other one is a sum with it, or with its lower half.
 +fn halves(f: &mut Func) -> bool {
 +    let (n, mut preds) = (f.blocks.len(), None);
 +    for h in 1..n {
@@ -760,7 +760,7 @@ index 346173792..76c66c724 100644
 +        let Term::Branch { cond, then, .. } = &b.term else { continue };
 +        if then.to.0 as usize != h || b.params.len() < 2 || b.params.len() > 3 { continue }
 +        let Op::Cmp { op: CmpOp::Lt, a: last, b: end } = f.node(*cond).op else { continue };
-+        if !matches!(f.ty(end), Ty::U32 | Ty::I32) || local(b, end) || !local(b, *cond) { continue }
++        if !matches!(f.ty(end), Ty::U32 | Ty::I32 | Ty::U64 | Ty::I64) || local(b, end) || !local(b, *cond) { continue }
 +        let by_one = |slot: usize| {
 +            let Op::Bin { op: BinOp::Add, a, b: one, trap: false, .. } = f.node(then.args[slot]).op else { return false };
 +            a == b.params[slot] && f.node(one).op == Op::Const(1)
@@ -786,7 +786,7 @@ index 346173792..76c66c724 100644
 +        let mut g = Build { f, at, loc };
 +        let zero = g.f.node(from).op == Op::Const(0);
 +        let mut turns = if zero { end } else { g.bin(BinOp::Sub, end, from) };
-+        if ty == Ty::I32 { turns = g.put(Ty::U32, Op::Cast(turns)) }
++        if ty == Ty::I32 { turns = g.put(Ty::U32, Op::Cast(turns)) } // not with a sign
 +        let turns = g.put(Ty::Usize, Op::Cast(turns));
 +        let Func { blocks, nodes, .. } = &mut *f;
 +        let b = &mut blocks[h];

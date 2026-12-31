@@ -31,7 +31,7 @@ jobs:
       - run: lscpu | grep 'Model name'; BASE=base.exe python3 tools/ratio.py new.exe o 
       - run: sudo apt-get install -y -q linux-tools-$(uname -r) >/dev/null 2>&1 || true; sudo sysctl -q kernel.perf_event_paranoid=-1
         if: always()
-      - run: for n in fill_u8 fill_small; do echo "=======> $n pon"; python3 tools/prof.py o/$n.pon 0.6 1; done
+      - run: for n in fill_small; do echo "=======> $n pon"; python3 tools/prof.py o/$n.pon 0.6 1; done
         if: always()
   tests:
     runs-on: ${{ matrix.os }}

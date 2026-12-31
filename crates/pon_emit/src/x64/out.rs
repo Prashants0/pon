@@ -5,6 +5,7 @@
 //! `pon_codegen::x64::{gen, runtime}` so debug and release functions mix freely.
 use crate::cfg::{Cfg, End};
 use crate::check::{Ev, Trace};
+use crate::homes::Homes;
 use crate::isel::{Con, FLOAT, Isel, K, Mi, Place, STORES, T_BOUNDS, Trap};
 use crate::ra::{AT_START, BEFORE, Loc, Move, REMAT, Ra, SLOT};
 use crate::table::{Edge, Tables};
@@ -113,6 +114,9 @@ pub struct X64Out {
     spill_base: i32, // rbp - spill_base - 8 * (slot + 1)
     /// Places of 16 bytes among them, and by how many words they are moved to be at multiples of 16.
     wide_slots: (u32, u32),
+    /// The first number of a `Home`, and for each its distance from RBP and whether it has 16 bytes.
+    first_home: u32,
+    homes: Vec<(i32, bool)>,
     wide_by: i32,
     call_at_off: i32,
     slot_offs: Vec<i32>,
@@ -151,9 +155,10 @@ impl X64Out {
         self.labels.resize(cfg.blocks.len(), usize::MAX);
         self.pend.clear();
         self.readers.clear();
-        self.readers.resize((SLOT + ra.slots) as usize, 0);
+        let places = SLOT as usize + ra.slots as usize + ra.homes.len();
+        self.readers.resize(places, 0);
         self.writer.clear();
-        self.writer.resize((SLOT + ra.slots) as usize, NONE);
+        self.writer.resize(places, NONE);
         if let Some(t) = &mut self.trace {
             t.clear();
         }
@@ -340,6 +345,7 @@ impl X64Out {
                     }
                     K::Brk => ud2(&mut self.code),
                 }
+                if self.trace.is_some() && !ra.homes.is_empty() { self.changed(is, ra, i) }
             }
         }
 
@@ -429,6 +435,16 @@ impl X64Out {
         Target::Str(n as u32)
     }
 
+    /// For the check: homes that instruction `i` writes to lose their values.
+    fn changed(&mut self, is: &Isel, ra: &Ra, i: u32) {
+        let m = &is.code[i as usize];
+        let mut kept = if m.k == K::Slot && m.fl & STORES != 0 && m.c != NONE { ra.home_of(m.c) } else { NONE };
+        if kept != NONE && self.spill_mem(kept) != Mem::base(RBP, self.place_off(is.places[m.n as usize])) { kept = NONE }
+        let mut lost = vec![];
+        Homes::changed(is, &ra.homes, i, |n| lost.push(self.first_home + n as u32));
+        for l in lost { if l != kept { self.note(Ev::Kill(l)) } }
+    }
+
     // ------------------------------------------------------------ Frame
 
     fn plan_frame(&mut self, f: &Func, is: &Isel, ra: &Ra) {
@@ -505,6 +521,9 @@ impl X64Out {
             }
             self.slot_offs[s] = off;
         }
+        self.first_home = SLOT + ra.slots;
+        self.homes.clear();
+        for h in &ra.homes { self.homes.push((self.place_off(Place { slot: h.slot, off: h.off }), h.wide)) }
 
         if self.framed {
             let total_below_rbp = (-off).max(self.saved_bytes) + self.out_arg_space;
@@ -573,6 +592,7 @@ impl X64Out {
 
     #[inline]
     fn spill_mem(&self, slot: Loc) -> Mem {
+        if slot >= self.first_home { return Mem::base(RBP, self.homes[(slot - self.first_home) as usize].0) }
         let mut k = (slot - SLOT) as i32;
         // The lower address is that of the second word.
         if self.is_wide(slot) { k += 1 + self.wide_by; }
@@ -580,7 +600,10 @@ impl X64Out {
     }
 
     #[inline]
-    fn is_wide(&self, slot: Loc) -> bool { (self.wide_slots.0..self.wide_slots.1).contains(&(slot - SLOT)) }
+    fn is_wide(&self, slot: Loc) -> bool {
+        if slot >= self.first_home { return self.homes[(slot - self.first_home) as usize].1 }
+        (self.wide_slots.0..self.wide_slots.1).contains(&(slot - SLOT))
+    }
 
     #[inline]
     fn place_off(&self, p: Place) -> i32 {
@@ -953,6 +976,14 @@ impl X64Out {
     }
 
     fn mv(&mut self, dst: Loc, src: Loc, c: Con) {
+        if dst >= self.first_home && self.trace.is_some() {
+            let range = |h: &(i32, bool)| (h.0, h.0 + if h.1 { 16 } else { 8 });
+            let (from, to) = range(&self.homes[(dst - self.first_home) as usize]);
+            for n in 0..self.homes.len() {
+                let (a, b) = range(&self.homes[n]);
+                if a < to && from < b { self.note(Ev::Kill(self.first_home + n as u32)) }
+            }
+        }
         if dst >= SLOT && src >= SLOT { self.note(Ev::Kill(if self.is_wide(dst) { FLOAT + SCRATCH_X1 as Loc } else { SCRATCH_G1 as Loc })) }
         self.note(Ev::Move(dst, src, c));
         if dst >= SLOT && !self.is_wide(dst) { self.note(Ev::Narrow(dst)) }
@@ -2217,10 +2248,19 @@ impl X64Out {
         let off = self.place_off(is.places[m.n as usize]);
         let mem = Mem::base(RBP, off);
         let ty = ty_from_u32(m.enc);
+        let v = if m.fl & STORES != 0 { m.c } else { m.d };
+        let home = if v == NONE { NONE } else { ra.home_of(v) };
+        let there = home != NONE && self.spill_mem(home) == mem;
         if m.fl & STORES != 0 {
+            // It has been there since it was made.
+            if there { return self.note(Ev::Use(v, home)) }
             self.emit_store_mem(is, ra, m.c, i, ty, mem, SCRATCH_G0);
         } else {
+            debug_assert!(home == NONE || there);
+            let l = ra.at(v, i * 2 + 1);
+            if there && l == home { return self.note(Ev::Def(v, home)) }
             self.emit_load_mem(ra, m.d, i, ty, mem);
+            if there { self.note(Ev::Move(home, l, Con::Num(0))) }
         }
     }
 
@@ -3850,7 +3890,7 @@ impl X64Out {
     }
 }
 
-fn ty_from_u32(v: u32) -> Ty {
+pub fn ty_from_u32(v: u32) -> Ty {
     match v {
         x if x == Ty::Unit as u32 => Ty::Unit,
         x if x == Ty::Bool as u32 => Ty::Bool,

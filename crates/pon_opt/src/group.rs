@@ -224,8 +224,8 @@ fn begins(f: &Func, preds: &Preds, entry: u32, from: Value, end: Value) -> bool 
     less == (from, end) && yes.to != no.to
 }
 
-/// `(0..n)` with an `n` of 32 bits fills a list, and the length of the list counts too. Let only that one count, from zero
-/// to the number of turns: the other one is a sum with its lower half.
+/// `(0..n)` with an `n` of another type than `usize` fills a list, and the length of the list counts too. Let only that one
+/// count, from zero to the number of turns: the other one is a sum with it, or with its lower half.
 fn halves(f: &mut Func) -> bool {
     let (n, mut preds) = (f.blocks.len(), None);
     for h in 1..n {
@@ -233,7 +233,7 @@ fn halves(f: &mut Func) -> bool {
         let Term::Branch { cond, then, .. } = &b.term else { continue };
         if then.to.0 as usize != h || b.params.len() < 2 || b.params.len() > 3 { continue }
         let Op::Cmp { op: CmpOp::Lt, a: last, b: end } = f.node(*cond).op else { continue };
-        if !matches!(f.ty(end), Ty::U32 | Ty::I32) || local(b, end) || !local(b, *cond) { continue }
+        if !matches!(f.ty(end), Ty::U32 | Ty::I32 | Ty::U64 | Ty::I64) || local(b, end) || !local(b, *cond) { continue }
         let by_one = |slot: usize| {
             let Op::Bin { op: BinOp::Add, a, b: one, trap: false, .. } = f.node(then.args[slot]).op else { return false };
             a == b.params[slot] && f.node(one).op == Op::Const(1)
@@ -259,7 +259,7 @@ fn halves(f: &mut Func) -> bool {
         let mut g = Build { f, at, loc };
         let zero = g.f.node(from).op == Op::Const(0);
         let mut turns = if zero { end } else { g.bin(BinOp::Sub, end, from) };
-        if ty == Ty::I32 { turns = g.put(Ty::U32, Op::Cast(turns)) }
+        if ty == Ty::I32 { turns = g.put(Ty::U32, Op::Cast(turns)) } // not with a sign
         let turns = g.put(Ty::Usize, Op::Cast(turns));
         let Func { blocks, nodes, .. } = &mut *f;
         let b = &mut blocks[h];

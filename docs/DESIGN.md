@@ -49,7 +49,9 @@ instantly after an edit.
   `checked_isqrt`, `ilog`, `ilog2`, `ilog10`, `midpoint`, `to/from_{le,be,ne}_bytes`, and unsigned
   `carrying_add`, `borrowing_sub`, `carrying_mul`, `carrying_mul_add`. `i128`/`u128` lower to two 64-bit
   scalars in the front end (with `adds`/`adc`, `subs`/`sbc`, `MulHi`, and library helpers for division,
-  formatting, and parsing). The sign and payload of a NaN are unspecified.
+  formatting, and parsing). The sign, the payload and the quiet bit of a NaN that arithmetic gives are
+  unspecified. A float that is only moved, loaded, stored, negated, or goes through `abs`, `copysign`,
+  `to_bits` or `from_bits` keeps its bits exactly, also those of a signalling NaN.
 - Statements: `let [mut] x [: T] = e;`, shadowing, `=`, `+= -= *= /= %= &= |= ^= <<= >>=`,
   expression statements.
 - Expressions: integer literals (decimal, hex, octal, binary, `_`, type suffix), `true`,

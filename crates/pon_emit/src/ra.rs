@@ -23,6 +23,7 @@
 use crate::NONE;
 use crate::cfg::Cfg;
 use crate::enc::{fmov_imm, mov_len};
+use crate::homes::{Home, Homes};
 use crate::isel::{Con, FLOAT, Isel, K, TIED};
 use pon_ssa::Func;
 use std::collections::BinaryHeap;
@@ -165,7 +166,7 @@ pub const AT_START: u32 = 0;
 pub const BEFORE: u32 = 1;
 
 #[derive(Clone, Copy, Debug)]
-struct Range { from: u32, to: u32, v: u32 }
+pub(crate) struct Range { pub from: u32, pub to: u32, pub v: u32 }
 
 #[derive(Clone, Copy, Debug)]
 struct Access {
@@ -182,6 +183,8 @@ struct Access {
 
 fn access(v: u32, at: u32, to: u32, cost: f32) -> Access { Access { v, at, to, cost, free: false, edge: NONE, saved: 0.0 } }
 
+/// In `Ra::set_slot`, before the number of slots is known: that of a home.
+const HOME: u32 = 1 << 30;
 const UNSET: u8 = 0xFF;
 const STACK: u8 = 0xFE;
 
@@ -227,6 +230,11 @@ pub struct Ra {
     /// Those of them where values of 16 bytes are, each in two that follow each other; the first has the number of the
     /// value's place. The range begins and ends so that all of them can be at multiples of 16 bytes.
     pub wide_slots: (u32, u32),
+    /// Places in the memory of the program that hold values without a register, numbered behind the `slots`.
+    pub homes: Vec<Home>,
+    /// Which of them each value has, as a `Loc`, or NONE. Empty without `homes`.
+    home_of: Vec<Loc>,
+    seeker: Homes,
     /// Blocks that touch callee-saved registers or the stack.
     pub touched: Vec<bool>,
     pub callee_used: [u32; 2],
@@ -1216,15 +1224,29 @@ impl Ra {
         self.wide_slots = (0, 0);
         // (first point, end, set)
         let mut sets: Vec<(u32, u32, u32)> = vec![];
+        self.homes.clear();
+        self.home_of.clear();
+        let seek = R::IS_X64 && !self.simple && is.slot_used.contains(&true);
+        // The set of each bundle, if some may have a home
+        let mut order: Vec<(u32, u32)> = vec![];
+        if seek { self.seeker.clear() }
         for b in 0..self.bundles.len() {
             let x = self.bundles[b];
             if x.len == 0 || x.reg != STACK || is.vregs[self.ranges[x.at as usize].v as usize].is_const { continue; }
-            if sets.is_empty() { reset(&mut self.set_slot, self.bundles.len(), NONE); }
-            if self.set_slot[x.set as usize] == NONE { self.set_slot[x.set as usize] = sets.len() as u32; sets.push((NONE, 0, x.set)); }
+            if sets.is_empty() && self.homes.is_empty() { reset(&mut self.set_slot, self.bundles.len(), NONE); }
+            if self.set_slot[x.set as usize] != NONE { continue; }
+            if seek && let Some(h) = self.find_home(is, x.set, &mut order) {
+                let n = self.homes.iter().position(|o| *o == h).unwrap_or(self.homes.len());
+                if n == self.homes.len() { self.homes.push(h); }
+                self.set_slot[x.set as usize] = HOME + n as u32;
+                continue;
+            }
+            self.set_slot[x.set as usize] = sets.len() as u32;
+            sets.push((NONE, 0, x.set));
         }
         if !sets.is_empty() {
             for x in &self.bundles {
-                if x.len == 0 || self.set_slot[x.set as usize] == NONE { continue; }
+                if x.len == 0 || self.set_slot[x.set as usize] >= HOME { continue; }
                 let s = &mut sets[self.set_slot[x.set as usize] as usize];
                 s.0 = s.0.min(self.ranges[x.at as usize].from);
                 s.1 = s.1.max(self.ranges[(x.at + x.len) as usize - 1].to);
@@ -1261,8 +1283,33 @@ impl Ra {
                 self.slots += 1;
             }
         }
+        if !self.homes.is_empty() {
+            for x in &mut self.set_slot { if *x >= HOME && *x != NONE { *x = *x - HOME + self.slots; } }
+        }
         self.callee_used = [self.callee::<R>(0), self.callee::<R>(1)];
     }
+
+    /// A place in the memory of the program for the bundles of this set, if they are those of one value.
+    fn find_home(&mut self, is: &Isel, set: u32, order: &mut Vec<(u32, u32)>) -> Option<Home> {
+        if order.is_empty() {
+            order.extend(self.bundles.iter().enumerate().filter(|(_, x)| x.len != 0).map(|(b, x)| (x.set, b as u32)));
+            order.sort_unstable();
+        }
+        let own = &order[order.partition_point(|o| o.0 < set)..];
+        let own = &own[..own.partition_point(|o| o.0 == set)];
+        self.tmp.clear();
+        for &(_, b) in own { for r in self.slice(b) { self.tmp.push((0, self.ranges[r])); } }
+        let v = self.tmp[0].1.v;
+        let d = self.def_at[v as usize];
+        if d == NONE || self.tmp.iter().any(|(_, r)| r.v != v) { return None; }
+        let ranges: Vec<Range> = self.tmp.iter().map(|t| t.1).collect();
+        let h = self.seeker.find(is, v, d, is.spans[self.def_block[v as usize] as usize].end, &ranges)?;
+        Some(h)
+    }
+
+    /// The place in the memory of the program that holds `v` as long as it lives, or NONE.
+    #[inline]
+    pub fn home_of(&self, v: u32) -> Loc { if self.homes.is_empty() { NONE } else { self.home_of[v as usize] } }
 
     fn find_pieces(&mut self, is: &Isel) {
         let n = is.vregs.len();
@@ -1286,6 +1333,14 @@ impl Ra {
                 } else {
                     self.loc[r.v as usize] = loc;
                 }
+            }
+        }
+        if !self.homes.is_empty() {
+            reset(&mut self.home_of, n, NONE);
+            for x in &self.bundles {
+                if x.len == 0 || x.reg != STACK { continue; }
+                let v = self.ranges[x.at as usize].v as usize;
+                if !is.vregs[v].is_const && self.set_slot[x.set as usize] >= self.slots { self.home_of[v] = SLOT + self.set_slot[x.set as usize]; }
             }
         }
         if !self.pieces.is_empty() {
@@ -1406,6 +1461,12 @@ impl Ra {
         let d = Some(self.def_at[v as usize]).filter(|&d| d != NONE);
         let def_point = match d { Some(k) => k * 2 + 1 + (is.code[k as usize].k == K::Call) as u32, None => is.spans[home as usize].start * 2 };
         if self.at(v, def_point) == slot { return; }
+        if slot == self.home_of(v) {
+            // What was read from there is there. Else it has to get there at once, see `Homes`.
+            let d = d.unwrap();
+            if is.code[d as usize].k != K::Slot { self.moves.push(Move { key: (d + 1) * 2 + BEFORE, src: self.at(v, def_point), dst: slot, c: Con::Num(0) }); }
+            return;
+        }
         let mut x = NONE;
         let mut steps = 0;
         for n in i..j {
@@ -1444,7 +1505,7 @@ impl Ra {
     fn find_touched<R: RegFile>(&mut self, cfg: &Cfg, is: &Isel) {
         reset(&mut self.touched, cfg.blocks.len(), false);
         let far = |l: Loc| l < REMAT && survives_calls_for::<R>(l);
-        if self.callee_used != [0, 0] || self.slots != 0 {
+        if self.callee_used != [0, 0] || self.slots != 0 || !self.homes.is_empty() {
             for x in &self.bundles {
                 if x.len == 0 || !far(self.home(x)) { continue; }
                 for r in &self.ranges[x.at as usize..(x.at + x.len) as usize] {

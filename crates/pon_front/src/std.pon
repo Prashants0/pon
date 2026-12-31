@@ -4694,7 +4694,7 @@ impl<T, const N: usize> [T; N] {
 }
 // Items for which there is room: `size_hint` was right about how many there are. These two are apart from who asks for them
 // because closures, and the variables that they keep, are numbered as they are met: what is left out in a copy because of
-// `kind_of` may have neither if a closure comes after it.
+// `kind_of` may have neither if a closure comes after it. And it is left out only if the condition asks for nothing else.
 fn write_items<T, I: Iterator<Item = T>>(to: &mut Vec<T>, items: I) {
     let at = address(&to[..]);
     let n = items.fold(to.len(), |n, x| { write(at + n * step::<T>(), x); n + 1 });
@@ -4710,13 +4710,13 @@ impl<T> FromIterator<T> for Vec<T> {
     fn from_iter<I: IntoIterator<Item = T>>(from: I) -> Vec<T> {
         let mut from = from.into_iter();
         if kind_of::<(I::IntoIter, T)>() & 1048576 != 0 { lib::room_unsure() }
-        if kind_of::<I::IntoIter>() & 4194320 != 0 && kind_of::<I::IntoIter>() & 2097152 != 0 && kind_of::<(I::IntoIter, T)>() & 192 == 0 && weight::<T>() > 0 {
+        if kind_of::<I::IntoIter>() & 4194320 != 0 && kind_of::<I::IntoIter>() & 2097152 != 0 && kind_of::<(I::IntoIter, T)>() & 192 == 0 && kind_of::<T>() & 8 == 0 {
             list_of_items(from)
         } else if kind_of::<I::IntoIter>() & 16 != 0 && (kind_of::<I::IntoIter>() & 1 != 0 && kind_of::<(I::IntoIter, T)>() & 64 == 0 || kind_of::<(I::IntoIter, T)>() & 128 != 0) {
             let mut all = Vec::with_capacity(if kind_of::<(I::IntoIter, T)>() & 128 != 0 { from.pon_source(true) / room_of::<T>() } else { from.size_hint().0 });
             from.for_each(|x| all.push(x));
             all
-        } else if kind_of::<I::IntoIter>() & 2097152 != 0 && kind_of::<(I::IntoIter, T)>() & 192 == 0 && weight::<T>() > 0 {
+        } else if kind_of::<I::IntoIter>() & 2097152 != 0 && kind_of::<(I::IntoIter, T)>() & 192 == 0 && kind_of::<T>() & 8 == 0 {
             // The `fold` that such an iterator has is a function apart, with the iterator in memory.
             let mut all = Vec::with_capacity(from.size_hint().0);
             let at = address(&all[..]);
@@ -4768,11 +4768,11 @@ fn tighten(list: usize, least: usize, size: usize) {
 impl<T> Vec<T> {
     fn take_in<I: Iterator<Item = T>>(&mut self, mut more: I) {
         if kind_of::<I>() & 1 != 0 { self.reserve(more.size_hint().0) }
-        if kind_of::<I>() & 4194320 != 0 && kind_of::<I>() & 2097152 != 0 && weight::<T>() > 0 {
+        if kind_of::<I>() & 4194320 != 0 && kind_of::<I>() & 2097152 != 0 && kind_of::<T>() & 8 == 0 {
             write_items(self, more)
         } else if kind_of::<I>() & 17 == 17 {
             more.for_each(|x| self.push(x))
-        } else if kind_of::<I>() & 2097152 != 0 && weight::<T>() > 0 {
+        } else if kind_of::<I>() & 2097152 != 0 && kind_of::<T>() & 8 == 0 {
             let at = address(&self[..]);
             let mut n = self.len();
             while let Some(x) = more.next() { write(at + n * step::<T>(), x); n += 1 }

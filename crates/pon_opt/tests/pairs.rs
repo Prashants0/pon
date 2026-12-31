@@ -51,6 +51,7 @@ fn arrays_of(ty: &str, body: &str) -> [Func; 2] {
     // The sign of what is no number is nobody's business.
     let table = |k: f64| (0..16).map(|i| format!("{:.2}{ty}", i as f64 * k + 0.25)).collect::<Vec<_>>().join(", ");
     let (p, q) = (table(0.5), table(-1.75));
+    let body = constants(ty, body);
     let src = format!("
 const P: [{ty}; 16] = [{p}];
 const Q: [{ty}; 16] = [{q}];
@@ -135,6 +136,110 @@ fn matrices() {
     assert_eq!(arrays("f32", &body).map(|c| (c.0, c.1)), [(28, 0); 2]);
 }
 
+/// A spring pulls on both of its ends. What is added to one and taken from the other is the same, so that each of the two alone
+/// saves too little.
+#[test]
+fn enough_only_together() {
+    let step = "let x = c[8] - c[0]; let y = c[9] - c[1]; let z = c[10] - c[2]; let f = 40.0 * ((x * x + y * y + z * z).sqrt() - 1.0);
+        c[0] += x * f; c[8] -= x * f; c[1] += y * f; c[9] -= y * f; c[2] += z * f; c[10] -= z * f; f";
+    for c in arrays("f64", step) { assert!(c.0 >= 4, "{c:?}") }
+    arrays("f32", step);
+    // The two ends may be the same place.
+    arrays("f64", &step.replace("c[8]", "c[i % 8]").replace("c[9]", "c[i % 8 + 1]").replace("c[10]", "c[i % 8 + 2]"));
+}
+
+/// A point times a matrix of constants: products with 1 and equal products are not there, and still all lanes do the same.
+#[test]
+fn constant_matrices() {
+    let point = |m: [[&str; 4]; 4]| (0..4).map(|i| format!("let w{i} = {}; ", (0..4).map(|j| format!("{} * p{j}", m[i][j])).collect::<Vec<_>>().join(" + "))).collect::<String>();
+    let turn = |m| format!("let p0 = a[4]; let p1 = a[5]; let p2 = a[6]; let p3 = a[7]; {} a[4] = w0; a[5] = w1; a[6] = w2; a[7] = w3; 0.0", point(m));
+    let around = [["0.75", "-0.5", "0.0", "0.125"], ["0.5", "0.75", "0.0", "-2.5"], ["0.0", "0.0", "1.0", "0.25"], ["0.0", "0.0", "0.0", "1.0"]];
+    for c in arrays("f32", &turn(around)) { assert!(c.0 >= 5 && c.1 <= 2, "{c:?}") }
+    arrays("f64", &turn(around));
+    arrays("f32", &turn([["1.0", "0.0", "0.0", "0.0"], ["0.0", "1.0", "0.0", "0.0"], ["0.0", "0.0", "1.0", "0.0"], ["0.5", "0.5", "0.5", "1.0"]]));
+    arrays("f32", &turn([["-0.0", "1.0", "1.0", "-1.0"], ["1.0", "1.0", "0.5", "0.5"], ["1.0", "0.5", "-0.5", "1.0"], ["2.0", "2.0", "2.0", "2.0"]]));
+}
+
+/// Beside numbers that are computed, one that is only moved or negated keeps its bits, also those of a signalling NaN.
+#[test]
+fn what_is_moved_keeps_its_bits() {
+    let mut fours = 0;
+    for (ty, int, nan) in [("f32", "u32", "0x7f80_0001"), ("f64", "u64", "0x7ff0_0000_0000_0001")] {
+        for lane in 0..4 {
+            for (made, moved) in [("a[#] * 1.5 * b[#]", "a[#]"), ("a[#] * t * a[#]", "a[#]"), ("a[#] * b[#]", "t"), ("a[#] + b[#] * t", "a[#]"), ("a[#] - t", "a[#]"), ("a[#] / t", "a[#]"), ("-(a[#] * b[#])", "-a[#]"), ("-(a[#] * b[#])", "a[#]"),
+                ("(a[#] * 1.5 * b[#]).sqrt()", "a[#]"), ("a[#] * b[#] + b[#]", "a[#]")] {
+                // What is computed from it as well must not give the changed one to the store.
+                for more in ["", "d[0] = a[0] + c0; d[1] = a[1] + c1; d[2] = a[2] + c2; d[3] = a[3] + c3;", "d[0] = c0 * b[1]; d[1] = c1 * b[2]; d[2] = c2 * b[3]; d[3] = c3 * b[0];"] {
+                    let lanes: String = (0..4).map(|i| format!("let c{i} = {}; ", if i == lane { moved } else { made }.replace('#', &i.to_string()))).collect();
+                    let twice = lanes.replace("let c", "let e").replace(&format!("let e{lane} = {}", moved.replace('#', &lane.to_string())), &format!("let e{lane} = c{lane}"));
+                    let src = format!("
+fn main_(s: u64) -> u64 {{
+    let odd = {ty}::from_bits({nan} + (s & 0) as {int});
+    let mut a = [1.0{ty}, 2.0, 3.0, 4.0]; let b = [0.5{ty}, 1.5, 2.5, 3.5]; let mut c = [0.0{ty}; 4]; let mut d = [0.0{ty}; 4];
+    a[{lane}] = odd;
+    work(&a, &b, &mut c, &mut d, if s > 4 {{ odd }} else {{ 2.0 }});
+    c[{lane}].to_bits() as u64
+}}
+fn work(a: &[{ty}; 4], b: &[{ty}; 4], c: &mut [{ty}; 4], d: &mut [{ty}; 4], t: {ty}) {{ {lanes} {more} {twice} c[0] = e0; c[1] = e1; c[2] = e2; c[3] = e3; }}");
+                    for f in best(&src, &[vec![0], vec![5]]) { fours += nodes(&f).filter(|n| n.ty == Ty::F32x4 && matches!(n.op, Op::Bin { op: BinOp::Mul, .. })).count() }
+                }
+            }
+        }
+    }
+    assert!(fours > 10, "{fours}");
+}
+
+/// Random rows of four that share halves with each other. A lane of each row is a signalling NaN, or came out of arithmetic with it.
+#[test]
+fn random_rows_with_a_nan() {
+    let number = |name, or| std::env::var(name).map_or(or, |v| v.parse().unwrap());
+    let (first, cases): (u64, u64) = (number("PON_SEED", 1), number("PON_CASES", if cfg!(debug_assertions) { 150 } else { 1500 }));
+    for seed in first..first + cases {
+        let r = &mut Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let (bad, count) = (r.below(4), 4 + r.below(8));
+        // The lanes of each row that hold it unchanged, and those from which nothing is known
+        let (mut moved, mut lost) = (vec![1u8 << bad, 1 << bad], vec![0u8, 0]);
+        let mut body = String::from("let v0 = [a[0], a[1], a[2], a[3]]; let v1 = [b[0], b[1], b[2], b[3]]; ");
+        for n in 2..count + 2 {
+            let (x, y, how) = (r.below(n), n - 1 - r.below(n.min(3)), r.below(10));
+            let (mut m, mut l, mut row) = (0, 0, vec![]);
+            for k in 0..4 {
+                let (at, by) = (1u8 << k, ["t", "1.5", &format!("v{x}[{k}]")][r.below(3)].to_string());
+                let odd = |v: usize| (moved[v] | lost[v]) & at != 0;
+                let (text, of, made) = match how {
+                    0..4 if k == bad => (format!("v{y}[{k}]"), y, false),
+                    0..5 => (format!("v{y}[{k}] * {by}"), y, true),
+                    5 | 6 => (format!("v{y}[{k}] + v{x}[{k}]"), y, true),
+                    7 => (format!("-v{y}[{k}]"), y, false),
+                    _ => { let of = if k < 2 { x } else { y }; (format!("v{of}[{k}]"), of, false) }
+                };
+                row.push(text);
+                if made { if odd(of) || odd(x) { l |= at } } else { (m, l) = (m | moved[of] & at, l | lost[of] & at) }
+            }
+            body += &format!("let v{n} = [{}]; ", row.join(", "));
+            moved.push(m);
+            lost.push(l);
+        }
+        let (mut out, mut sum) = (String::new(), String::new());
+        for q in 0..3 {
+            let n = if q == 0 { count + 1 } else { r.below(count + 2) };
+            for k in 0..4 {
+                out += &format!("c[{}] = v{n}[{k}]; ", q * 4 + k);
+                if lost[n] >> k & 1 == 0 { sum += &format!("h = h * 31 + c[{}].to_bits() as u64; ", q * 4 + k) }
+            }
+        }
+        let src = format!("
+fn main_(s: u64) -> u64 {{
+    let mut a = [1.0f32, 2.0, 3.0, 4.0]; let mut b = [0.5f32, 1.5, 2.5, 3.5]; let mut c = [0.0f32; 12]; let mut h = 7u64;
+    a[{bad}] = f32::from_bits(0x7f80_0001 + s as u32); b[{bad}] = f32::from_bits(0xff80_0100 + s as u32);
+    work(&a, &b, &mut c, 2.0 + s as f32);
+    {sum} h
+}}
+fn work(a: &[f32; 4], b: &[f32; 4], c: &mut [f32; 12], t: f32) {{ {body} {out} }}");
+        best(&src, &[vec![0], vec![5]]);
+    }
+}
+
 /// Random straight pieces of code with groups of similar statements, not all of which can be done at once.
 #[test]
 fn random_pieces() {
@@ -151,7 +256,9 @@ fn random_pieces() {
             let n = r.pick(&[2, 2, 3, 4, 4]);
             let shape = shape(&mut r, 3, vars);
             let base = r.below(12);
-            let kind = r.below(4);
+            let kind = r.below(5);
+            // Kind 4: what is computed goes to two places.
+            let (to, op) = (r.pick(&["c[i % 8 + #]", "c[(i + #) % 16]", "a[# + 9]", "a[# + 2]", "c[# + 1]"]), r.pick(&["-=", "+=", "=", "*="]));
             for k in 0..n {
                 let mut e = shape.replace("#", &k.to_string());
                 while e.contains('@') { e = e.replacen('@', if r.one_in(4) { "Q" } else { "P" }, 1) }
@@ -159,6 +266,7 @@ fn random_pieces() {
                 body += &match kind {
                     0 | 1 => { let to = if r.one_in(9) { "c" } else { "a" }; format!("{to}[{}] = {e}; ", base + k) },
                     2 => format!("c[(i + {k}) % 16] = {e}; "),
+                    4 => { vars += 1; format!("let v{0} = {e}; a[{1}] += v{0}; {2} {op} v{0}; ", vars - 1, base + k, to.replace('#', &k.to_string())) }
                     _ => { vars += 1; format!("let v{} = {e}; ", vars - 1) }
                 };
                 if r.one_in(15) { body += r.pick(&["a[i] = t; ", "c[i] += 1.0; ", "if a[i] > t { c[0] = b[i]; } ", "a[(i + 1) % 16] = b[i / 2]; "]) }
@@ -173,7 +281,10 @@ fn random_pieces() {
 /// An expression in which `#` is the number of the lane.
 fn shape(r: &mut Rng, depth: usize, vars: usize) -> String {
     if depth == 0 || r.one_in(5) {
-        return match r.below(9) {
+        return match r.below(11) {
+            // Constants, some of which make the operation with them go away, and the same number in two lanes
+            9 => format!("K{}#", r.below(3)),
+            10 => r.pick(&["b[# / 2]", "a[# % 2 + 4]"]).into(),
             0 | 1 => format!("a[{} + #]", r.below(12)),
             2 | 3 => format!("b[{} + #]", r.below(12)),
             4 => format!("b[(# * {}) % 16]", r.below(6)),
@@ -194,6 +305,14 @@ fn shape(r: &mut Rng, depth: usize, vars: usize) -> String {
     }
 }
 fn shape_of_lane(r: &mut Rng, vars: usize) -> String { let k = r.below(4).to_string(); shape(r, 2, vars).replace('#', &k).replace('@', "Q") }
+/// `K12`: number 2 of row 1
+fn constants(ty: &str, body: &str) -> String {
+    let mut e = body.to_string();
+    for (i, row) in [["1.0", "0.0", "0.0", "1.0"], ["0.75", "-0.5", "1.0", "0.0"], ["-0.0", "1.0", "0.75", "0.75"]].iter().enumerate() {
+        for (k, c) in row.iter().enumerate() { e = e.replace(&format!("K{i}{k}"), &format!("({c}{ty})")) }
+    }
+    e
+}
 
 /// Does the parameter of a block hold a vector?
 fn stays(f: &Func) -> bool { f.blocks.iter().flat_map(|b| &b.params).any(|&p| f.ty(p).is_vector()) }
@@ -275,6 +394,16 @@ fn sums_of_two_loops() {
         c[0] = s; c[1] = q; c[2] = x; c[3] = y; z");
 }
 
+/// Four sums that begin with two numbers of the loop before and two products behind it: one operation with a factor of 1.
+#[test]
+fn sums_that_begin_elsewhere() {
+    let step = "let x = i % 6; let mut s0 = b[1]; let mut s1 = b[2]; let mut j = 0; while j < i { s0 = s0 * a[j]; s1 = a[j] - s1; j += 1; }
+        let mut s2 = t * ((a[x] * b[x] - c[x]) * a[x + 2] + c[x + 4]); let mut s3 = t * ((a[x + 1] * b[x + 1] - c[x + 1]) * a[x + 3] + c[x + 5]);
+        j = 0; while j < 13 { s0 += a[j]; s1 += a[j + 1]; s2 += a[j + 2]; s3 += a[j + 3]; j += 1; }
+        c[0] = s0; c[1] = s1; c[2] = s2; c[3] = s3; t";
+    for f in arrays_of("f32", step) { assert!(stays(&f)) }
+}
+
 /// Random loops with sums, some of which can go together.
 #[test]
 fn random_sums() {
@@ -299,6 +428,15 @@ fn random_sums() {
             if r.one_in(2) { body += &each(&|g, k| format!("c[(i + {}) % 16] = s{g}{k}; ", g * 4 + k)) }
             if r.one_in(3) { body += &format!("b[5] = bits(b[6]) as {ty}; ") }
             if r.one_in(3) { body += "let t = t + (s00 + s01) * 0.5; " }
+            // Some of them get something new, perhaps in a block of their own. The others are the same, or that times 1.
+            if r.one_in(3) {
+                let deep = r.one_in(2);
+                let test = r.pick(&["if a[2] > t { return t; } ", "if b[4] < t { ", ""]);
+                body += test;
+                body += &each(&|g, k| if (k < 2) == (g == 1) { format!("s{g}{k} = t * {}; ", if deep { format!("((a[{}] * b[{}] - c[{}]) * a[{k}] + b[{k}])", k + 6, k + 8, k + 4) } else { ["a[1]", "b[2]", "a[7]", "l00"][k].into() }) } else { String::new() });
+                if r.one_in(2) { body += "c[8] = t * a[3]; c[13] = b[9] * t; b[12] = t * b[1]; " }
+                if test.ends_with("{ ") { body += "} " }
+            }
         }
         if outer { body += "k += 1; } " }
         body += &each(&|g, k| format!("c[{}] += s{g}{k}; a[{}] -= l{g}{k}; ", g * 4 + k, g * 4 + k));
