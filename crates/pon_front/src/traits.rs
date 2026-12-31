@@ -684,6 +684,16 @@ impl<'s> Types<'s> {
     }
     /// Make two types equal if they can be, and otherwise change nothing.
     pub fn fits_type(&mut self, a: Tv, b: Tv) -> bool { self.trial(|tt| tt.unify(a, b).then_some(())).is_some() }
+    /// The iterator in a `Fuse`.
+    pub fn fuse_of(&self, t: Tv) -> Option<Tv> { self.as_struct(t).filter(|s| is_std(s.sym) && self.sigs.name(s.sym) == "Fuse").map(|s| s.args[0]) }
+    /// The bit of `kind_of` that says that this is a `Fuse` of a `FusedIterator`: Rust's keeps such a one when it has ended.
+    pub fn fused(&mut self, t: Tv) -> u64 {
+        let Some(of) = self.fuse_of(self.find(t)) else { return 0 };
+        // To ask takes long, and of these nobody sees whether they are kept, unless something happens when they go away.
+        if self.ends_plainly(&self.vars, of) && !self.may_be_seen(&self.vars, of) { return 0 }
+        let Some((sym, _)) = instance::std_item("FusedIterator") else { return 0 };
+        (self.attempt(|tt| matches!(tt.ask(&Trait { of: sym, args: vec![of] }, 0), Answer::Yes(_))) as u64) << 19
+    }
     /// Do something that leaves no trace in the types if it fails.
     fn trial<R>(&mut self, f: impl FnOnce(&mut Self) -> Option<R>) -> Option<R> {
         let mut old = crate::list::List::with_room(self.vars.0.len());

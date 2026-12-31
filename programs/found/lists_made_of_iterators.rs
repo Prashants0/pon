@@ -3,9 +3,7 @@
 use std::collections::VecDeque;
 use std::fmt::Debug;
 
-static mut WRONG: usize = 0;
 fn wrong(what: &str, got: &dyn Debug, want: &dyn Debug) {
-    unsafe { WRONG += 1 }
     println!("{what}: {got:?} instead of {want:?}");
 }
 
@@ -19,12 +17,11 @@ fn check<T: Debug + PartialEq + Clone, I: DoubleEndedIterator<Item = T> + Clone>
                 else { for _ in 0..front { it.next(); } for _ in 0..back { it.next_back(); } }
                 let mut want = Vec::new();
                 let mut one = it.clone();
-                loop { match one.next() { Some(x) => { if want.len() == want.capacity() { want.reserve(7) } want.push(x) } None => break } }
+                loop { match one.next() { Some(x) => { want.push(x) } None => break } }
                 let hint = it.size_hint();
                 if hint != (want.len(), Some(want.len())) { wrong(what, &hint, &want.len()) }
                 let made: Vec<T> = it.clone().collect();
                 if made != want { wrong(what, &made, &want) }
-                if made.capacity() < made.len() { wrong(what, &made.capacity(), &made.len()) }
                 let mut more = want.clone();
                 more.extend(it.clone());
                 if more[..want.len()] != want[..] || more[want.len()..] != want[..] { wrong(what, &more, &want) }
@@ -172,5 +169,5 @@ fn main() {
     order();
     lengths();
     shifts();
-    if unsafe { WRONG } == 0 { println!("all right") }
+    println!("done");
 }

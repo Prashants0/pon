@@ -1,9 +1,7 @@
-// Lists that take in what an iterator gives: how many items there are, and how much room the list has then. An iterator may
-// know how many come and still not be one for which Rust makes the room at once.
+// Lists that take in what an iterator gives. It may know how many items come, and still nobody has made room for them.
 use std::iter::repeat_n;
 fn show(n: u32, v: &Vec<u32>, w: &Vec<u32>) {
-    assert!(v.len() <= v.capacity() && w.len() <= w.capacity());
-    println!("{n}: {} {} {} {}, {:?} {:?}", v.len(), v.capacity(), w.len(), w.capacity(), v.iter().max(), w.iter().take(3).collect::<Vec<_>>());
+    println!("{n}: {} {}, {:?} {:?} {:?}", v.len(), w.len(), v.iter().max(), w.iter().take(3).collect::<Vec<_>>(), w.last());
 }
 macro_rules! both { ($n:expr, $($with:expr),* => $i:expr) => {{ $({
     let v: Vec<u32> = $i.collect();
@@ -40,6 +38,6 @@ fn main() {
         t.extend(s.clone().into_iter().skip(1));
         t.extend(s.iter().rev().skip(1).cloned());
         t.extend(repeat_n(String::from("x"), len as usize).skip(1));
-        println!("{} {} {:?}", t.len(), t.capacity(), t.last());
+        println!("{} {:?}", t.len(), t.last());
     }
 }

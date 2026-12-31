@@ -693,18 +693,21 @@ impl Ra {
     fn measure<R: RegFile>(&mut self, is: &Isel, b: u32) {
         let (mut cost, mut size, mut crosses, mut light) = (0.0, 0, false, false);
         let mut extra_lost = 0u32;
+        // Calls on ARM64 keep only 8 bytes of d8-d15.
+        let half = !R::IS_X64 && is.vectors;
         let has_calls = !self.calls.is_empty();
         let has_clobbers = R::IS_X64 && self.bundles[b as usize].class == 0 && !is.clobbers.is_empty();
         for i in self.slice(b) {
             let r = self.ranges[i];
             size += r.to - r.from;
             for a in self.accesses(r) { cost += self.acc[a].cost; }
-            if !crosses && has_calls {
+            if has_calls && (!crosses || half && is.vregs[r.v as usize].wide) {
                 let c = self.calls.partition_point(|&c| c * 2 + 1 < r.from);
                 if self.calls.get(c).is_some_and(|&c| c * 2 + 1 < r.to) {
                     let end = c + self.calls[c..].partition_point(|&c| c * 2 + 1 < r.to);
-                    crosses = self.heavy[end - 1] != if c == 0 { 0 } else { self.heavy[c - 1] };
+                    crosses |= self.heavy[end - 1] != if c == 0 { 0 } else { self.heavy[c - 1] };
                     light = true;
+                    if half && is.vregs[r.v as usize].wide { extra_lost |= R::CALLEE[1]; }
                 }
             }
             if has_clobbers {
@@ -800,7 +803,7 @@ impl Ra {
 
     /// Registers that are taken somewhere in the bundle.
     fn conflicts(&mut self, b: u32) -> u32 {
-        let mut mask = 0;
+        let mut mask = self.bundles[b as usize].lost;
         let base = self.base(b);
         for i in self.slice(b) {
             let r = self.ranges[i];
