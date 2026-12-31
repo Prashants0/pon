@@ -693,18 +693,21 @@ impl Ra {
     fn measure<R: RegFile>(&mut self, is: &Isel, b: u32) {
         let (mut cost, mut size, mut crosses, mut light) = (0.0, 0, false, false);
         let mut extra_lost = 0u32;
+        // Calls on ARM64 keep only 8 bytes of d8-d15.
+        let half = !R::IS_X64 && is.vectors;
         let has_calls = !self.calls.is_empty();
         let has_clobbers = R::IS_X64 && self.bundles[b as usize].class == 0 && !is.clobbers.is_empty();
         for i in self.slice(b) {
             let r = self.ranges[i];
             size += r.to - r.from;
             for a in self.accesses(r) { cost += self.acc[a].cost; }
-            if !crosses && has_calls {
+            if has_calls && (!crosses || half && is.vregs[r.v as usize].wide) {
                 let c = self.calls.partition_point(|&c| c * 2 + 1 < r.from);
                 if self.calls.get(c).is_some_and(|&c| c * 2 + 1 < r.to) {
                     let end = c + self.calls[c..].partition_point(|&c| c * 2 + 1 < r.to);
-                    crosses = self.heavy[end - 1] != if c == 0 { 0 } else { self.heavy[c - 1] };
+                    crosses |= self.heavy[end - 1] != if c == 0 { 0 } else { self.heavy[c - 1] };
                     light = true;
+                    if half && is.vregs[r.v as usize].wide { extra_lost |= R::CALLEE[1]; }
                 }
             }
             if has_clobbers {
@@ -748,7 +751,7 @@ impl Ra {
             self.far_slots = false;
             if is.expressions { self.allowed[1] &= 0x007F; }
         } else {
-            self.far_slots = is.vregs.len() + globals + 8 > 4000;
+            self.far_slots = (is.vregs.len() + globals) * if self.simple && is.vectors { 2 } else { 1 } + 8 > 4000;
             if is.expressions { self.allowed[1] &= 0x007f_ffff; }
             if self.far_slots { self.allowed[0] &= !(1 << 15); }
         }
@@ -800,7 +803,7 @@ impl Ra {
 
     /// Registers that are taken somewhere in the bundle.
     fn conflicts(&mut self, b: u32) -> u32 {
-        let mut mask = 0;
+        let mut mask = self.bundles[b as usize].lost;
         let base = self.base(b);
         for i in self.slice(b) {
             let r = self.ranges[i];
@@ -1291,8 +1294,20 @@ impl Ra {
             for (i, p) in self.pieces.iter().enumerate().rev() { self.piece_at[p.v as usize] = i as u32; }
         }
         if self.simple {
+            // Vectors come right behind those that have their two places already.
+            if is.vectors && self.globals.iter().any(|&v| is.vregs[v as usize].wide) {
+                if self.wide_slots.0 == self.wide_slots.1 { self.wide_slots.0 = self.slots } else { self.slots -= 1 }
+                for &v in &self.globals {
+                    if !is.vregs[v as usize].wide { continue; }
+                    self.loc[v as usize] = SLOT + self.slots;
+                    self.slots += 2;
+                }
+                self.wide_slots.1 = self.slots;
+                self.slots += 1;
+            }
             for i in 0..self.globals.len() {
                 let v = self.globals[i] as usize;
+                if is.vregs[v].wide { continue; }
                 self.loc[v] = if is.vregs[v].is_const { REMAT } else { self.slots += 1; SLOT + self.slots - 1 };
             }
         }

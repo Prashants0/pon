@@ -1,0 +1,110 @@
+// A state machine: what is code, text, comment or number in a file, one character at a time.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum State {
+    Code,
+    Word { from: usize },
+    Number { value: u32, dots: u8 },
+    Text { quote: char, escaped: bool },
+    Slash,
+    Line,
+    Block { depth: u32, last: char },
+}
+
+#[derive(Debug)]
+struct Found {
+    words: usize,
+    longest: usize,
+    numbers: u64,
+    sum: u64,
+    texts: usize,
+    comments: usize,
+    other: usize,
+}
+
+fn step(state: State, c: char, at: usize, found: &mut Found, out: &mut State) {
+    match (state, c) {
+        (State::Text { escaped: true, quote }, _) => *out = State::Text { quote, escaped: false },
+        (State::Text { quote, .. }, '\\') => *out = State::Text { quote, escaped: true },
+        (State::Text { quote, .. }, c) if c == quote => {
+            found.texts += 1;
+            *out = State::Code;
+        }
+        (State::Text { .. }, _) => *out = state,
+        (State::Line, '\n') => *out = State::Code,
+        (State::Line, _) => *out = State::Line,
+        (State::Block { depth: 1, last: '*' }, '/') => *out = State::Code,
+        (State::Block { depth, last: '*' }, '/') => *out = State::Block { depth: depth - 1, last: ' ' },
+        (State::Block { depth, last: '/' }, '*') => *out = State::Block { depth: depth + 1, last: ' ' },
+        (State::Block { depth, .. }, c) => *out = State::Block { depth, last: c },
+        (State::Slash, '/') => {
+            found.comments += 1;
+            *out = State::Line;
+        }
+        (State::Slash, '*') => {
+            found.comments += 1;
+            *out = State::Block { depth: 1, last: ' ' };
+        }
+        (State::Number { value, dots }, '0'..='9') => {
+            *out = State::Number { value: value.wrapping_mul(10).wrapping_add(c as u32 - '0' as u32), dots }
+        }
+        (State::Number { value, dots: 0 }, '.') => *out = State::Number { value, dots: 1 },
+        (State::Word { from }, 'a'..='z' | 'A'..='Z' | '0'..='9' | '_') => *out = State::Word { from },
+        _ => {
+            match state {
+                State::Word { from } => {
+                    found.words += 1;
+                    found.longest = found.longest.max(at - from);
+                }
+                State::Number { value, .. } => {
+                    found.numbers += 1;
+                    found.sum += value as u64;
+                }
+                State::Slash => found.other += 1,
+                _ => {}
+            }
+            match c {
+                '"' | '\'' => *out = State::Text { quote: c, escaped: false },
+                '/' => *out = State::Slash,
+                '0'..='9' => *out = State::Number { value: c as u32 - '0' as u32, dots: 0 },
+                'a'..='z' | 'A'..='Z' | '_' => *out = State::Word { from: at },
+                ' ' | '\n' => *out = State::Code,
+                _ => {
+                    found.other += 1;
+                    *out = State::Code;
+                }
+            }
+        }
+    }
+}
+
+fn source(n: usize) -> String {
+    let parts = [
+        "let total_count = 40 + 2.5; ", "// a \"line\" of words\n", "if x1 < 10 { y /= 3 }\n", "\"some \\\"text\\\" here\" ", "/* one /* two */ * / 5 */ ", "'c' ", "print(value, 123456);\n",
+        "while i != 0 { i -= 1 }\n",
+    ];
+    let mut s = String::new();
+    let mut x = 7u32;
+    for _ in 0..n {
+        x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+        s.push_str(parts[(x >> 24) as usize % parts.len()]);
+    }
+    s
+}
+
+fn main() {
+    let text = source(200000);
+    let mut found = Found { words: 0, longest: 0, numbers: 0, sum: 0, texts: 0, comments: 0, other: 0 };
+    let mut state = State::Code;
+    for _ in 0..40 {
+        let bytes = text.as_bytes();
+        for i in 0..bytes.len() {
+            let mut next = state;
+            step(state, bytes[i] as char, i, &mut found, &mut next);
+            state = next;
+        }
+        let mut next = state;
+        step(state, '\n', text.len(), &mut found, &mut next);
+        state = next;
+    }
+    println!("{found:?} {}", if state == State::Code { 0 } else { 9 });
+}

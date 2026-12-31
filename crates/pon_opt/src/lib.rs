@@ -32,6 +32,7 @@ mod print;
 mod promote;
 mod select;
 mod settle;
+mod sums;
 mod thread;
 mod walk;
 pub use known::{Facts, Known, Size, facts, lent, size};
@@ -86,7 +87,7 @@ pub mod pass {
     pub const AMONG: u32 = 1048576;
     /// Read memory only behind the branch that asks for what is there.
     pub const LATE: u32 = 2097152;
-    /// The same operation on several floating-point numbers at once.
+    /// The same operation on several floating-point numbers at once, also for as long as a loop runs.
     pub const PAIRS: u32 = 4194304;
     /// Constants that a number decides between, from a table.
     pub const LOOKUP: u32 = 8388608;
@@ -171,6 +172,8 @@ pub fn optimize_with<'a>(
 pub const MAX_INLINED: usize = inline::MAX_INSTS;
 
 /// Rounds of `thread`. Tests of a number by halves go through 256 in 8.
+/// TEMPORARY
+pub(crate) fn off(bit: u32) -> bool { static OFF: std::sync::OnceLock<u32> = std::sync::OnceLock::new(); OFF.get_or_init(|| std::env::var("PON_OFF").ok().and_then(|x| x.parse().ok()).unwrap_or(0)) & bit == 0 }
 const MAX_THREAD: usize = 8;
 /// Functions with more nodes than this are only simplified and cleaned.
 const LARGE: usize = 100_000;
@@ -195,7 +198,7 @@ fn run<'a>(
     f: &'a IrFn, body: &dyn Fn(SymId) -> Option<&'a IrFn>, uses: Option<&dyn Fn(SymId) -> Use>, known: Option<&dyn Known>, o: Options, platform: Platform, trace: &mut dyn FnMut(&'static str, &Func),
 ) -> Optimized {
     let mut passes = o.passes;
-    let (mut func, consulted, sizes, lent) = build::build(f, body, uses, known, o.overflow_checks, passes & pass::INLINE != 0, passes & pass::ROTATE != 0, passes & pass::TAIL != 0);
+    let (mut func, consulted, sizes, lent, begins) = build::build(f, body, uses, known, o.overflow_checks, passes & pass::INLINE != 0, passes & pass::ROTATE != 0, passes & pass::TAIL != 0);
     trace("build", &func);
     if func.nodes.len() > LARGE { passes &= pass::SIMPLIFY | pass::RANGES | pass::CLEAN }
     let on = |p: u32| passes & p != 0;
@@ -213,7 +216,8 @@ fn run<'a>(
         // once it is known that what was moved out of it needs no drop.
         let settled = round > 0 && on(pass::SETTLE) && settle::settle(&mut func, &lent);
         if settled { trace("settle", &func) }
-        if on(pass::PROMOTE) && promote::promote(&mut func) { trace("promote", &func) } else if round > 0 && !settled { break }
+        // Once they are values, the slots are gone.
+        if on(pass::PROMOTE) && promote::promote(&mut func, if round == 0 { &begins } else { &[] }) { trace("promote", &func) } else if round > 0 && !settled { break }
         simplify(&mut func, &mut ranges, trace);
         // Each round can decide the next branch of a `match`.
         for _ in 0..MAX_THREAD {
@@ -227,7 +231,7 @@ fn run<'a>(
                 if !peel::unroll(&mut func, &mut left) { break }
                 trace("unroll", &func);
                 simplify(&mut func, &mut ranges, trace);
-                if on(pass::PROMOTE) && promote::promote(&mut func) {
+                if on(pass::PROMOTE) && promote::promote(&mut func, &[]) {
                     trace("promote", &func);
                     simplify(&mut func, &mut ranges, trace);
                 }
@@ -264,7 +268,7 @@ fn run<'a>(
         // Addresses found in the first turn are now the same all through the loop.
         if on(pass::CARRY) && on(pass::PROMOTE) && carry::carry(&mut func, &lent, &ranges) {
             trace("carry", &func);
-            if promote::promote(&mut func) { trace("promote", &func) }
+            if promote::promote(&mut func, &[]) { trace("promote", &func) }
             simplify(&mut func, &mut ranges, trace);
         }
         if hoist::hoist(&mut func, &lent, &ranges, &mut again, &mut layout, hoist_room, hoist_calls) { trace("hoist", &func) }
@@ -272,8 +276,14 @@ fn run<'a>(
     if (on(pass::DIVISION) || on(pass::STRENGTH)) && lower::lower(&mut func, &ranges, on(pass::DIVISION), on(pass::STRENGTH)) { trace("lower", &func) }
     if on(pass::GROUP) && !o.overflow_checks && group::rows(&mut func) { layout = None; trace("rows", &func) }
     if on(pass::THREAD) && thread::tails(&mut func) { layout = None; trace("tails", &func) }
-    if on(pass::THREAD) && !o.overflow_checks && thread::states(&mut func) { layout = None; clean::dead(&mut func); trace("states", &func) }
+    if on(pass::THREAD) && !o.overflow_checks && thread::states(&mut func) {
+        layout = None;
+        if off(2) { clean::still(&mut func); }
+        clean::dead(&mut func);
+        trace("states", &func)
+    }
     if on(pass::GROUP) && !o.overflow_checks && group::group(&mut func, x64) { layout = None; trace("group", &func) }
+    if on(pass::PAIRS) && !o.overflow_checks && sums::sums(&mut func, &lent, x64, layout.is_some()) { layout = None; trace("sums", &func) }
     if on(pass::PAIRS) && !o.overflow_checks && pairs::pairs(&mut func, &lent, x64) { trace("pairs", &func) }
     if on(pass::SOON) && clean::soon(&mut func) { trace("soon", &func) }
     cfg::finish(&mut func, layout);
