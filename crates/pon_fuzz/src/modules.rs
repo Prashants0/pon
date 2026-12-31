@@ -25,8 +25,6 @@ pub fn main(t: &Tools, o: &Options) -> i32 {
             let ours = t.pon(&["run", "--no-daemon"], &file, 20);
             let said = ours.err_text();
             let problem = match (said.contains("error["), t.judge_run(&file)) {
-                // Calls itself for ever: both die of it, each in its own way, and may lose what they had not written yet.
-                (false, Ok(w)) if w.signal == Some(6) && w.err_text().contains("has overflowed its stack") && ours.code == Some(139) && said.contains("signal 11") => { counts.lock().unwrap()[0] += 1; None }
                 (false, Ok(w)) => { counts.lock().unwrap()[0] += 1; (w.stdout != ours.stdout || w.code != ours.code).then(|| format!("rustc: {}\n{}\nPon: {}\n{}{said}", w.status(), w.out_text(), ours.status(), ours.out_text())) }
                 (false, Err(e)) => Some(format!("Pon accepts what rustc refuses\n{}", clip(&e, 1500))),
                 (true, Err(_)) => { counts.lock().unwrap()[1] += 1; None }

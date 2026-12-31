@@ -15,6 +15,7 @@
 mod cfg;
 mod check;
 mod enc;
+mod homes;
 mod isel;
 mod out;
 mod ra;
