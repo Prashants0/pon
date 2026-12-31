@@ -5,6 +5,7 @@
 //! `pon_codegen::x64::{gen, runtime}` so debug and release functions mix freely.
 use crate::cfg::{Cfg, End};
 use crate::check::{Ev, Trace};
+use crate::homes::Homes;
 use crate::isel::{Con, FLOAT, Isel, K, Mi, Place, STORES, T_BOUNDS, Trap};
 use crate::ra::{AT_START, BEFORE, Loc, Move, REMAT, Ra, SLOT};
 use crate::table::{Edge, Tables};
@@ -113,6 +114,9 @@ pub struct X64Out {
     spill_base: i32, // rbp - spill_base - 8 * (slot + 1)
     /// Places of 16 bytes among them, and by how many words they are moved to be at multiples of 16.
     wide_slots: (u32, u32),
+    /// The first number of a `Home`, and for each its distance from RBP and whether it has 16 bytes.
+    first_home: u32,
+    homes: Vec<(i32, bool)>,
     wide_by: i32,
     call_at_off: i32,
     slot_offs: Vec<i32>,
@@ -151,9 +155,10 @@ impl X64Out {
         self.labels.resize(cfg.blocks.len(), usize::MAX);
         self.pend.clear();
         self.readers.clear();
-        self.readers.resize((SLOT + ra.slots) as usize, 0);
+        let places = SLOT as usize + ra.slots as usize + ra.homes.len();
+        self.readers.resize(places, 0);
         self.writer.clear();
-        self.writer.resize((SLOT + ra.slots) as usize, NONE);
+        self.writer.resize(places, NONE);
         if let Some(t) = &mut self.trace {
             t.clear();
         }
@@ -340,6 +345,7 @@ impl X64Out {
                     }
                     K::Brk => ud2(&mut self.code),
                 }
+                if self.trace.is_some() && !ra.homes.is_empty() { self.changed(is, ra, i) }
             }
         }
 
@@ -429,6 +435,16 @@ impl X64Out {
         Target::Str(n as u32)
     }
 
+    /// For the check: homes that instruction `i` writes to lose their values.
+    fn changed(&mut self, is: &Isel, ra: &Ra, i: u32) {
+        let m = &is.code[i as usize];
+        let mut kept = if m.k == K::Slot && m.fl & STORES != 0 && m.c != NONE { ra.home_of(m.c) } else { NONE };
+        if kept != NONE && self.spill_mem(kept) != Mem::base(RBP, self.place_off(is.places[m.n as usize])) { kept = NONE }
+        let mut lost = vec![];
+        Homes::changed(is, &ra.homes, i, |n| lost.push(self.first_home + n as u32));
+        for l in lost { if l != kept { self.note(Ev::Kill(l)) } }
+    }
+
     // ------------------------------------------------------------ Frame
 
     fn plan_frame(&mut self, f: &Func, is: &Isel, ra: &Ra) {
@@ -505,6 +521,9 @@ impl X64Out {
             }
             self.slot_offs[s] = off;
         }
+        self.first_home = SLOT + ra.slots;
+        self.homes.clear();
+        for h in &ra.homes { self.homes.push((self.place_off(Place { slot: h.slot, off: h.off }), h.wide)) }
 
         if self.framed {
             let total_below_rbp = (-off).max(self.saved_bytes) + self.out_arg_space;
@@ -573,6 +592,7 @@ impl X64Out {
 
     #[inline]
     fn spill_mem(&self, slot: Loc) -> Mem {
+        if slot >= self.first_home { return Mem::base(RBP, self.homes[(slot - self.first_home) as usize].0) }
         let mut k = (slot - SLOT) as i32;
         // The lower address is that of the second word.
         if self.is_wide(slot) { k += 1 + self.wide_by; }
@@ -580,7 +600,10 @@ impl X64Out {
     }
 
     #[inline]
-    fn is_wide(&self, slot: Loc) -> bool { (self.wide_slots.0..self.wide_slots.1).contains(&(slot - SLOT)) }
+    fn is_wide(&self, slot: Loc) -> bool {
+        if slot >= self.first_home { return self.homes[(slot - self.first_home) as usize].1 }
+        (self.wide_slots.0..self.wide_slots.1).contains(&(slot - SLOT))
+    }
 
     #[inline]
     fn place_off(&self, p: Place) -> i32 {
@@ -953,7 +976,17 @@ impl X64Out {
     }
 
     fn mv(&mut self, dst: Loc, src: Loc, c: Con) {
+        if dst >= self.first_home && self.trace.is_some() {
+            let range = |h: &(i32, bool)| (h.0, h.0 + if h.1 { 16 } else { 8 });
+            let (from, to) = range(&self.homes[(dst - self.first_home) as usize]);
+            for n in 0..self.homes.len() {
+                let (a, b) = range(&self.homes[n]);
+                if a < to && from < b { self.note(Ev::Kill(self.first_home + n as u32)) }
+            }
+        }
+        if dst >= SLOT && src >= SLOT { self.note(Ev::Kill(if self.is_wide(dst) { FLOAT + SCRATCH_X1 as Loc } else { SCRATCH_G1 as Loc })) }
         self.note(Ev::Move(dst, src, c));
+        if dst >= SLOT && !self.is_wide(dst) { self.note(Ev::Narrow(dst)) }
         let is_fp = |l: Loc| (FLOAT..SLOT).contains(&l);
         if dst < SLOT {
             match src {
@@ -1054,7 +1087,7 @@ impl X64Out {
                 scan += 1;
             }
             let l = self.pend[scan].dst;
-            let free = if (FLOAT..SLOT).contains(&l) {
+            let free = if (FLOAT..SLOT).contains(&l) || l >= SLOT && self.is_wide(l) {
                 FLOAT + SCRATCH_X0 as Loc
             } else {
                 SCRATCH_G0 as Loc
@@ -2215,10 +2248,19 @@ impl X64Out {
         let off = self.place_off(is.places[m.n as usize]);
         let mem = Mem::base(RBP, off);
         let ty = ty_from_u32(m.enc);
+        let v = if m.fl & STORES != 0 { m.c } else { m.d };
+        let home = if v == NONE { NONE } else { ra.home_of(v) };
+        let there = home != NONE && self.spill_mem(home) == mem;
         if m.fl & STORES != 0 {
+            // It has been there since it was made.
+            if there { return self.note(Ev::Use(v, home)) }
             self.emit_store_mem(is, ra, m.c, i, ty, mem, SCRATCH_G0);
         } else {
+            debug_assert!(home == NONE || there);
+            let l = ra.at(v, i * 2 + 1);
+            if there && l == home { return self.note(Ev::Def(v, home)) }
             self.emit_load_mem(ra, m.d, i, ty, mem);
+            if there { self.note(Ev::Move(home, l, Con::Num(0))) }
         }
     }
 
@@ -3010,6 +3052,66 @@ impl X64Out {
         self.finish_gpr(m.d, dl, rd);
     }
 
+    /// The sum of the numbers of 8, 16 or 32 bits in 64 bytes, in a wider type. What is the wrong way for the operation, signed or
+    /// not, is moved by half of its range first, and the sum back afterwards.
+    fn emit_narrow_sums(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, at: PacketAddr, lane: Ty, ret_ty: Ty) {
+        // The operations add up bytes and halves of 64 bits without a sign, and 16 bits with one.
+        let moved = lane.is_signed() == (lane.size() != 2);
+        if moved { self.vec_sign_bias(V_REUSE, lane.size()); }
+        match lane.size() {
+            1 => pxor(&mut self.code, V_SC, V_SC),
+            // 16 times 1
+            2 => { pcmpeqw(&mut self.code, V_SC, V_SC); psrlw_imm(&mut self.code, V_SC, 15); }
+            _ => {}
+        }
+        for k in 0..4 {
+            self.held = 0;
+            let mem = self.pkt_mem(is, ra, m, i, at, 16 * k);
+            let new = if k == 0 { V_ACC } else { V_TMP };
+            movdqu_rm(&mut self.code, new, mem);
+            if moved { pxor(&mut self.code, new, V_REUSE); }
+            match lane.size() {
+                1 => psadbw(&mut self.code, new, V_SC),
+                2 => pmaddwd(&mut self.code, new, V_SC),
+                // `low + high * 2^32` in one register and the high numbers alone in another one
+                _ => {
+                    let high = if k == 0 { V_SB } else { V_SC };
+                    movdqa_rr(&mut self.code, high, new);
+                    psrlq_imm(&mut self.code, high, 32);
+                    if k != 0 { paddq(&mut self.code, V_SB, V_SC); }
+                }
+            }
+            if k != 0 { if lane.size() == 4 { paddq(&mut self.code, V_ACC, V_TMP) } else { paddd(&mut self.code, V_ACC, V_TMP) } }
+        }
+        self.held = 0;
+        let (dl, rd) = if lane.size() == 4 {
+            movdqa_rr(&mut self.code, V_TMP, V_SB);
+            psllq_imm(&mut self.code, V_TMP, 32);
+            psubq(&mut self.code, V_ACC, V_TMP);
+            paddq(&mut self.code, V_ACC, V_SB);
+            // Eight times 2^31 in each lane
+            psrlq_imm(&mut self.code, V_REUSE, 32);
+            psllq_imm(&mut self.code, V_REUSE, 3);
+            psubq(&mut self.code, V_ACC, V_REUSE);
+            self.vec_hsum_same(V_ACC, V_TMP, Ty::U64, false);
+            let (dl, rd) = self.target_gpr(ra, m.d, i);
+            mov_gx(&mut self.code, true, rd, V_ACC);
+            (dl, rd)
+        } else {
+            if lane.size() == 1 { pshufd(&mut self.code, V_TMP, V_ACC, 0x4E); paddd(&mut self.code, V_ACC, V_TMP); } else { self.vec_hsum_same(V_ACC, V_TMP, Ty::U32, false); }
+            let (dl, rd) = self.target_gpr(ra, m.d, i);
+            mov_gx(&mut self.code, false, rd, V_ACC);
+            match lane {
+                Ty::I8 => alu_ri(&mut self.code, Alu::Sub, false, rd, 64 << 7),
+                Ty::U16 => alu_ri(&mut self.code, Alu::Add, false, rd, 32 << 15),
+                _ => {}
+            }
+            if lane.is_signed() && ret_ty.bits() == 64 { movsxd_rr(&mut self.code, rd, rd); }
+            (dl, rd)
+        };
+        self.finish_gpr(m.d, dl, rd);
+    }
+
     /// How many of eight numbers of 32 bits are so: the masks of -1 are added up before the lanes are.
     fn emit_counts(&mut self, is: &Isel, ra: &Ra, m: &Mi, i: u32, at: PacketAddr, op: CmpOp, lane: Ty, ret_ty: Ty) {
         let than = self.read_gpr(is, ra, m.b, i, SCRATCH_G1);
@@ -3065,7 +3167,9 @@ impl X64Out {
             let node = f.nodes[m.n as usize];
             return match node.op {
                 pon_ssa::Op::Packet { kind: pon_ssa::Packet::Count(op), lane, .. } => self.emit_counts(is, ra, m, i, at, op, lane, node.ty),
-                _ => self.emit_sums(is, ra, m, i, at),
+                pon_ssa::Op::Packet { lane: Ty::U32, .. } => self.emit_sums(is, ra, m, i, at),
+                pon_ssa::Op::Packet { lane, .. } => self.emit_narrow_sums(is, ra, m, i, at, lane, node.ty),
+                _ => unreachable!(),
             };
         } else if let XOp::Packet(p) = is.x64_ops[m.enc as usize] {
             p
@@ -3077,8 +3181,9 @@ impl X64Out {
             pon_ssa::Op::Packet { kind, lane, .. } => {
                 self.emit_packet_sse2(is, ra, m, i, addr, kind, lane, node.ty);
             }
-            pon_ssa::Op::Vector { bytes, e, store, lane, .. } => {
-                self.emit_vector_sse2(is, ra, m, i, addr, bytes, e, store, lane, node.ty);
+            pon_ssa::Op::Vector { bytes, e, store, lane, b, c, .. } => {
+                let far = [b, c].map(|v| match f.node(v).op { pon_ssa::Op::Const(k) => k as u8, _ => 0 });
+                self.emit_vector_sse2(is, ra, m, i, addr, bytes, e, store, lane, node.ty, far);
             }
             _ => unreachable!(),
         }
@@ -3594,6 +3699,7 @@ impl X64Out {
         store: bool,
         lane: Ty,
         ret_ty: Ty,
+        far: [u8; 2],
     ) {
         let float = lane.is_float();
         let sz = lane.size() as i32;
@@ -3602,7 +3708,7 @@ impl X64Out {
 
         // Pre-broadcast scalar inputs once before the packet loop.
         for (tok, v, dst) in [(Lane::ScalarB, m.b, V_SB), (Lane::ScalarC, m.c, V_SC)] {
-            if !e.0.contains(&tok) {
+            if !e.spreads(tok) {
                 continue;
             }
             if float {
@@ -3635,7 +3741,7 @@ impl X64Out {
             }
             let mut stack = [0u8; 4];
             let mut top = 0usize;
-            for tok in e.0 {
+            for (at, tok) in e.0.into_iter().enumerate() {
                 let r = match tok {
                     Lane::End => break,
                     Lane::ScalarB => V_SB,
@@ -3665,7 +3771,18 @@ impl X64Out {
                         if lhs != dst {
                             movdqa_rr(&mut self.code, dst, lhs);
                         }
-                        self.vec_lane_bin(tok, lane, dst, rhs, V_STK[top + 1]);
+                        if matches!(tok, Lane::Shl | Lane::Shr) {
+                            let by = far[(e.0[at - 1] == Lane::ScalarC) as usize];
+                            let shift = match (tok, lane.size(), lane.is_signed()) {
+                                (Lane::Shl, 2, _) => psllw_imm, (Lane::Shl, 4, _) => pslld_imm, (Lane::Shl, 8, _) => psllq_imm,
+                                (_, 2, false) => psrlw_imm, (_, 4, false) => psrld_imm, (_, 8, false) => psrlq_imm,
+                                (_, 2, true) => psraw_imm, (_, 4, true) => psrad_imm,
+                                _ => unreachable!("rejected by Expr::valid"),
+                            };
+                            shift(&mut self.code, dst, by);
+                        } else {
+                            self.vec_lane_bin(tok, lane, dst, rhs, V_STK[top + 1]);
+                        }
                         dst
                     }
                 };
@@ -3773,7 +3890,7 @@ impl X64Out {
     }
 }
 
-fn ty_from_u32(v: u32) -> Ty {
+pub fn ty_from_u32(v: u32) -> Ty {
     match v {
         x if x == Ty::Unit as u32 => Ty::Unit,
         x if x == Ty::Bool as u32 => Ty::Bool,
